@@ -17,14 +17,16 @@ from urllib.parse import urlsplit
 
 from utils import safe_json_loads
 from agent.i18n import t
-from agent.redact import redact_sensitive_text
-from agent.tool_result_classification import file_mutation_result_landed, is_guardrail_refusal
+from agent.redact import redact_sensitive_text, sanitize_command_for_display
+from tools.results import (
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
 
 logger = logging.getLogger(__name__)
 
 _ANSI_RESET = "\033[0m"
 _MAX_INLINE_DIFF_FILES = 6
 _MAX_INLINE_DIFF_LINES = 80
+_MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
 def _display_url(value: Any) -> str:
@@ -109,6 +111,9 @@ class LocalEditSnapshot:
     """Pre-tool filesystem snapshot used to render diffs locally after writes."""
     paths: list[Path] = field(default_factory=list)
     before: dict[str, str | None] = field(default_factory=dict)
+    # Paths that existed but were not read (non-regular, oversized, not text): a None
+    # before-state for them is not "the file was missing".
+    skipped: set[str] = field(default_factory=set)
 
 
 # Configurable tool preview length; set once at startup from display.tool_preview_length.
@@ -125,6 +130,24 @@ def set_tool_preview_max_len(n: int) -> None:
 def get_tool_preview_max_len() -> int:
     """Return the configured max preview length (0 = unlimited)."""
     return _tool_preview_max_len
+
+
+_JSON_ESCAPE_RE = re.compile(r"\\(.)")
+
+
+def verbose_tool_args_text(args: dict, max_len: int, code_block: bool) -> str:
+    """Verbose tool-progress args: compact JSON (capped at ``max_len``; 0 = no cap). On markdown
+    platforms it goes in a code block so the formatter keeps it verbatim (``**x**``/``a_b`` are
+    otherwise rendered as markup), with JSON's ``\\n``/``\\t`` shown as real line breaks. Args
+    holding ``` stay plain: Slack and Discord end a code block at any ``` inside it."""
+    import json
+    text = json.dumps(args, ensure_ascii=False, default=str)
+    if max_len > 0 and len(text) > max_len:
+        text = text[:max_len - 3] + "..."
+    if not code_block or "```" in text:
+        return text
+    decoded = _JSON_ESCAPE_RE.sub(lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(0)), text)
+    return f"```\n{decoded}\n```"
 
 
 def set_friendly_tool_labels(enabled: bool) -> None:
@@ -305,34 +328,15 @@ def _read_file_line_label(args: dict) -> str:
     return f"L{offset}-{offset + limit - 1}" if isinstance(limit, int) and limit > 1 else f"L{offset}"
 
 
-def redact_browser_typed_text_for_display(value: Any, typed_text: Any) -> Any:
-    """Replace every occurrence of a secret-looking browser_type value with its redacted form.
-
-    Backends echo the attempted input in error strings/metadata, so it is swapped before
-    reaching logs, callbacks, the model, or chat history. Forced regardless of
-    ``security.redact_secrets``: a leaked typed credential is a security boundary.
-    """
-    needle = "" if typed_text is None else str(typed_text)
-    redacted = redact_sensitive_text(needle, force=True) if needle else needle
-    if redacted == needle:
-        return value
-    if isinstance(value, str):
-        return value.replace(needle, redacted)
-    if isinstance(value, dict):
-        return {key: redact_browser_typed_text_for_display(item, typed_text) for key, item in value.items()}
-    if isinstance(value, list):
-        return [redact_browser_typed_text_for_display(item, typed_text) for item in value]
-    if isinstance(value, tuple):
-        return tuple(redact_browser_typed_text_for_display(item, typed_text) for item in value)
-    return value
-
-
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI (masks ``browser_type`` secrets)."""
+    """Return a copy of tool args safe for logs/progress UI (masks typed browser secrets)."""
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}
+    if tool_name == "browser_exec" and isinstance(args.get("code"), str):
+        from agent.redact_browser_input import mask_typed_browser_text
+        return {**args, "code": redact_sensitive_text(mask_typed_browser_text(args["code"]), force=True)}
     return args
 
 
@@ -409,7 +413,9 @@ def _preview_todo_list(args: dict, _max_len: int) -> str:
 def _preview_shell(key: str):
     def _build(args: dict, max_len: int) -> str | None:
         command = args.get(key)
-        return None if command is None else _tail_trunc(summarize_shell_command(str(command)), max_len) or None
+        # Sanitize before summarizing: the spinner sits under the approval prompt and must not hide what it does.
+        return None if command is None else _tail_trunc(
+            summarize_shell_command(sanitize_command_for_display(str(command))), max_len) or None
     return _build
 
 
@@ -419,13 +425,24 @@ def _preview_read_file(args: dict, max_len: int) -> str | None:
     return None if label is None else _tail_trunc(f"{label} {_read_file_line_label(args)}".strip(), max_len) or None
 
 
+def _memory_first_op(args: dict) -> tuple[dict, str]:
+    """The op a memory progress line shows and a ``" (N more)"`` suffix for the rest of an
+    ``operations[]`` batch (the advertised shape); legacy top-level single-op args are their own op."""
+    ops = args.get("operations")
+    if not isinstance(ops, list) or not ops:
+        return args, ""
+    first = ops[0] if isinstance(ops[0], dict) else {}
+    return first, (f" ({t('cli.shared.n_more', count=len(ops) - 1)})" if len(ops) > 1 else "")
+
+
 def _preview_memory(args: dict, _max_len: int) -> str:
-    action, target = args.get("action", ""), args.get("target", "")
+    op, more = _memory_first_op(args)
+    action, target = op.get("action", ""), args.get("target", "")
     if action == "add":
-        return f"+{target}: \"{_clip(_oneline(args.get('content', '')), 25)}\""
-    if action in ("replace", "remove"):
-        old = _oneline(args.get("old_text") or "") or t("display.preview.missing_old_text")
-        return f"{'~' if action == 'replace' else '-'}{target}: \"{old[:20]}\""
+        return f"+{target}: \"{_clip(_oneline(op.get('content') or op.get('new_text') or ''), 25)}\"{more}"
+    if action in ("replace", "patch", "remove"):
+        old = _oneline(op.get("old_text") or "") or t("display.preview.missing_old_text")
+        return f"{'-' if action == 'remove' else '~'}{target}: \"{old[:20]}\"{more}"
     return action
 
 
@@ -546,7 +563,7 @@ def tool_labels_for_call(tool_name: str, args: dict | None) -> list:
     try:
         from tools.tool_labels import labels_for_call
         labels = labels_for_call(tool_name, args or {})
-    except Exception as exc:  # noqa: BLE001 — display must never abort a turn
+    except Exception as exc:
         logger.debug("bridge labels failed for %s: %s", tool_name, exc)
         return []
     skin = _get_skin()
@@ -617,15 +634,15 @@ def build_tool_label(tool_name: str, args: dict, max_len: int | None = None) -> 
 
 # ── Inline diff previews for write actions ────────────────────────────────
 
-def _resolved_path(path: str) -> Path:
-    """Resolve a possibly-relative filesystem path against the current cwd."""
-    return Path.cwd() / Path(os.path.expanduser(path))  # a `/` with an absolute rhs keeps the rhs
-
-
 def _snapshot_text(path: Path) -> str | None:
-    """Return UTF-8 file content, or None for missing/unreadable files."""
+    """Return UTF-8 file content, or None for missing/unreadable, non-regular or oversized files."""
     try:
-        return path.read_text(encoding="utf-8-sig")
+        # A FIFO or device read can block or never end, and a huge file stalls the diff renderer.
+        if not path.is_file() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
+            return None
+        with path.open(encoding="utf-8-sig") as handle:
+            text = handle.read(_MAX_SNAPSHOT_BYTES + 1)  # st_size can lie: /proc files report 0
+        return None if len(text) > _MAX_SNAPSHOT_BYTES else text
     except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
         return None
 
@@ -660,6 +677,37 @@ def _resolve_skill_manage_paths(args: dict) -> list[Path]:
     return [skill_dir / "SKILL.md"] if action in {"edit", "patch"} else []
 
 
+def edit_runs_on_local_backend(function_args: dict, task_id: str) -> bool:
+    """Whether this edit positively runs on this host's local backend. A call routed to the user's
+    device, a hosted sandbox, a terminal policy that cannot be read or parsed, or any non-local
+    backend all mean the path names a file that is not this host's to read."""
+    if function_args.get("device") not in (None, "", "agent"):
+        return False
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.workspace_paths import _terminal_env_type_for_task
+        from tools.terminal_tool import _planned_backends
+
+        # _planned_backends parses the policy the call runs under and raises where the tool would
+        # refuse it; _terminal_env_type_for_task alone falls back to the launch env on such errors.
+        return (hosted_scope() is None and _planned_backends(task_id) == frozenset({"local"})
+                and _terminal_env_type_for_task(task_id) == "local" and _cached_env_is_local(task_id))
+    except Exception:  # health: allow BLE001 -- an unknown backend means no host read
+        return False
+
+
+def _cached_env_is_local(task_id: str) -> bool:
+    """Whether the env the file tools would reuse for *task_id*, if any, is this host's. They look
+    only under the container key; an env there without a backend tag (a slotted provider
+    sandbox) is reused even under a local plan."""
+    from terminal_backends.local import LocalEnvironment
+    from tools.terminal_tool import _cached_env_on_backend, _env_lock, _resolve_container_task_id
+
+    with _env_lock:
+        env = _cached_env_on_backend(_resolve_container_task_id(task_id), frozenset({"local"}))
+    return env is None or isinstance(env, LocalEnvironment)
+
+
 def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_id: str | None = None) -> list[Path]:
     """Resolve local filesystem targets for write-capable tools."""
     if not isinstance(function_args, dict):
@@ -667,15 +715,14 @@ def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_i
     if tool_name == "skill_manage":
         return _resolve_skill_manage_paths(function_args)
     path = function_args.get("path") if tool_name in {"write_file", "patch"} else None
-    if path and task_id is not None:
-        from tools.file_tools_paths import _resolve_path_for_task, _terminal_env_type_for_task
+    # A remote target may happen to exist on this host too. Never persist a preview of that
+    # unrelated file; patch can still supply its own diff. Without the turn's task id the
+    # backend is unknown, so nothing is read.
+    if not path or not task_id or not edit_runs_on_local_backend(function_args, task_id):
+        return []
+    from terminal_backends.workspace_paths import _resolve_path_for_task
 
-        # A remote target may happen to exist on this host too. Never persist a
-        # preview of that unrelated file; patch can still supply its own diff.
-        if _terminal_env_type_for_task(task_id) != "local":
-            return []
-        return [Path(_resolve_path_for_task(path, task_id))]
-    return [_resolved_path(path)] if path else []
+    return [Path(_resolve_path_for_task(path, task_id))]
 
 
 def capture_local_edit_snapshot(
@@ -685,7 +732,9 @@ def capture_local_edit_snapshot(
     paths = _resolve_local_edit_paths(tool_name, function_args, task_id)
     if not paths:
         return None
-    return LocalEditSnapshot(paths=paths, before={str(path): _snapshot_text(path) for path in paths})
+    before = {str(path): _snapshot_text(path) for path in paths}
+    skipped = {key for key, text in before.items() if text is None and os.path.lexists(key)}
+    return LocalEditSnapshot(paths=paths, before=before, skipped=skipped)
 
 
 def _result_succeeded(result: str | None) -> bool:
@@ -702,9 +751,11 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         return None
     chunks: list[str] = []
     for path in snapshot.paths:
+        if str(path) in snapshot.skipped:
+            continue  # unread before-state (too big, not text): no honest diff, so the file is not reopened
         before, after = snapshot.before.get(str(path)), _snapshot_text(path)
-        if before == after:
-            continue
+        if before == after or (after is None and path.exists()):
+            continue  # unreadable after-state: not a deletion
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),
@@ -925,7 +976,7 @@ class KawaiiSpinner:
                 time.sleep(0.1)
                 continue
             frame = self.spinner_frames[self.frame_idx % len(self.spinner_frames)]
-            elapsed = f"({time.time() - self.start_time:.1f}s)"
+            elapsed = f"({time.time() - self.start_time:.1f}s)" if self.start_time is not None else "(0.0s)"
             left, right = wings[self.frame_idx % len(wings)] if wings else ("", "")
             line = f"  {left} {frame} {self.message} {right} {elapsed}" if wings else f"  {frame} {self.message} {elapsed}"
             self._write(f"\r{line}{' ' * max(self.last_line_len - len(line), 0)}", end='', flush=True)
@@ -951,7 +1002,7 @@ class KawaiiSpinner:
         redirect_stdout(devnull) because _write targets the stdout captured at creation."""
         self._write(f"\r{self._clear_line_blanks()}\r  {text}" if self.running else f"  {text}", flush=True)
 
-    def stop(self, final_message: str = None):
+    def stop(self, final_message: str | None = None):
         self.running = False
         if self.thread:
             self.thread.join(timeout=0.5)
@@ -996,6 +1047,27 @@ def _degraded_suffix(data: dict) -> str:
     return f" [{_tail_trunc(text, _DEGRADED_SUFFIX_MAX_LEN)}]"
 
 
+# Tools whose refused calls are the agent's own retry loop, not something the user must act on: a
+# skill_manage write refused by the size cap, a stale old_string or a guard is re-planned by the
+# agent. Renderers show these rows neutrally; the failure still reaches the model and the loop
+# guardrail unchanged (display-only).
+NEUTRAL_FAILURE_TOOLS = frozenset({"skill_manage"})
+# Except a batch whose rollback failed (tools/skill_manager_batch.py::_rollback): partial changes
+# are left on disk, which the user does have to see.
+_UNSAFE_FAILURE_MARKER = "ROLLBACK FAILED"
+
+
+def is_neutral_failure(tool_name: str, result: Any) -> bool:
+    """True when a failed call of ``tool_name`` should render neutrally (see NEUTRAL_FAILURE_TOOLS)."""
+    if tool_name not in NEUTRAL_FAILURE_TOOLS:
+        return False
+    # Only the error text: a refused patch also returns a file_preview of the skill, whose own
+    # prose may mention the marker.
+    data = result if isinstance(result, dict) else safe_json_loads(result)
+    error = data.get("error") if isinstance(data, dict) else result
+    return _UNSAFE_FAILURE_MARKER not in str(error or "")
+
+
 def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     """Return ``(is_failure, suffix)`` for a tool result, e.g. ``(True, " [exit 1]")``."""
     if result is None or file_mutation_result_landed(tool_name, result):
@@ -1003,7 +1075,7 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     data = result if isinstance(result, dict) else safe_json_loads(result)
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
-    # counting it would escalate refusals into ``repeated_exact_failure_block``.
+    # counting it would escalate refusals into ``repeated_exact_failure_steer``.
     if is_guardrail_refusal(data):
         return False, ""
 
@@ -1030,10 +1102,14 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
         err = data.get("error") or data.get("message")
         if err and (failed or "error" in data):
             return True, f" [{_trim_error(str(err))}]"
+        if shape_err := shape_failure_error(data):
+            return True, f" [{_trim_error(shape_err)}]"
+        # A JSON object is judged by its top-level shape only. An ``error`` key nested
+        # inside a success payload is data the tool read (a page's own validation
+        # message inside browser_cdp's ``result``), not a failure of the call.
+        return False, ""
     # Multimodal results (dicts) are successes; failures arrive as JSON-encoded strings.
-    if isinstance(result, str) and (
-        '"error"' in result[:500].lower() or '"failed"' in result[:500].lower() or result.startswith("Error")
-    ):
+    if isinstance(result, str) and has_failure_marker(result):
         return True, t("display.failure.generic")
     return False, ""
 
@@ -1056,9 +1132,60 @@ def _cute_path(p) -> str:
     return "." * limit if limit <= 3 else "..." + p[-(limit - 3):]
 
 
+class _CuteRow(str):
+    """A rendered completion row that also keeps its emoji, verb and detail, so the CLI's glyph
+    layout can rebuild the row without re-parsing the padded ``┊ emoji verb`` string."""
+
+    emoji: str
+    verb: str
+    detail: str
+
+    def __new__(cls, text: str, emoji: str, verb: str, detail: str):
+        row = super().__new__(cls, text)
+        row.emoji, row.verb, row.detail = emoji.strip(), verb, detail
+        return row
+
+    def __reduce__(self):  # copy/pickle as a plain str; the custom __new__ can't be re-called bare
+        return (str, (str(self),))
+
+
 def _cute_row(emoji: str, verb: str, detail: str = "") -> str:
     """``┊ {emoji} {verb:9} {detail}`` -- verb column from ``display.cute.verb.<verb>`` (9 cells wide)."""
-    return f"┊ {emoji} {t(f'display.cute.verb.{verb}'):9} {detail}"
+    label = t(f'display.cute.verb.{verb}')
+    return _CuteRow(f"┊ {emoji} {label:9} {detail}", emoji, label, detail)
+
+
+def _cute_fallback_row(tool_name: str, args: dict) -> _CuteRow:
+    """The row for a tool with no dedicated renderer: its registered (or skin) emoji, its name, and
+    its preview. One source for both layouts, so their icons can't drift."""
+    detail = _cute_trunc(build_tool_preview(tool_name, args) or "")
+    emoji = get_tool_emoji(tool_name)
+    return _CuteRow(f"┊ {emoji} {tool_name[:9]:9} {detail}", emoji, tool_name, detail)
+
+
+def get_tool_row_parts(tool_name: str, args: dict | None, result: str | None = None, *, is_error: bool = False):
+    """``[(emoji, verb, detail, failure), ...]`` for one completed call: the parts the ``┊`` line
+    uses, without its padding. ``failure`` is None for a row that succeeded, else that row's
+    suffix (``" [exit 1]"``, possibly ``""``); batch calls mark the entry that failed."""
+    try:
+        args = redact_tool_args_for_display(tool_name, args) or args or {}
+        is_failure, suffix = _detect_tool_failure(tool_name, result)
+        call_failure = suffix if is_failure else ("" if is_error else None)
+        labels = bridge_tool_labels(tool_name, args)
+        if labels:
+            suffixes = _bridge_row_suffixes(len(labels), result, suffix if is_failure else "")
+            marks = [s or None for s in suffixes]
+            if call_failure is not None and not any(suffixes):
+                marks[-1] = call_failure  # the call failed without naming an entry
+            return [(lb.emoji, _cute_trunc(lb.text), _cute_trunc(lb.preview) if lb.preview else "", mark)
+                    for lb, mark in zip(labels, marks)]
+        render = _CUTE_LINES.get(tool_name)
+        row = render(args, result) if render else None
+        row = row if isinstance(row, _CuteRow) else _cute_fallback_row(tool_name, args)
+        return [(row.emoji, row.verb, row.detail, call_failure)]
+    except Exception:
+        logger.debug("Tool row parts failed for %s", tool_name, exc_info=True)
+        return [("⚡", str(tool_name), "", None)]
 
 
 def _cute_web_extract(a: dict, _r) -> str:
@@ -1090,12 +1217,14 @@ def _cute_todo_list(a: dict, result) -> str:
 
 
 def _cute_memory(a: dict, _r) -> str:
-    action, target = a.get("action", "?"), a.get("target", "")
+    op, more = _memory_first_op(a)
+    action, target = op.get("action", "?"), a.get("target", "")
     if action == "add":
-        return _cute_row("🧠", "memory", f"+{target}: \"{_cute_trunc(a.get('content', ''))}\"")
-    if action in ("replace", "remove"):
-        old = a.get("old_text") or t("display.preview.missing_old_text")
-        return _cute_row("🧠", "memory", f"{'~' if action == 'replace' else '-'}{target}: \"{_cute_trunc(old)}\"")
+        content = op.get("content") or op.get("new_text") or ""
+        return _cute_row("🧠", "memory", f"+{target}: \"{_cute_trunc(content)}\"{more}")
+    if action in ("replace", "patch", "remove"):
+        old = op.get("old_text") or t("display.preview.missing_old_text")
+        return _cute_row("🧠", "memory", f"{'-' if action == 'remove' else '~'}{target}: \"{_cute_trunc(old)}\"{more}")
     return _cute_row("🧠", "memory", str(action))
 
 
@@ -1178,7 +1307,10 @@ _CUTE_LINES = {
     "skills_list": lambda a, r: _cute_row("📚", "skills", t("display.cute.skills_list", category=a.get("category") or t("display.cute.skills_all"))),
     "skill_view": _cute_skill_view,
     "image_generate": lambda a, r: _cute_row("🎨", "create", _cute_trunc(a.get("prompt", ""))),
-    "text_to_speech": lambda a, r: _cute_row("🔊", "speak", _cute_trunc(a.get("text", ""))),
+    "text_to_speech": lambda a, r: (
+        _cute_row("🗣️ ", "voices", _cute_trunc((a.get("find_voices") or {}).get("query") or "browse"))
+        if isinstance(a.get("find_voices"), dict)
+        else _cute_row("🔊", "speak", _cute_trunc(a.get("text", "")))),
     "vision_analyze": lambda a, r: _cute_row("👁️ ", "vision", _cute_trunc(a.get("question", ""))),
     "send_message": lambda a, r: _cute_row("📨", "send", f"{a.get('target', '?')}: \"{_cute_trunc(a.get('message', ''))}\""),
     "cronjob_manage": _cute_cronjob,
@@ -1234,7 +1366,7 @@ def _get_cute_tool_message(tool_name: str, args: dict, duration: float, result: 
     render = _CUTE_LINES.get(tool_name)
     rows = _cute_bridge_rows(tool_name, args)
     if rows is None:
-        body = render(args, result) if render else f"┊ ⚡ {tool_name[:9]:9} {_cute_trunc(build_tool_preview(tool_name, args) or '')}"
+        body = render(args, result) if render else _cute_fallback_row(tool_name, args)
         rows, suffixes = [body], [failure_suffix if is_failure else ""]
     else:
         suffixes = _bridge_row_suffixes(len(rows), result, failure_suffix if is_failure else "")
@@ -1247,7 +1379,7 @@ def get_cute_tool_message(tool_name: str, args: dict, duration: float, result: s
     """Render a completion label without letting cosmetic failures escape."""
     try:
         return _get_cute_tool_message(tool_name, args, duration, result=result)
-    except Exception as exc:  # noqa: BLE001 — display must never abort a turn
+    except Exception as exc:
         logger.debug("Tool completion label failed for %s: %s", tool_name, exc)
         safe_name = tool_name[:9] if isinstance(tool_name, str) and tool_name else t("display.cute.fallback_tool_name")
         safe_duration = f"{duration:.1f}s" if isinstance(duration, (int, float)) else t("display.cute.fallback_done")

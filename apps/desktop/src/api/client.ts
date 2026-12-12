@@ -1,7 +1,33 @@
-import { JsonRpcGatewayClient } from '@hermes/shared'
-import { map, type MapStore } from 'nanostores'
+import {
+  BROWSER_NATIVE_DIAL,
+  type CanonicalClientIdentity,
+  type ConnectionState,
+  type GatewayClientOptions,
+  type GatewayEvent,
+  type GatewayEventName,
+  isRelayGatewayCloseCode,
+  JsonRpcGatewayClient,
+  type ServerRequest,
+  type ServerRequestHandler,
+  type UserDeviceDeclaration
+} from '@hermes/shared'
+import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest } from '@/global'
+import type { HermesApiRequest, HermesConnection } from '@/global'
+import { desktopClientIdentity } from '@/lib/client-identity'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
+
+import {
+  CanonicalDesktopProtocol,
+  canonicalProfile,
+  canonicalPromptParams,
+  canonicalSessionKey,
+  openGatewaySocket,
+  recordCanonicalOwner,
+  splitRewindSubmit
+} from './canonical-protocol'
+import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -26,11 +52,811 @@ const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 // ever fires when the turn itself would have been abandoned server-side.
 export const PROMPT_SUBMIT_REQUEST_TIMEOUT_MS = 1_800_000
 
-export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'
+export { GATEWAY_NOT_CONNECTED_MESSAGE }
+
+// Canonical shared prompts (`gateway/session_pending_controls.py`) travel as
+// `approval.request` / `clarify.request` EVENTS keyed by `prompt_id` and are
+// answered through `approval.respond` / `clarify.respond`. The renderer only
+// knows server→client REQUESTS (#110521), so each prompt event is delivered to
+// the same `onRequest` registry as a request whose `respond` issues the RPC.
+const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
+  'approval.request': 'approval',
+  'clarify.request': 'clarify'
+}
+// Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
+const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
+
+// Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
+// permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
+// preview.restart gate on the same subscription as prompt.submit (gateway/session_ancillary.py,
+// session_images.py, session_tui_side.py).
+const ATTACH_REQUIRED = new Set([
+  'prompt.submit',
+  'approval.respond',
+  'clarify.respond',
+  'session.interrupt',
+  'session.redirect',
+  'session.steer',
+  'prompt.cancel',
+  'session.rewind',
+  'prompt.steer_queued',
+  'prompt.replace_queued',
+  'prompt.resume_queue',
+  'file.attach',
+  'image.attach_bytes',
+  'prompt.btw',
+  'prompt.background',
+  'preview.restart'
+])
+
+// A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row
+// that was never opened) has no cached revision, so attach it first to learn one. Move to project
+// (`session_key`) is the same CAS mutation on a sidebar row.
+const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
+
+// Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
+// (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
+// on purpose: the submit path retries identityless on that exact refusal and records the send as
+// legacy-attempted, which a silent strip here would hide. `attachments` is stripped on legacy
+// `prompt.submit`: legacy `image.attach_bytes` queues images onto the session directly, while
+// legacy `PromptSubmitParams` rejects `attachments` with 4000. A message-level `session.branch`
+// keeps its legacy `count` prefix; only the canonical row boundary is dropped.
+const LEGACY_STRIP: Record<string, string[]> = {
+  'session.create': ['request_id'],
+  'session.branch_stored': ['request_id'],
+  'session.branch': ['through_message_id'],
+  'prompt.submit': ['attachments'],
+  // A Stop's queue hold is an owner FIFO verb; a legacy peer's queue lives in the renderer.
+  'session.interrupt': ['hold_queue']
+}
+
+function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+  const strip = LEGACY_STRIP[method]
+
+  if (!strip || !strip.some(key => key in params)) {
+    return params
+  }
+
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !strip.includes(key)))
+}
+
+// A caller timeout of 0 (or less) means no deadline, as in the shared channel, which arms no timer
+// The onboarding due check can pass 0 while its boot-overlay way out remains available.
+function requestDeadline(timeoutMs: number | undefined): number {
+  const budget = timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+
+  return budget > 0 ? Date.now() + budget : Number.POSITIVE_INFINITY
+}
+
+export type GatewaySessionWire = 'canonical' | 'legacy'
+
+/** The resolved connection a dial is for: where its backend runs. */
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+
+/** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
+ *  profile backend runs on this one. */
+export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
 
 export class HermesGateway extends JsonRpcGatewayClient {
-  constructor() {
+  private canonical = false
+  private desktopLocal = false
+  /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
+  private readonly dialTarget: () => GatewayDialTarget | null
+  private nativeDial = false
+  private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
+  private readonly protocol = new CanonicalDesktopProtocol()
+  private readonly promptHandlers = new Set<ServerRequestHandler>()
+  // A stored ID can exist in several profile islands (for example after import).
+  private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
+  private readonly sessionProfiles = new Map<string, Set<string>>()
+  private readonly profileAliases = new Map<string, string>()
+  private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
+  private readonly displayProfiles = new Map<string, string>()
+  private readonly eventRoutes = new WeakMap<GatewayEvent, string>()
+  private readonly reconciledEpochs = new Set<string>()
+  // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
+  private readonly parkedFrames = new Map<string, Array<() => void>>()
+  private connectionGeneration = 0
+
+  override onRequest(handler: ServerRequestHandler): () => void {
+    this.promptHandlers.add(handler)
+    const off = super.onRequest(handler)
+
+    return () => {
+      this.promptHandlers.delete(handler)
+      off()
+    }
+  }
+
+  private deliverCanonicalPrompt(
+    event: { type: string; session_id?: string; profile?: string; payload?: unknown },
+    replayed: boolean
+  ) {
+    const kind = CANONICAL_PROMPT_EVENTS[event.type]
+    const p = event.payload as Record<string, unknown> | undefined
+    const sid = event.session_id
+
+    if (!kind || !p || !sid || typeof p.prompt_id !== 'string') {
+      return
+    }
+
+    const id = p.prompt_id
+    const profile = canonicalProfile(event.profile)
+    const generation = this.connectionGeneration
+
+    if (this.deliveredPrompts.has(id)) {
+      return
+    }
+
+    this.deliveredPrompts.set(id, { sessionId: sid, profile })
+    const params = canonicalPromptParams(kind, sid, p)
+
+    let settled = false
+
+    const request: ServerRequest = {
+      id,
+      method: kind,
+      params,
+      replayed,
+      // False when the socket that raised the prompt is gone (nothing sent): the card stays up, and
+      // `answerApproval` / the reconnect snapshot take it from there.
+      respond: result => {
+        if (settled) {
+          return true
+        }
+
+        if (generation !== this.connectionGeneration || SOCKET_DOWN.has(super.connectionState)) {
+          return false
+        }
+        settled = true
+
+        // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the
+        // authority records as skipped; `clarify.respond` refuses a missing field.
+        const answer =
+          kind === 'clarify'
+            ? { answer: typeof result.answer === 'string' ? result.answer : '' }
+            : { choice: result.choice }
+
+        void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
+          this.recoverCanonicalPrompt(id, sid, profile, generation)
+        )
+
+        return true
+      },
+      // A card this window declined (a stopped session) is not delivered: the next authoritative
+      // snapshot that still lists the prompt shows it again. Only answered prompts stay deduplicated.
+      fail: () => {
+        if (settled) {
+          return true
+        }
+
+        settled = true
+
+        if (generation === this.connectionGeneration) {
+          this.deliveredPrompts.delete(id)
+        }
+
+        return true
+      }
+    }
+
+    recordCanonicalOwner(request, this.displayProfiles.get(canonicalSessionKey(sid, profile)) ?? profile)
+
+    for (const handler of this.promptHandlers) {
+      if (handler(request) !== false) {
+        return
+      }
+    }
+  }
+
+  private async recoverCanonicalPrompt(
+    id: string,
+    sessionId: string,
+    profile: string,
+    generation: number
+  ): Promise<void> {
+    if (generation !== this.connectionGeneration || !this.deliveredPrompts.has(id)) {
+      return
+    }
+
+    this.deliveredPrompts.delete(id)
+
+    // A lost reply may have committed. Reopen a card only if the authority's
+    // snapshot still lists it; never resend an approval from a cached event.
+    try {
+      await this.request('session.resume', { session_id: sessionId, profile })
+    } catch {
+      // A disconnected socket will reconcile its pending prompts on reattach.
+    }
+  }
+
+  override close(): void {
+    this.readiness.fail()
+    this.connectionGeneration++
+    this.deliveredPrompts.clear()
+    this.sessionProfiles.clear()
+    this.profileAliases.clear()
+    this.retainReplayOwners()
+    this.displayProfiles.clear()
+    this.reconciledEpochs.clear()
+    this.parkedFrames.clear()
+    this.attached.clear()
+    this.resumedAs.clear()
+    super.close()
+  }
+
+  // An epoch's owner qualifies the shared client's retained replay cursor, not this socket's
+  // attachments: it lives exactly as long as that cursor, so a redial replays to the same owner.
+  private retainReplayOwners(): void {
+    const cursors = this.getSeqWatermarks()
+
+    for (const [epoch, owner] of this.replayProfiles) {
+      if (!(owner.sessionId in cursors)) {
+        this.replayProfiles.delete(epoch)
+      }
+    }
+  }
+
+  override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
+    // Named listeners run before wildcard listeners in the shared client.
+    // Normalize before either kind sees the prompt, including replay delivery.
+    return super.on<K>(type, event => this.deliverNormalized(event, handler as (event: GatewayEvent) => void))
+  }
+
+  override onAny(handler: (event: GatewayEvent) => void): () => void {
+    return super.onAny(event => this.deliverNormalized(event, handler))
+  }
+
+  private deliverNormalized(event: GatewayEvent, handler: (event: GatewayEvent) => void): void {
+    const key = JSON.stringify([event.session_id, event.replay_epoch])
+    // While an owner probe for this (session, epoch) runs, its frames wait and deliver in order.
+    const parked = this.canonical && event.session_id ? this.parkedFrames.get(key) : undefined
+
+    const deliver = () => {
+      if (!this.canonical || this.normalizeCanonicalEvent(event)) {
+        handler(event)
+      }
+    }
+
+    if (parked) {
+      parked.push(deliver)
+    } else if (!this.canonical || this.normalizeCanonicalEvent(event)) {
+      handler(event)
+    } else {
+      // The owner probe this frame just started may establish its route; it is the first frame parked.
+      this.parkedFrames.get(key)?.push(deliver)
+    }
+  }
+
+  private rememberSessionProfile(sessionId: string, profile: unknown): void {
+    const profiles = this.sessionProfiles.get(sessionId) ?? new Set<string>()
+    profiles.add(this.resolveSessionProfile(sessionId, profile))
+    this.sessionProfiles.set(sessionId, profiles)
+  }
+
+  private resolveSessionProfile(sessionId: string, profile: unknown): string {
+    return this.profileAliases.get(canonicalSessionKey(sessionId, profile)) ?? canonicalProfile(profile)
+  }
+
+  private snapshotRoute(params: Record<string, unknown>, snapshot: any): Record<string, unknown> {
+    const sid = snapshot?.session_id
+
+    if (typeof sid !== 'string') {
+      return params
+    }
+
+    const previous = canonicalProfile(params.profile)
+    const replayOwner = this.replayProfiles.get(snapshot.replay_epoch)
+    const named = snapshot.info?.profile_name
+
+    const profile =
+      typeof named === 'string' && named ? named : replayOwner?.sessionId === sid ? replayOwner.profile : previous
+
+    this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+
+    if (typeof snapshot.info?.profile_id === 'string') {
+      this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
+    }
+
+    const profiles = this.sessionProfiles.get(sid)
+    profiles?.delete(previous)
+    this.rememberSessionProfile(sid, profile)
+
+    // The implicit route of a named launch profile and its explicit name are
+    // one owner. Store retry identities under that stable name across redials.
+    return profile === previous ? params : { ...params, profile }
+  }
+
+  private normalizeCanonicalEvent(event: GatewayEvent): boolean {
+    if (!event.session_id) {
+      return true
+    }
+
+    const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
+    const profiles = this.sessionProfiles.get(event.session_id)
+
+    let profile =
+      owner?.sessionId === event.session_id
+        ? owner.profile
+        : (this.eventRoutes.get(event) ??
+          (profiles?.size === 1 ? profiles.values().next().value : profiles?.size ? undefined : 'default'))
+
+    if (profile === undefined) {
+      this.reconcileAmbiguousEvent(event.session_id, event.replay_epoch)
+
+      return false
+    }
+
+    profile = this.resolveSessionProfile(event.session_id, profile)
+    // The renderer already understands an owner profile tag on shared-socket events.
+    this.eventRoutes.set(event, profile)
+    event.profile = this.displayProfiles.get(canonicalSessionKey(event.session_id, profile)) ?? profile
+    recordCanonicalOwner(event, event.profile)
+    this.protocol.event({ ...event, profile })
+
+    return true
+  }
+
+  private reconcileAmbiguousEvent(sessionId: string, epoch?: string): void {
+    const key = JSON.stringify([sessionId, epoch])
+
+    if (this.reconciledEpochs.has(key)) {
+      return
+    }
+
+    this.reconciledEpochs.add(key)
+    this.parkedFrames.set(key, [])
+    const generation = this.connectionGeneration
+
+    // A new/unknown replay epoch cannot choose between equal stored IDs. One
+    // authoritative snapshot per known owner recovers cards and establishes routes.
+    const probes = [...(this.sessionProfiles.get(sessionId) ?? [])].map(profile =>
+      this.request('session.resume', { session_id: sessionId, profile })
+    )
+
+    void Promise.allSettled(probes).then(results => {
+      if (generation !== this.connectionGeneration) {
+        return
+      }
+
+      const parked = this.parkedFrames.get(key) ?? []
+      this.parkedFrames.delete(key)
+
+      // No owner answered: a later frame probes again instead of being dropped until reconnect.
+      if (!results.some(result => result.status === 'fulfilled')) {
+        this.reconciledEpochs.delete(key)
+
+        return
+      }
+
+      for (const deliver of parked) {
+        deliver()
+      }
+    })
+  }
+
+  protected override isDesktopLocal(): boolean {
+    return this.desktopLocal
+  }
+
+  protected override clientIdentity(): Promise<CanonicalClientIdentity> {
+    return desktopClientIdentity()
+  }
+
+  /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
+  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+    const target = this.dialTarget()
+
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+  }
+
+  /** The session wire this connection negotiated; null until its readiness settles. */
+  get sessionWire(): GatewaySessionWire | null {
+    return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null
+  }
+
+  // `open` is reported once the wire is known; a socket waiting for readiness is still connecting.
+  override get connectionState(): ConnectionState {
+    const state = super.connectionState
+
+    return state === 'open' && !this.readiness.ready ? 'connecting' : state
+  }
+
+  override onState(handler: (state: ConnectionState) => void): () => void {
+    const { deliver, release } = this.readiness.hold(handler)
+    const off = super.onState(deliver)
+
+    return () => {
+      release()
+      off()
+    }
+  }
+
+  override async connect(wsUrl: string): Promise<void> {
+    if (this.connectionState === 'open' || this.connectionState === 'connecting') {
+      return this.readiness.promise
+    }
+
+    const generation = ++this.connectionGeneration
+    const dial = new URL(wsUrl).searchParams.get('native_dial')
+    this.nativeDial = dial !== null
+    // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
+    this.desktopLocal = Boolean(dial) && dial !== BROWSER_NATIVE_DIAL
+    this.canonical = this.nativeDial
+    this.attached.clear()
+    this.resumedAs.clear()
+    this.deliveredPrompts.clear()
+    this.sessionProfiles.clear()
+    this.profileAliases.clear()
+    this.retainReplayOwners()
+    this.displayProfiles.clear()
+    this.reconciledEpochs.clear()
+    this.parkedFrames.clear()
+
+    const ready = this.readiness.begin(generation, this.nativeDial)
+
+    try {
+      // The transport's own rejection names a dial that never opened (#41566); readiness only
+      // speaks for a socket that did.
+      await super.connect(wsUrl)
+      await ready
+    } catch (error) {
+      this.readiness.failDial(ready, error instanceof Error ? error : new Error(GATEWAY_NOT_CONNECTED_MESSAGE))
+
+      if (generation === this.connectionGeneration) {
+        this.invalidate('Hermes gateway protocol negotiation failed')
+      }
+
+      throw error
+    }
+  }
+
+  // Sessions attached over THIS socket. An authority subscription is per
+  // transport: when routing moves a session to another socket (a profile split,
+  // a redial) the new socket must resume before it may submit or respond.
+  private attached = new Set<string>()
+  // A resume of a stored transcript segment attaches its logical owner under another id; requests
+  // naming the segment go to that owner (the id the subscription is keyed by).
+  private resumedAs = new Map<string, string>()
+
+  protected override resolveHelloReplayProfile(
+    sessionId: string,
+    epoch: string | undefined
+  ): string | null | undefined {
+    // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
+    // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
+    // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
+    if (typeof epoch === 'string' && epoch) {
+      const owner = this.replayProfiles.get(epoch)
+
+      if (!owner || owner.sessionId !== sessionId) {
+        return null
+      }
+
+      return owner.profile
+    }
+
+    const profiles = this.sessionProfiles.get(sessionId)
+
+    if (profiles?.size) {
+      if (profiles.size !== 1) {
+        return null
+      }
+
+      const profile = profiles.values().next().value!
+
+      return profile === 'default' ? undefined : profile
+    }
+
+    return undefined
+  }
+
+  private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
+      const owner = this.replayProfiles.get(params.replay_epoch)
+
+      // The shared client's reconnect cursor predates the new socket's
+      // attachments. Never route an unknown old cursor to the launch profile.
+      if (!owner || owner.sessionId !== params.session_id) {
+        throw new Error('Replay owner unavailable; reopen the session')
+      }
+
+      params = { ...params, profile: owner.profile }
+    }
+
+    // Prompt callbacks carry session identity, while sibling sessions share the
+    // primary socket. Keep the route learned from their successful attachment.
+    const sid = params.session_id ?? params.parent_session_id
+
+    if (typeof sid === 'string' && params.profile !== undefined) {
+      params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }
+    }
+
+    const profiles = this.sessionProfiles.get(String(sid ?? ''))
+
+    if (params.profile === undefined && profiles?.size) {
+      if (profiles.size !== 1) {
+        throw new Error('Session ID belongs to several profiles; select its owner profile before continuing')
+      }
+
+      const profile = profiles.values().next().value!
+
+      if (profile !== 'default') {
+        params = { ...params, profile }
+      }
+    } else if (params.profile === undefined && typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
+      }
+    }
+
+    if (typeof sid === 'string' && ['session.resume', 'session.activate'].includes(method)) {
+      // Live frames may precede the attachment ACK. Register its explicit route
+      // before the await; concurrent equal-ID mounts are reconciled above.
+      this.rememberSessionProfile(sid, params.profile)
+    }
+
+    return params
+  }
+
+  override async request<T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs?: number,
+    signal?: AbortSignal
+  ): Promise<T> {
+    const generation = this.connectionGeneration
+    const deadline = requestDeadline(timeoutMs)
+
+    // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
+    if (!this.readiness.ready) {
+      // The channel's own timeout text, which callers match (`plugins.manage`'s timedOut).
+      const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
+      await this.readiness.wait(deadline, signal, () => new Error(`request timed out after ${seconds}s: ${method}`))
+      this.requireConnectionGeneration(generation)
+    }
+
+    if (!this.canonical) {
+      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+    }
+
+    const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
+
+    if (redirected) {
+      return redirected
+    }
+
+    params = this.routeCanonicalParams(method, params)
+
+    params = await this.attachForRequest(method, params, deadline, signal)
+    this.requireConnectionGeneration(generation)
+    // The attach may have identified the named launch profile behind an
+    // implicit route. Its revision and generation are cached under that owner.
+    params = this.routeCanonicalParams(method, params)
+
+    // Answered locally only once the owner's route is known: a named launch profile's
+    // retained rewind is keyed under its name, which a redial forgets until the attach.
+    const local = this.protocol.localAnswer(method, params)
+
+    if (local) {
+      return local as T
+    }
+
+    // The clarify card answers a whole question set as one form: declared, the owner asks the
+    // turn's multi-question clarify as ONE request; undeclared, one card per question. An older
+    // owner refuses the unknown key, so it rides only where `client.capabilities` advertised it.
+    if (method === 'prompt.submit' && this.backendClarifyBatch) {
+      params = { ...params, clarify_batch: true }
+    }
+
+    let prepared = this.protocol.prepare(method, params)
+    const wireMethod = this.protocol.wire(method, prepared)
+
+    try {
+      let result: T
+
+      try {
+        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+      } catch (error) {
+        if (!this.protocol.retryableFence(prepared, error)) {
+          throw error
+        }
+
+        // The refusal carried the owner's current fences: one retry at them, never a loop.
+        this.protocol.failure(prepared, error)
+        this.requireConnectionGeneration(generation)
+        prepared = this.protocol.prepare(method, params)
+        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+      }
+
+      this.requireConnectionGeneration(generation)
+
+      if (['session.resume', 'session.create', 'session.activate'].includes(method)) {
+        prepared = this.snapshotRoute(prepared, result)
+      }
+
+      // A settle follow-up (compress -> resume) inherits the caller's deadline and cancellation.
+      const followUp = (m: string, p: Record<string, unknown>) => {
+        this.requireConnectionGeneration(generation)
+
+        return this.request(m, p, remainingRequestBudget(deadline, signal), signal)
+      }
+
+      const settled = (await this.protocol.settle(
+        method,
+        prepared,
+        this.protocol.result(method, prepared, result),
+        followUp
+      )) as T
+
+      this.requireConnectionGeneration(generation)
+
+      if (method === 'session.resume') {
+        this.rememberResumedOwner(params, settled as { session_id?: unknown })
+      }
+
+      if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
+        this.adoptAttachedSnapshot(
+          settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
+          prepared.profile
+        )
+      }
+
+      return settled
+    } catch (error) {
+      this.protocol.failure(prepared, error)
+      throw error
+    }
+  }
+
+  // Requests the canonical wire answers as other requests: a truncating submit (edit / regenerate /
+  // restore) is the owner's rewind, then the submit; a clarify lock is the prompt owner's respond.
+  private canonicalRedirect<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number | undefined,
+    deadline: number,
+    signal?: AbortSignal
+  ): Promise<T> | null {
+    const rewind = method === 'prompt.submit' ? splitRewindSubmit(params) : null
+
+    if (rewind) {
+      return (async () => {
+        if (rewind.rewind) {
+          await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal)
+        }
+
+        return this.request<T>('prompt.submit', rewind.submit, remainingRequestBudget(deadline, signal), signal)
+      })()
+    }
+
+    // A question's owner is immutable even when a second profile attaches an
+    // equal stored session ID while the first card remains open.
+    const promptOwner =
+      method === 'clarify.lock' ? this.deliveredPrompts.get(String(params.request_id ?? '')) : undefined
+
+    if (!promptOwner) {
+      return null
+    }
+
+    const answer = typeof params.answer === 'string' ? params.answer : ''
+
+    return this.request<T>(
+      'clarify.respond',
+      { session_id: promptOwner.sessionId, profile: promptOwner.profile, request_id: params.request_id, answer },
+      timeoutMs,
+      signal
+    )
+  }
+
+  private requireConnectionGeneration(generation: number): void {
+    if (generation !== this.connectionGeneration) {
+      throw new Error('Hermes gateway connection changed; reopen the session')
+    }
+  }
+
+  private rememberResumedOwner(params: Record<string, unknown>, settled: { session_id?: unknown }): void {
+    const requested = params.session_id
+    const owner = settled.session_id
+
+    if (typeof requested === 'string' && typeof owner === 'string' && owner && owner !== requested) {
+      this.resumedAs.set(canonicalSessionKey(requested, params.profile), owner)
+    }
+  }
+
+  private isAttached(sessionId: string, profile: unknown): boolean {
+    const key = canonicalSessionKey(sessionId, profile)
+
+    return this.attached.has(key) || this.resumedAs.has(key)
+  }
+
+  // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
+  // method that needs an authority subscription here. Returns the params to send: a session
+  // named by a transcript segment is addressed by the owner id its resume returned.
+  private async attachForRequest(
+    method: string,
+    params: Record<string, unknown>,
+    deadline: number,
+    signal?: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    const sid = typeof params.session_id === 'string' ? params.session_id : null
+
+    const resume = (sessionId: string) =>
+      this.request(
+        'session.resume',
+        {
+          session_id: sessionId,
+          defer_history: true,
+          omit_messages: true,
+          ...(params.profile ? { profile: params.profile } : {})
+        },
+        remainingRequestBudget(deadline, signal),
+        signal
+      )
+
+    if (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) {
+      await resume(sid)
+    }
+
+    const parent = PARENT_ATTACH_REQUIRED.has(method)
+      ? (params.parent_session_id ?? params.session_id ?? params.session_key)
+      : null
+
+    if (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile)) {
+      await resume(parent)
+    }
+
+    const owner =
+      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+
+    return owner ? { ...params, session_id: owner } : params
+  }
+
+  private adoptAttachedSnapshot(
+    settled: {
+      session_id?: string
+      replay_epoch?: string
+      info?: { profile_name?: string }
+      prompts?: Array<Record<string, unknown>>
+    },
+    profile?: unknown
+  ): void {
+    // Prompts still open on the authority re-deliver like `open_requests` after a reconnect.
+    const sid = settled.session_id
+
+    if (sid) {
+      this.attached.add(canonicalSessionKey(sid, profile))
+      this.rememberSessionProfile(sid, profile)
+
+      if (settled.info?.profile_name) {
+        this.displayProfiles.set(canonicalSessionKey(sid, profile), settled.info.profile_name)
+      }
+
+      if (typeof settled.replay_epoch === 'string') {
+        this.replayProfiles.set(settled.replay_epoch, { sessionId: sid, profile: canonicalProfile(profile) })
+      }
+    }
+
+    for (const prompt of settled.prompts ?? []) {
+      this.deliverCanonicalPrompt(
+        { type: `${prompt.kind}.request`, session_id: sid, profile: canonicalProfile(profile), payload: prompt },
+        true
+      )
+    }
+  }
+
+  constructor({
+    dialTarget = () => null,
+    ...options
+  }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
     super({
+      ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
@@ -38,10 +864,57 @@ export class HermesGateway extends JsonRpcGatewayClient {
       // The channel already answered -32603; surface the crash in devtools like the dial-failure sink.
       onRequestHandlerError: (error, request) =>
         console.error(`[gateway] server request handler crashed for ${request.method} (${request.id}):`, error),
+      onSocketClose: event => {
+        if (isRelayGatewayCloseCode(event.code)) {
+          console.warn(
+            `[gateway] relay closed socket (code=${event.code}${event.reason ? `, reason=${event.reason}` : ''})`
+          )
+        }
+
+        return false
+      },
+      onUncorrelatedError: error =>
+        console.error(`[gateway] error frame with no request id (code ${error.code ?? 'none'}): ${error.message}`),
       // The channel already answered -32601; note the missing registry in devtools.
       onUnhandledRequest: request =>
         console.warn(`[gateway] Hermes Desktop has no server-request registry for ${request.method} (${request.id})`),
-      requestTimeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+      requestTimeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+      socketFactory: openGatewaySocket
+    })
+    // The wire follows the peer's explicit advertisement, read before any subscriber runs; a
+    // native dial is canonical by provenance.
+    super.on('gateway.ready', event =>
+      this.readiness.adoptReady(this.connectionGeneration, () => {
+        this.canonical = event.payload?.session_authority === true
+      })
+    )
+    super.onState(state => {
+      const close = state === 'closed' ? this.lastSocketClose : null
+      const detail =
+        close && isRelayGatewayCloseCode(close.code)
+          ? close.reason
+            ? `code ${close.code}: ${close.reason}`
+            : `code ${close.code}`
+          : undefined
+
+      this.readiness.trackTransport(state, detail)
+    })
+    this.dialTarget = dialTarget
+    registerDeviceDeclarer(this)
+    this.onEvent(event => {
+      if (!this.canonical) {
+        return
+      }
+
+      if (event.type in CANONICAL_PROMPT_EVENTS) {
+        this.deliverCanonicalPrompt({ ...event, profile: this.eventRoutes.get(event) }, false)
+      } else if (event.type.endsWith('.settled')) {
+        const id = (event.payload as { prompt_id?: unknown } | undefined)?.prompt_id
+
+        if (typeof id === 'string') {
+          this.deliveredPrompts.delete(id)
+        }
+      }
     })
   }
 }
@@ -98,6 +971,114 @@ export function ownerScoped(owner?: OwnerScope): { connectionId?: string; priori
   }
 }
 
+/** An owner resolved ONCE for one operation (a recording, a voice conversation).
+ *  `null` halves mean "untagged": the primary profile / the connection an
+ *  untagged request lands on. They are never re-read from the ambient scope
+ *  later, so a gateway/profile switch mid-operation cannot move its tail
+ *  (release, transcription) to another backend. */
+export interface ResolvedOwner {
+  connectionId: null | string
+  profile: null | string
+}
+
+/** Fill an owner's missing halves from the ambient scope, now. */
+export function resolveOwnerNow(owner?: OwnerScope): ResolvedOwner {
+  const ambient = $apiRequestScope.get()
+
+  return {
+    connectionId: owner?.connectionId || ambient.connectionId || null,
+    profile: owner?.profile || ambient.profile || null
+  }
+}
+
+/** `hermesApi` for a resolved owner: its tags are sent verbatim, with no
+ *  ambient connection spread underneath. An untagged half stays untagged. A
+ *  named profile is always explicit here, so it carries the foreground
+ *  priority `profileScoped` gives explicit profiles (voice is user-driven). */
+const inFlightGetsByTransport = new WeakMap<object, Map<string, Promise<unknown>>>()
+
+/** Hermes Cloud machines whose socket is open now, as the gateway store reports them: one that is
+ *  answering is not woken by a request. */
+const answeringCloudMachines = new Set<string>()
+
+/** The store's report of a registry connection's socket opening (true) or dropping (false). */
+export function setConnectionAnswering(connectionId: null | string, answering: boolean): void {
+  if (!connectionId) {
+    return
+  }
+
+  if (answering) {
+    answeringCloudMachines.add(connectionId)
+  } else {
+    answeringCloudMachines.delete(connectionId)
+  }
+}
+
+/**
+ * The one place a renderer REST call is decided to be the user's or automatic, for a Hermes Cloud
+ * machine (INTENT: user requests wake, background never does). It is the user's under the browser's
+ * own user activation (a click or key press just now) or while that machine's socket is open (it
+ * is answering, so nothing wakes); anything else — a hydrate after a gateway restart or reconnect,
+ * a refresh, a poll — goes as background contact (`passive`), which the relay and Electron main
+ * refuse for a machine that is not confirmed awake instead of waking it.
+ */
+function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
+  const connectionId = request.connectionId ?? ''
+
+  if (
+    request.passive ||
+    navigator.userActivation?.isActive !== false ||
+    answeringCloudMachines.has(connectionId) ||
+    !$connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
+  ) {
+    return request
+  }
+
+  return { ...request, passive: true }
+}
+
+function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+  const resolved = backgroundUnlessUser(request)
+  const transport = window.hermesDesktop.api
+  const method = (resolved.method ?? 'GET').toUpperCase()
+
+  if (method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
+    return transport<T>(resolved)
+  }
+
+  let inFlight = inFlightGetsByTransport.get(transport)
+
+  if (!inFlight) {
+    inFlight = new Map()
+    inFlightGetsByTransport.set(transport, inFlight)
+  }
+
+  const key = `${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
+  const existing = inFlight.get(key)
+
+  if (existing) {
+    return existing as Promise<T>
+  }
+
+  const pending = Promise.resolve(transport<T>(resolved)).finally(() => {
+    if (inFlight.get(key) === pending) {
+      inFlight.delete(key)
+    }
+  })
+
+  inFlight.set(key, pending)
+
+  return pending
+}
+
+export function hermesApiAs<T>(owner: ResolvedOwner, request: HermesApiRequest): Promise<T> {
+  return callApiCoalesced<T>({
+    ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+    ...(owner.profile ? { priority: 'foreground' as const, profile: owner.profile } : {}),
+    ...request
+  })
+}
+
 /** Profile that profile-scoped REST/WS calls should target (null → primary).
  *  Read-only twin of setApiRequestProfile for modules (e.g. voice playback)
  *  that build their own connection URLs and must stay on the same backend. */
@@ -136,8 +1117,12 @@ export function connectionScoped(): { connectionId?: string } {
 // through @/hermes.
 let _apiLocalMode = false
 
+/** Reactive twin of the local-mode flag, for caches keyed by the serving connection. */
+export const $apiRequestLocalMode = atom(false)
+
 export function setApiRequestLocalMode(local: boolean): void {
   _apiLocalMode = local
+  $apiRequestLocalMode.set(local)
 }
 
 /** The connection an ambient (untagged) request is served by: the registry
@@ -158,7 +1143,7 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  underneath it. (It used to omit the key for 'local', which made the pin
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
 export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
-  return window.hermesDesktop.api<T>({ ...connectionScoped(), ...request })
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request })
 }
 
 // ── Capability scope: (connection, profile) routing for the Capabilities
@@ -182,9 +1167,17 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
 //     remote/cloud/ssh gateway: the v1 fallback route treats a remote registry
 //     primary as global-remote, so the explicit pin is the ONLY way back to
 //     this machine (see apiRequestRegistryConnectionId in Electron main).
-export type ProfileScope = undefined | null | string | { connectionId?: null | string; profile?: null | string }
+//   `authHost` pins `local`/`default` to THIS machine's own default profile even under a remote
+//   override for `default`: the Nous auth host that mints Hermes Cloud passes, so the Cloud sign-in
+//   lands on the same login the mint reads (Electron main's nousAuthHostRequest).
+export type ProfileScope =
+  | undefined
+  | null
+  | string
+  | { authHost?: true; connectionId?: null | string; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
+  authHost?: true
   connectionId?: string
   priority?: 'foreground'
   profile?: string
@@ -194,6 +1187,7 @@ export function capabilityScoped(scope?: ProfileScope): {
     const connectionId = (scope.connectionId ?? '').trim()
 
     return {
+      ...(scope.authHost ? { authHost: true as const } : {}),
       ...(profile ? { profile } : {}),
       ...(connectionId ? { connectionId } : {}),
       priority: 'foreground'
@@ -214,7 +1208,10 @@ export function profileScopeKey(scope?: ProfileScope): string {
     const profile = (scope.profile ?? '').trim() || 'default'
     const connectionId = (scope.connectionId ?? '').trim()
 
-    return connectionId ? `${connectionId}::${profile}` : profile
+    const key = connectionId ? `${connectionId}::${profile}` : profile
+
+    // Not the same backend as the ordinary pin under a remote override for `default`.
+    return scope.authHost ? `${key}::auth-host` : key
   }
 
   return (scope ?? '').trim() || 'default'
@@ -278,4 +1275,112 @@ export function sessionReadOwnerPin(id: string, profile?: ProfileScope): { conne
     connectionId,
     ...(profile == null && ownerProfile ? { profile: ownerProfile } : {})
   }
+}
+
+function requestedProfileOf(profile?: ProfileScope): string {
+  if (typeof profile === 'string') {
+    return profile.trim()
+  }
+
+  return profile?.profile?.trim() || ''
+}
+
+function ownerProfileMatches(owner: SessionReadOwnerRoute, requested: string): boolean {
+  const target = String(owner.targetProfile || '').trim()
+  const base = String(owner.profile || '').trim()
+
+  if (!target && !base) {
+    return false
+  }
+
+  return requested === target || requested === base
+}
+
+function buildMutationPinOverride(
+  connectionId: string,
+  resolvedProfile: string,
+  requested: string,
+  needsConnectionOverride: boolean
+): { connectionId?: string; profile?: string } {
+  const needsProfileOverride = Boolean(resolvedProfile && resolvedProfile !== requested)
+
+  if (!needsConnectionOverride && !needsProfileOverride) {
+    return {}
+  }
+
+  return {
+    ...(needsConnectionOverride ? { connectionId } : {}),
+    ...(needsProfileOverride ? { profile: resolvedProfile } : {})
+  }
+}
+
+/** Profile-aware connection pin for session-scoped MUTATIONS and mutation
+ *  snapshots. Unlike `sessionReadOwnerPin`, this compares the requested profile
+ *  against the cached owner's real profile before redirecting, so a copied or
+ *  imported profile sharing the same session id never sends an explicitly
+ *  scoped write to another profile's gateway. */
+export function sessionMutationOwnerPin(
+  id: string,
+  profile?: ProfileScope
+): { connectionId?: string; profile?: string } {
+  if (profile && typeof profile === 'object' && String(profile.connectionId ?? '').trim()) {
+    return {}
+  }
+
+  const owner = _sessionOwnerResolver?.(id)
+
+  if (!owner || typeof owner === 'string') {
+    return {}
+  }
+
+  const connectionId = String(owner.connectionId ?? '').trim()
+  const needsConnectionOverride = Boolean(connectionId && connectionId !== ambientOwnerConnectionId())
+  const requested = requestedProfileOf(profile)
+  const resolvedProfile = String(owner.targetProfile || owner.profile || '').trim()
+
+  if (requested) {
+    return ownerProfileMatches(owner, requested)
+      ? buildMutationPinOverride(connectionId, resolvedProfile, requested, needsConnectionOverride)
+      : {}
+  }
+
+  if (!needsConnectionOverride) {
+    return {}
+  }
+
+  return {
+    connectionId,
+    ...(resolvedProfile ? { profile: resolvedProfile } : {})
+  }
+}
+
+/** The backend a gateway FILE request naming session `id` must go to: the owner's
+ *  backend-facing profile, plus its connection when that is not the ambient one.
+ *  Null when no owner profile is known. A file route looks `session_id` up in
+ *  the profile the request names, so the id must never travel with another
+ *  profile: a caller that gets null names no session at all. */
+export function sessionFileOwnerScope(id: string): { connectionId?: string; profile: string } | null {
+  const owner = _sessionOwnerResolver?.(id)
+
+  if (!owner) {
+    return null
+  }
+
+  if (typeof owner === 'string') {
+    const profile = owner.trim()
+
+    return profile ? { profile } : null
+  }
+
+  const profile = String(owner.targetProfile || owner.profile || '').trim()
+
+  if (!profile) {
+    return null
+  }
+
+  const connectionId = String(owner.connectionId ?? '').trim()
+
+  return connectionId && connectionId !== ambientOwnerConnectionId()
+    ? { connectionId, profile }
+    : { profile }
 }

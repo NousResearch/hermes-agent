@@ -58,7 +58,7 @@ def codex_backend(monkeypatch):
     # Seed the auth.json token below the credential/base resolver so generate() exercises the real
     # (token, base_url) binding; no pool present.
     from agent import auxiliary_client
-    monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider: (False, None))
+    monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider, model=None: (False, None))
     monkeypatch.setattr(auxiliary_client, "_read_codex_singleton_token", lambda: "codex-token")
     state = {"requests": [], "respond": None}
 
@@ -186,7 +186,7 @@ class TestGenerate:
 
     def test_returns_auth_error_without_codex_token(self, provider, monkeypatch):
         from agent import auxiliary_client
-        monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider: (False, None))
+        monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider, model=None: (False, None))
         monkeypatch.setattr(auxiliary_client, "_read_codex_singleton_token", lambda: None)
         result = provider.generate("a cat")
         assert result["success"] is False
@@ -205,7 +205,7 @@ class TestGenerate:
         assert result["reported_size"] == "1254x1254"
         assert result["imagegen_request_id"] == "req_abc"
         saved = Path(result["image"])
-        assert saved.exists() and saved.parent == tmp_path / "cache" / "images"
+        assert saved.exists() and saved.parent == tmp_path / "cache" / "generated" / "images"
         assert saved.name.startswith("openai_codex_")
 
         (request,) = codex_backend["requests"]
@@ -249,12 +249,12 @@ class TestGenerate:
 
     def test_remote_source_url_is_fetched_and_inlined(self, provider, codex_backend, monkeypatch):
         # The backend's own URL downloader 400s on ordinary public images; we fetch client-side.
-        monkeypatch.setattr("tools.url_safety.is_safe_url", lambda url: True)
+        monkeypatch.setattr("utils.url_safety.is_safe_url", lambda url: True)
         # codex_backend monkeypatches httpx.Client; build the fetch client from
         # the unpatched class so the ref-image download gets the PNG responder.
         real_client = httpx._client.Client
         monkeypatch.setattr(
-            "tools.url_safety.create_ssrf_safe_client",
+            "utils.url_safety.create_ssrf_safe_client",
             lambda **kw: real_client(
                 transport=httpx.MockTransport(
                     lambda request: httpx.Response(200, content=_png_bytes(), request=request)),

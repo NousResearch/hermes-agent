@@ -9,12 +9,20 @@ import type { LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelDownloadActions, LocalModelDownloadProgress } from './local-model-download-progress'
 import { type LocalModelsActionScope, setServerRunning, useLocalModelsActionScope } from './local-models-actions'
-import { ListRow, Pill, SettingsSection } from './primitives'
+import { LocalModelsSectionFrame } from './local-models-section'
+import { ListRow, Pill } from './primitives'
 
 export interface LocalModelsRuntimeSectionProps {
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
   lastError: LocalRuntimeJob | undefined
+}
+
+// A repin under the same tag (a runtime library joining the archive set) is not "a newer build".
+function updateDescription(copy: LocalModelsActionScope['copy'], status: LocalModelsStatus): string {
+  return status.tag === status.configured_tag
+    ? copy.updateSameBuildDetail(status.tag)
+    : copy.updateDetail(status.configured_tag, status.tag)
 }
 
 export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
@@ -39,7 +47,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
   }
 
   return (
-    <SettingsSection
+    <LocalModelsSectionFrame
       aside={
         status.runtime_installed ? (
           <Pill tone="primary">
@@ -122,7 +130,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
               {copy.updateAction}
             </Button>
           }
-          description={copy.updateDetail(status.configured_tag, status.tag)}
+          description={updateDescription(copy, status)}
           title={copy.updateTitle}
         />
       )}
@@ -150,14 +158,16 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
           description={copy.upToDateDetail(status.tag, status.runtime_backend ?? 'cpu')}
           title={
             <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="size-4 text-ds-success" />
               {copy.upToDateTitle}
             </span>
           }
         />
       )}
 
-      {lastError?.kind === 'runtime-install' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
-    </SettingsSection>
+      {lastError?.kind === 'runtime-install' && (
+        <p className="global-settings-card-body text-[0.75rem] text-destructive">{lastError.error}</p>
+      )}
+    </LocalModelsSectionFrame>
   )
 }

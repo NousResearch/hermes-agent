@@ -1,159 +1,74 @@
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
-import { defineLocale } from './define-locale'
+import { defineLocale, type TranslationOverrides } from './define-locale'
+import { portalComposerCopy } from './portal-composer-copy'
+import { ruApproval } from './ru_approval'
+import { ruBoot } from './ru_boot'
+import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
+import { ruClarify } from './ru_clarify'
+import { ruConnectors } from './ru_connectors'
+import { ruCronControl } from './ru_cron_control'
+import { ruDesktopHalf } from './ru_desktop_half'
+import { ruErrorCard } from './ru_error_codes'
+import { ruFirstRun } from './ru_first_run'
+import { ruGatewayHost } from './ru_gateway_host'
+import { ruInbox } from './ru_inbox'
+import { ruMemoryLayers } from './ru_memory_layers'
+import { ruModelMenu } from './ru_model_menu'
+import { ruModelSettings } from './ru_model_settings'
+import { ruNotices } from './ru_notices'
+import { ruNotifications } from './ru_notifications'
+import { ruOnboarding } from './ru_onboarding'
+import { ruPersonalities } from './ru_personalities'
+import { ruPluginPreviewAccess } from './ru_plugin_preview_access'
+import { ruPluginUpdateAll } from './ru_plugin_update_all'
+import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
+import { RU_NOUN, RU_PLURAL } from './ru_plural'
+import { ruPreviewWeb } from './ru_preview_web'
+import { ruProjects } from './ru_projects'
+import { ruSharedMetrics } from './ru_shared_metrics'
+import { ruThemePicker } from './ru_theme_picker'
+import { ruUpdateChannel } from './ru_update_channel'
+import { ruUpdateWait } from './ru_update_wait'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
-// RU_PLURAL: (count, one, few, many) — русские формы сущ. падежа
-// RU_NOUN: (count, one, few, many) — формы род. множественного
-// count может быть number или string (часть подписей en.ts передаёт строки)
-const ruNum = (count: number | string) => (typeof count === 'string' ? Number(count) || 0 : count)
-
-const RU_PLURAL = (count: number | string, one: string, few: string, many: string) => {
-  const c = ruNum(count)
-  const n = Math.abs(c) % 10
-  const nn = Math.abs(c) % 100
-
-  return n === 1 && nn !== 11 ? one : n >= 2 && n <= 4 && (nn < 12 || nn > 14) ? few : many
-}
-
-const RU_NOUN = (count: number | string, one: string, few: string, many: string) => {
-  const c = ruNum(count)
-  const n = Math.abs(c) % 10
-  const nn = Math.abs(c) % 100
-
-  return n === 1 && nn !== 11 ? one : n >= 2 && n <= 4 && (nn < 12 || nn > 14) ? few : many
-}
-
-export const ru = defineLocale({
-  sharedMetrics: {
-    consentTitle: 'Помочь улучшить Hermes?',
-    consentBody:
-      'Общие метрики — это только ограниченные счётчики. Никаких запросов, файлов, путей или текстов ошибок. Сбор идёт локально. Отправка в Nous — отдельное согласие.',
-    whatIsCollected: 'Что собирается',
-    collectedIntro: 'Только ограниченные счётчики:',
-    collectedActivity: 'Активность, длительность сеансов, результаты и классы ошибок',
-    collectedModels: 'Маршруты моделей и суммы токенов',
-    collectedNames: 'Названия встроенных инструментов, команд и элементов каталога',
-    collectedMilestones: 'Сгруппированные счётчики настройки',
-    collectedReliability:
-      'Результаты и длительность обновлений, сбои, скорость запуска и ответа, состояние мессенджер-платформ',
-    collectedUsage:
-      'Как используется Hermes: точность и эффективность агента (успешные правки, зацикливания, восстановление после ошибок, токены и вызовы инструментов на задачу, сбросы кэша), активное время по интерфейсам и режимам Desktop, какие разделы, действия и настройки приложения используются, быстро закрываются или отключаются, и итоги настройки провайдеров',
-    collectedMachine:
-      'Общие сведения о машине: диапазон ОЗУ, тип GPU, возраст и канал версии Hermes, число пропущенных обновлений, используется ли локальный сервер моделей',
-    installId:
-      'При отправке ежедневный пакет загружается в сервис телеметрии Nous. Пакеты содержат идентификатор установки этого профиля — постоянный случайный UUID без личных данных; он сбрасывается удалением каталога общих метрик.',
-    consentWindow:
-      'Отправляются только пакеты, весь период сбора которых попадает в записанное окно согласия: данные до согласия и за время, когда отправка была выключена, остаются на этом компьютере. Отправку можно снова выключить в любой момент.',
-    readDocs: 'Подробнее',
-    share: 'Собирать и отправлять в Nous',
-    local: 'Собирать только локально',
-    off: 'Нет, спасибо',
-    changeLater: 'Это можно изменить в любой момент в разделе Настройки → Безопасность.',
-    saveFailed: 'Не удалось сохранить выбор',
-    collectLabel: 'Собирать статистику использования',
-    collectDesc: 'Ограниченные счётчики хранятся на этом устройстве. Без запросов, файлов, путей и текстов ошибок.',
-    sendLabel: 'Отправлять статистику в Nous',
-    sendDesc:
-      'Загружать ежедневный пакет в сервис телеметрии Nous. Отправляются только данные из окна согласия. Требует включённого сбора.',
-    unavailable: 'Обновите бэкенд Hermes, чтобы изменить этот параметр.',
-    stripBody: 'Только ограниченные счётчики, никаких промптов и файлов.',
-    stripChoices: { share: 'Отправлять в Nous', local: 'Только локально', off: 'Нет, спасибо' },
-    stripDetails: 'Подробнее'
+export const ruOverrides = {
+  githubPrLink: {
+    stateMerged: 'Слит',
+    stateOpen: 'Открыт',
+    stateDraft: 'Черновик',
+    stateClosed: 'Закрыт',
+    branch: 'Ветка',
+    privateRepo: 'Приватный репозиторий'
   },
-  catalog: {
-    add: 'Добавить',
-    added: 'Добавлено',
-    discover: 'Открывайте новое',
-    featured: 'Рекомендуемые',
-    explorePlugins: 'Обзор плагинов',
-    exploreSkills: 'Обзор навыков',
-    mostStarred: 'Больше всего звёзд',
-    newest: 'Новинки',
-    recentlyUpdated: 'Недавно обновлённые',
-    alphabetical: 'Название',
-    sortBy: 'Сортировать по',
-    seeAll: 'Показать все',
-    related: 'Похожие',
-    tags: 'Теги',
-    screenshots: 'Снимки экрана',
-    listView: 'Список',
-    cardView: 'Карточки',
-    installTitle: (name: string) => `Установить «${name}»?`,
-    installDescription: 'Навык будет доступен в новых сессиях. Устанавливайте только из источников, которым доверяете.',
-    installTo: 'Установить в',
-    thisComputer: 'Этот компьютер',
-    installing: 'Установка…',
-    installComplete: (name: string) => `«${name}» установлен`,
-    destinationChanged: 'Место установки изменилось. Закройте диалог и снова откройте ссылку установки.',
-    installed: 'Установленные',
-    searchSkills: 'Поиск навыков',
-    searchPlugins: 'Поиск плагинов',
-    allSources: 'Все источники',
-    allCategories: 'Все категории',
-    about: 'Описание',
-    author: 'Автор',
-    source: 'Источник',
-    category: 'Категория',
-    version: 'Версия',
-    platforms: 'Платформы',
-    requires: 'Требования',
-    tools: 'Инструменты',
-    hooks: 'Хуки',
-    middleware: 'Промежуточное ПО',
-    commands: 'Команды',
-    license: 'Лицензия',
-    addedDate: 'Добавлено',
-    updatedDate: 'Обновлено',
-    repository: 'Репозиторий',
-    documentation: 'Документация',
-    noResults: 'Совпадений нет',
-    tryAnother: 'Попробуйте другой запрос или сбросьте фильтры.',
-    clearFilters: 'Сбросить фильтры',
-    filters: 'Фильтры',
-    loadFailed: 'Не удалось загрузить каталог',
-    retry: 'Попробовать снова',
-    more: 'Показать ещё',
-    pinned: 'Проверенный коммит',
-    snapshotHint: 'Из каталога Hermes. При просмотре нет обращений к исходным репозиториям.',
-    installHint: 'Проверьте исходный код перед установкой. Изменения применяются к новым сессиям.',
-    results: (count: number) =>
-      `${count.toLocaleString('ru')} ${RU_PLURAL(count, 'результат', 'результата', 'результатов')}`,
-    back: 'Назад к результатам'
+  linearIssueLink: {
+    stateTriage: 'Сортировка',
+    stateBacklog: 'Бэклог',
+    stateUnstarted: 'К выполнению',
+    stateStarted: 'В работе',
+    stateCompleted: 'Готово',
+    stateCanceled: 'Отменено',
+    priorityUrgent: 'Срочно',
+    priorityHigh: 'Высокий',
+    priorityMedium: 'Средний',
+    priorityLow: 'Низкий',
+    priority: 'Приоритет',
+    assignee: 'Исполнитель',
+    labels: 'Метки'
   },
-  sessionImport: {
-    title: 'Продолжить из другого приложения',
-    subtitle: 'Перенесите разговор в Hermes и продолжите с того места, где остановились.',
-    action: 'Импортировать сессию',
-    readingFrom: 'Читаем с',
-    connectedComputer: 'подключённого компьютера',
-    destination: 'Импорт в',
-    all: 'Все',
-    search: 'Поиск по загруженным сессиям',
-    scanning: 'Поиск разговоров',
-    scanError: 'Не удалось найти сессии',
-    scanHelp: 'Проверьте подключение к серверу и повторите попытку. Старому серверу может требоваться обновление.',
-    empty: 'Разговоров пока нет',
-    emptyHelp: 'Здесь появятся сессии Claude Code и Codex с этого сервера.',
-    noMatches: 'Совпадений нет',
-    searchHelp: 'Попробуйте другой заголовок или папку либо загрузите ещё сессии.',
-    skipped: 'Некоторые журналы пусты, недоступны или слишком велики для просмотра.',
-    more: 'Загрузить ещё сессии',
-    messages: 'сообщений',
-    choose: 'Разговор, который стоит продолжить',
-    chooseHelp: 'Выберите сессию, чтобы прочитать историю перед импортом в Hermes.',
-    previewLoading: 'Открываем просмотр',
-    previewError: 'Просмотр недоступен',
-    previewHelp: 'Исходный файл мог переместиться или измениться. Обновите список и повторите попытку.',
-    previewLimit: 'Просмотр сокращён для удобства чтения. Импортируется весь разговор.',
-    you: 'Вы',
-    snapshot: 'Этот разговор уже есть в Hermes. Откройте существующую копию, чтобы продолжить.',
-    copyNotice:
-      'Копируется текст разговора. Исходные файлы не меняются. Вывод инструментов и рассуждения не переносятся.',
-    importing: 'Импорт…',
-    open: 'Открыть в Hermes',
-    continue: 'Продолжить в Hermes',
-    importError: 'Не удалось импортировать разговор.'
+  simplifiedAgents: simplifiedAgentsCopy['ru'],
+  gatewayGroupOpen: {
+    opening: 'Открываем групповой чат…',
+    lookupFailed: "Не удалось найти эту группу на шлюзе. Попробуйте ещё раз.",
+    missing: 'Этот групповой чат больше не существует.'
   },
+  catalog: ruCatalog,
+  connectors: ruConnectors.connectors,
+  sharedMetrics: ruSharedMetrics,
+  inbox: ruInbox,
+  firstRun: ruFirstRun,
+  sessionImport: ruConnectors.sessionImport,
   common: {
     apply: 'Применить',
     back: 'Назад',
@@ -196,6 +111,11 @@ export const ru = defineLocale({
     on: 'Вкл',
     off: 'Выкл'
   },
+  chatAgentChip: {
+    hideAgentName: 'Скрыть имя агента',
+    showAgentName: 'Показать имя агента'
+  },
+
   fileMenu: {
     revealFinder: 'Показать в Finder',
     revealExplorer: 'Показать в Проводнике',
@@ -215,56 +135,7 @@ export const ru = defineLocale({
     pathCopied: 'Путь скопирован',
     revealMissing: 'Этой папки нет на этом компьютере'
   },
-  boot: {
-    ready: 'Hermes Desktop готов',
-    desktopBootFailedWithMessage: message => `Не удалось запустить приложение: ${message}`,
-    steps: {
-      connectingGateway: 'Подключение к шлюзу',
-      loadingSettings: 'Загрузка настроек Hermes',
-      loadingSessions: 'Загрузка последних сеансов',
-      retryingRemoteBackend: 'Переподключение к удалённому бэкенду Hermes…',
-      startingDesktopConnection: 'Запуск подключения приложения',
-      startingHermesDesktop: 'Запуск Hermes Desktop…'
-    },
-    errors: {
-      backgroundExited: 'Фоновый процесс Hermes завершён.',
-      backgroundExitedDuringStartup: 'Фоновый процесс Hermes завершился при запуске.',
-      backendStopped: 'Бэкенд остановлен',
-      desktopBootFailed: 'Не удалось запустить приложение',
-      gatewayConnectionLost: 'Соединение с шлюзом потеряно',
-      gatewaySignInRequired: 'Требуется вход в шлюз',
-      ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
-    },
-    failure: {
-      title: 'Hermes не удалось запустить',
-      description:
-        'Фоновый шлюз не запустился. Попробуйте один из шагов восстановления ниже. Ничто из этого не удаляет ваши чаты и настройки.',
-      remoteTitle: 'Требуется вход в удалённый шлюз',
-      remoteDescription:
-        'Сессия удалённого шлюза истекла. Войдите снова, чтобы переподключиться. Ничто из этого не удаляет ваши чаты и настройки.',
-      retry: 'Повторить',
-      repairInstall: 'Восстановить установку',
-      useLocalGateway: 'Использовать локальный шлюз',
-      gatewaySettings: 'Настройки шлюза',
-      back: 'Назад',
-      openLogs: 'Открыть журналы',
-      repairHint: 'Восстановление перезапускает установщик — на чистой машине это может занять несколько минут.',
-      remoteSignInHint: signInLabel =>
-        `Выход из сохранённой сессии удалённого браузера, затем открытие ${signInLabel}. Чтобы перейти на встроенный бэкенд, используйте локальный шлюз.`,
-      signOutAndSignIn: 'Выйти и войти',
-      remoteFailureHint: 'Проверьте URL шлюза и вход в настройках шлюза или переключитесь на локальный шлюз.',
-      hideRecentLogs: 'Скрыть недавние журналы',
-      showRecentLogs: 'Показать недавние журналы',
-      signedInTitle: 'Вы вошли в систему',
-      signedInMessage: 'Переподключение к удалённому шлюзу…',
-      signInIncompleteTitle: 'Вход не завершён',
-      signInIncompleteMessage: 'Окно входа закрылось до завершения аутентификации.',
-      signInFailed: 'Не удалось войти',
-      signInToRemoteGateway: 'Войти в удалённый шлюз',
-      signInWithProvider: provider => `Войти через ${provider}`,
-      identityProvider: 'вашему провайдеру аутентификации'
-    }
-  },
+  boot: ruBoot.boot,
   notifications: {
     sharedProfileWarning:
       'Другая установка Hermes использует этот профиль. Обе установки используют общие настройки и данные, поэтому изменения могут конфликтовать. Можно продолжить работу или закрыть другую установку перед внесением изменений.',
@@ -303,42 +174,93 @@ export const ru = defineLocale({
       disabledMessage: name => `${name} MCP отключён. Включить снова можно в любой момент в разделе Возможности → MCP.`,
       disableFailed: name => `Не удалось отключить ${name} MCP.`
     },
+    configIssues: {
+      title: 'Проблемы в config.yaml',
+      message: (count: number) => `Hermes нашёл в config.yaml проблем: ${count}. Эти настройки могут игнорироваться, пока их не исправят.`
+    },
     errors: {
       elevenLabsNeedsKey: 'Для STT ElevenLabs нужен ELEVENLABS_API_KEY.',
+      noSttProvider: 'Для этого агента нет готового провайдера распознавания речи. Выберите его в Настройки → Голос.',
       elevenLabsRejectedKey: 'ElevenLabs отклонил API-ключ (401).',
       diskFull: 'Диск заполнен — освободите место и повторите.',
       gatewayAuthFailed: 'Аутентификация шлюза не удалась — проверьте API_SERVER_KEY.',
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
+          : `Сервер вернул ошибку (${status}). Попробуйте ещё раз.`,
       openaiRejectedApiKey: 'OpenAI отклонил API-ключ.',
       openaiTtsNeedsKey: 'Для TTS OpenAI нужен VOICE_TOOLS_OPENAI_KEY или OPENAI_API_KEY.'
     },
     voice: {
       configureSpeechToText: 'Настройте распознавание речи, чтобы использовать голосовой режим.',
       couldNotStartSession: 'Не удалось начать голосовой сеанс',
+      autoFallback: (engine, vendor, next) => `${engine} не запустился с вашим аккаунтом ${vendor}, поэтому Auto использует для этого звонка ${next}.`,
+      authFallbackQuota: (engine, account, vendor) => `Голосовой лимит ${account} исчерпан, поэтому этот звонок ${engine} идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
+      authFallbackRefused: (engine, account, vendor) => `План ${account} отклонил ${engine}, поэтому этот звонок идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Переключите ${engine} на API-ключ ${vendor}, чтобы продолжить.` : `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Добавьте API-ключ ${vendor}, чтобы продолжить.`,
+      useApiKey: vendor => `Использовать API-ключ ${vendor}`,
       microphoneAccessDenied: 'Доступ к микрофону запрещён.',
       microphoneConstraintsUnsupported: 'Ограничения микрофона не поддерживаются этим устройством.',
       microphoneFailed: 'Ошибка микрофона',
       microphoneInUse: 'Микрофон уже используется другим приложением.',
+      microphoneNeedsHttps:
+        'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
+      ackCode: 'Уже работаю.',
+      ackDefault: 'Секунду.',
+      ackSteer: 'Понял, добавлю.',
+      ackWeb: 'Сейчас проверю.',
+      promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
+      promptChoices: list => `Варианты: ${list}.`,
+      fullAnswerInChat: 'Полный ответ — в чате.',
+      progressCode: 'Всё ещё работаю, разбираюсь в деталях.',
+      progressCodeLater: 'Всё ещё работаю, собираю всё вместе.',
+      progressDefault: 'Всё ещё работаю над этим.',
+      progressDefaultLater: 'Всё ещё работаю, это займёт немного времени.',
+      progressRead: 'Всё ещё изучаю, читаю подробности.',
+      progressReadLater: 'Всё ещё читаю, выбираю главное.',
+      progressSearch: 'Всё ещё изучаю, просматриваю источники.',
+      progressSearchLater: 'Всё ещё изучаю, сравниваю найденное.',
+      speechFailed: p => `Не удаётся озвучить ответы: ошибка ${p}. Ответы остаются в чате; проверьте Настройки > Голос.`,
+      speechKeyRejected: p => `Не удаётся озвучить ответы: ${p} отклонил ключ. Исправьте в Настройки > Голос.`,
+      speechProviderUnknown: 'голосовой провайдер',
       recordingFailed: 'Не удалось записать голос',
       sayStopToEnd: phrase => `Скажите «${phrase}», чтобы закончить голосовой чат.`,
       transcriptionFailed: 'Не удалось расшифровать речь',
       transcriptionUnavailable: 'Расшифровка речи пока недоступна.',
       tryRecordingAgain: 'Попробуйте записать ещё раз.',
-      unavailable: 'Голос недоступен'
+      unavailable: 'Голос недоступен',
+      liveEnded: 'Сеанс живого голоса завершён',
+      liveEndedConnectionLost: 'Сеанс живого голоса потерял соединение.',
+      liveEndedClosed: 'Сервис закрыл сеанс живого голоса.',
+      liveEndedSessionLimit: 'Живой голосовой звонок достиг 10-минутного лимита сервиса.',
+      liveCallAgain: 'Позвонить снова',
+      liveError: 'Живой голос',
+      liveDelegationFailed: 'Не удалось передать запрос Hermes',
+      liveUnavailable: reason =>
+        `Живой голосовой чат недоступен: ${reason}. Вместо него используется распознавание речи.`
     },
     native: {
       approvalTitle: 'Требуется одобрение',
       approvalTitleNamed: session => `Требуется одобрение — ${session}`,
       approveAction: 'Одобрить',
       rejectAction: 'Отклонить',
+      accessTitle: 'Нужен доступ к папке',
+      accessTitleNamed: session => `Нужен доступ к папке — ${session}`,
+      accessReadBody: folder => `Только чтение: ${folder}`,
+      accessReadWriteBody: folder => `Чтение и запись: ${folder}`,
+      networkTitle: 'Нужен доступ к сайту',
+      networkTitleNamed: session => `Нужен доступ к сайту — ${session}`,
+      allowAction: 'Разрешить',
+      denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',
       inputTitleNamed: session => `Требуется ввод — ${session}`,
       inputBody: 'Hermes ожидает ваш ответ.',
@@ -350,19 +272,7 @@ export const ru = defineLocale({
       creditsTitle: 'Кредиты'
     }
   },
-  remoteDisplayBanner: {
-    message: reason =>
-      `Включён программный рендеринг — обнаружен удалённый дисплей (${reason}). GPU-ускорение отключено, чтобы избежать мерцания.`
-  },
-
-  billingBlock: {
-    titleNous: 'Кредиты Nous закончились',
-    titleProvider: provider => `Кредиты закончились — ${provider}`,
-    fallbackMessage: 'В вашем аккаунте закончились кредиты. Пополните баланс, чтобы продолжить.',
-    openBilling: 'Открыть биллинг',
-    addCredits: 'Пополнить кредиты',
-    dismiss: 'Скрыть'
-  },
+  ...ruNotices,
 
   titlebar: {
     hideSidebar: 'Скрыть боковую панель',
@@ -413,6 +323,8 @@ export const ru = defineLocale({
       'nav.artifacts': 'Открыть артефакты',
       'nav.cron': 'Открыть запланированные задачи',
       'nav.agents': 'Открыть агенты',
+      'nav.back': 'Назад',
+      'nav.forward': 'Вперёд',
       'session.new': 'Новый сеанс',
       'session.newTab': 'Новая вкладка сеанса',
       'session.newWindow': 'Новое окно',
@@ -489,6 +401,7 @@ export const ru = defineLocale({
       'profile.prev': 'Предыдущий профиль',
       'profile.toggleAll': 'Показать все профили',
       'profile.create': 'Создать профиль',
+      'agents.new': 'Новый профиль (страница «Профили»)',
       'composer.send': 'Отправить сообщение',
       'composer.newline': 'Вставить перенос строки',
       'composer.steer': 'Направить текущий ход',
@@ -516,6 +429,39 @@ export const ru = defineLocale({
     noResults: 'Языки не найдены'
   },
   settings: {
+    memoryLayers: ruMemoryLayers,
+    personalities: ruPersonalities,
+    // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
+    billing: {
+      keepGoingOnCredits: {
+        title: 'Продолжать за кредиты',
+        description: 'Тратить кредиты, когда включённый объём закончится. Выключено: Hermes ждёт сброса.',
+        approveInBrowser:
+          'Чтобы изменить это, одобрите удалённые траты в браузере. Изменение применится сразу после одобрения.',
+        openAgain: 'Открыть снова',
+        cancel: 'Отмена',
+        approvedRetry: 'Удалённые траты одобрены, но изменение не сохранилось.',
+        tryAgain: 'Повторить'
+      },
+      state: {
+        usage: {
+          window: {
+            today: 'Сегодня',
+            week: 'Эта неделя',
+            month: 'Этот месяц',
+            topTier: 'Крупные модели (месяц)',
+            barLabel: title => `${title}: использовано включённого объёма`,
+            captionPaused: 'Приостановлено: платёж по подписке не прошёл',
+            captionPausedOther: 'Приостановлено: см. раздел «Оплата» на портале',
+            captionTopTierUsedUp: 'Месячный лимит исчерпан, остальное оплачивается кредитами',
+            captionTopTierUsedUpKeepGoingOff: 'Месячный лимит исчерпан, другие включённые модели работают',
+            captionResetsIn: duration => `Сброс через ${duration}`,
+            captionIncluded: 'Включённый объём',
+            valueUsed: percent => `использовано ${percent}`
+          }
+        }
+      }
+    },
     subpages: {
       appearanceTheme: 'Тема',
       appearanceTypography: 'Шрифты и масштаб',
@@ -548,7 +494,7 @@ export const ru = defineLocale({
       advancedOutput: 'Ограничения вывода',
       advancedDelegation: 'Субагенты',
       advancedDesktop: 'Приложение и запуск',
-      gatewayConnection: 'Это окно',
+      gatewayConnection: 'Основной шлюз',
       gatewayDevices: 'Сохранённые подключения',
       gatewayManagedUpdates: 'Удалённые обновления',
       gatewayManagedUpdatesUnavailable: 'Нужна версия приложения с поддержкой управляемых обновлений SSH.',
@@ -574,6 +520,7 @@ export const ru = defineLocale({
     resetConfirm: 'Сбросить все настройки к значениям Hermes по умолчанию?',
     exportFailed: 'Не удалось экспортировать',
     resetFailed: 'Не удалось сбросить',
+    pluginPages: ruPluginSettings.pluginPages,
     nav: {
       providers: 'Провайдеры',
       providerAccounts: 'Аккаунты',
@@ -584,118 +531,21 @@ export const ru = defineLocale({
       keybinds: 'Горячие клавиши',
       keysTools: 'Инструменты',
       keysSettings: 'Настройки',
+      keysCustom: 'Пользовательские',
       mcp: 'MCP',
       archivedChats: 'Архив чатов',
       sessions: 'Сеансы',
+      usage: 'Использование',
+      system: 'Система',
+      backup: 'Резервная копия и перенос',
+      backupOnly: 'Резервная копия',
       about: 'О программе',
       billing: 'Оплата',
-      notifications: 'Уведомления'
+      notifications: 'Уведомления',
+      plugins: 'Плагины'
     },
-    plugins: {
-      title: 'Плагины приложения',
-      blurb: 'Встроенные или добавленные в папку desktop-plugins. Отключите, чтобы выгрузить без перезапуска.',
-      count: n => `Установлено: ${n}`,
-      openFolder: 'Открыть папку плагинов приложения',
-      rescan: 'Пересканировать',
-      reveal: 'Показать в файловом менеджере',
-      enable: 'Включить',
-      disable: 'Отключить',
-      failed: 'ошибка',
-      empty: 'Плагины приложения пока не установлены.',
-      kinds: { bundled: 'встроенный', disk: 'на диске', runtime: 'runtime' },
-      installModal: {
-        title: 'Установка плагина',
-        description: 'Перед установкой посмотрите, что содержит этот репозиторий.',
-        repoLabel: 'Репозиторий',
-        includesHeading: 'Состав пакета',
-        agentLabel: 'Плагин агента',
-        desktopLabel: 'UI приложения',
-        profileLabel: 'Установить для профиля',
-        agentTargetLocal: (profile, dir) => `Устанавливается в локальный бэкенд ${profile} (${dir})`,
-        agentTargetRemote: profile => `Устанавливается в подключённый бэкенд ${profile}`,
-        desktopTarget: 'Устанавливается в локальную папку desktop-plugins этого приложения',
-        desktopOnlyNote: 'Пакеты только для приложения не устанавливают плагин агента.',
-        insecureWarning:
-          'Этот URL использует небезопасную или локальную схему. Для боевой установки предпочитайте https:// или git@.',
-        securityHeading: 'Перед установкой',
-        securityIntro:
-          'Устанавливайте только из проверенных источников — при желании просмотрите репозиторий ниже, чтобы увидеть, что будет добавлено.',
-        sourceHeading: 'Исходный код',
-        viewRepository: 'Посмотреть репозиторий',
-        viewPluginFiles: 'Посмотреть файлы плагина',
-        gitCloneLabel: 'URL для git clone',
-        enableAgent: 'Включить плагин агента после установки',
-        forceReinstall: 'Принудительная переустановка (заменить, если уже установлен)',
-        pinToCommit: 'Закрепить на коммите (необязательно)',
-        pinToCommitPlaceholder: 'Полный SHA коммита (40 символов)',
-        pinToCommitHint:
-          'Все, кто установит этот SHA, получат одинаковый код; плагин перестанет обновляться до смены пина. Оставьте пустым для последнего коммита.',
-        pinToCommitInvalid: 'Нужен полный SHA коммита из 40 символов (ветки и теги не принимаются).',
-        install: 'Установить',
-        installing: 'Установка…',
-        probing: 'Осмотр репозитория…',
-        probeUnavailable: 'Осмотр плагинов недоступен в этом окружении.',
-        desktopUnavailable: 'Установка плагинов приложения недоступна в этом окружении.',
-        selectComponent: 'Выберите хотя бы один компонент для установки.',
-        agentSuccess: name => `Плагин агента ${name} установлен`,
-        desktopSuccess: name => `Плагин приложения ${name} установлен`,
-        agentFailed: 'Не удалось установить плагин агента',
-        installUncertain:
-          'Hermes перестал ждать результат установки, но плагин может всё ещё устанавливаться. Закройте это окно и обновите список плагинов перед повторной установкой.',
-        desktopFailed: 'Не удалось установить плагин приложения',
-        missingEnv: (_name, vars) => `Не хватает переменных окружения: ${vars}. Добавьте их в Настройки → Ключи.`,
-        toolsConnected: n => `Подключено инструментов: ${n}`,
-        skillsReady: names => (names.length === 1 ? `навык ${names[0]} готов` : `готово навыков: ${names.length}`),
-        nextChat: 'остальные инструменты появятся в следующем чате',
-        serverNotConnected: (server, reason) => `MCP-сервер ${server} не подключён${reason ? `: ${reason}` : '.'}`
-      }
-    },
-    notifications: {
-      title: 'Уведомления',
-      intro: 'Системные уведомления (не всплывающие внутри приложения). Настраивается для каждого устройства.',
-      enableAll: 'Включить уведомления',
-      enableAllDesc: 'Если выключено — все уведомления ниже будут заглушены.',
-      focusedHint: 'Оповещения о завершении срабатывают только пока Hermes в фоне.',
-      kinds: {
-        approval: {
-          label: 'Нужно одобрение',
-          description: 'Команда ожидает вашего одобрения или отклонения.'
-        },
-        input: {
-          label: 'Нужен ввод',
-          description: 'Hermes задал вопрос или требует пароль/секрет.'
-        },
-        turnDone: {
-          label: 'Ответ готов',
-          description: 'Ход завершился, пока Hermes был в фоне.'
-        },
-        turnError: {
-          label: 'Ход не удался',
-          description: 'Ошибки фоновых ходов.'
-        },
-        backgroundDone: {
-          label: 'Фоновая задача завершена',
-          description: 'Фоновая команда терминала выполнена.'
-        },
-        credits: {
-          label: 'Оповещения о кредитах',
-          description: 'Доступ к кредитам приостановлен или восстановлен.'
-        },
-        plugin: {
-          label: 'Уведомления плагинов',
-          description: 'Плагин приложения отправил уведомление, пока Hermes был в фоне.'
-        }
-      },
-      test: 'Отправить тестовое уведомление',
-      testTitle: 'Hermes',
-      testBody: 'Уведомления работают.',
-      testSent:
-        'Тест отправлен. Если ничего не появилось, проверьте разрешения на уведомления в системе и режим «Не беспокоить».',
-      testUnsupported: 'Эта система не поддерживает системные уведомления.',
-      completionSoundTitle: 'Звук завершения',
-      completionSoundDesc: 'Воспроизводится, когда ход агента завершён. Выберите пресет и прослушайте здесь.',
-      completionSoundPreview: 'Прослушать'
-    },
+    plugins: ruPluginSettings.plugins,
+    notifications: ruNotifications,
     sections: {
       model: 'Модель',
       chat: 'Чат',
@@ -717,9 +567,17 @@ export const ru = defineLocale({
     modeOptions: {
       light: { label: 'Светлая', description: 'Яркие поверхности' },
       dark: { label: 'Тёмная', description: 'Мягкое рабочее пространство' },
-      system: { label: 'Системная', description: 'Следовать настройкам ОС' }
+      system: { label: 'Авто', description: 'Следовать настройкам ОС' }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: 'Вызовы инструментов',
+        toolViewDesc:
+          'Простой режим скрывает необработанные данные инструментов; технический показывает полные входные и выходные данные.',
+        product: 'Простой',
+        introSplashTitle: 'Экран приветствия',
+        embedsTitle: 'Предпросмотр ссылок'
+      },
       chatTextScaleTitle: 'Размер текста чата',
       chatTextScaleDesc:
         'Масштабирует текст беседы и поле ввода относительно масштаба интерфейса. Размер боковых панелей и элементов управления не меняется.',
@@ -802,7 +660,8 @@ export const ru = defineLocale({
       modelPricingTitle: 'Цены моделей',
       modelPricingDesc: 'Показывать в выборе модели цены за миллион токенов: ввод, вывод и чтение из кэша.',
       reactionsTitle: 'Реакции на сообщения',
-      reactionsDesc: 'Эмодзи-тапбеки в стиле iMessage — реагируйте на сообщения, и Hermes сможет реагировать на ваши.',
+      reactionsDesc:
+        'Эмодзи-тапбеки в стиле iMessage — реагируйте на сообщения, и Hermes сможет реагировать на ваши.',
       composerPopoutTitle: 'Плавающий композер',
       composerPopoutDesc:
         'Позволяет вытягивать композер из его док-зоны. Когда выключено, он остаётся закреплённым внизу.',
@@ -876,6 +735,14 @@ export const ru = defineLocale({
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.voiceChatMode': 'Режим голосового чата',
+      'voice.gptLive.voice': 'Голос GPT-Live',
+      'voice.gptLive.instructions': 'Персона GPT-Live',
+      'voice.clientDirect': 'Обращаться к голосовым провайдерам напрямую',
+      'stt.streaming': 'Живая расшифровка',
+      'stt.openai.streamingModel': 'Модель живой расшифровки OpenAI',
+      'stt.xai.model': 'Модель xAI STT',
+      'stt.deepinfra.model': 'Модель DeepInfra STT',
       model: 'Модель по умолчанию',
       modelContextLength:
         'Переопределяет обнаруженное окно контекста ТОЛЬКО основной модели чата (в токенах). Оставьте 0, чтобы использовать обнаруженное значение выбранной модели. Не влияет на вспомогательные модели и модели MoA.',
@@ -937,10 +804,31 @@ export const ru = defineLocale({
         maxSnapshots: 'Лимит чекпоинтов'
       },
       voice: {
+        instructions: 'Голосовые инструкции',
+        conciseResponses: 'Короткие устные ответы',
         maxRecordingSeconds: 'Макс. длительность записи',
-        autoTts: 'Зачитывать ответы вслух'
+        autoTts: 'Зачитывать ответы вслух',
+        greeting: 'Приветствовать при подключении',
+        grokLive: {
+          model: 'Модель Grok Voice',
+          voice: 'Голос Grok Voice',
+          instructions: 'Персона Grok Voice'
+        },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime',
+          voice: 'Голос ElevenLabs Realtime',
+          instructions: 'Персона ElevenLabs Realtime'
+        },
+        geminiLive: {
+          model: 'Модель Gemini Live',
+          voice: 'Голос Gemini Live',
+          instructions: 'Персона Gemini Live',
+          googleSearch: 'Поиск Google в Gemini Live',
+          turnDetection: 'Определение реплик Gemini Live'
+        }
       },
       stt: {
+        language: 'Язык речи',
         enabled: 'Распознавание речи',
         echoTranscripts: 'Повторять расшифровки',
         provider: 'Провайдер распознавания речи',
@@ -1049,6 +937,15 @@ export const ru = defineLocale({
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Когда приложение подключено к удалённой машине, оно само обращается к провайдерам распознавания и синтеза речи с её настройками и ключом, а не передаёт звук через машину. Если выключено, весь звук идёт через машину.',
+      'stt.streaming':
+        'Показывает текст, пока вы говорите (OpenAI, xAI, ElevenLabs). При любой ошибке используется запись.',
+      'voice.gptLive.instructions':
+        'Дополнительные предложения для персоны живого голоса (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+      'voice.gptLive.voice': 'Голос для режима GPT-Live. Можно указать ID собственного голоса.',
+      'voice.voiceChatMode':
+        '«Авто» выбирает первый живой голос ниже, который может запуститься (GPT-Live, затем Grok Voice, затем Gemini Live), иначе — цепочку. Цепочка превращает вашу речь в текст для Hermes, а ответ зачитывает через провайдеров ниже. GPT-Live, Grok Voice и Gemini Live разговаривают через одну живую голосовую модель, которая передаёт настоящие задачи Hermes. GPT-Live работает по входу ChatGPT или по API-ключу OpenAI ($0.05 в минуту за голосовой слой), Grok Voice — по входу SuperGrok / X Premium+ или по API-ключу xAI, Gemini Live — по API-ключу Gemini; аккаунты ниже определяют, что использует каждый. ElevenLabs Realtime включается только вручную: он использует ваш API-ключ ElevenLabs и кредиты плана ($0.08 в минуту плюс токены модели).',
       model: 'Используется для новых чатов, если вы не выберете другую модель в композере.',
       modelContextLength: 'Оставьте 0, чтобы использовать обнаруженное окно контекста выбранной модели.',
       fallbackProviders:
@@ -1108,7 +1005,28 @@ export const ru = defineLocale({
         }
       },
       voice: {
-        autoTts: 'Автоматически зачитывать ответы ассистента.'
+        instructions: 'Как Hermes должен говорить с вами в каждом голосовом разговоре, вашими словами (язык, подробность, произношение). Отправляются с каждой голосовой репликой и добавляются к персоне GPT-Live; набранные сообщения их не видят.',
+        conciseResponses: 'Просит отвечать несколькими короткими фразами, удобными для озвучивания (без таблиц и блоков кода), когда ответ будет прочитан вслух. Выключите, чтобы диктовка обрабатывалась как набранный текст.',
+        autoTts: 'Автоматически зачитывать ответы ассистента.',
+        greeting: 'Живой голос коротко здоровается («Привет, чем помочь?»), как только звонок подключён.',
+        grokLive: {
+          model: 'Голосовая модель реального времени от xAI для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Grok Voice.',
+          instructions: 'Дополнительные фразы для голосовой персоны Grok Voice (тон, темп, язык). Hermes сохраняет свой системный промпт.'
+        },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime: Mini — самая быстрая и дешёвая, Max рассуждает перед ответом.',
+          voice: 'Голос для режима ElevenLabs Realtime (имя голоса ElevenLabs Realtime).',
+          instructions: 'Дополнительные фразы для голосовой персоны ElevenLabs (тон, темп, язык). Hermes сохраняет собственный системный промпт.'
+        },
+        geminiLive: {
+          model: 'Нативная аудиомодель Gemini Live для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Gemini Live.',
+          instructions:
+            'Дополнительные фразы для голосовой персоны Gemini Live (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+          googleSearch: 'Разрешить Gemini Live использовать Поиск Google для быстрых голосовых ответов.',
+          turnDetection: 'Чувствительность определения голосовой активности для реплик Gemini Live.'
+        }
       },
       tts: {
         xai: {
@@ -1127,6 +1045,7 @@ export const ru = defineLocale({
         }
       },
       stt: {
+        language: 'Язык, на котором вы говорите; передаётся каждому провайдеру распознавания как подсказка (en, es, …). Оставьте пустым для автоопределения.',
         enabled: 'Включать локальное или провайдерное распознавание речи.',
         echoTranscripts: 'Возвращать в чат «сырую» 🎙️ расшифровку голосовых сообщений.',
         elevenlabs: {
@@ -1139,7 +1058,11 @@ export const ru = defineLocale({
       }
     }),
     about: {
-      updates: 'Обновления'
+      updates: 'Обновления',
+      channel: ruUpdateChannel,
+      prestageTitle: 'Подготавливать обновления в фоне',
+      prestageDesc: 'Загружать и подготавливать обновления во время работы Hermes, чтобы перезапуск занимал секунды.',
+      prestageFailed: 'Не удалось сохранить настройку фоновой подготовки'
     },
     config: {
       minimizeToTrayTitle: 'Сворачивать в трей',
@@ -1149,6 +1072,7 @@ export const ru = defineLocale({
         'Системный трей недоступен. Окна будут сворачиваться и закрываться как обычно. Выключите и снова включите настройку, чтобы повторить попытку.',
       none: 'Нет',
       noneParen: '(нет)',
+      builtinEngine: 'Встроенный',
       builtinOnly: 'Только встроенные',
       notSet: 'Не задано',
       commaSeparated: 'значения через запятую',
@@ -1166,7 +1090,10 @@ export const ru = defineLocale({
         'Удалить все включённые наборы инструментов? Это отключит память, терминал, веб-поиск, делегирование и большинство других инструментов, пока вы не включите их снова.',
       keepAwakeTitle: 'Не давать компьютеру засыпать',
       keepAwakeDesc:
-        'Не даёт этой машине засыпать, чтобы долгие или ночные прогоны продолжались. Экран при этом может гаснуть.',
+        'Не давать этому компьютеру засыпать. «Во время работы» держит его только пока выполняется ход — ночные запуски переживут сон, а ноутбук не останется включённым всю неделю. Экран по‑прежнему может гаснуть.',
+      keepAwakeOff: 'Выкл',
+      keepAwakeWhileWorking: 'Во время работы',
+      keepAwakeAlways: 'Всегда',
       disableF12Title: 'Отключить F12 DevTools',
       disableF12Desc:
         'Блокирует открытие Developer Tools по F12. Ctrl+Shift+I (на Mac — Cmd+Opt+I) продолжает работать.',
@@ -1180,7 +1107,10 @@ export const ru = defineLocale({
       attachmentSizeLabel: 'Макс. размер превью / загрузки изображений в мегабайтах',
       voiceShortcutHintTitle: 'Горячая клавиша записи голоса',
       voiceShortcutHintDesc:
-        'Настройте горячую клавишу записи голоса в разделе «Настройки → Горячие клавиши» («Начать / остановить голосовой диалог»). Параметр voice.record_key действует только в CLI и TUI.'
+        'Настройте горячую клавишу записи голоса в разделе «Настройки → Горячие клавиши» («Начать / остановить голосовой диалог»). Параметр voice.record_key действует только в CLI и TUI.',
+      desktopReadAloudTitle: 'Зачитывать ответы в этом приложении',
+      desktopReadAloudDesc:
+        'Зачитывает каждый готовый ответ в Desktop. Тот же переключатель, что и в поле ввода; действует во всех открытых окнах, а выключение останавливает ответ на полуслове. «Зачитывать ответы вслух» ниже относится к мессенджерам и CLI.'
     },
     hudModifier: {
       title: 'Вызов HUD коротким нажатием',
@@ -1255,7 +1185,7 @@ export const ru = defineLocale({
       intro:
         'Управляйте этим устройством и всеми шлюзами Hermes, до которых можно дотянуться через удалённые, SSH или Cloud-соединения.',
       stagedNote:
-        'Переключайтесь между шлюзами из раздела «Сеансы». Профили, чаты, мессенджеры и cron-задачи остаются за своим шлюзом; работа на других шлюзах продолжается.',
+        'Все шлюзы остаются подключёнными. Профили, чаты, мессенджеры и cron-задачи остаются за своим шлюзом, а «Сеансы» могут показывать их все сразу.',
       launchModeTitle: 'При запуске возвращаться к «Сеансам» на последнем шлюзе',
       launchModeDesc: 'Если выключено, «Сеансы» открываются на основном шлюзе.',
       searchPlaceholder: 'Поиск шлюзов…',
@@ -1280,14 +1210,18 @@ export const ru = defineLocale({
       updateAllRunning: 'Обновление всех инстансов…',
       updateAllDone: 'Обновления разосланы',
       updateAllFailed: 'Не удалось разослать обновления',
+      updateAllConfirmTitle: 'Обновить Hermes везде?',
+      updateAllConfirmDesc:
+        'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       kindLocal: 'Локальный',
       kindRemote: 'Удалённый шлюз',
       kindCloud: 'Hermes Cloud',
       kindSsh: 'SSH',
       kindLocalDesc: 'Рантайм Hermes, которым управляет это приложение.',
       kindRemoteDesc: 'Шлюз Hermes, доступный по HTTP(S) — LAN, Tailscale или интернет.',
-      kindCloudDesc: 'Хостинговая инстанция, обнаруженная через ваш аккаунт Hermes Cloud.',
+      kindCloudDesc: 'Машина Hermes Cloud, которая сохраняется автоматически после входа.',
       kindSshDesc: 'Установка Hermes, доступная по SSH.',
       labelTitle: 'Имя',
       labelDesc:
@@ -1308,7 +1242,7 @@ export const ru = defineLocale({
       sameBackendHint: label => `Тот же бэкенд, что и «${label}»`,
       localAddHint: 'Локальное недоступно: управляемое локальное соединение уже существует (их всегда только одно).',
       cloudAddHint:
-        'Подсказка: вход в Hermes Cloud выше автоматически обнаруживает ваших агентов — эту форму используйте только для ручной регистрации известного URL инстанса.',
+        'Подсказка: вход в Hermes Cloud выше автоматически добавляет ваши машины — эту форму используйте только для ручной регистрации известного URL машины.',
       save: 'Сохранить соединение',
       saving: 'Сохранение…',
       cancel: 'Отмена',
@@ -1316,8 +1250,7 @@ export const ru = defineLocale({
     },
     gateway: {
       loading: 'Загрузка настроек шлюза…',
-      unavailableTitle: 'Настройки шлюза недоступны',
-      unavailableDesc: 'IPC-мост приложения не предоставляет настройки шлюза.',
+      ...ruGatewayHost,
       title: 'Подключение шлюза',
       envOverride: 'переопределение переменными окружения',
       intro:
@@ -1334,40 +1267,8 @@ export const ru = defineLocale({
         'Хостинговые шлюзы используют OAuth или логин/пароль; самохостинговые могут использовать токен сессии.',
       cloudTitle: 'Hermes Cloud',
       cloudDesc: 'Войдите в Hermes Cloud один раз и выбирайте агентов из своего аккаунта — без вставки URL.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Войти в Hermes Cloud',
-      cloudSignedIn: 'Вы вошли в Hermes Cloud',
-      cloudNeedsSignIn: 'Войдите в Hermes Cloud, чтобы обнаружить агентов в вашем аккаунте.',
-      cloudSignedInDesc: 'Вы вошли. Выберите агента ниже; сессия обновляется автоматически.',
-      cloudAgentsTitle: 'Ваши агенты',
-      cloudOrgPickerTitle: 'Выберите организацию',
-      cloudOrgSelect: 'Выбрать',
-      cloudOrgChange: 'Сменить организацию',
-      cloudOrgRole: role => `Роль: ${role}`,
-      cloudLoadingAgents: 'Загрузка ваших агентов…',
-      cloudNoAgents: {
-        before: 'Агенты на этом аккаунте не найдены. Создайте агента в',
-        linkText: 'портале Nous',
-        after: ', затем обновите страницу.'
-      },
-      cloudRefresh: 'Обновить',
-      cloudConnect: 'Подключиться',
-      cloudSavedTitle: 'Сохранённые облачные шлюзы',
-      cloudSavedDesc:
-        'Используйте сохранённый шлюз без изменения шлюза по умолчанию. Войдите ниже, чтобы добавить экземпляры. Имена и вход — в списке сохранённых подключений.',
-      cloudUseSaved: 'Использовать шлюз',
-      cloudActive: 'Активен в этом окне',
-      cloudConnecting: 'Подключение…',
-      cloudDiscoverFailed: 'Не удалось загрузить агентов Hermes Cloud',
       cloudConnectFailed: 'Не удалось подключиться к этому агенту',
       cloudSignInFailed: 'Не удалось войти в Hermes Cloud',
-      cloudSignedOutTitle: 'Выход из Hermes Cloud',
-      cloudSignedOutMessage: 'Сессия Hermes Cloud сброшена.',
-      cloudConnectedTitle: 'Подключено',
-      cloudConnectedPill: 'Подключено',
-      cloudConnectedTo: name => `Подключено к ${name}.`,
-      cloudAgentProvisioning: 'Развёртывание…',
-      cloudStatusLabel: status => `Статус: ${status}`,
       remoteUrlTitle: 'Удалённый URL',
       remoteUrlDesc: 'Базовый URL удалённого бэкенда дашборда. Поддерживаются префиксы пути, например /hermes.',
       probing: 'Проверяем, как аутентифицируется этот шлюз…',
@@ -1459,16 +1360,47 @@ export const ru = defineLocale({
         'Неподдерживаемая удалённая платформа. SSH-режим Hermes Desktop поддерживает удалённые хосты Linux, macOS и Windows.',
       sshErrTimeout: 'SSH-соединение истекло. Хост может быть недоступен или «спит».',
       sshErrUpdateRequired: 'Перед подключением через SSH обновите Hermes на удалённой машине.',
+      sshErrInteractiveAuth:
+        'Tailscale SSH требует интерактивной проверки в браузере. Выполните `ssh <host> true` в терминале, завершите проверку и повторите попытку — Hermes запускает SSH неинтерактивно.',
       sshErrUnknown: 'SSH-соединение не удалось.'
+    },
+    // Edit saved item. Other vault strings: overlay-gaps.json.
+    vault: {
+      editAction: 'Изменить сохранённый элемент',
+      editTitle: 'Изменить сохранённый элемент',
+      editDescription:
+        'Сохранённые секреты больше никогда не показываются. Оставьте секретное поле пустым, чтобы сохранить текущее значение.',
+      editConfirm: 'Сохранить изменения',
+      saving: 'Сохранение…',
+      updated: 'Сохранённый элемент обновлён',
+      keepSecretPlaceholder: 'Оставьте пустым, чтобы не менять',
+      editUnsupported:
+        'Эта версия Hermes пока не умеет изменять сохранённые элементы. Обновите Hermes или удалите элемент и добавьте его заново.'
     },
     keys: {
       loading: 'Загрузка API-ключей и учётных данных…',
       failedLoad: 'Не удалось загрузить API-ключи',
-      empty: 'В этой категории пока ничего не настроено.'
+      empty: 'В этой категории пока ничего не настроено.',
+      customTitle: 'Пользовательские ключи',
+      customHint:
+        'Переменные окружения в .env, которые Hermes не определяет сам. Используйте их для навыков, скриптов, серверов MCP или собственных инструментов.',
+      addCustomKey: 'Добавить пользовательский ключ',
+      customKeyName: 'Имя переменной',
+      customKeyNamePlaceholder: 'напр. MY_SERVICE_API_KEY',
+      customKeyExists: 'Переменная с таким именем уже существует.',
+      invalidKeyName: 'Используйте только буквы, цифры и подчёркивания (имя должно начинаться с буквы или подчёркивания).',
+      add: 'Добавить'
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',
-      pill: 'Поиск'
+      pill: 'Поиск',
+      menuPlaceholder: 'Поиск в настройках…',
+      menuLabel: 'Поиск настроек',
+      appearancePlaceholder: 'Поиск по внешнему виду…',
+      advancedPlaceholder: 'Поиск по дополнительным настройкам…',
+      noResults: query => `Нет настроек по запросу «${query}».`,
+      searchAll: 'Искать во всех настройках',
+      agentPrefix: 'Агент'
     },
     profileScope: {
       appliesTo: 'Применяется к',
@@ -1487,9 +1419,6 @@ export const ru = defineLocale({
       serverJson: 'JSON сервера',
       remove: 'Удалить',
       test: 'Проверить соединение',
-      catalogLoading: 'Загрузка каталога MCP…',
-      catalogInstallFailed: name => `Не удалось установить ${name}`,
-      catalogEnvRequired: 'Заполните обязательные значения перед установкой.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} ${RU_NOUN(tools, 'инструмент', 'инструмента', 'инструментов')}`, ...(prompts ? [`${prompts} ${RU_NOUN(prompts, 'промпт', 'промпта', 'промптов')}`] : []), ...(resources ? [`${resources} ${RU_NOUN(resources, 'ресурс', 'ресурса', 'ресурсов')}`] : [])].join(', ')} включено`,
       costTokens: tokens => `~${tokens} ток/вызов`,
@@ -1519,63 +1448,7 @@ export const ru = defineLocale({
       deepLinkErrorUrl: 'Разрешены только URL серверов http:// и https://.',
       deepLinkErrorTooLarge: 'Пакет конфигурации превышает лимит 32 КБ.'
     },
-    model: {
-      moaPreset: 'Пресет',
-      moaDescription:
-        'Настройте именованные пресеты, которые появятся как модели провайдера Mixture of Agents. Модель-агрегатор выполняет каждый шаг цикла инструментов; почти вся стоимость запуска списывается у её провайдера. По умолчанию референсные модели дают совет один раз на сообщение пользователя.',
-      moaAggregator: 'Модель-агрегатор',
-      moaAggregatorBilled: 'исполняющая модель · на неё приходится стоимость запуска',
-      moaReferenceHint: 'по умолчанию советует один раз за ход',
-      setupProviderFallback: 'провайдер',
-      setUpProvider: name => `Настроить ${name}`,
-      staleAuxBefore: (count, names) => `Вспомогательные задачи (${count}: ${names}) по-прежнему используют `,
-      staleAuxAfter: ', а не основную модель.',
-      staleAuxOtherProviders: 'других провайдеров',
-      moaEnabled: 'Включено',
-      moaSetDefault: 'Сделать основным',
-      moaNewPresetPlaceholder: 'новый пресет',
-      moaAddPreset: 'Добавить пресет',
-      customModel: 'Своя модель…',
-      customModelPlaceholder: 'ID модели',
-      chooseFromList: 'Выбрать из списка',
-      moaDefault: 'По умолчанию:',
-      moaReferenceToggle: (enabled, index) => `${enabled ? 'Отключить' : 'Включить'} референс ${index}`,
-      moaReferenceTitle: index => `Референс ${index}`,
-      moaAddReference: 'Добавить референсную модель',
-      loading: 'Загрузка конфигурации модели…',
-      appliesDesc:
-        'Применяется к новым сеансам. Для горячей смены модели в активном чате используйте выборщик модели в композере.',
-      provider: 'Провайдер',
-      model: 'Модель',
-      applying: 'Применение…',
-      defaultsLabel: 'По умолчанию',
-      reasoning: 'Рассуждения',
-      reasoningOff: 'Выкл',
-      defaultsFailed: 'Не удалось сохранить модель по умолчанию',
-      auxiliaryTitle: 'Вспомогательные модели',
-      resetAllToMain: 'Сбросить всё на основную',
-      staleAuxDismiss: 'Больше не показывать',
-      auxiliaryDesc:
-        'Вспомогательные задачи по умолчанию выполняются основной моделью. Назначьте отдельную модель любой задаче, чтобы переопределить.',
-      setToMain: 'На основную',
-      change: 'Изменить',
-      autoUseMain: 'авто · использовать основную модель',
-      inheritMainEffort: 'наследовать · усилие основной модели',
-      providerDefault: '(по умолчанию провайдера)',
-      fallbackAdd: 'Добавить запасную',
-      fallbackEmpty: 'Запасных моделей нет — используется модель по умолчанию, если она не падает.',
-      notInCatalog: 'нет в списке моделей этого провайдера — вызовы могут уходить на запасную.',
-      moaTitle: 'Смесь агентов',
-      tasks: {
-        vision: { label: 'Зрение', hint: 'Анализ изображений' },
-        compression: { label: 'Сжатие', hint: 'Компрессия контекста' },
-        skills_hub: { label: 'Хаб навыков', hint: 'Поиск навыков' },
-        approval: { label: 'Одобрение', hint: 'Умное авто-одобрение' },
-        mcp: { label: 'MCP', hint: 'Маршрутизация MCP-инструментов' },
-        title_generation: { label: 'Ген. заголовка', hint: 'Заголовки сеансов' },
-        curator: { label: 'Куратор', hint: 'Просмотр использования навыков' }
-      }
-    },
+    model: ruModelSettings,
     providers: {
       connectAccount: 'Подключить аккаунт',
       haveApiKey: 'Ввести API-ключ вместо этого?',
@@ -1595,13 +1468,22 @@ export const ru = defineLocale({
       removeTerminalRunning: provider => `Выполняется отключение ${provider} в терминале…`,
       removedTitle: 'Аккаунт удалён',
       removedMessage: provider => `${provider} удалён.`,
+      revokeFailedTitle: 'Локальные учётные данные удалены — отзыв на сервере не удался',
+      revokeFailedMessage: provider => `Локальный вход в ${provider} удалён, но отозвать доступ на сервере не удалось.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Локальный вход в ${provider} удалён, но отозвать доступ на сервере не удалось. Отзовите доступ на ${url}.`,
+      manageConnections: 'Управлять подключёнными приложениями',
+      signOutLocal: 'Выйти на этом устройстве',
+      disconnectAccount: 'Отключить аккаунт',
+      signOutConfirm: 'Другие устройства, вошедшие в этот аккаунт, останутся подключёнными.',
+      disconnectConfirm: 'Доступ Hermes у провайдера будет отозван, а учётные данные на этом устройстве удалены.',
       failedRemove: provider => `Не удалось удалить ${provider}`,
       noProviderKeys: 'API-ключи провайдеров недоступны.',
       searchKeys: 'Поиск провайдеров…',
       noKeysMatch: 'Провайдеры, подходящие под поиск, не найдены.',
       localEndpoint: {
         title: 'Локальный / свой эндпоинт',
-        description: 'Направьте Hermes на любой OpenAI-совместимый эндпоинт (Zyphra, vLLM, llama.cpp, Ollama и т. д.).'
+        description:
+          'Направьте Hermes на любой OpenAI-совместимый эндпоинт (Zyphra, vLLM, llama.cpp, Ollama и т. д.).'
       },
       loading: 'Загрузка провайдеров…'
     },
@@ -1626,8 +1508,8 @@ export const ru = defineLocale({
       defaultDirTitle: 'Папка проекта по умолчанию',
       defaultDirDesc:
         'Новые сеансы начинаются в этой папке, если вы не выбрали другую. Оставьте пустым, чтобы использовать домашнюю директорию.',
-      defaultDirUpdated:
-        'Папка проекта по умолчанию обновлена — начните новый чат (Ctrl/⌘+N), чтобы она вступила в силу',
+      defaultDirUpdated: shortcut =>
+        `Папка проекта по умолчанию обновлена — начните новый чат${shortcut ? ` (${shortcut})` : ''}, чтобы она вступила в силу`,
       defaultsTo: label => `По умолчанию: ${label}.`,
       change: 'Изменить',
       choose: 'Выбрать',
@@ -1639,7 +1521,23 @@ export const ru = defineLocale({
       updateDirFailed: 'Не удалось обновить папку по умолчанию',
       clearDirFailed: 'Не удалось очистить папку по умолчанию'
     },
+    backup: {
+      unavailableHere:
+        'Недоступно для этого агента: его настройки хранятся в удалённой конфигурации, а не в файле настроек на его машине, а резервная копия и перенос копируют этот файл.'
+    },
     toolsets: {
+      browserRealProfile: {
+        unavailable:
+          'Недоступно: на машине, где работает Hermes, браузером по умолчанию не выбран Chrome, Edge, Brave или Chromium, поэтому копировать нечего. У облачных агентов такого профиля не бывает.',
+        unavailableNoProfile:
+          'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
+        reimportSignins: 'Импортировать входы заново',
+        signinsImportedTitle: 'Входы во встроенном браузере',
+        signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
+        signinsRemote:
+          'Этот бэкенд работает на другом компьютере, поэтому его профиль браузера не импортируется во встроенный браузер.',
+        signinsFailed: 'Не удалось импортировать входы во встроенный браузер'
+      },
       loadingConfig: 'Загрузка конфигурации',
       savedTitle: 'Учётные данные сохранены',
       savedMessage: key => `${key} обновлён.`,
@@ -1671,6 +1569,9 @@ export const ru = defineLocale({
       nousAuthDoneTitle: 'Nous Portal подключён',
       nousAuthDoneMessage: 'Ваши бэкенды по подписке теперь активны.',
       nousAuthFailed: 'Вход в Nous Portal не завершён',
+      oauthAuthDoneTitle: provider => `${provider} подключён`,
+      oauthAuthDoneMessage: 'Вход выполнен. Этот бэкенд готов к работе.',
+      oauthAuthFailed: provider => `Вход в ${provider} не завершён`,
       noApiKeyRequired: 'API-ключ не требуется.',
       postSetupHint: step =>
         `Этому бэкенду нужна однократная установка (${step}). Выполняется на этой машине — может занять несколько минут.`,
@@ -1726,10 +1627,20 @@ export const ru = defineLocale({
       }
     }
   },
+  skillDeepLink: ruSkillDeepLink,
   skills: {
-    plugins: {
-      pageBlurb: 'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.'
-    },
+    inventoryScopeHint:
+      'Установки относятся к выбранным агенту и компьютеру. Включение инструментов и индивидуальные переопределения задаются в настройках агента. Учётные записи размещённых коннекторов общие для агентов, использующих одну учётную запись Nous.',
+    agentScopeHint:
+      'Изменения применяются только к этому агенту. В существующих беседах сохраняются текущие инструменты.',
+    toolSecretsHint:
+      'Ключи API, адреса подключения и провайдеры, используемые этим агентом. Авторизация у провайдеров может быть общей для нескольких агентов; учётные записи размещённых коннекторов общие для агентов, использующих одну учётную запись Nous.',
+    openAgentSettings: 'Настройки профиля',
+    openToolLibrary: 'Открыть библиотеку инструментов',
+    remotePluginHint:
+      'Откройте этот профиль на его шлюзе, чтобы управлять плагинами. Для установки плагинов используется подключённый шлюз.',
+    showAllToolsets: (count: number) => `Показать все (${count})`,
+    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruDesktopHalf },
     tabSkills: 'Навыки',
     tabToolsets: 'Инструменты',
     configuringProfile: 'Настраивается:',
@@ -1781,6 +1692,10 @@ export const ru = defineLocale({
     changesApplyNewSessions: 'Изменения применяются к новым сеансам.',
     skillUpdated: 'Навык обновлён',
     edit: 'Изменить',
+    lock: 'Заблокировать',
+    locked: 'Заблокирован',
+    lockHint: 'Пока навык заблокирован, агент не может его менять. Вы по-прежнему можете редактировать его сами.',
+    unlockedHint: 'Заблокируйте навык, чтобы агент не мог его менять. Вы по-прежнему можете редактировать его сами.',
     archive: 'В архив',
     skillArchivedTitle: 'Навык в архиве',
     skillArchivedMessage: 'Восстановить через hermes curator restore.',
@@ -1829,10 +1744,6 @@ export const ru = defineLocale({
       actionFailed: 'Действие с навыком не удалось',
       actionLog: 'Журнал действий',
       alreadyInstalled: name => `«${name}» уже установлен`,
-      pickerTitle: 'Хаб навыков',
-      pickerBrowse: 'Открыть весь хаб',
-      pickerHide: 'Скрыть браузер хаба',
-      pickerHint: 'Нажмите «+ Добавить к этому агенту» на любом навыке — он установится и появится в списке выше.',
       loadFailed: 'Не удалось загрузить хаб навыков',
       previewFailed: 'Не удалось получить предпросмотр навыка',
       scanFailed: 'Не удалось выполнить проверку безопасности',
@@ -1927,6 +1838,15 @@ export const ru = defineLocale({
     commandCenter: 'Командный центр',
     appearance: 'Внешний вид',
     settings: 'Настройки',
+    allAgents: 'Все агенты',
+    agentLabel: 'Агент',
+    portalBilling: 'Оплата и кредиты управляются в портале',
+    status: 'Состояние',
+    troubleshooting: 'Диагностика',
+    logs: 'Журналы',
+    thisDevice: 'Это устройство',
+    activeChats: 'Активные чаты',
+    versionLabel: 'Версия',
     changeTheme: 'Сменить тему',
     changeColorMode: 'Сменить цветовой режим…',
     pets: {
@@ -1999,7 +1919,7 @@ export const ru = defineLocale({
     },
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
-      system: { title: 'Системная панель', detail: 'Статус шлюза, журналы, перезапуск/обновление' },
+      system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
       usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
     },
     providerNavigate: 'Перейти',
@@ -2062,12 +1982,25 @@ export const ru = defineLocale({
       backup: 'Создать резервную копию',
       backupDesc: 'Сжатие конфигурации, памяти, навыков и сеансов в zip',
       debugShare: 'Поделиться отладкой',
-      debugShareDesc: 'Загрузка анонимизированного отчёта + журналов, получение ссылок (автоудаление через 6 ч)',
-      debugShareRunning: 'Загрузка отладочного отчёта...',
-      debugShareLinks: 'Ссылки для шаринга',
+      debugShareDesc:
+        'Отправить отладочный пакет с полными журналами команде Nous в закрытом режиме (не публичный paste; автоудаление через 14 дней)',
+      debugShareConfirm: 'Отправить отладочный отчёт команде Nous в закрытом режиме?',
+      debugShareConfirmDesc:
+        'Загружает отладочный пакет во внутреннее хранилище Nous, а не в публичный paste-сервис. В него входят сведения о системе (ОС, версии Python и Hermes, провайдер, какие API-ключи настроены, но не сами ключи) и полные журналы агента, службы Hermes и настольного приложения (до 512 КБ каждый, а также журналы обновлений, если они есть), которые, скорее всего, содержат фрагменты разговоров, вывод инструментов и пути к файлам. Секреты скрываются перед загрузкой. Просматривать пакет могут только сотрудники Nous и допущенные модераторы Discord; он автоматически удаляется через 14 дней.',
+      debugShareSend: 'Отправить в Nous',
+      debugShareRunning: 'Отправка в Nous...',
+      debugShareSent: 'Отправлено команде Nous в закрытом режиме',
+      debugShareSentDesc:
+        'Открыть эту ссылку могут только сотрудники Nous. Поделитесь ею или идентификатором в своей ветке поддержки. Пакет автоматически удаляется через 14 дней.',
+      debugShareViewLink: 'Ссылка для сотрудников',
+      debugShareReference: 'Идентификатор',
       debugShareFailed: 'Ошибка шаринга отладки',
+      debugShareBackendTooOld:
+        'Не отправлено: Hermes, к которому подключено приложение, слишком старый для закрытой отправки отладки. Обновите Hermes на той машине и повторите попытку.',
       copyLink: 'Скопировать ссылку',
       linkCopied: 'Ссылка скопирована',
+      copyId: 'Скопировать ID',
+      idCopied: 'Идентификатор скопирован',
       curator: 'Курир навыков',
       curatorDesc: 'Фоновый обзор, архивирующий устаревшие навыки, созданные агентом',
       curatorPaused: 'Приостановлен',
@@ -2079,9 +2012,6 @@ export const ru = defineLocale({
       resume: 'Продолжить',
       runNow: 'Запустить сейчас',
       memoryData: 'Данные памяти',
-      memoryDataDesc: 'Встроенные файлы памяти, внедряемые в каждый сеанс',
-      memoryProvider: name => `Активный провайдер: ${name}`,
-      builtinMemory: 'встроенный',
       memoryFile: 'Память агента (MEMORY.md)',
       userFile: 'Профиль пользователя (USER.md)',
       bytes: size => size,
@@ -2099,6 +2029,32 @@ export const ru = defineLocale({
     }
   },
   messaging: {
+    sections: { setUp: 'Настроено', notSetUp: 'Не настроено' },
+    manage: 'Управлять',
+    setUp: 'Настроить',
+    filter: 'Фильтр',
+    filterShow: 'Показать',
+    clearSearch: 'Очистить поиск',
+    waitingChip: count => `${count} ожидает`,
+    turnOn: name => `Включить ${name}`,
+    noChanges: 'Нет изменений для сохранения',
+    emptyTitle: 'Платформы обмена сообщениями не найдены',
+    emptyQuery: query => `Нет платформ, соответствующих «${query}».`,
+    emptyBody: 'Попробуйте другой запрос или фильтр.',
+    catalog: {
+      sectionTitle: 'Доступно для установки',
+      badges: { official: 'Официальный', verified: 'Проверенный' },
+      notInstalled: 'Не установлен',
+      intro: (name: string) => `${name} — плагин из каталога Hermes. Установка включит его, затем здесь можно ввести учётные данные.`,
+      disclosure: 'Раскрытие:',
+      install: 'Установить',
+      installing: 'Установка…',
+      installed: (name: string) => `${name} установлен`,
+      installedDetail: 'Введите учётные данные, чтобы подключить его.',
+      installFailed: (name: string) => `Не удалось установить ${name}`,
+      lazyOff: 'Автоматическая установка плагинов отключена (security.allow_lazy_installs), поэтому Hermes не устанавливает его отсюда.',
+      runCommand: 'Установите из терминала:',
+    },
     search: 'Поиск в сообщениях...',
     statusFilter: {
       all: 'Все',
@@ -2142,6 +2098,12 @@ export const ru = defineLocale({
     replaceValue: 'Заменить текущее значение',
     openDocs: 'Открыть документацию',
     clearField: key => `Очистить ${key}`,
+    clearConfirmTitle: key => `Очистить ${key}?`,
+    clearConfirmDesc: platform =>
+      `${platform} потеряет это сохранённое значение. Чтобы вернуть его, вставьте его снова.`,
+    addListEntry: 'Добавить ещё',
+    removeListEntry: 'Удалить',
+    listEntryPlaceholder: 'Введите ID',
     enableAria: name => `Включить ${name}`,
     disableAria: name => `Отключить ${name}`,
     platformEnabled: name => `${name} включено`,
@@ -2178,6 +2140,37 @@ export const ru = defineLocale({
     restartNow: 'Перезапустить',
     restarting: 'Перезапуск…',
     restartFailedManual: 'Не удалось перезапустить шлюз — перезапустите его вручную и проверьте журналы.',
+    relayLink: {
+      title: 'Team Gateway',
+      badge: 'Токен бота не нужен',
+      intro: (platform: string) =>
+        `${platform} связывается с этим агентом через общий бот Hermes. Привяжите свой аккаунт ${platform} и напишите боту, чтобы говорить с агентом.`,
+      link: (platform: string) => `Привязать ${platform}`,
+      linkAnother: (platform: string) => `Привязать ещё один аккаунт ${platform}`,
+      linkedAccounts: 'Привязанные аккаунты',
+      unlink: 'Отвязать',
+      unlinkFailed: 'Не удалось отвязать аккаунт',
+      unlinkConfirmTitle: 'Отвязать этот аккаунт?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} не сможет писать Hermes в ${platform}, пока снова не привяжется.`,
+      stepOpen: (platform: string) => `1. Отсканируйте код телефоном или откройте бота в ${platform}.`,
+      stepSend: '2. Отправьте боту это сообщение с аккаунта, который хотите привязать:',
+      open: (platform: string) => `Открыть ${platform}`,
+      copy: 'Скопировать сообщение',
+      copied: 'Скопировано',
+      copyFailed: (command: string) => `Не удалось скопировать. Введите ${command} вручную.`,
+      waiting: 'Ждём, пока бот получит сообщение. Код действует один раз.',
+      linked: (platform: string) => `Аккаунт ${platform} привязан. Напишите боту, чтобы говорить с агентом.`,
+      expired: 'Срок действия кода истёк до использования. Получите новый код и попробуйте снова.',
+      refused: (platform: string) => `${platform} отклонил привязку. Получите новый код и попробуйте снова.`,
+      qrAlt: (platform: string) => `QR-код общего бота ${platform}`,
+      managed: 'Под управлением Team Gateway',
+      managedNote: (platform: string) => `На этом экземпляре сообщения идут через Team Gateway, поэтому шлюз отключает прямое подключение ${platform} при каждом запуске. Чтобы использовать его вместе с ретранслятором, задайте GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true в окружении шлюза (прямое подключение не даёт экземпляру масштабироваться до нуля и может доставлять сообщения дважды).`,
+      managedIntro: 'Аккаунты этого агента привязываются в Nous Portal.',
+      openPortal: 'Привязать аккаунты в Nous Portal',
+      noNewAccount: (platform: string) =>
+        `Код больше не активен, и новый аккаунт не появился. Если вашего аккаунта ${platform} нет в списке, получите новый код и попробуйте снова.`
+    },
     telegramQr: {
       title: 'Выберите способ подключения Telegram-бота',
       subtitle:
@@ -2217,7 +2210,7 @@ export const ru = defineLocale({
       },
       TELEGRAM_ALLOWED_USERS: {
         label: 'Разрешённые ID пользователей Telegram',
-        help: 'Рекомендуется. Числовые ID через @userinfobot через запятую. Без этого писать вашему боту может кто угодно.'
+        help: 'Рекомендуется. Числовые ID через @userinfobot (по одному в поле). Без этого писать вашему боту может кто угодно.'
       },
       TELEGRAM_PROXY: { label: 'URL прокси', help: 'Нужен только в сетях, где Telegram заблокирован.' },
       DISCORD_BOT_TOKEN: {
@@ -2226,7 +2219,7 @@ export const ru = defineLocale({
       },
       DISCORD_ALLOWED_USERS: {
         label: 'Разрешённые ID пользователей Discord',
-        help: 'Рекомендуется. ID пользователей Discord через запятую.'
+        help: 'Рекомендуется. ID пользователей Discord (по одному в поле).'
       },
       DISCORD_REPLY_TO_MODE: { label: 'Стиль ответов', help: 'first, all или off.' },
       DISCORD_ALLOW_ALL_USERS: {
@@ -2248,7 +2241,10 @@ export const ru = defineLocale({
       MATTERMOST_ALLOW_ALL_USERS: { label: 'Разрешить всех пользователей Mattermost' },
       MATTERMOST_HOME_CHANNEL: { label: 'Домашний канал' },
       QQ_ALLOW_ALL_USERS: { label: 'Разрешить всех пользователей QQ' },
-      QQBOT_HOME_CHANNEL: { label: 'Домашний канал QQ', help: 'Канал или группа по умолчанию для доставки cron.' },
+      QQBOT_HOME_CHANNEL: {
+        label: 'Домашний канал QQ',
+        help: 'Канал или группа по умолчанию для доставки cron.'
+      },
       QQBOT_HOME_CHANNEL_NAME: { label: 'Название домашнего канала QQ' },
       SLACK_BOT_TOKEN: {
         label: 'Токен бота Slack',
@@ -2262,20 +2258,20 @@ export const ru = defineLocale({
       },
       SLACK_ALLOWED_USERS: {
         label: 'Разрешённые ID пользователей Slack',
-        help: 'Рекомендуется. ID пользователей Slack через запятую.'
+        help: 'Рекомендуется. ID пользователей Slack (по одному в поле).'
       },
       MATTERMOST_URL: { label: 'URL сервера', placeholder: 'https://mattermost.example.com' },
       MATTERMOST_TOKEN: { label: 'Токен бота' },
       MATTERMOST_ALLOWED_USERS: {
         label: 'Разрешённые ID пользователей',
-        help: 'Рекомендуется. ID пользователей Mattermost через запятую.'
+        help: 'Рекомендуется. ID пользователей Mattermost (по одному в поле).'
       },
       MATRIX_HOMESERVER: { label: 'URL homeserver', placeholder: 'https://matrix.org' },
       MATRIX_ACCESS_TOKEN: { label: 'Токен доступа' },
       MATRIX_USER_ID: { label: 'ID пользователя бота', placeholder: '@hermes:example.org' },
       MATRIX_ALLOWED_USERS: {
         label: 'Разрешённые ID пользователей Matrix',
-        help: 'Рекомендуется. ID пользователей через запятую в формате @user:server.'
+        help: 'Рекомендуется. ID пользователей (по одному в поле) в формате @user:server.'
       },
       SIGNAL_HTTP_URL: {
         label: 'URL моста Signal',
@@ -2285,7 +2281,7 @@ export const ru = defineLocale({
       SIGNAL_ACCOUNT: { label: 'Номер телефона', help: 'Номер, зарегистрированный в вашем мосте signal-cli.' },
       SIGNAL_ALLOWED_USERS: {
         label: 'Разрешённые пользователи Signal',
-        help: 'Рекомендуется. Идентификаторы Signal через запятую.'
+        help: 'Рекомендуется. Идентификаторы Signal (по одному в поле).'
       },
       WHATSAPP_ENABLED: {
         label: 'Включить мост WhatsApp',
@@ -2294,7 +2290,7 @@ export const ru = defineLocale({
       WHATSAPP_MODE: { label: 'Режим моста' },
       WHATSAPP_ALLOWED_USERS: {
         label: 'Разрешённые пользователи WhatsApp',
-        help: 'Рекомендуется. Номера телефонов или ID WhatsApp через запятую.'
+        help: 'Рекомендуется. Номера телефонов или ID WhatsApp (по одному в поле).'
       }
     },
     platformIntro: {}
@@ -2347,6 +2343,14 @@ export const ru = defineLocale({
     fieldSkillsPlaceholder: 'имена навыков через запятую (необязательно)',
     fieldDeliver: 'Доставить в',
     fieldDeliverOnly: 'Доставлять только payload',
+    fieldSignature: 'Подпись',
+    fieldSignatureHint: 'Единственная схема подписи, которую принимает этот маршрут. Доставкам GitHub, GitLab и Linear нужна своя схема.',
+    signatureOptions: {
+      generic: 'Общая (с меткой времени)',
+      github: 'GitHub',
+      gitlab: 'GitLab',
+      linear: 'Linear'
+    },
     fieldPrompt: 'Промпт',
     fieldPromptPlaceholder: 'Инструкции для агента при срабатывании этого вебхука (необязательно)',
     nameRequired: 'Имя обязательно',
@@ -2366,6 +2370,7 @@ export const ru = defineLocale({
   },
   profiles: {
     close: 'Закрыть профили',
+    remoteOverride: { runHere: 'Запускать на этом компьютере…' },
     nameHint: 'Строчные буквы, цифры, дефисы и подчёркивания. Должно начинаться с буквы или цифры.',
     title: 'Профили',
     count: count => `${count} ${RU_PLURAL(count, 'профиль', 'профиля', 'профилей')}`,
@@ -2378,8 +2383,11 @@ export const ru = defineLocale({
     exported: 'Профиль экспортирован',
     failedImport: 'Не удалось импортировать профиль',
     failedExport: 'Не удалось экспортировать профиль',
+    exportNeedsHost: name =>
+      `Браузер не может сохранить архив профиля. На хосте Hermes выполните: hermes profile export ${name}`,
     allProfiles: 'Все профили',
     showAllProfiles: 'Показать все профили',
+    notServedHere: 'Здесь не обслуживается',
     switchToProfile: name => `Переключиться на ${name}`,
     switchToConnection: name => `Переключиться на ${name}`,
     switchConnectionFailed: name => `Не удалось подключиться к ${name}`,
@@ -2387,10 +2395,7 @@ export const ru = defineLocale({
     connectGateway: 'Управлять шлюзами…',
     fleet: {
       localDevice: 'Это устройство (локальный бэкенд — установит Hermes, если его нет, иначе откроет новую сессию)',
-      switchDeviceTitle: 'Переключиться на это устройство?',
-      switchDeviceDesc: 'Откроется новая сессия на этом компьютере. Текущий разговор останется на другом шлюзе.',
-      switchDeviceConfirm: 'Переключить',
-      installDeviceTitle: 'Переключиться на это устройство?',
+      installDeviceTitle: 'Установить Hermes на это устройство?',
       installDeviceDesc:
         'Hermes будет установлен локально, затем откроется новая сессия на этом компьютере. Установка не начнётся, пока вы не подтвердите.',
       installDeviceConfirm: 'Установить локально',
@@ -2470,6 +2475,7 @@ export const ru = defineLocale({
     failedDelete: 'Не удалось удалить профиль',
     failedCopy: 'Не удалось скопировать команду установки',
     failedLoadSoul: 'Не удалось загрузить SOUL.md',
+    unfinishedDelete: 'Удаление не завершено',
     failedSaveSoul: 'Не удалось сохранить SOUL.md',
     failedCreate: 'Не удалось создать профиль',
     failedRename: 'Не удалось переименовать профиль'
@@ -2479,6 +2485,7 @@ export const ru = defineLocale({
   },
 
   cron: {
+    control: ruCronControl,
     close: 'Закрыть cron',
     title: 'Запланированные задачи',
     count: count => `${count} ${RU_PLURAL(count, 'задача', 'задачи', 'задач')}`,
@@ -2544,6 +2551,7 @@ export const ru = defineLocale({
     last: 'Последний:',
     next: 'Следующий:',
     noRuns: 'Запусков пока не было',
+    queuedRun: 'Запуск в очереди',
     manage: 'Управлять',
     showRuns: 'Показать запуски',
     hideRuns: 'Скрыть запуски',
@@ -2681,6 +2689,9 @@ export const ru = defineLocale({
       profile: 'Профиль',
       project: 'Проект',
       archived: 'Архивные',
+      source: 'Источник',
+      hideMessagingChats: 'Скрыть чаты из мессенджеров',
+      messagingChatsHidden: 'Чаты из мессенджеров скрыты',
       expandAll: 'Развернуть все',
       collapseAll: 'Свернуть все',
       updated: 'Обновление',
@@ -2718,7 +2729,8 @@ export const ru = defineLocale({
       capabilities: 'Возможности',
       messaging: 'Сообщения',
       artifacts: 'Артефакты',
-      cron: 'Запланированные задачи'
+      cron: 'Запланированные задачи',
+      inbox: 'Входящие'
     },
     searchAria: 'Поиск сеансов',
     searchPlaceholder: 'Поиск сеансов…',
@@ -2745,87 +2757,12 @@ export const ru = defineLocale({
     projectLoadFailed: 'Не удалось загрузить сеансы',
     noSessions: 'Сеансов пока нет',
     noFilterMatches: 'Нет сеансов по этим фильтрам',
-    projects: {
-      showAllSessions: 'Показать все сессии',
-      sectionLabel: 'Проекты',
-      home: 'Главная',
-      newButton: 'Новый проект',
-      createTitle: 'Новый проект',
-      createDesc: 'Назовите рабочее пространство и добавьте одну или несколько папок.',
-      renameTitle: 'Переименовать проект',
-      addFolderTitle: 'Добавить папку',
-      namePlaceholder: 'например, Skunkworks',
-      foldersLabel: 'Папки',
-      ideaLabel: 'Идея',
-      ideaPlaceholder: 'О чём этот проект? (сохраняется в IDEA.md)',
-      ideaGenerate: 'Сгенерировать идею',
-      ideaGenerating: 'Генерация…',
-      ideaShuffle: 'Перемешать шаблоны',
-      noFolders: 'Папки ещё не добавлены.',
-      addFolder: 'Добавить папку',
-      primaryBadge: 'основная',
-      removeFolder: 'Удалить',
-      create: 'Создать',
-      menu: 'Действия',
-      menuRename: 'Переименовать',
-      menuAppearance: 'Внешний вид',
-      noColor: 'Без цвета',
-      menuAddFolder: 'Добавить папку',
-      menuSetActive: 'Сделать активным',
-      menuDelete: 'Удалить',
-      moveToProject: 'Переместить в проект',
-      movedTo: name => `Перемещено в ${name}`,
-      moveFailed: 'Не удалось переместить сеанс',
-      moveNoFolder: 'У этого проекта нет папки для перемещения',
-      moveNoProjects: 'Нет других проектов',
-      reveal: 'Показать в папке',
-      copyPath: 'Копировать путь',
-      removeFromSidebar: 'Скрыть из боковой панели',
-      createFailed: 'Не удалось создать проект',
-      staleBackend:
-        'Обновите бэкенд Hermes, чтобы создавать проекты — ваш бэкенд старше этого desktop-приложения (Настройки → Обновления → Бэкенд).',
-      deleteConfirm: 'Это удалит сохранённый проект из Hermes. Файлы, git-репозитории и worktrees не пострадают.',
-      startWork: 'Новый worktree',
-      newWorktreeTitle: 'Новый worktree',
-      newWorktreeDesc: 'Назовите ветку для этого worktree.',
-      branchPlaceholder: 'например, my-feature',
-      branchOff: () => ({ after: '', before: 'от ветки ' }),
-      baseBranchPlaceholder: 'Поиск веток…',
-      baseBranchNone: 'Ветки не найдены',
-      startWorkFailed: 'Не удалось создать worktree',
-      worktreeStaleBackend:
-        'Обновите бэкенд Hermes, чтобы создавать worktrees по этому удалённому соединению — он старше git worktree API.',
-      worktreeProjectLabel: 'Проект',
-      worktreeProjectPlaceholder: 'Поиск проектов…',
-      worktreeProjectNone: 'Нет проектов с папкой',
-      convertBranch: 'Преобразовать ветку…',
-      convertBranchTitle: 'Преобразовать ветку',
-      convertBranchDesc: 'Откройте закоммиченные ветки или создайте worktree для свободной ветки.',
-      convertBranchPlaceholder: 'Поиск веток…',
-      convertBranchInstead: 'Преобразовать существующую ветку',
-      branchOpenExisting: 'открыть',
-      branchSwitchHome: 'сменить home',
-      branchCreateWorktree: 'новый worktree',
-      branchTrackRemote: 'отслеживать удалённую',
-      branchesLoading: 'Загрузка веток…',
-      noBranches: 'Ветки не найдены',
-      removeWorktree: 'Удалить worktree',
-      removeWorktreeFailed: 'Не удалось удалить worktree (есть незакоммиченные изменения?)',
-      removeWorktreeConfirm:
-        'Удалить из git (сотрёт каталог worktree; ветка останется) или просто скрыть лану из боковой панели, оставив worktree на диске.',
-      removeWorktreeDirty:
-        'В этом worktree есть незакоммиченные изменения. Удалить принудительно (сбросит эти изменения) или просто скрыть лану и оставить на диске.',
-      forceRemove: 'Удалить принудительно',
-      enter: label => `Открыть ${label}`,
-      reorder: label => `Изменить порядок ${label}`,
-      toggle: (label, open) => `${open ? 'Показать' : 'Скрыть'} сеансы ${label}`,
-      showAllCount: count => `Показать все сессии (${count})`,
-      back: 'Все проекты'
-    },
+    projects: ruProjects,
     newSessionIn: label => `Новый сеанс в ${label}`,
     showMoreIn: (count, label) => `Показать ещё ${count} в ${label}`,
     loading: 'Загрузка…',
     loadMore: 'Загрузить ещё',
+    loadOlder: 'Загрузить более старые',
     loadCount: step => `Загрузить ещё ${step}`,
     messageCount: count => `${count} ${RU_PLURAL(count, 'сообщение', 'сообщения', 'сообщений')}`,
     toolCallCount: count =>
@@ -2839,6 +2776,7 @@ export const ru = defineLocale({
       copyId: 'Копировать ID',
       export: 'Экспорт',
       branchFrom: 'Ветка',
+      branchTag: branch => `ветка ${branch}`,
       rename: 'Переименовать',
       archive: 'В архив',
       unarchive: 'Восстановить',
@@ -2847,6 +2785,8 @@ export const ru = defineLocale({
       hideTabBar: 'Скрыть панель вкладок',
       openInNewTab: 'Открыть в новой вкладке',
       openInSplit: 'Открыть в сплит-виде',
+      alreadyOpen: 'Уже открыто',
+      openInNewTabAlreadyOpen: 'Открыть в новой вкладке, недоступно, уже открыто',
       copyIdFailed: 'Не удалось скопировать ID сеанса',
       sessionActions: 'Действия с сеансом',
       sessionRunning: 'Сеанс выполняется',
@@ -2855,6 +2795,26 @@ export const ru = defineLocale({
       finishedUnread: 'Завершён — не прочитан',
       backgroundRunning: 'Фоновая задача выполняется',
       draftSession: 'Черновик — ещё ничего не отправлено',
+      statusWorking: 'Работает',
+      statusNeedsYou: 'Ждёт вас',
+      statusNeedsInput: 'Нужен ввод',
+      statusDelegatingSimple: count => `${count} в работе`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'}`,
+      statusBackgroundSimple: 'Выполняется',
+      statusBackgroundAdvanced: 'Фоновая задача',
+      popoverWorkingSimple: count => `Пишет ответ · ${count} ${count === 1 ? 'задача' : 'задач'} в работе`,
+      popoverWorkingAdvanced: count => `Пишет ответ · ${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      popoverDelegatingSimple: count => `Завершается · осталось ${count}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      taskStatusRunning: 'Выполняется',
+      taskStatusDone: 'Готово',
+      srDelegatingSimple: count => `ответ готов, ещё выполняется задач: ${count}`,
+      srDelegatingAdvanced: count => `ответ готов, ещё работает субагентов: ${count}`,
+      srAllTasksDoneSimple: 'все задачи выполнены',
+      srAllTasksDoneAdvanced: 'все субагенты завершили работу',
+      rollupNeedsYou: count => `${count} ждёт вас`,
+      rollupWorking: count => `${count} работает`,
+      rollupRunning: count => `${count} в работе`,
       handoffOrigin: platform => `Передано из ${platform}`,
       ownedByProfile: profile => `Профиль: ${profile}`,
       renamed: 'Переименовано',
@@ -2888,11 +2848,16 @@ export const ru = defineLocale({
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    ...portalComposerCopy.ru,
     message: 'Сообщение',
-    wakingProfile: profile => `Пробуждаем ${profile}…`,
+    switchingProfile: profile => `Переключение на ${profile}…`,
+    switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
+    switchProfileFailed: profile => `Не удалось переключиться на ${profile}`,
+    willSendTo: profile => `Будет отправлено в ${profile}`,
     placeholderStarting: 'Запуск Hermes...',
     placeholderReconnecting: 'Переподключение к Hermes…',
     placeholderFollowUp: 'Отправить продолжение',
+    browseAllSessions: 'Все сеансы…',
     newSessionPlaceholders: [
       'Что будем делать?',
       'Дайте Hermes задачу',
@@ -2915,6 +2880,7 @@ export const ru = defineLocale({
     openDirective: 'Открыть',
     queueMessage: 'Вставить сообщение в очередь',
     steer: 'Направить текущий запуск',
+    redirect: 'Перенаправить текущий запуск',
     stop: 'Стоп',
     send: 'Отправить',
     speaking: 'Говорит',
@@ -2931,6 +2897,43 @@ export const ru = defineLocale({
     stopDictation: 'Остановить диктовку',
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
+    sessionControls: 'Управление сеансом',
+    voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
+    voiceEngineLiveNeedsKey: 'GPT-Live: войдите или добавьте API-ключ OpenAI',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
+    voiceEngineNotInNous: 'Живые голоса работают через ваш собственный аккаунт OpenAI, xAI, Google или ElevenLabs, а не через подписку Nous. Распознавание речи + голос Hermes работает с Nous.',
+    voiceAccessDescription: 'Живые голоса работают по входу в подписку или по вашему API-ключу. Если есть оба, сначала используется подписка, а API-ключ подключается, когда голосовой лимит плана исчерпан.',
+    voiceAccessUse: engine => `${engine} работает через`,
+    voiceAccessAuto: 'Сначала подписка, потом API-ключ',
+    voiceAccessSubscriptionOnly: 'Только подписка',
+    voiceAccessApiKeyOnly: vendor => `Только API-ключ ${vendor}`,
+    voiceAccessSignedIn: account => `Вход ${account}: подключён`,
+    voiceAccessNotSignedIn: account => `Вход ${account}: не подключён`,
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `У ${engine} нет входа по подписке: он работает по вашему API-ключу ${vendor}.`,
+    voiceAccessKeyAdded: vendor => `API-ключ ${vendor}: добавлен`,
+    voiceAccessKeyMissing: vendor => `API-ключ ${vendor}: не добавлен`,
+    voiceAccessAddKey: 'Добавить API-ключ',
+    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Следующий звонок: план ${account}, затем API-ключ, если лимит закончится` : `Следующий звонок: план ${account}`),
+    voiceAccessNextApiKey: vendor => `Следующий звонок: ваш API-ключ ${vendor} (поминутная оплата)`,
+    voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
+    voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngine: 'Движок голосового чата',
+    voiceEngineChained: 'Распознавание речи + голос Hermes',
+    voiceEngineChainedShort: 'распознавание речи',
+    voiceEngineChangeFailed: 'Не удалось сменить движок голосового чата',
+    voiceEngineLive: 'GPT-Live (полнодуплексный, делегирует Hermes)',
+    voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineAuto: 'Авто (лучший живой голос с ключом)',
+    voiceEngineAutoPicked: name => `Авто — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (полнодуплексный, делегирует Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: войдите или добавьте API-ключ xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (полнодуплексный, делегирует Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: добавьте API-ключ ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Войти через ${account}`,
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',
@@ -2976,24 +2979,18 @@ export const ru = defineLocale({
       '/queue': 'Добавить, просмотреть, изменить, удалить, переместить или очистить запросы в очереди',
       '/steer': 'Добавить сообщение после следующего вызова инструмента без прерывания',
       '/goal': 'Задать постоянную цель, над которой Hermes работает до завершения',
-      '/heartbeat': 'Задать повторяющийся запрос для этого сеанса в состоянии простоя',
       '/refine': 'Проанализировать беседу и сохранить выводы в памяти или навыках',
       '/review': 'Запустить независимого субагента для проверки обсуждаемой работы',
       '/loop': 'Повторять запрос с заданным интервалом в этом сеансе',
       '/plan': 'Записать план реализации в Markdown в .hermes/plans/ без выполнения',
       '/moa': 'Выполнить запрос через Mixture of Agents, затем вернуть исходную модель',
-      '/subgoal': 'Добавить или изменить критерии активной цели',
       '/status': 'Показать состояние текущего сеанса',
-      '/egress': 'Показать состояние исходящего прокси Docker',
       '/context': 'Показать использование контекста, категории, статистику сжатия и скорость обработки',
       '/whoami': 'Показать права доступа к слеш-командам',
       '/profile': 'Переключить активный профиль Hermes',
-      '/codex-runtime': 'Переключить среду Codex app-server для моделей OpenAI/Codex',
       '/personality': 'Выбрать готовую личность',
-      '/battery': 'Переключить цветной индикатор батареи в строке состояния',
       '/timestamps': 'Переключить метки времени в сообщениях и /history',
       '/diff': 'Показать изменения Git в рабочем каталоге',
-      '/focus': 'Переключить вид только с запросом и итоговым ответом',
       '/yolo': 'Переключить YOLO — автоматически одобрять опасные команды',
       '/approvals': 'Показать или задать постоянный режим одобрения опасных команд',
       '/reasoning': 'Управлять уровнем и отображением рассуждений',
@@ -3008,14 +3005,12 @@ export const ru = defineLocale({
       '/init': 'Просканировать репозиторий и создать или обновить инструкции AGENTS.md',
       '/suggestions': 'Просмотреть, принять или отклонить предложенные автоматизации',
       '/blueprint': 'Настроить автоматизацию по шаблону',
-      '/browser': 'Управлять CDP-подключением браузера [connect|disconnect|status] (только локальный шлюз)',
+      '/browser': 'Управлять браузером агента [connect|disconnect|status]',
       '/palette': 'Открыть палитру команд',
       '/usage': 'Показать расход токенов и лимиты; reset использует накопленный сброс лимита Codex',
-      '/subscription': 'Показать план Nous и изменить его в браузере',
-      '/topup': 'Показать баланс Nous и управлять оплатой',
       '/platform': 'Приостановить, возобновить или перечислить сбоящие платформы шлюза',
       '/version': 'Показать версию Hermes Agent',
-      '/debug': 'Загрузить отчёт отладки с данными системы и журналами и получить ссылку',
+      '/debug': 'Отладочный отчёт (версии, ключи конфигурации, счётчики ошибок; без текста журналов): сначала уведомление о конфиденциальности; /debug upload делится ссылками',
       '/model': 'Переключить модель для этого сеанса'
     },
     hotkeyDescs: {
@@ -3049,6 +3044,12 @@ export const ru = defineLocale({
     queueSteer: 'Направить — изменить текущий ход сейчас',
     queueSend: 'Отправить',
     queueDelete: 'Удалить',
+    queueLostNote: 'Ход потерян при перезапуске',
+    restoreImageDraft: 'Восстановить черновик с изображением',
+    queueCancelFailed: 'Не удалось удалить ход из очереди',
+    queueLostDiscard: 'Отбросить',
+    queueLostDiscardTip:
+      'Шлюз перезапустился посреди хода и не может его завершить. Отбросьте его, чтобы очередь продолжилась.',
     queueResume: 'Продолжить',
     queueResumeTip: 'Приостановлено стопом — продолжить отправку ходов из очереди',
     queueStuckTitle: 'Сообщение из очереди не отправлено',
@@ -3082,43 +3083,6 @@ export const ru = defineLocale({
     snippetsDesc: 'Выберите стартовый промпт, чтобы вставить в композер.',
     dropFiles: 'Перетащите файлы, чтобы прикрепить',
     dropSession: 'Перетащите, чтобы связать этот чат',
-    mcpSuggestions: {
-      label: server => `Добавить ${server}`,
-      tip: keyword => `Предложено, потому что вы упомянули «${keyword}» — нажмите, чтобы подключить`,
-      connecting: server => `Подключаем ${server}…`,
-      cancelTip: 'Нажмите, чтобы отменить',
-      added: server => `Добавлен ${server}`,
-      addedTip: 'Подключено — его инструменты готовы в этом чате',
-      connectFailed: server => `Не удалось подключить ${server}`
-    },
-    skillSuggestions: {
-      label: skill => `Использовать навык: ${skill}`,
-      tip: skill => `Вы упомянули «${skill}» — нажмите, чтобы начать с этого навыка`,
-      done: skill => `Добавлено /${skill}`,
-      doneTip: 'Навык загрузится при отправке'
-    },
-    githubSuggestions: {
-      label: 'Настроить GitHub',
-      tip: 'GitHub работает через навыки gh CLI здесь — нажмите, чтобы подключить аккаунт',
-      done: 'Добавлено /github-auth',
-      doneTip: 'Отправьте сообщение, и агент проведёт вас через вход в GitHub'
-    },
-    repairSuggestions: {
-      label: server => `Переподключить ${server}`,
-      tip: server => `Недавний вызов ${server} завершился ошибкой соединения`,
-      working: server => `Переподключаем ${server}…`,
-      workingTip: 'Нажмите, чтобы отменить',
-      done: server => `Переподключено ${server}`,
-      doneTip: 'Свежие учётные данные активны в этом чате',
-      failed: server => `Не удалось переподключить ${server}`
-    },
-    cronSuggestions: {
-      label: 'Запланировать это',
-      tip: phrase => `«${phrase}» звучит как повторяющееся — запланируйте выполнение по расписанию`,
-      prefix: 'Настроить это как запланированную задачу:',
-      done: 'Отмечено для планирования',
-      doneTip: 'Отправьте, и агент создаст задачу'
-    },
     snippets: {
       codeReview: {
         label: 'Рецензия кода',
@@ -3142,8 +3106,11 @@ export const ru = defineLocale({
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
     background: count => `${count} ${RU_NOUN(count, 'фоновая задача', 'фоновые задачи', 'фоновых задач')}`,
+    backgroundTask: 'Фоновая задача',
+    subagent: 'Субагент',
     goalActive: 'Цель активна',
     goalBlocked: 'Цель заблокирована',
+    goalNeedsYou: 'Цель ждёт вас',
     goalDone: 'Цель выполнена',
     goalPaused: 'Цель на паузе',
     goalWaiting: 'Цель ожидает',
@@ -3151,6 +3118,7 @@ export const ru = defineLocale({
     todos: (done, total) => `Задачи ${done}/${total}`,
     previousTodos: (done, total) => `Прошлые задачи ${done}/${total}`,
     running: 'Выполняется',
+    tasksRunning: count => `${count} ${RU_PLURAL(count, 'задача выполняется', 'задачи выполняются', 'задач выполняются')}`,
     stop: 'Стоп',
     dismiss: 'Скрыть',
     exit: code => `exit ${code}`,
@@ -3224,7 +3192,7 @@ export const ru = defineLocale({
       heartbeatEveryHours: hours => `каждые ${hours}ч`,
       heartbeatEverySeconds: seconds => `каждые ${seconds}с`,
       heartbeatNext: time => `следующий ${time}`,
-      heartbeatDueWaitingForIdle: 'пора — ожидание простоя',
+      dueWaitingForIdle: 'пора — ожидание простоя',
       heartbeatActions: 'Действия пульса',
       pauseHeartbeat: 'Приостановить пульс',
       resumeHeartbeat: 'Возобновить пульс',
@@ -3273,6 +3241,8 @@ export const ru = defineLocale({
       scopeUncommitted: 'Незакоммиченные',
       scopeBranch: 'Ветка',
       scopeLastTurn: 'Последний ход',
+      pinnedTo: title => `Закреплено за чатом «${title}»`,
+      pinnedToOtherChat: 'Закреплено за другим чатом',
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,
@@ -3289,6 +3259,10 @@ export const ru = defineLocale({
       branchOffFrom: base => `Новая ветка от ${base}`,
       switchTo: branch => `Переключиться на ${branch}`,
       switchFailed: branch => `Не удалось переключиться на ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
+      sessionBranches: count => `Ветки: ${count}`,
+      sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
+      mainLane: 'Этот чат',
       worktrees: 'Worktrees'
     }
   },
@@ -3324,7 +3298,11 @@ export const ru = defineLocale({
     gitUnusable: 'Hermes не удалось запустить Git на этом компьютере, поэтому проверить обновления не получилось.',
     latestBody: 'У вас последняя версия.',
     versionDetailsDistributionStore: 'Microsoft Store',
+    versionDetailsClient: 'Это устройство',
+    versionDetailsBackend: 'Подключённый бэкенд',
     latestBodyBackend: 'Бэкенд работает на последней версии.',
+    latestBodyBackendTrack: track => `Бэкенд работает на последней версии (${track}).`,
+    latestBodyBackendAhead: track => `Бэкенд опережает последний релиз (${track}).`,
     allSetTitle: 'Всё готово',
     availableTitle: 'Доступно новое обновление',
     availableBody: 'Новая версия Hermes готова к установке.',
@@ -3332,6 +3310,9 @@ export const ru = defineLocale({
     availableBodyBackend: 'Новая версия подключённого бэкенда Hermes готова к установке.',
     availableBodyNoChangelog: 'Новая версия готова. Заметки о выпуске недоступны для этого типа установки.',
     updateNow: 'Обновить сейчас',
+    restartToUpdate: 'Перезапустить для обновления',
+    updateStagedReady: 'Обновление готово — перезапустите для применения',
+    updatePreparingBackground: 'Подготовка обновления в фоне…',
     maybeLater: 'Возможно позже',
     moreChanges: count => `+ ещё ${count} ${RU_NOUN(count, 'изменение', 'изменения', 'изменений')} включено.`,
     copyFullLog: 'Скопировать полный список изменений',
@@ -3385,6 +3366,7 @@ export const ru = defineLocale({
     changeLogOther: 'Другие улучшения',
     changeLogFallbackLabel: 'В этом обновлении',
     changeLogFallbackItem: 'Улучшения и исправления',
+    wait: ruUpdateWait,
     applyStatus: {
       preparing: 'Обновляем бэкенд…',
       pulling: 'Бэкенд обновляется…',
@@ -3418,10 +3400,6 @@ export const ru = defineLocale({
       'Рантайм Hermes обновлён, но само приложение — ещё старая сборка: новые функции интерфейса (например, Bot Mode) не появятся до обновления. Запустите обновление ниже, чтобы пересобрать приложение. Если предупреждение не исчезнет, переустановите с последнего установщика.',
     bundleOutOfSyncAction: 'Скачать установщик',
     checkingShort: 'Проверка…'
-  },
-  guidedGreeting: {
-    line: 'Заходите. Я Hermes. Дайте мне пару минут — обустрою тут всё под вас, а потом займёмся тем, что вам правда нужно.\n\nДля начала: как к вам обращаться?',
-    nameSuggestion: (name: string) => `(Могу звать вас просто ${name}, если так удобнее.)`
   },
   install: {
     stageStates: {
@@ -3496,83 +3474,7 @@ export const ru = defineLocale({
     copyOutput: 'Копировать вывод',
     reloadRetry: 'Перезагрузить и повторить'
   },
-  onboarding: {
-    headerTitle: 'Настроим для вас Hermes Agent',
-    headerDesc: 'Подключите провайдера модели, чтобы начать общение. Большинство вариантов — в один клик.',
-    preparingInstall: 'Hermes завершает установку. Обычно это занимает меньше минуты при первом запуске.',
-    starting: 'Запускаем Hermes…',
-    lookingUpProviders: 'Ищем провайдеров...',
-    collapse: 'Свернуть',
-    otherProviders: 'Другие провайдеры',
-    haveApiKey: 'У меня есть API-ключ',
-    chooseLater: 'Выберу провайдера позже',
-    recommended: 'Рекомендуется',
-    connected: 'Подключено',
-    featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
-    fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
-    openRouterPitch: 'Один ключ, сотни моделей — надёжный вариант по умолчанию',
-    apiKeyOptions: {
-      fireworks: {
-        short: 'прямой API моделей',
-        description: 'Прямой доступ к моделям на хостинге Fireworks AI.'
-      },
-      openrouter: {
-        short: 'один ключ, много моделей',
-        description: 'Сотни моделей за одним ключом. Хороший вариант по умолчанию для новых установок.'
-      },
-      openai: { short: 'модели класса GPT', description: 'Прямой доступ к моделям OpenAI.' },
-      gemini: { short: 'модели Gemini', description: 'Прямой доступ к моделям Google Gemini.' },
-      xai: { short: 'модели Grok', description: 'Прямой доступ к моделям xAI Grok.' },
-      local: {
-        short: 'self-hosted',
-        description:
-          'Укажите Hermes локальный или self-hosted OpenAI-совместимый endpoint (vLLM, llama.cpp, Ollama и т.д.).'
-      }
-    },
-    backToSignIn: 'Назад ко входу',
-    getKey: 'Получить ключ',
-    replaceCurrent: 'Заменить текущее значение',
-    pasteApiKey: 'Вставьте API-ключ',
-    localApiKeyPlaceholder: 'API-ключ (необязательно — только если ваш endpoint его требует)',
-    couldNotSave: 'Не удалось сохранить учётные данные.',
-    connecting: 'Подключение',
-    update: 'Обновить',
-    flowSubtitles: {
-      pkce: 'Откроет браузер для входа, затем продолжит здесь',
-      device_code: 'Откроет страницу подтверждения в браузере — Hermes подключится автоматически',
-      external: 'Войдите один раз в терминале, затем вернитесь в чат'
-    },
-    startingSignIn: provider => `Начинаем вход для ${provider}...`,
-    verifyingCode: provider => `Проверяем ваш код через ${provider}...`,
-    connectedProvider: provider => `${provider} подключён`,
-    connectedPicking: provider => `${provider} подключён. Выбираем модель по умолчанию...`,
-    signInFailed: 'Вход не удался. Попробуйте снова.',
-    pickDifferentProvider: 'Выбрать другого провайдера',
-    signInWith: provider => `Войти через ${provider}`,
-    openedBrowser: provider => `Мы открыли ${provider} в вашем браузере.`,
-    authorizeThere: 'Авторизуйте Hermes там.',
-    copyAuthCode: 'Скопируйте код авторизации и вставьте его ниже.',
-    pasteAuthCode: 'Вставьте код авторизации',
-    reopenAuthPage: 'Открыть страницу авторизации снова',
-    autoBrowser: provider =>
-      `Мы открыли ${provider} в вашем браузере. Авторизуйте Hermes там, и подключение произойдёт автоматически — ничего копировать и вставлять не нужно.`,
-    reopenSignInPage: 'Открыть страницу входа снова',
-    waitingAuthorize: 'Ждём вашей авторизации...',
-    externalPending: provider =>
-      `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
-    signedIn: 'Я вошёл',
-    deviceCodeOpened: provider => `Мы открыли ${provider} в вашем браузере. Введите там этот код:`,
-    reopenVerification: 'Открыть страницу подтверждения снова',
-    copy: 'Копировать',
-    defaultModel: 'Модель по умолчанию',
-    freeTier: 'Бесплатный тариф',
-    pro: 'Pro',
-    free: 'Free',
-    price: (input, output) => `${input} вход / ${output} выход за Mtok`,
-    change: 'Изменить',
-    startChatting: 'Начать',
-    docs: provider => `Документация ${provider}`
-  },
+  onboarding: ruOnboarding,
   modelPicker: {
     title: 'Сменить модель',
     current: 'текущая:',
@@ -3590,7 +3492,36 @@ export const ru = defineLocale({
     wasPrice: 'было',
     customModel: 'Своя модель',
     addCustomModelAction: 'Добавить свою модель…',
-    customModelPlaceholder: 'Введите id модели, например openai/gpt-5'
+    customModelPlaceholder: 'Введите id модели, например openai/gpt-5',
+    customModelUse: (model, provider) => `Использовать «${model}» как свою модель в ${provider}`,
+    today: 'Сегодня',
+    week: 'Неделя',
+    month: 'Месяц',
+    topTier: 'Крупные модели (в месяц)',
+    included: 'Все модели ниже включены',
+    pausedRenewal: 'пауза: оплата не прошла',
+    pausedOther: 'пауза',
+    includedUsedUp: 'Включённый объём исчерпан',
+    limitReached: name => `Достигнут ${name}`,
+    limitNames: {
+      day: 'дневной лимит',
+      month: 'месячный лимит',
+      top_tier: 'месячный лимит крупных моделей',
+      week: 'недельный лимит'
+    },
+    limitThenCredits: 'платные модели теперь используют ваши кредиты (оплата по факту)',
+    limitThenCreditsLarge: 'крупные модели теперь используют ваши кредиты (оплата по факту)',
+    limitThenWait: 'до сброса только бесплатные модели',
+    limitThenWaitLarge: 'крупные модели приостановлены до сброса',
+    percentUsed: percent => `${percent} использовано`,
+    resetsIn: duration => `сброс через ${duration}`,
+    usageFree: 'Бесплатно',
+    usageBasis: model => `1× = цена ${model}`,
+    usageMultiplierTip: (multiplier, model) =>
+      `Расходует за запрос примерно в ${multiplier}× больше лимита тарифа, чем ${model}.`,
+    usageLessTip: model => `Расходует за запрос меньше лимита тарифа, чем ${model}.`,
+    sectionRecommended: 'Рекомендуемые',
+    sectionOther: 'Другие модели'
   },
 
   modelVisibility: {
@@ -3610,23 +3541,14 @@ export const ru = defineLocale({
     windowControls: 'Управление окном',
     paneControls: 'Управление панелями',
     appControls: 'Управление приложением',
-    modelMenu: {
-      search: 'Поиск моделей',
-      noModels: 'Модели не найдены',
-      editModels: 'Изменить модели…',
-      followDefault: 'Использовать модель по умолчанию из настроек',
-      refreshModels: 'Обновить модели',
-      fast: 'Быстрая',
-      free: 'бесплатно',
-      cacheRead: 'чтение из кэша',
-      priceTitle: (input: string, output: string, cache: string) =>
-        `Вход ${input}/Mtok · Выход ${output}/Mtok` + (cache ? ` · Чтение из кэша ${cache}/Mtok` : '')
-    },
+    modelMenu: ruModelMenu,
     modelOptions: {
       noOptions: 'Для этой модели нет опций',
       options: 'Опции',
       thinking: 'Размышление',
       fast: 'Быстрая',
+      ultrafast: 'Ultrafast',
+      useStandardSpeed: 'Использовать стандартную скорость',
       effort: 'Усилия',
       minimal: 'Минимально',
       low: 'Низкое',
@@ -3637,9 +3559,14 @@ export const ru = defineLocale({
       ultra: 'Ультра',
       sendsOnRoute: (level: string) => `на этом маршруте отправляется ${level}`,
       updateFailed: 'Не удалось обновить опцию модели',
-      fastFailed: 'Не удалось обновить быстрый режим'
+      fastFailed: 'Не удалось обновить быстрый режим',
+      daybreak: 'Daybreak',
+      daybreakFailed: 'Не удалось обновить Daybreak',
+      extendedContext: (size: string) => `Контекст ${size}`
     },
     gatewayMenu: {
+      connectionLabel: 'Подключение',
+      inferenceLabel: 'Инференс',
       gateway: 'Шлюз',
       connected: 'Подключён',
       connecting: 'Подключение',
@@ -3653,9 +3580,28 @@ export const ru = defineLocale({
       connection: label => `Соединение: ${label}`,
       recentActivity: 'Недавняя активность',
       viewAllLogs: 'Все журналы →',
-      messagingPlatforms: 'Платформы сообщений'
+      messagingPlatforms: 'Платформы сообщений',
+      machineStatus: (machine, status) => `Состояние ${machine}: ${status}`,
+
+      address: 'Адрес',
+      deviceActions: device => `Действия и сведения об устройстве: ${device}`,
+      expandAgentsFor: device => `Развернуть агентов устройства ${device}`,
+      collapseAgentsFor: device => `Свернуть агентов устройства ${device}`,
+      openInSettings: 'Открыть в настройках',
+      ordering: 'Порядок',
+      troubleshootConnection: 'Диагностика подключения',
+      viewActivity: 'Просмотреть активность',
+      reconnectDevice: 'Переподключить это устройство',
+      checkAgain: 'Проверить снова',
+      switchToMachine: 'Переключиться на этот шлюз',
+      machineSettings: 'Шлюзы',
+      restartTitle: 'Перезапустить шлюз?',
+      restartBody:
+        'Выполняющиеся ответы на этом шлюзе остановятся. Через несколько секунд он вернётся и переподключится сам.'
     },
     approvalMode: {
+      perProfile: 'Для каждого профиля',
+      perProfileDescription: 'Режим подтверждения задаётся отдельно для каждого профиля. Откройте бота или профиль, чтобы изменить его режим.',
       title: 'Режим подтверждения',
       ariaLabel: mode => `Режим подтверждения: ${mode}`,
       manual: 'Ручной',
@@ -3663,7 +3609,9 @@ export const ru = defineLocale({
       smart: 'Умный',
       smartDescription: 'Автоматически оценивать действия и спрашивать при необходимости',
       off: 'Выкл',
-      offDescription: 'Выполнять без запросов подтверждения'
+      offDescription: 'Выполнять без запросов подтверждения',
+      unread: 'Неизвестно',
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
     },
     statusbar: {
       unknown: 'неизвестно',
@@ -3686,8 +3634,17 @@ export const ru = defineLocale({
       closeCommandCenter: 'Закрыть командный центр',
       openCommandCenter: 'Открыть командный центр',
       showTerminal: 'Показать терминал',
+      promptCacheLive: 'Кэш активен',
+      promptCacheCold: 'Кэш остыл',
+      promptCacheLiveTitle: until =>
+        `Кэш промпта активен до ${until} — следующее сообщение использует его, обойдётся дешевле и начнётся быстрее`,
+      promptCacheColdTitle: 'Кэш промпта остыл — следующее сообщение заново обработает весь промпт по полной цене',
+      togglePromptCache: 'Кэш промпта',
       hideTerminal: 'Скрыть терминал',
       gateway: 'Шлюз',
+      backend: 'Бэкенд',
+      messagingStopped: 'шлюз сообщений остановлен',
+      messagingDegraded: name => `${name} недоступен`,
       gatewayReady: 'готов',
       gatewayNeedsSetup: 'нужна настройка',
       gatewayChecking: 'проверка',
@@ -3709,6 +3666,7 @@ export const ru = defineLocale({
       toggleTokensPerSecond: 'Токенов в секунду',
       toggleVersion: 'Версия и обновления',
       toggleWorkspace: 'Рабочее пространство',
+      moreProjects: 'Другие проекты',
       cacheHitRateTitle: 'Доля попаданий в кэш промпта за сеанс — кэшированные токены дешевле, чем выше, тем дешевле',
       tokensPerSecondTitle: 'Выходных токенов в секунду, среднее за последние 10 вызовов модели',
       agents: 'Агенты',
@@ -3737,6 +3695,15 @@ export const ru = defineLocale({
           system_prompt: 'Системный промпт',
           tool_definitions: 'Определения инструментов'
         },
+        compact: {
+          action: 'Сжать диалог',
+          busyHint: 'Сначала завершите или остановите текущий ответ',
+          confirm: 'Сжать',
+          hint: 'Сожмите старый контекст, чтобы освободить место. Разговор продолжится здесь же.',
+          question: 'Сжать этот диалог в краткое изложение?',
+          questionNamed: title => `Сжать «${title}» в краткое изложение?`,
+          working: 'Сжимаю…'
+        },
         empty: 'Данных контекста пока нет',
         loading: 'Загрузка разбивки…',
         percentFull: percent => `${percent}% занято`,
@@ -3757,6 +3724,7 @@ export const ru = defineLocale({
     }
   },
   rightSidebar: {
+    terminalDropUnquotable: (shell, paths) => `Эти имена нельзя безопасно ввести в ${shell}: ${paths}`,
     terminalReadOnly: 'Вывод только для чтения',
     terminalReadOnlyHelp:
       'Чтобы ответить на запрос, остановите фоновую команду и запустите её в новом терминале. Он откроет отдельную оболочку и не подключится к этому процессу.',
@@ -3801,10 +3769,22 @@ export const ru = defineLocale({
     terminalNew: 'Новый терминал',
     terminalCloseOthers: 'Закрыть другие',
     terminalCloseAll: 'Закрыть все',
+    terminalNewOn: 'Новый терминал на…',
+    terminalGatewayRemoved: 'Удалённый шлюз',
+    terminalGatewayRemovedBody:
+      'Шлюз, на котором работал этот терминал, удалён, поэтому его нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayNoShellBody:
+      'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
+    terminalDisconnectedBody:
+      'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
     addToChat: 'Добавить в чат'
   },
   preview: {
     tab: 'Предпросмотр',
+    pin: 'Закрепить в рабочем пространстве',
+    unpin: 'Открепить от рабочего пространства',
     closePane: 'Закрыть панель предпросмотра',
     loading: 'Загрузка предпросмотра',
     unavailable: 'Предпросмотр недоступен',
@@ -3830,6 +3810,7 @@ export const ru = defineLocale({
     editing: 'Изменение',
     unsavedChanges: 'Несохранённые изменения',
     saveFailed: message => `Не удалось сохранить: ${message}`,
+    saveScopeChanged: 'Чтобы сохранить этот черновик, вернитесь к исходному подключению и профилю.',
     diskChangedTitle: 'Файл изменился на диске',
     diskChangedBody:
       'Этот файл изменился с момента открытия. Перезаписать его вашей версией или сбросить правки и перезагрузить?',
@@ -3856,51 +3837,7 @@ export const ru = defineLocale({
       sentMessage: count =>
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
-    web: {
-      appFailedToBoot: 'Приложение предпросмотра не запустилось',
-      serverNotFound: 'Сервер не найден',
-      remoteLoopback:
-        'Этот адрес указывает на машину, на которой работает ваш агент, а не на эту. Панель браузера загружает страницы локально, поэтому для удалённого dev-сервера нужен порт-форвардинг или доступный hostname.',
-      failedToLoad: 'Не удалось загрузить предпросмотр',
-      tryAgain: 'Попробовать снова',
-      restarting: 'Hermes перезапускается...',
-      askRestart: 'Попросить Hermes перезапустить сервер',
-      lookingRestart: taskId => `Hermes ищет сервер предпросмотра для перезапуска (${taskId})`,
-      restartingTitle: 'Перезапуск сервера предпросмотра',
-      restartingMessage: 'Hermes работает в фоне. Следите за прогрессом в консоли предпросмотра.',
-      startRestartFailed: message => `Не удалось запустить перезапуск сервера: ${message}`,
-      restartFailed: 'Перезапуск сервера не удался',
-      hideConsole: 'Скрыть консоль предпросмотра',
-      showConsole: 'Показать консоль предпросмотра',
-      hideDevTools: 'Скрыть DevTools предпросмотра',
-      openDevTools: 'Открыть DevTools предпросмотра',
-      goBack: 'Назад',
-      goForward: 'Вперёд',
-      reload: 'Перезагрузить страницу',
-      address: 'Адрес',
-      addressPlaceholder: 'Введите адрес',
-      blankPageBody: 'Введите адрес выше, чтобы просматривать, или попросите Hermes открыть страницу.',
-      finishedRestarting: message => `Hermes завершил перезапуск сервера предпросмотра${message ? `: ${message}` : ''}`,
-      failedRestarting: message => `Перезапуск сервера не удался: ${message}`,
-      unknownError: 'неизвестная ошибка',
-      restartedTitle: 'Сервер предпросмотра перезапущен',
-      reloadingNow: 'Перезагружаем предпросмотр.',
-      restartFailedTitle: 'Перезапуск предпросмотра не удался',
-      restartFailedMessage: 'Hermes не смог перезапустить сервер.',
-      stillWorking:
-        'Hermes всё ещё работает, но результата перезапуска пока нет. Команда сервера может выполняться в foreground.',
-      workspaceReloading: 'Рабочее пространство изменилось, перезагружаем предпросмотр',
-      fileChanged: url => `Файл изменился, перезагружаем предпросмотр: ${url}`,
-      filesChanged: (count, url) =>
-        `${count} ${RU_NOUN(count, 'изменение файла', 'изменения файла', 'изменений файла')}, перезагружаем предпросмотр: ${url}`,
-      watchFailed: message => `Не удалось отслеживать файл предпросмотра: ${message}`,
-      moduleMimeDescription:
-        'Модульные скрипты раздаются с неверным MIME-типом. Обычно это значит, что статический файл-сервер раздаёт Vite/React-приложение вместо dev-сервера проекта.',
-      loadFailedConsole: (code, message) => `Не удалось загрузить${code ? ` (${code})` : ''}: ${message}`,
-      unreachableDescription: 'Страница предпросмотра недоступна.',
-      openTarget: url => `Открыть ${url}`,
-      fallbackTitle: 'Предпросмотр'
-    }
+    web: ruPreviewWeb
   },
   interfaceMode: {
     title: 'Режим интерфейса',
@@ -3914,6 +3851,12 @@ export const ru = defineLocale({
     advanced: {
       label: 'Расширенный',
       description: 'Для разработчиков. Терминал, файлы, diff, строка состояния и раскладки — как вы их настроили.'
+    },
+    actions: {
+      switchToAdvanced: 'Переключиться в расширенный режим',
+      switchToSimple: 'Переключиться в простой режим',
+      currentlySimple: 'Сейчас простой режим',
+      currentlyAdvanced: 'Сейчас расширенный режим'
     }
   },
   zones: {
@@ -3923,6 +3866,7 @@ export const ru = defineLocale({
     hideStripTab: title => `Скрыть ${title}`,
     zoneMenuLabel: title => `Параметры зоны для ${title}`,
     lastTabKeptTitle: 'Последняя вкладка остаётся',
+    resizePanes: 'Изменить размер панелей',
     lastTabKeptBody:
       'В этой зоне нужна хотя бы одна видимая вкладка. Сначала покажите другую вкладку или сверните всю боковую панель.',
     toggleStripTab: title => `Переключить вкладку ${title}`,
@@ -3964,7 +3908,8 @@ export const ru = defineLocale({
     saveApply: 'Сохранить и применить',
     notExpressible: 'эта расстановка зацеплена (pinwheel) — пока не выразима как вложенные разделения',
     zoneCount: count => `${count} ${RU_NOUN(count, 'зона', 'зоны', 'зон')}`,
-    tabCount: count => `${count} ${RU_NOUN(count, 'вкладка', 'вкладки', 'вкладок')}`
+    tabCount: count => `${count} ${RU_NOUN(count, 'вкладка', 'вкладки', 'вкладок')}`,
+    tabActions: title => `Действия: ${title}`
   },
   contextMenu: {
     link: {
@@ -3991,9 +3936,37 @@ export const ru = defineLocale({
   },
   assistant: {
     thread: {
+      errorSwitchToModel: (model: string, note?: string) =>
+        note ? `Переключиться на ${model} (${note})` : `Переключиться на ${model}`,
+      errorSwitchModelFailed: 'Не удалось переключить модель',
+      errorUseCredits: 'Включить «Продолжать за кредиты»',
+      errorUseCreditsFailed: 'Не удалось включить «Продолжать за кредиты»',
+      errorAddCredits: 'Пополнить кредиты',
+      errorOpenBillingSettings: 'Открыть настройки оплаты',
+      errorHideDetails: 'Скрыть подробности ошибки',
+      errorDetailsCopy: 'Копировать подробности',
+      errorCopyRaw: 'Копировать ошибку',
+      errorContinue: 'Продолжить',
+      errorOpenProviderSettings: provider => `Открыть настройки ${provider}`,
+      errorOpenSetupGuide: 'Открыть руководство по настройке',
+      errorSetupGuideLink: 'Руководство по настройке',
+      errorOpenModelSettings: 'Открыть настройки модели',
+      errorStartNewChatLink: 'Начать новый чат',
+      errorChooseModelLink: 'Выбрать другую модель',
+      errorRetryAtResetShort: time => `Повторить в ${time}`,
+      errorRateLimitResetBody: (provider, time) => `Вы достигли лимита запросов ${provider}. Он сбросится в ${time}.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
+      waitingForModel: model => `Ожидание ${model}`,
+      waitingForResponse: 'Ожидание ответа',
+      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
+      waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
+      waitingSlowResponse: 'Дольше обычного',
+      stillThinking: 'Всё ещё думает',
+      reviewingToolOutput: 'Обработка вывода инструмента',
+      continuingWithModel: model => `Продолжение с ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -4002,7 +3975,10 @@ export const ru = defineLocale({
       thought: 'Помыслил',
       thoughtBriefly: 'Кратко подумал',
       thoughtFor: duration => `Думал ${duration}`,
+      worked: 'Работал',
+      workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
+      reviewGroup: count => `${count} ${RU_PLURAL(count, 'проверка', 'проверки', 'проверок')} самоулучшения`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
       copy: 'Копировать',
@@ -4011,16 +3987,27 @@ export const ru = defineLocale({
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
+      ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',
       readAloudFailed: 'Не удалось зачитать вслух',
+      saidAloud: 'Сказано вслух',
+      youSaid: 'Вы сказали:',
       preparingAudio: 'Подготовка аудио...',
       stopReading: 'Остановить чтение',
       readAloud: 'Зачитать вслух',
       copyFullResponse: 'Копировать весь ответ',
       readAloudFullResponseHint: 'Shift+клик: прочитать весь ответ',
+      contentRefusedNotice: 'Это сообщение отклонено фильтром безопасности модели — попробуйте другой запрос.',
+      failedTurnRetry: {
+        before: 'Ваш запрос не был обработан. ',
+        action: 'Отправьте его снова',
+        after: ', если всё ещё хотите, чтобы я его выполнил.'
+      },
       editMessage: 'Изменить сообщение',
       expandMessage: 'Развернуть сообщение',
+      pinPrompts: 'Закреплять запросы',
+      unpinPrompts: 'Открепить запросы',
       scrollToBottom: 'Прокрутить вниз',
       stop: 'Стоп',
       restorePrevious: 'Восстановить предыдущий чекпоинт',
@@ -4034,36 +4021,9 @@ export const ru = defineLocale({
       sendEdited: 'Отправить изменённое сообщение',
       attachingFile: 'Прикрепление…'
     },
-    approval: {
-      gatewayDisconnected: 'Шлюз Hermes не подключён',
-      sendFailed: 'Не удалось отправить ответ на подтверждение',
-      run: 'Выполнить',
-      command: 'Команда',
-      moreOptions: 'Больше опций подтверждения',
-      allowSession: 'Разрешить в этом сеансе',
-      alwaysAllowMenu: 'Всегда разрешать…',
-      jumpToApproval: 'Нужно подтверждение',
-      reject: 'Отклонить',
-      alwaysTitle: 'Всегда разрешать эту команду?',
-      alwaysDescription: pattern =>
-        `Это добавит паттерн «${pattern}» в ваш постоянный список разрешений (~/.hermes/config.yaml). Hermes больше не будет спрашивать о подобных командах — ни в этом сеансе, ни в будущем.`,
-      alwaysAllow: 'Всегда разрешать'
-    },
-    clarify: {
-      notReady: 'Запрос уточнения ещё не готов',
-      gatewayDisconnected: 'Шлюз Hermes не подключён',
-      sendFailed: 'Не удалось отправить ответ на уточнение',
-      loadingQuestion: 'Загрузка вопроса…',
-      other: 'Другое (введите ответ)',
-      placeholder: 'Введите ваш ответ…',
-      skip: 'Пропустить',
-      skipped: 'Пропущено',
-      noAnswer: 'Нет ответа',
-      confirmAndContinueLabel: 'Подтвердить и продолжить',
-      questionProgress: (answered, total) => `Ответ дан на ${answered} из ${total}`,
-      notDelivered:
-        'Этот вопрос не дошёл до приложения, поэтому ответить здесь нельзя. Нажмите «Стоп», чтобы завершить ход, и ответьте в чате.'
-    },
+    approval: ruApproval,
+    clarify: ruClarify,
+    themePicker: ruThemePicker,
     catalogInstall: {
       preparing: 'Готовим установку…',
       install: 'Установить',
@@ -4077,7 +4037,7 @@ export const ru = defineLocale({
       hideNames: 'скрыть имена',
       skill: name => `навык ${name}`,
       kind: { plugin: 'плагин', skill: 'навык' },
-      tier: { official: 'официальный', community: 'сообщество' },
+      tier: { official: 'официальный', verified: 'проверенный', community: 'сообщество' },
       targetProfile: profile => `Установка в ваш профиль ${profile}`,
       sendFailed: 'Не удалось отправить ответ. Попробуйте ещё раз.',
       commitLabel: 'Коммит',
@@ -4099,6 +4059,20 @@ export const ru = defineLocale({
       authorized: server => `${server} авторизован`,
       failed: server => `Настройка не удалась для ${server}`,
       toolCount: count => `${count} ${RU_NOUN(count, 'инструмент', 'инструмента', 'инструментов')}`,
+      launchCommand: target => `Запускает: ${target}`,
+      launchRemote: target => `Подключается к: ${target}`,
+      updateTitle: 'Обновить MCP-серверы',
+      updated: server => `Сервер ${server} обновлён`,
+      disableTitle: 'Отключить MCP-серверы',
+      removeTitle: 'Удалить MCP-серверы',
+      updateAction: 'Обновить',
+      disableAction: 'Отключить',
+      removeAction: 'Удалить',
+      disabled: server => `Сервер ${server} отключён`,
+      removed: server => `Сервер ${server} удалён`,
+      launchPrevious: target => `Ранее: ${target}`,
+      launchEnv: keys => `Окружение: ${keys}`,
+      launchCwd: dir => `Рабочая папка: ${dir}`,
       envRequired: 'Сначала заполните обязательные учётные данные',
       sendFailed: 'Не удалось отправить ответ на настройку MCP',
       reloadFailed: 'Сервер сохранён, но перезагрузка MCP-инструментов не удалась — они загрузятся в следующем сеансе',
@@ -4116,6 +4090,7 @@ export const ru = defineLocale({
       copyFile: 'Копировать файл',
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
+      notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',
@@ -4143,6 +4118,12 @@ export const ru = defineLocale({
       resultUnavailable: 'Результат недоступен',
       resultInterrupted: 'Прервано',
       memoryWriteNoted: 'Запись в память отмечена',
+      previewSummary: size => `Предпросмотр (всего ${size})`,
+      previewSummaryUnknown: 'Показан предпросмотр',
+      showAllOutput: 'Показать всё',
+      loadingFullOutput: 'Загрузка…',
+      loadFullOutputFailed: 'Не удалось загрузить полный вывод',
+      retryLoadFullOutput: 'Повторить',
       actions: {
         read: 'Чтение',
         reading: 'Читает',
@@ -4222,10 +4203,11 @@ export const ru = defineLocale({
   prompts: {
     gatewayDisconnected: 'Шлюз Hermes не подключён',
     sudoSendFailed: 'Не удалось отправить пароль sudo',
+    sudoRequestClosed: 'Команда больше не ждёт пароль. Запустите её снова.',
     secretSendFailed: 'Не удалось отправить секрет',
     sudoTitle: 'Пароль администратора',
     sudoDesc:
-      'Проверьте команду перед вводом пароля sudo. Пароль отправляется агенту, который её выполняет, и кэшируется на время сеанса.',
+      'Проверьте команду перед вводом пароля sudo. Hermes хранит его в памяти и передаёт sudo, а не модели, для этой команды и всех последующих команд sudo в этом сеансе. Вывод команды по-прежнему передаётся модели.',
     sudoCommandUnavailable: 'Агент не предоставил команду. Отмените запрос, если не можете проверить её в разговоре.',
     sudoInstallDesc:
       'Hermes нужен ваш пароль sudo, чтобы установить пакеты Bot Screen (TigerVNC + Xfce) на хосте шлюза. Он отправляется только на этот хост.',
@@ -4236,14 +4218,17 @@ export const ru = defineLocale({
   },
   desktop: {
     audioReadFailed: 'Не удалось прочитать записанное аудио',
+    sessionOpenFailed: 'Не удалось открыть этот сеанс',
     sessionUnavailable: 'Сеанс недоступен',
+    sessionOwnerConflictTitle: 'Не удалось открыть этот чат',
+    sessionOwnerConflictBody:
+      'Другой чат с тем же ID уже открыт. Сначала закройте его или откройте этот чат в новом окне.',
     createSessionFailed: 'Не удалось создать новый сеанс',
     promptFailed: 'Промпт не удался',
-    staleSessionTitle: 'Чат устарел',
-    staleSessionBody:
-      'Это окно отставало от другого вида того же чата. Загружены последние сообщения. Отправьте снова, если всё ещё хотите.',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
+    steerAttachmentsIgnoredBody:
+      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,
@@ -4261,6 +4246,7 @@ export const ru = defineLocale({
     setProfileFailed: 'Не удалось установить профиль',
     sttDisabled: 'Распознавание речи отключено в настройках.',
     stopFailed: 'Остановка не удалась',
+    stopRetry: 'Повторить',
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',
@@ -4277,6 +4263,9 @@ export const ru = defineLocale({
     sessionBusy: 'Сеанс занят',
     branchStopCurrent: 'Остановите текущий ход перед ветвлением этого чата.',
     branchNoText: 'В этом сообщении нет текста, от которого можно ответвить.',
+    branchHistoryMissing: 'Этого хода больше нет в сохранённой истории чата, поэтому ответвить нечего.',
+    branchHistoryTooLarge: 'Этот чат слишком большой, чтобы загрузить его целиком, поэтому ход из ранней истории нельзя ответвить. Ответвите более поздний ход.',
+    branchHistoryUnreadable: 'Не удалось прочитать сохранённую историю чата, поэтому этот ход не был ответвлён. Попробуйте ещё раз.',
     branchTitle: n => `Черновик: Ветка #${n}`,
     branchFailed: 'Ветвление не удалось',
     deleteFailed: 'Удаление не удалось',
@@ -4304,15 +4293,19 @@ export const ru = defineLocale({
     openImage: 'Открыть изображение',
     downloadImage: 'Скачать изображение',
     savingImage: 'Сохранение изображения',
+    previousImage: 'Предыдущее изображение',
+    nextImage: 'Следующее изображение',
     imagePreviewFailed: 'Предпросмотр изображения не удался',
     imageAttach: 'Прикрепление изображения',
     imageWriteFailed: 'Не удалось записать изображение на диск.',
     imageAttachFailed: 'Прикрепление изображения не удалось',
+    attachFailed: 'Прикрепление не удалось',
     attachImages: 'Прикрепить изображения',
     clipboard: 'Буфер обмена',
     noClipboardImage: 'Изображение в буфере обмена не найдено',
     clipboardPasteFailed: 'Вставка из буфера обмена не удалась',
     dropFiles: 'Перетащите файлы',
+    dropFilesMore: (count: number) => `и ещё ${count}`,
     handoff: {
       pickPlatform: 'Выберите назначение',
       success: platform => `Передаём в ${platform}. Возобновите здесь в любой момент.`,
@@ -4350,5 +4343,25 @@ export const ru = defineLocale({
       description: 'Показывает мобильную боковую панель.',
       toggle: open => `${open ? 'Показать' : 'Скрыть'} боковую панель`
     }
+  },
+  pageDescriptions: {
+    library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
+    agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
+    providers: 'Сервисы ИИ, на которых работают ваши агенты. Войдите в аккаунт или добавьте ключ.',
+    toolsKeys: 'Ключи, которые позволяют агентам использовать внешние инструменты, например веб-поиск или голос.',
+    mainModel: 'Модель, с которой начинаются новые чаты, и насколько глубоко она думает.',
+    behavior: 'Как ваши агенты общаются с вами и что показывают в чате.',
+    projectsDiscovery:
+      'Где ваши агенты работают на этом компьютере и какие папки Hermes проверяет на наличие проектов.'
+  },
+  freeTier: {
+    offer: {
+      heading: 'Продолжайте с Hermes',
+      body: 'Вы пользуетесь бесплатным лимитом. Если продолжите работать с Hermes, скоро начнёте упираться в ограничения. Войдите с бесплатной учётной записью Nous, чтобы получить больший лимит.',
+      signIn: 'Войти',
+      notNow: 'Не сейчас'
+    }
   }
-})
+} satisfies TranslationOverrides
+
+export const ru = defineLocale(ruOverrides)

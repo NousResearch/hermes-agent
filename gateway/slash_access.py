@@ -11,14 +11,49 @@ site in ``gateway/run.py`` via the live registry; never affects plain chat.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
+
+from gateway.session_identity import receiving_bridge_home
+from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
 # they can do. ``user_allowed_commands`` only adds to this set, never restricts it.
-_ALWAYS_ALLOWED_FOR_USERS: FrozenSet[str] = frozenset({"help", "whoami"})
+_ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset({"help", "whoami"})
 
 _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
+
+# Forms of an allowed command that also need their own ``user_allowed_commands`` key (each was its
+# own command before it folded in): ``goal-add`` (/goal add|remove|subgoals), ``model-runtime``
+# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>).
+# A list written before the fold still names the retired command: it grants what replaced it.
+_RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
+                         "commands": "help-pages", "topup": "billing"}
+
+
+def display_command(key: str) -> str:
+    """``/name`` for a command, or the invocation a folded permission key admits (never the key)."""
+    from hermes_cli.commands import FOLDED_PERMISSION_FORMS
+    return FOLDED_PERMISSION_FORMS.get(key, f"/{key}")
+
+
+def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
+    """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
+    own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never
+    sets or clears the goal; ``model-runtime`` alone runs /model --runtime but never switches models).
+    /status also admits ``status-egress`` alone, which answers only what /egress showed. /help pages
+    stay on the always-allowed /help: its handler falls back to the one-page help without
+    ``help-pages``."""
+    if canonical == "goal":
+        from hermes_cli.goal_command import is_subgoal_form
+        return ("goal-add",) if is_subgoal_form(args) else (canonical,)
+    if canonical == "model":
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
+    if canonical == "status":
+        return ("status", "status-egress")
+    return (canonical,)
 
 # scope -> (admin list key, user command list key)
 _SCOPE_KEYS = {
@@ -32,20 +67,37 @@ class SlashAccessPolicy:
     """Resolved access policy for one (platform, scope) pair; scope is ``"dm"`` or ``"group"``."""
 
     enabled: bool  # gating active for this scope?
-    admin_user_ids: FrozenSet[str]
-    user_allowed_commands: FrozenSet[str]
+    admin_user_ids: frozenset[str]
+    user_allowed_commands: frozenset[str]
+    # (sender id, admin ids) -> same principal under another form of the id, for platforms whose
+    # senders arrive under a different id than operators list (WhatsApp LID vs phone). None: the raw
+    # id must be listed as-is.
+    same_principal: Optional[Callable[[str, frozenset[str]], bool]] = field(
+        default=None, compare=False, repr=False)
 
     def is_admin(self, user_id: Optional[str]) -> bool:
         # Gating disabled -> everyone is admin so callers can use is_admin/can_run uniformly.
         if not self.enabled:
             return True
-        return bool(user_id) and str(user_id) in self.admin_user_ids
+        if not user_id:
+            return False
+        uid = str(user_id)
+        return uid in self.admin_user_ids or (
+            self.same_principal is not None and self.same_principal(uid, self.admin_user_ids))
+
+    @property
+    def user_runnable_commands(self) -> frozenset[str]:
+        """What a non-admin may run: ``user_allowed_commands``, plus ``deny`` for an ``approve``
+        holder (whoever may approve a pending approval may also refuse it). Excludes the
+        ``_ALWAYS_ALLOWED_FOR_USERS`` floor."""
+        allowed = self.user_allowed_commands
+        return allowed | {"deny"} if "approve" in allowed else allowed
 
     def can_run(self, user_id: Optional[str], canonical_cmd: str) -> bool:
         if self.is_admin(user_id):
             return True
         return bool(canonical_cmd) and (
-            canonical_cmd in _ALWAYS_ALLOWED_FOR_USERS or canonical_cmd in self.user_allowed_commands
+            canonical_cmd in _ALWAYS_ALLOWED_FOR_USERS or canonical_cmd in self.user_runnable_commands
         )
 
 
@@ -58,7 +110,7 @@ _FAIL_CLOSED_POLICY = SlashAccessPolicy(
 )
 
 
-def _coerce_list(raw: Any, normalize: Callable[[str], str] = str) -> FrozenSet[str]:
+def _coerce_list(raw: Any, normalize: Callable[[str], str] = str) -> frozenset[str]:
     """Normalize a YAML-loaded value (None, list/tuple/set, comma string, or scalar) into a
     frozenset of stripped, non-empty strings, applying ``normalize`` to each."""
     if raw is None:
@@ -72,15 +124,18 @@ def _coerce_list(raw: Any, normalize: Callable[[str], str] = str) -> FrozenSet[s
     return frozenset(s for s in (normalize(str(it).strip()) for it in items) if s)
 
 
-def _coerce_id_list(raw: Any) -> FrozenSet[str]:
+def _coerce_id_list(raw: Any) -> frozenset[str]:
     """Normalize an admin/user id list into a frozenset of strings."""
     return _coerce_list(raw)
 
 
-def _coerce_command_list(raw: Any) -> FrozenSet[str]:
+def _coerce_command_list(raw: Any) -> frozenset[str]:
     """Command allowlist: strip leading slashes (``/help`` or ``help``) and lowercase to match
-    how ``resolve_command()`` stores names."""
-    return _coerce_list(raw, lambda s: s.lstrip("/").lower())
+    how ``resolve_command()`` stores names; a retired name becomes the key that replaced it."""
+    def _key(s: str) -> str:
+        name = s.lstrip("/").lower()
+        return _RETIRED_COMMAND_KEYS.get(name.replace("_", "-"), name)
+    return _coerce_list(raw, _key)
 
 
 def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
@@ -116,7 +171,32 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     extra = getattr(platform_config, "extra", None)
     if not isinstance(extra, dict):
         extra = platform_config if isinstance(platform_config, dict) else {}
-    chat_type = getattr(source, "chat_type", None)
+    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None))
+    platform = getattr(source, "platform", None)
+    if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
+        return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
+    return policy
+
+
+_WHATSAPP_PLATFORMS = frozenset({"whatsapp", "whatsapp_cloud"})
+
+
+def _whatsapp_principal_matcher(bridge_home: Optional[Path]) -> Callable[[str, frozenset[str]], bool]:
+    """WhatsApp hands a group sender over as a LID (``<id>@lid``) and a DM sender as a phone JID,
+    while operators list phone numbers: a LID is that admin only when the bridge that received the
+    message mapped it to the listed phone. Digits alone never cross from LID to phone, since an
+    unmapped LID can spell a listed number."""
+    def matches(user_id: str, admin_ids: frozenset[str]) -> bool:
+        sender = whatsapp_principals(user_id, bridge_home)
+        return bool(sender) and any(sender & whatsapp_principals(a, bridge_home) for a in admin_ids)
+    return matches
+
+
+def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
+    """The scope policy of one platform ``extra`` block for a chat of ``chat_type``: the single rule
+    every surface uses to pick DM vs group admins (slash commands, ``/approve``, approval buttons)."""
+    if not isinstance(extra, dict):
+        extra = {}
     normalized = str(chat_type).strip().lower() if chat_type is not None else ""
     if normalized:
         scope = "dm" if normalized in _DM_CHAT_TYPES else "group"
@@ -127,10 +207,20 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     # ungated allow-everything scope; keep the historical group scope on a tie.
     dm_policy = policy_from_extra(extra, "dm")
     group_policy = policy_from_extra(extra, "group")
-    return dm_policy if dm_policy.enabled and not group_policy.enabled else group_policy
+    if dm_policy.enabled and group_policy.enabled:
+        # Both scopes gated: the source could be either scope, so grant only what BOTH grant.
+        # Picking one policy wholesale would let a scope-specific admin (or command list) act
+        # across the scope boundary the operator drew.
+        return SlashAccessPolicy(
+            enabled=True,
+            admin_user_ids=dm_policy.admin_user_ids & group_policy.admin_user_ids,
+            user_allowed_commands=dm_policy.user_allowed_commands
+            & group_policy.user_allowed_commands,
+        )
+    return dm_policy if dm_policy.enabled else group_policy
 
 
-__all__ = ["SlashAccessPolicy", "policy_from_extra", "policy_for_source"]
+__all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
 
 
 

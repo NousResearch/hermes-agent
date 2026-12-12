@@ -1,4 +1,4 @@
-import { type OwnerScope, ownerScoped } from '@/api/client'
+import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 
 /**
@@ -8,7 +8,7 @@ import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/herm
  * The gateway stays the single source of truth for WHICH provider and WHICH
  * credentials to use — `GET /api/audio/voice-config` returns the same
  * resolution the gateway's own relay endpoints would apply (see
- * `tools/voice_client_config.py`). This module only executes the provider
+ * `speech/voice/client_config.py`). This module only executes the provider
  * call locally. Direction of travel:
  *
  *   mic → provider (audio up, once) → text → gateway   (STT)
@@ -32,6 +32,8 @@ export interface DirectSttConfig {
   /** Silence-hallucination contract the relay path applies (`is_whisper_hallucination`);
    *  absent on older backends — a matching transcript is still returned as-is then. */
   hallucination_filter?: null | { phrases: string[]; repeat_regex: string }
+  /** The provider's display name for errors, the same one the relay path uses; absent on older backends. */
+  label?: string
 }
 
 export interface DirectTtsConfig {
@@ -47,6 +49,8 @@ export interface DirectTtsConfig {
   min_len?: null | number
   /** Optional tts.openai fields the server forwards verbatim (lang_code, consent_attestation). */
   extra_body?: Record<string, unknown>
+  /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
+  pcm_sample_rate?: null | number
 }
 
 interface RelayConfig {
@@ -55,7 +59,9 @@ interface RelayConfig {
 }
 
 export interface VoiceClientConfig {
-  stt: DirectSttConfig | RelayConfig
+  /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming).
+   *  `streaming_conversation`: the same wire serves Voice Chat turns (voice.streaming_stt). */
+  stt: (DirectSttConfig | RelayConfig) & { streaming?: boolean; streaming_conversation?: boolean }
   tts: DirectTtsConfig | RelayConfig
 }
 
@@ -66,10 +72,6 @@ export interface VoiceClientConfig {
 // ---------------------------------------------------------------------------
 
 const CONFIG_TTL_MS = 60_000
-// Per-request cap on a direct STT upload; the gateway's stt timeout is not part of the
-// client config, so this mirrors its 60s default rather than hanging dictation forever.
-const STT_REQUEST_TIMEOUT_MS = 60_000
-
 let cached: { key: string; at: number; config: VoiceClientConfig } | null = null
 let inflight: { key: string; promise: Promise<null | VoiceClientConfig> } | null = null
 
@@ -86,8 +88,28 @@ export function clearVoiceClientConfigCache(): void {
 }
 
 export async function fetchVoiceClientConfig(owner?: OwnerScope): Promise<null | VoiceClientConfig> {
-  const key = scopeKey(owner)
+  // hermesApi carries connectionScoped(); profileScoped() adds the profile —
+  // the same routing every relay audio call uses, so the config comes from
+  // the backend the user is actually talking to.
+  return loadVoiceClientConfig(scopeKey(owner), () =>
+    hermesApi<VoiceConfigResponse>({ ...ownerScoped(owner), path: '/api/audio/voice-config' })
+  )
+}
 
+/** The config for an owner resolved once for a whole voice operation: the
+ *  lookup cannot drift to whatever scope is ambient by the time it runs. */
+export async function fetchVoiceClientConfigFor(owner: ResolvedOwner): Promise<null | VoiceClientConfig> {
+  return loadVoiceClientConfig(`${owner.connectionId || 'local'}::${owner.profile || 'default'}`, () =>
+    hermesApiAs<VoiceConfigResponse>(owner, { path: '/api/audio/voice-config' })
+  )
+}
+
+type VoiceConfigResponse = { ok: boolean } & VoiceClientConfig
+
+async function loadVoiceClientConfig(
+  key: string,
+  fetchConfig: () => Promise<VoiceConfigResponse>
+): Promise<null | VoiceClientConfig> {
   if (cached && cached.key === key && Date.now() - cached.at < CONFIG_TTL_MS) {
     return cached.config
   }
@@ -98,13 +120,7 @@ export async function fetchVoiceClientConfig(owner?: OwnerScope): Promise<null |
 
   const promise = (async () => {
     try {
-      // hermesApi carries connectionScoped(); profileScoped() adds the
-      // profile — the same routing every relay audio call uses, so the
-      // config comes from the backend the user is actually talking to.
-      const response = await hermesApi<{ ok: boolean } & VoiceClientConfig>({
-        ...ownerScoped(owner),
-        path: '/api/audio/voice-config'
-      })
+      const response = await fetchConfig()
 
       if (!response?.ok || !response.stt || !response.tts) {
         return null
@@ -137,9 +153,14 @@ function sttFileName(audio: Blob): string {
   return `recording.${subtype === 'mpeg' ? 'mp3' : subtype}`
 }
 
-async function providerErrorText(response: Response): Promise<string> {
-  const body = await response.text().catch(() => '')
+/** The name STT errors give the provider: the backend's label (one source with the relay path). */
+const sttLabel = (stt: DirectSttConfig) => stt.label || stt.provider
 
+async function providerErrorText(response: Response): Promise<string> {
+  return providerErrorBody(await response.text().catch(() => ''))
+}
+
+function providerErrorBody(body: string): string {
   try {
     const parsed = JSON.parse(body)
     const detail = parsed?.error?.message ?? parsed?.detail ?? parsed?.error
@@ -154,6 +175,24 @@ async function providerErrorText(response: Response): Promise<string> {
   return body.slice(0, 300)
 }
 
+function transcriptFromSttJson(payload: unknown): string {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid transcription response')
+  }
+
+  const result = payload as Record<string, unknown>
+
+  if (result.error != null || result.detail != null) {
+    throw new Error('Transcription provider returned an error response')
+  }
+
+  if (typeof result.text !== 'string') {
+    throw new Error('Invalid transcription response')
+  }
+
+  return result.text.trim()
+}
+
 /**
  * Normalize an OpenAI-compatible transcription HTTP body to spoken text.
  *
@@ -161,6 +200,10 @@ async function providerErrorText(response: Response): Promise<string> {
  * Mistral Voxtral ignores that flag and returns JSON
  * `{ text, model, usage, ... }` — dumping that object into the Desktop
  * composer is the dictation regression (plain speech becomes raw JSON).
+ * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
+ * holds a *string* that is itself a JSON `{ text, usage }` envelope.
+ * Unwrap `{ text: <string> }` layers repeatedly (bounded) until the value
+ * is no longer a JSON object with a string `text`.
  */
 export function transcriptFromOpenAiMultipartBody(body: string): string {
   const trimmed = String(body || '').trim()
@@ -170,18 +213,46 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
   }
 
   if (trimmed.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(trimmed) as { text?: unknown }
+    let parsed: unknown
 
-      if (typeof parsed?.text === 'string') {
-        return parsed.text.trim()
-      }
+    try {
+      parsed = JSON.parse(trimmed)
     } catch {
-      // Not JSON — treat the body as the transcript.
+      // JSON-looking speech remains literal, but parsed provider errors must throw.
+      return trimmed
+    }
+
+    if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
+      return unwrapNestedTranscript(transcriptFromSttJson(parsed))
     }
   }
 
   return trimmed
+}
+
+/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
+function unwrapNestedTranscript(text: string): string {
+  let transcript = text
+
+  for (let depth = 0; depth < 8 && transcript.startsWith('{'); depth += 1) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(transcript)
+    } catch {
+      break
+    }
+
+    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
+
+    if (typeof inner !== 'string') {
+      break
+    }
+
+    transcript = inner.trim() // an empty inner layer is silence, not JSON
+  }
+
+  return transcript
 }
 
 const DEFAULT_STT_TIMEOUT_S = 60
@@ -195,7 +266,7 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
- * tools/voice_mode_transcript.py): empty, an exact known hallucination
+ * speech/voice_mode_transcript.py): empty, an exact known hallucination
  * (lowercased, trailing `.!` stripped), or repetitive filler like
  * "Thank you. Thank you." A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
@@ -215,7 +286,10 @@ export function isSttSilenceHallucination(
     return true
   }
 
-  if (filter.phrases.includes(cleaned.replaceAll('!', '').replaceAll('.', ''))) {
+  // Trailing `.!` only — the relay strips `cleaned.rstrip('.!')`, so an
+  // internal period (`thank. you`) stays internal and the transcript stays
+  // a real turn on both paths, never just one.
+  if (filter.phrases.includes(cleaned.replace(/[.!]+$/, ''))) {
     return true
   }
 
@@ -231,16 +305,25 @@ export function isSttSilenceHallucination(
  * dictation UI in "transcribing" forever — the browser applies no timeout of
  * its own to a POST that never answers.
  */
-async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): Promise<Response> {
+async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): Promise<string> {
   const seconds = sttTimeoutSeconds(stt)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), seconds * 1000)
 
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
+    const response = await fetch(url, { ...init, signal: controller.signal })
+    // Headers alone do not finish a transcription. Keep the same deadline while
+    // reading success AND error bodies, and let read failures reach the caller.
+    const body = await response.text()
+
+    if (!response.ok) {
+      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${providerErrorBody(body)}`)
+    }
+
+    return body
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`Transcription timed out after ${seconds}s (${stt.provider} did not answer)`)
+      throw new Error(`Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`)
     }
 
     throw error
@@ -249,15 +332,34 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   }
 }
 
+/** Multipart body for xAI `POST /v1/stt`. */
+function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
+  const form = new FormData()
+  form.set('file', audio, sttFileName(audio))
+
+  if (stt.model) {
+    form.set('model', stt.model)
+  }
+
+  // xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
+  if (stt.language) {
+    form.set('language', stt.language)
+    form.set('format', 'true')
+  }
+
+  return form
+}
+
 /**
  * Transcribe provider-direct. Returns the transcript ('' = silence), or null
  * when the profile's provider isn't client-callable — the caller relays.
  * Provider REJECTIONS throw: the configured provider said no, and silently
  * re-running the same request through the gateway would just fail again
- * slower and hide the real error.
+ * slower and hide the real error. `owner` pins the provider config to the
+ * recording's owner (resolved when the mic opened); omitted → the active scope.
  */
-export async function transcribeAudioClientDirect(audio: Blob): Promise<null | string> {
-  const config = await fetchVoiceClientConfig()
+export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedOwner): Promise<null | string> {
+  const config = await (owner ? fetchVoiceClientConfigFor(owner) : fetchVoiceClientConfig())
   const stt = config?.stt
 
   if (!stt || stt.mode !== 'direct') {
@@ -278,18 +380,13 @@ export async function transcribeAudioClientDirect(audio: Blob): Promise<null | s
       form.set('language', stt.language)
     }
 
-    const response = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
+    const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
-      body: form,
-      signal: AbortSignal.timeout(STT_REQUEST_TIMEOUT_MS)
+      body: form
     })
 
-    if (!response.ok) {
-      throw new Error(`${stt.provider} STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
-    }
-
-    const transcript = transcriptFromOpenAiMultipartBody(await response.text())
+    const transcript = transcriptFromOpenAiMultipartBody(body)
 
     // Silence hallucination ("thank you" on quiet audio): treat as silence,
     // exactly like the relay endpoint, instead of submitting a phantom turn.
@@ -297,27 +394,13 @@ export async function transcribeAudioClientDirect(audio: Blob): Promise<null | s
   }
 
   if (stt.wire === 'xai-stt') {
-    const form = new FormData()
-    form.set('file', audio, sttFileName(audio))
-    form.set('format', 'true')
-
-    if (stt.language) {
-      form.set('language', stt.language)
-    }
-
-    const response = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/stt`, {
+    const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/stt`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
-      body: form,
-      signal: AbortSignal.timeout(STT_REQUEST_TIMEOUT_MS)
+      body: xaiSttForm(audio, stt)
     })
 
-    if (!response.ok) {
-      throw new Error(`xAI STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
-    }
-
-    const result = (await response.json()) as { text?: string }
-    const transcript = (result.text || '').trim()
+    const transcript = transcriptFromSttJson(JSON.parse(body))
 
     // Silence hallucination: same contract as the relay endpoint.
     return isSttSilenceHallucination(transcript, stt.hallucination_filter) ? '' : transcript
@@ -335,19 +418,13 @@ export async function transcribeAudioClientDirect(audio: Blob): Promise<null | s
       form.set('language_code', stt.language)
     }
 
-    const response = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/speech-to-text`, {
+    const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/speech-to-text`, {
       method: 'POST',
       headers: { 'xi-api-key': stt.api_key },
-      body: form,
-      signal: AbortSignal.timeout(STT_REQUEST_TIMEOUT_MS)
+      body: form
     })
 
-    if (!response.ok) {
-      throw new Error(`ElevenLabs STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
-    }
-
-    const result = (await response.json()) as { text?: string }
-    const transcript = (result.text || '').trim()
+    const transcript = transcriptFromSttJson(JSON.parse(body))
 
     // Silence hallucination: same contract as the relay endpoint.
     return isSttSilenceHallucination(transcript, stt.hallucination_filter) ? '' : transcript
@@ -368,57 +445,153 @@ export async function directTtsConfig(owner?: OwnerScope): Promise<DirectTtsConf
   return config?.tts && config.tts.mode === 'direct' ? config.tts : null
 }
 
-/** Synthesize one text segment to audio bytes (mp3). Throws on provider rejection. */
-export async function synthesizeSpeechClientDirect(tts: DirectTtsConfig, text: string): Promise<ArrayBuffer> {
-  if (tts.wire === 'openai-speech') {
-    const body: Record<string, unknown> = {
+/** A provider's refusal of a synthesis request; `status` tells a rejected key (401/403) apart. */
+export class TtsProviderError extends Error {
+  readonly provider: string
+  readonly status: number
+
+  constructor(provider: string, status: number, detail: string) {
+    super(`${provider} TTS error (HTTP ${status}): ${detail}`)
+    this.name = 'TtsProviderError'
+    this.provider = provider
+    this.status = status
+  }
+}
+
+/** Raw PCM from a streaming wire: 24 kHz unless the endpoint says otherwise, mono, signed 16-bit LE. */
+export const DIRECT_PCM_SAMPLE_RATE = 24_000
+
+const positiveRate = (value: unknown): null | number => {
+  const rate = Number(value)
+
+  return Number.isInteger(rate) && rate > 0 ? rate : null
+}
+
+/**
+ * The rate a PCM stream plays at, as the server path picks it (speech/synthesis/streaming.py):
+ * the rate the response reports (`X-Audio-Sample-Rate`, or `rate=` in its Content-Type), else
+ * `tts.openai.pcm_sample_rate`, else 24 kHz. ElevenLabs is asked for 24 kHz by name.
+ */
+export function directPcmSampleRate(tts: DirectTtsConfig, headers?: Headers): number {
+  if (tts.wire === 'elevenlabs-tts') {
+    return DIRECT_PCM_SAMPLE_RATE
+  }
+
+  const reported =
+    positiveRate(headers?.get('x-audio-sample-rate')) ??
+    positiveRate(/(?:^|[;\s])rate\s*=\s*(\d+)/i.exec(headers?.get('content-type') ?? '')?.[1])
+
+  return reported ?? positiveRate(tts.pcm_sample_rate) ?? DIRECT_PCM_SAMPLE_RATE
+}
+
+type TtsFormat = 'mp3' | 'pcm'
+
+interface TtsRequest {
+  body: Record<string, unknown>
+  headers: Record<string, string>
+  url: string
+}
+
+const TTS_REQUESTS: Record<
+  DirectTtsConfig['wire'],
+  (tts: DirectTtsConfig, text: string, format: TtsFormat) => TtsRequest
+> = {
+  'openai-speech': (tts, text, format) => ({
+    body: {
       ...(tts.extra_body ?? {}),
       model: tts.model,
       voice: tts.voice,
       input: text,
-      response_format: 'mp3'
-    }
+      response_format: format,
+      ...(tts.speed && tts.speed !== 1 ? { speed: tts.speed } : {})
+    },
+    headers: { Authorization: `Bearer ${tts.api_key}`, 'Content-Type': 'application/json' },
+    url: `${tts.base_url.replace(/\/+$/, '')}/audio/speech`
+  }),
+  'elevenlabs-tts': (tts, text, format) => ({
+    body: { text, model_id: tts.model },
+    headers: {
+      'xi-api-key': tts.api_key,
+      'Content-Type': 'application/json',
+      Accept: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg'
+    },
+    url:
+      `${tts.base_url.replace(/\/+$/, '')}/text-to-speech/${encodeURIComponent(tts.voice || '')}` +
+      (format === 'pcm' ? `/stream?output_format=pcm_${DIRECT_PCM_SAMPLE_RATE}` : '')
+  })
+}
 
-    if (tts.speed && tts.speed !== 1) {
-      body.speed = tts.speed
-    }
+/** Wires that stream raw PCM as it is synthesized. OpenAI's own endpoint does;
+ *  other OpenAI-compatible hosts (DeepInfra) are only known to return whole files. */
+export function directTtsStreamsPcm(tts: DirectTtsConfig): boolean {
+  return tts.wire === 'elevenlabs-tts' || (tts.wire === 'openai-speech' && tts.provider === 'openai')
+}
 
-    const response = await fetch(`${tts.base_url.replace(/\/+$/, '')}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tts.api_key}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    })
+async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, signal?: AbortSignal) {
+  const build = TTS_REQUESTS[tts.wire]
 
-    if (!response.ok) {
-      throw new Error(`${tts.provider} TTS error (HTTP ${response.status}): ${await providerErrorText(response)}`)
-    }
-
-    return response.arrayBuffer()
+  if (!build) {
+    throw new Error(`Unknown TTS wire: ${(tts as { wire?: string }).wire}`)
   }
 
-  if (tts.wire === 'elevenlabs-tts') {
-    const response = await fetch(
-      `${tts.base_url.replace(/\/+$/, '')}/text-to-speech/${encodeURIComponent(tts.voice || '')}`,
-      {
-        method: 'POST',
-        headers: {
-          'xi-api-key': tts.api_key,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg'
-        },
-        body: JSON.stringify({ text, model_id: tts.model })
+  const request = build(tts, text, format)
+
+  const response = await fetch(request.url, {
+    method: 'POST',
+    headers: request.headers,
+    body: JSON.stringify(request.body),
+    signal
+  })
+
+  if (!response.ok) {
+    const provider = tts.wire === 'elevenlabs-tts' ? 'ElevenLabs' : tts.provider
+    throw new TtsProviderError(provider, response.status, await providerErrorText(response))
+  }
+
+  return response
+}
+
+/** Synthesize one text segment to audio bytes (mp3). Throws on provider rejection. */
+export async function synthesizeSpeechClientDirect(
+  tts: DirectTtsConfig,
+  text: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  return (await ttsFetch(tts, text, 'mp3', signal)).arrayBuffer()
+}
+
+/** Synthesize one segment as a PCM byte stream; chunks arrive as the provider produces them, so
+ *  playback can start on the first one. `onRate` hears the stream's rate before the first chunk. */
+export async function* streamSpeechClientDirect(
+  tts: DirectTtsConfig,
+  text: string,
+  signal?: AbortSignal,
+  onRate?: (sampleRate: number) => void
+): AsyncGenerator<Uint8Array> {
+  const response = await ttsFetch(tts, text, 'pcm', signal)
+  onRate?.(directPcmSampleRate(tts, response.headers))
+
+  if (!response.body) {
+    yield new Uint8Array(await response.arrayBuffer())
+
+    return
+  }
+
+  const reader = response.body.getReader()
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+
+      if (done) {
+        return
       }
-    )
 
-    if (!response.ok) {
-      throw new Error(`ElevenLabs TTS error (HTTP ${response.status}): ${await providerErrorText(response)}`)
+      if (value?.length) {
+        yield value
+      }
     }
-
-    return response.arrayBuffer()
+  } finally {
+    reader.releaseLock()
   }
-
-  throw new Error(`Unknown TTS wire: ${(tts as { wire?: string }).wire}`)
 }

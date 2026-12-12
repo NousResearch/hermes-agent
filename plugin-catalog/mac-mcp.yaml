@@ -1,0 +1,19 @@
+name: mac-mcp
+title: mac-mcp
+repo: https://github.com/AllenReder/mac-mcp
+sha: "f7e212a4a96fbea96f81d89f8c398c47fb82bafa"
+subdir: agent-plugin
+description: "macOS Reminders, Calendar, Contacts, Notes, Mail, Messages, Photos and notifications through mac-mcp, a native Swift MCP server. Portable Agent Plugins v1 package (mcp.json + skills/). Disclosure — Requires the separately installed mac-mcp.app (in ~/Applications or /Applications), a prebuilt binary from the project's GitHub Releases that is ad-hoc signed, not notarized, and not covered by this listing's pinned commit; the package itself ships no binary and downloads nothing, and its stdio command is a bash launcher (bin/mac-mcp) that execs the installed app. The app registers a background LaunchAgent that holds the macOS privacy permissions and serves MCP over a local Unix socket (0600, same user only), so any program running as you can use those permissions through it. Reads and changes your own data in Reminders, Calendar, Contacts, Notes, Mail, Messages and Photos via EventKit, Contacts, PhotoKit and AppleScript/JXA; Mail and Messages search read the apps' local databases and need Full Disk Access; attachments and imports can come from anywhere in your home folder unless you narrow [files] roots. Network: only Apple Maps place lookups (MKLocalSearch) for location-based reminders and Photos location search; mail and messages are sent through Mail and Messages. 9 tools are on by default (no deletes or sends); the rest are enabled in ~/.config/mac-mcp/config.toml. Every send asks you to confirm (through Hermes's prompt or a local macOS dialog), and unattended runs cannot send; once delete tools are enabled, deleting several items, a reminder list, or a calendar event with attendees asks first, but deleting a single contact, reminder, mail message or attendee-less event does not. No telemetry."
+maintainer: AllenReder
+tier: community
+category: tools
+version: "0.1.0"
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/AllenReder/mac-mcp/blob/f7e212a4a96fbea96f81d89f8c398c47fb82bafa/agent-plugin/README.md
+image: https://raw.githubusercontent.com/AllenReder/mac-mcp/f7e212a4a96fbea96f81d89f8c398c47fb82bafa/docs/architecture.png
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

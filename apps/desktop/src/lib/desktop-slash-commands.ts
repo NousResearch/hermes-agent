@@ -1,6 +1,14 @@
+import { hyphenatedSlashName, lookupSlashName } from '@hermes/shared/slash'
+
 import { translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
 
+import {
+  canonicalSlashName,
+  isSlashAliasName,
+  normalizeSlashCommand as normalizeCommand,
+  submittedSlashName
+} from './desktop-slash-names'
 import desktopSlashRegistry from './desktop-slash-registry.json'
 
 export interface CommandsCatalogSection {
@@ -11,6 +19,8 @@ export interface CommandsCatalogSection {
 export interface CommandCatalogMeta {
   argument_mode?: 'mixed' | 'options' | 'text' | null
   desktop?: string | null
+  /** Subcommands the desktop surface may offer and forward; absent = all. */
+  desktop_subcommands?: readonly string[] | null
 }
 
 export interface CommandsCatalogLike {
@@ -18,6 +28,9 @@ export interface CommandsCatalogLike {
   categories?: CommandsCatalogSection[]
   commands?: Record<string, CommandCatalogMeta>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice naming its replacement. Retired names
+   *  are absent from `pairs`/`canon`/`commands`; typing one shows the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   skills?: SkillCatalogMap
   warning?: string
@@ -56,22 +69,36 @@ export interface DesktopThemeCommandOption {
  * keyed by the id.
  */
 export type DesktopActionId =
+  | 'agents'
   | 'background'
+  | 'backup'
   | 'branch'
   | 'browser'
   | 'btw'
   | 'compress'
+  | 'config'
+  | 'export'
   | 'handoff'
   | 'hatch'
   | 'help'
+  | 'history'
+  | 'import'
   | 'journey'
   | 'new'
+  | 'palette'
   | 'pet'
   | 'profile'
+  | 'queue'
   | 'reasoning'
+  | 'retry'
+  | 'rollback'
+  | 'save'
   | 'skin'
+  | 'steer'
   | 'stop'
+  | 'timestamps'
   | 'title'
+  | 'undo'
   | 'wake'
   | 'yolo'
 
@@ -148,6 +175,14 @@ export interface DesktopCommandSpec {
   hidden?: boolean
   /** Composer behavior for text following the command token. */
   argumentMode?: DesktopSlashArgumentMode
+  /**
+   * Subcommands (first argument token) the desktop may forward when the
+   * command is exec-routed. Absent = the whole family is allowed. Registry
+   * commands declare this as `desktop_subcommands` so a desktop-relevant
+   * review slice can be exposed without widening CLI-hub mutations
+   * (e.g. `/skills install`).
+   */
+  desktopSubcommands?: readonly string[]
 }
 
 const exec = (): DesktopCommandSurface => ({ kind: 'exec' })
@@ -217,10 +252,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'options'
   },
   { name: '/title', description: 'Rename the current session', surface: action('title'), argumentMode: 'text' },
-  { name: '/help', description: 'Show desktop slash commands', aliases: ['/commands'], surface: action('help') },
+  { name: '/help', description: 'Show desktop slash commands', surface: action('help') },
   {
     name: '/browser',
-    description: 'Manage browser CDP connection [connect|disconnect|status] (local gateway only)',
+    description: 'Manage the agent browser [connect|disconnect|status]',
     surface: action('browser'),
     argumentMode: 'options'
   },
@@ -236,7 +271,6 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   {
     name: '/resume',
     description: 'Resume a saved session',
-    aliases: ['/sessions', '/switch'],
     surface: picker('session'),
     // `mixed`, not `options`: the argument is a free-text search the picker
     // fuzzy-matches against titles and previews, so multi-word queries have to
@@ -279,27 +313,99 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     surface: action('background'),
     argumentMode: 'text'
   },
+  // /undo /retry /steer /queue must be actions, not exec: the shared gateway refuses them as
+  // slash.exec. They run on the owner's canonical verbs like the Ink TUI (session.mutate rewind,
+  // session.steer) and on the composer's next-turn queue (slash-session-commands.ts).
+  { name: '/undo', description: 'Back up N user turns and re-prompt (default 1)', surface: action('undo') },
+  { name: '/retry', description: 'Retry the last message (resend to agent)', surface: action('retry') },
+  {
+    name: '/steer',
+    description: 'Inject a message after the next tool call without interrupting',
+    aliases: ['/s'],
+    surface: action('steer'),
+    argumentMode: 'text'
+  },
+  {
+    name: '/queue',
+    description: 'Queue a prompt for the next turn',
+    aliases: ['/q'],
+    surface: action('queue'),
+    argumentMode: 'text'
+  },
   {
     name: '/pet',
     description: 'Toggle or adopt a petdex mascot (/pet, /pet list, /pet boba)',
     surface: action('pet'),
     argumentMode: 'options'
   },
+  // Older backends (no catalog `retired`) still advertise /hatch; a current one retires it to
+  // `/pet hatch`, and the dispatcher answers its notice before reaching this row.
   {
     name: '/hatch',
     description: 'Generate a new pet (opens the pet generator)',
     aliases: ['/generate-pet'],
     surface: action('hatch')
   },
+  // T11: commands the shared gateway refuses as slash.exec (or Desktop marked terminal-only), on the
+  // owner's existing verbs (slash-desktop-commands.ts).
+  {
+    name: '/rollback',
+    description: 'List, diff or restore filesystem checkpoints [list|diff <n>|<n> [file] [--all]]',
+    surface: action('rollback'),
+    argumentMode: 'text'
+  },
+  {
+    name: '/agents',
+    description: 'Show active subagents and background processes',
+    aliases: ['/tasks'],
+    surface: action('agents')
+  },
+  { name: '/config', description: 'Show current configuration', surface: action('config') },
+  { name: '/history', description: 'Show conversation history', surface: action('history') },
+  // /save renders on the owner (session.export) and writes on this machine through Electron: the
+  // gateway may be remote, so it never writes the client's file (T11).
   {
     name: '/save',
-    description: 'Save the current transcript to JSON',
-    surface: rpc('session.save', ctx => ({ session_id: ctx.sessionId }))
+    description: 'Save the transcript to a file [json|md|html] [filename] [redact]',
+    surface: action('save'),
+    argumentMode: 'text'
   },
+  // `/backup export|import` keep the desktop's native profile-archive flows (file dialogs on this
+  // machine); `snapshot …` is CLI-only, so any other form answers with the usage line; the catalog's
+  // localized description is shown. Older
+  // backends (no catalog `retired`) still name the flows `/export` and `/import`; a current one
+  // retires them, and the dispatcher answers its notice before reaching these rows.
+  { name: '/backup', surface: action('backup'), argumentMode: 'mixed', desktopSubcommands: ['export', 'import'] },
+  {
+    name: '/export',
+    description: 'Export a profile to a shareable archive',
+    surface: action('export'),
+    argumentMode: 'text'
+  },
+  { name: '/import', description: 'Import a shared profile archive as a new profile', surface: action('import') },
+  {
+    name: '/timestamps',
+    description: 'Toggle message timestamps [on|off|status]',
+    aliases: ['/ts'],
+    surface: action('timestamps'),
+    argumentMode: 'options'
+  },
+  { name: '/palette', description: 'Open the command palette', surface: action('palette') },
   {
     name: '/status',
     description: 'Show current session status',
     surface: rpc('session.status', ctx => ({ session_id: ctx.sessionId }))
+  },
+  {
+    // Keep this explicit so a current Desktop can review staged writes even
+    // when connected to an older backend whose catalog still says the Skills
+    // sidebar owns the command. The sidebar manages installed skills; it does
+    // not expose the write-approval queue (#98330).
+    name: '/skills',
+    description: 'Review staged skill writes and approval mode',
+    surface: exec(),
+    argumentMode: 'options',
+    desktopSubcommands: ['pending', 'approve', 'reject', 'diff', 'approval']
   }
 ]
 
@@ -381,12 +487,58 @@ const ALIAS_TO_CANONICAL = new Map<string, string>(
   ALL_SPECS.flatMap(spec => (spec.aliases ?? []).map(alias => [alias, spec.name] as const))
 )
 
+const LOCAL_NAMES = { aliases: ALIAS_TO_CANONICAL, specs: SPEC_BY_NAME }
+
 let rememberedCatalog: CommandsCatalogLike | undefined
 
+// Each session's own catalog: profiles register different plugin/skill commands, so the spelling a
+// session submits must come from ITS catalog, never from whichever composer loaded one last.
+// Bounded: a long-running window visits many sessions and each catalog carries the skill map.
+const SESSION_CATALOG_LIMIT = 32
+const sessionCatalogs = new Map<string, CommandsCatalogLike>()
+
 /** Last catalog the composer saw — used so Space/Enter know argument mode
- *  without waiting for another `/` keystroke. */
-export function rememberDesktopCommandsCatalog(catalog: CommandsCatalogLike | undefined): void {
+ *  without waiting for another `/` keystroke. With *sessionId*, also that session's catalog;
+ *  `undefined` with no session forgets every catalog. */
+export function rememberDesktopCommandsCatalog(
+  catalog: CommandsCatalogLike | undefined,
+  sessionId?: null | string
+): void {
   rememberedCatalog = catalog
+
+  if (!sessionId) {
+    if (!catalog) {
+      sessionCatalogs.clear()
+    }
+
+    return
+  }
+
+  sessionCatalogs.delete(sessionId)
+
+  if (catalog) {
+    sessionCatalogs.set(sessionId, catalog)
+
+    if (sessionCatalogs.size > SESSION_CATALOG_LIMIT) {
+      sessionCatalogs.delete(sessionCatalogs.keys().next().value!)
+    }
+  }
+}
+
+/** The spelling to submit for *typed* from *sessionId*: the registered name in that session's own
+ *  catalog (`/my-tool` -> its `/my_tool`). A session whose catalog never loaded submits as typed —
+ *  the backend matches it — rather than borrowing another profile's spelling. No session (a fresh
+ *  draft) uses the last catalog a composer loaded. */
+export function submittedDesktopSlashName(typed: string, sessionId?: null | string): string {
+  const catalog = submittingCatalog(sessionId)
+
+  return submittedSlashName(typed, canonicalSlashName(normalizeCommand(typed), LOCAL_NAMES, catalog?.canon))
+}
+
+/** The catalog a submit from *sessionId* answers to: that session's own, else none (the backend
+ *  decides); with no session, the last one a composer loaded. */
+function submittingCatalog(sessionId?: null | string): CommandsCatalogLike | undefined {
+  return sessionId ? sessionCatalogs.get(sessionId) : liveCatalog()
 }
 
 function liveCatalog(): CommandsCatalogLike | undefined {
@@ -395,25 +547,31 @@ function liveCatalog(): CommandsCatalogLike | undefined {
 
 function catalogMeta(command: string): CommandCatalogMeta | undefined {
   const commands = liveCatalog()?.commands
-
-  if (!commands) {
-    return undefined
-  }
-
   const normalized = normalizeCommand(command)
-  const canonical = ALIAS_TO_CANONICAL.get(normalized) || catalogCanonical(normalized) || normalized
 
-  return commands[canonical] ?? commands[normalized]
+  return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
 }
 
-function catalogCanonical(normalized: string): string | undefined {
-  const canon = liveCatalog()?.canon
+/** Whether the submitting session's LOADED catalog lists *command* (a name or alias). An unloaded
+ *  catalog advertises nothing: it is not evidence of an older backend. */
+export function desktopCatalogAdvertises(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
 
-  if (!canon) {
-    return undefined
-  }
+  return (
+    lookupSlashName(catalog?.canon, normalized) !== undefined ||
+    lookupSlashName(catalog?.commands, normalized) !== undefined
+  )
+}
 
-  return canon[normalized] ?? canon[normalized.toLowerCase()]
+/** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
+ *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
+/** The rename notice for a retired *command*, read from the submitting session's catalog when
+ *  *sessionId* is given: an older backend open beside a current one retires different names. */
+export function desktopRetiredSlashNotice(command: string, sessionId?: null | string): string | null {
+  const catalog = sessionId === undefined ? liveCatalog() : submittingCatalog(sessionId)
+
+  return catalog?.retired?.[hyphenatedSlashName(normalizeCommand(command))] ?? null
 }
 
 function asUnavailableReason(value: string | null | undefined): DesktopUnavailableReason | null {
@@ -456,20 +614,21 @@ function specFromCatalog(command: string): DesktopCommandSpec | null {
     name,
     surface: exec(),
     hidden: entry.desktop === 'hidden',
-    argumentMode: asArgumentMode(entry.argument_mode)
+    argumentMode: asArgumentMode(entry.argument_mode),
+    desktopSubcommands: asSubcommandList(entry.desktop_subcommands)
   }
 }
 
-function isAliasCommand(command: string): boolean {
-  const normalized = normalizeCommand(command)
-
-  if (ALIAS_TO_CANONICAL.has(normalized)) {
-    return true
+function asSubcommandList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
   }
 
-  const resolved = catalogCanonical(normalized)
+  return value.filter((sub): sub is string => typeof sub === 'string' && sub.trim() !== '')
+}
 
-  return Boolean(resolved && resolved.toLowerCase() !== normalized)
+function isAliasCommand(command: string): boolean {
+  return isSlashAliasName(normalizeCommand(command), LOCAL_NAMES, liveCatalog()?.canon)
 }
 
 const UNAVAILABLE_MESSAGE: Record<DesktopUnavailableReason, (command: string) => string> = {
@@ -487,29 +646,113 @@ const PICKER_UNAVAILABLE_MESSAGE: Record<DesktopPickerId, (command: string) => s
   session: command => `${command} uses the desktop session picker instead of a slash command.`
 }
 
-function normalizeCommand(command: string): string {
-  const trimmed = command.trim()
-  const base = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).split(/\s+/, 1)[0]?.toLowerCase() || ''
-
-  return base
-}
-
 export function canonicalDesktopSlashCommand(command: string): string {
-  const normalized = normalizeCommand(command)
-
-  return ALIAS_TO_CANONICAL.get(normalized) || catalogCanonical(normalized) || normalized
+  return canonicalSlashName(normalizeCommand(command), LOCAL_NAMES, liveCatalog()?.canon)
 }
 
 /** Resolve a command (or alias) to its desktop spec, or null for unknown/extension commands. */
 export function resolveDesktopCommand(command: string): DesktopCommandSpec | null {
   const canonical = canonicalDesktopSlashCommand(command)
   const local = SPEC_BY_NAME.get(canonical)
+  const catalog = specFromCatalog(command)
 
-  if (local && REGISTRY_OFFERED_NAMES.has(canonical)) {
-    return specFromCatalog(command) ?? local
+  if (local && catalog?.desktopSubcommands !== undefined) {
+    return { ...local, desktopSubcommands: catalog.desktopSubcommands }
   }
 
-  return local ?? specFromCatalog(command)
+  if (local && REGISTRY_OFFERED_NAMES.has(canonical)) {
+    return catalog ?? local
+  }
+
+  return local ?? catalog
+}
+
+/** Subcommands the desktop may forward for *command*; null = unrestricted. */
+export function desktopSubcommandAllowlist(command: string): readonly string[] | null {
+  return resolveDesktopCommand(command)?.desktopSubcommands ?? null
+}
+
+/**
+ * Execution gate for exec-routed commands whose spec narrows the family to a
+ * subcommand allowlist (see `desktop_subcommands` on the Python registry).
+ * The first argument token must name an allowed subcommand — anything else
+ * (including a bare command, which the CLI would answer with its interactive
+ * hub) stays off the desktop exec path. Returns the message to render instead
+ * of forwarding, or null when the command may run.
+ */
+export function desktopSubcommandUnavailableMessage(command: string, arg: string): string | null {
+  const allowed = desktopSubcommandAllowlist(command)
+
+  if (!allowed) {
+    return null
+  }
+
+  const display = command.trim().startsWith('/') ? command.trim() : `/${command.trim()}`
+
+  if (allowed.length === 0) {
+    return `${display} is not available in the desktop app — use the terminal for it.`
+  }
+
+  const first = arg.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+
+  if (!first) {
+    return `${display} needs a subcommand here: ${allowed.join(', ')}.`
+  }
+
+  if (!allowed.some(sub => sub.toLowerCase() === first)) {
+    return `${display} ${first} is not available in the desktop app — use the terminal for it. Available here: ${allowed.join(', ')}.`
+  }
+
+  return null
+}
+
+/**
+ * Drop backend `complete.slash` items whose subcommand token the exec gate
+ * above would refuse, so the popover never suggests a dead end. Command-stage
+ * completions pass through. When `stage.isArgCompletion` is provided, that
+ * backend `replace_from` flag wins over re-parsing whitespace in `text`.
+ */
+export function filterDesktopSubcommandCompletions<T extends { text?: string }>(
+  text: string,
+  items: readonly T[],
+  stage?: { isArgCompletion: boolean }
+): T[] {
+  const command = normalizeCommand(text)
+  const allowed = desktopSubcommandAllowlist(command)
+  const trimmedText = text.trimStart()
+  const normalizedText = trimmedText.startsWith('/') ? trimmedText : `/${trimmedText}`
+  const rest = normalizedText.slice(command.length)
+  // Prefer the backend's replace_from stage when the caller has it. Re-parsing
+  // the query from whitespace disagrees with that flag in both directions.
+  const inArgStage = stage?.isArgCompletion ?? /^\s/.test(rest)
+
+  // Only the argument stage (`/skills …`, including a bare trailing space)
+  // carries subcommand items; command-token completions pass through.
+  if (!allowed || !inArgStage) {
+    return [...items]
+  }
+
+  const argumentText = rest.trimStart()
+  const secondTokenBoundary = argumentText.search(/\s/)
+
+  // Once an allowed first argument is complete, the backend owns completion
+  // of its value (for example `approval on` or `approve <id>`). Keep refusing
+  // value completions for a hub mutation that the execution gate would block.
+  if (secondTokenBoundary >= 0) {
+    const first = argumentText.slice(0, secondTokenBoundary).toLowerCase()
+
+    return allowed.some(entry => entry.toLowerCase() === first) ? [...items] : []
+  }
+
+  return items.filter(item => {
+    if (typeof item.text !== 'string') {
+      return false
+    }
+
+    const sub = item.text.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+
+    return sub !== '' && allowed.some(entry => entry.toLowerCase() === sub)
+  })
 }
 
 /** Actions that fork their own run instead of speaking into the current turn. */
@@ -530,6 +773,29 @@ export function isSideTaskSlashCommand(text: string): boolean {
   return surface?.kind === 'action' && SIDE_TASK_ACTIONS.has(surface.action)
 }
 
+const typedAction = (text: string): DesktopActionId | null => {
+  const trimmed = text.trim()
+  const surface = trimmed.startsWith('/') ? resolveDesktopCommand(trimmed)?.surface : undefined
+
+  return surface?.kind === 'action' ? surface.action : null
+}
+
+/**
+ * The prompt of a typed `/queue <prompt>` (or `/q`), null for anything else. With attachments it is
+ * the queue action on that prompt: the attachments ride the composer queue with it.
+ */
+export function queueSlashPrompt(text: string): null | string {
+  return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
+}
+
+/** Why a slash command with attachments was not sent: a steer enters the running turn, which takes no files. */
+export function slashWithAttachmentsRefusal(
+  text: string,
+  copy: { slashCommandIgnoredBody: string; steerAttachmentsIgnoredBody: string }
+): string {
+  return typedAction(text) === 'steer' ? copy.steerAttachmentsIgnoredBody : copy.slashCommandIgnoredBody
+}
+
 function isKnownHermesSlashCommand(command: string): boolean {
   const normalized = normalizeCommand(command)
 
@@ -537,7 +803,12 @@ function isKnownHermesSlashCommand(command: string): boolean {
     return true
   }
 
-  return catalogMeta(normalized) !== undefined
+  // A retired built-in is not a skill: no skill chip, no extension dispatch, no popover row.
+  if (desktopRetiredSlashNotice(normalized)) {
+    return true
+  }
+
+  return SPEC_BY_NAME.has(canonicalDesktopSlashCommand(normalized)) || catalogMeta(normalized) !== undefined
 }
 
 /**
@@ -574,12 +845,23 @@ export function slashCompletionGroup(command: string, kind?: string | null): 'Co
   return isDesktopSlashExtensionCommand(command) ? 'Skills' : 'Commands'
 }
 
-/** Gates execution: true unless the command is a known no-desktop-surface command. */
-export function isDesktopSlashCommand(command: string): boolean {
+/** Gates execution: true unless the command is a known no-desktop-surface
+ *  command. Pass the typed `arg` for registry-narrowed commands
+ *  (`desktop_subcommands`): when the invocation's first token is an allowed
+ *  subcommand (`/skills pending`) it execs even though the bare command
+ *  resolves to `unavailable`. */
+export function isDesktopSlashCommand(command: string, arg = ''): boolean {
   const spec = resolveDesktopCommand(command)
 
   if (spec) {
-    return spec.surface.kind !== 'unavailable'
+    if (spec.surface.kind !== 'unavailable') {
+      return true
+    }
+
+    const allowed = spec.desktopSubcommands
+    const first = arg.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+
+    return Boolean(allowed?.some(sub => sub.toLowerCase() === first))
   }
 
   return isDesktopSlashExtensionCommand(command)
@@ -600,6 +882,10 @@ export function isDesktopSlashSuggestion(command: string): boolean {
 export function isDesktopSlashSuggestionWithOptions(command: string, options: { exactAlias?: string } = {}): boolean {
   const normalized = normalizeCommand(command)
 
+  if (desktopRetiredSlashNotice(normalized)) {
+    return false
+  }
+
   // Aliases stay hidden so the popover isn't cluttered with duplicates.
   if (isAliasCommand(normalized)) {
     if (options.exactAlias != null) {
@@ -612,7 +898,7 @@ export function isDesktopSlashSuggestionWithOptions(command: string, options: { 
   const spec = resolveDesktopCommand(normalized)
 
   if (spec) {
-    return spec.surface.kind !== 'unavailable' && !spec.hidden
+    return spec.surface.kind !== 'unavailable' && !spec.hidden && spec.desktopSubcommands?.length !== 0
   }
 
   // Skill / quick commands the backend provides.
@@ -746,8 +1032,11 @@ export function rankSkillCommands<T extends { text: string }>(
   return kept.sort((a, b) => usageOf(b) - usageOf(a) || a.text.localeCompare(b.text))
 }
 
-export function filterDesktopCommandsCatalog(catalog: CommandsCatalogLike): CommandsCatalogLike {
-  rememberDesktopCommandsCatalog(catalog)
+export function filterDesktopCommandsCatalog(
+  catalog: CommandsCatalogLike,
+  sessionId?: null | string
+): CommandsCatalogLike {
+  rememberDesktopCommandsCatalog(catalog, sessionId)
 
   const categories = catalog.categories
     ?.map(section => ({

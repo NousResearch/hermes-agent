@@ -6,6 +6,8 @@ import { ConfirmHost } from '@/components/confirm-host'
 import { $confirmRequest } from '@/store/confirm'
 import type { OAuthProvider } from '@/types/hermes'
 
+import { ProvidersSettings } from './providers-settings'
+
 const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const startManualProviderOAuth = vi.fn()
@@ -27,8 +29,9 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: vi.fn()
 }))
 
-vi.mock('@/app/right-sidebar/store', () => ({
-  runInTerminal: (command: string) => runInTerminal(command)
+vi.mock('@/app/right-sidebar/terminal/run-in-terminal', () => ({
+  runInTerminal: (...args: unknown[]) => (runInTerminal(...args), true),
+  terminalReaches: () => true
 }))
 
 vi.mock('@/store/notifications', () => ({
@@ -68,8 +71,6 @@ afterEach(() => {
 })
 
 async function renderAccounts() {
-  const { ProvidersSettings } = await import('./providers-settings')
-
   await act(async () => {
     render(
       <>
@@ -87,7 +88,7 @@ describe('connected external provider row', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Disconnect External CLI in terminal/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
 
-    await waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(COMMAND))
+    await waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(COMMAND, 'local', 'default'))
     expect(startManualProviderOAuth).not.toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Account removed' }))

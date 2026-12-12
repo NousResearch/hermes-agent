@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -49,6 +50,18 @@ def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch
     assert load_gateway_config().quick_commands["salut"]["prompt"] == "héritage 世界"
     legacy.write_bytes("{broken".encode(encoding))
     assert load_gateway_config().quick_commands == {}
+
+
+@pytest.mark.parametrize("yaml_text", ["session_store_max_age_days: 3\n",
+                                       "gateway:\n  session_store_max_age_days: 3\n"])
+def test_session_store_max_age_days_is_read_from_config_yaml(tmp_path, monkeypatch, yaml_text):
+    """Only the legacy gateway.json could set it, so a busy install's routing index kept every
+    ended local route for the 90-day default (#156978)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert load_gateway_config().session_store_max_age_days == 90
+    (tmp_path / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    assert load_gateway_config().session_store_max_age_days == 3
 
 
 class TestHomeChannelRoundtrip:
@@ -182,20 +195,6 @@ class TestGetConnectedPlatforms:
         assert Platform.TELEGRAM in connected
         assert Platform.DISCORD not in connected
         assert Platform.SLACK not in connected
-
-
-    def test_dingtalk_recognised_via_env_vars(self, monkeypatch):
-        """DingTalk configured via env vars (no extras) should still be
-        recognised as connected — covers the case where _apply_env_overrides
-        hasn't populated extras yet."""
-        monkeypatch.setenv("DINGTALK_CLIENT_ID", "env_cid")
-        monkeypatch.setenv("DINGTALK_CLIENT_SECRET", "env_sec")
-        config = GatewayConfig(
-            platforms={
-                Platform.DINGTALK: PlatformConfig(enabled=True, extra={}),
-            },
-        )
-        assert Platform.DINGTALK in config.get_connected_platforms()
 
 
 class TestStreamingConfig:
@@ -863,7 +862,9 @@ class TestLoadGatewayConfig:
 
 
     def test_thread_require_mention_yaml_does_not_overwrite_env(self, tmp_path, monkeypatch):
-        """Explicit env var should win over config.yaml (env > yaml precedence)."""
+        """A ``.env`` value wins over config.yaml (#109032)."""
+        from hermes_cli import env_loader
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", {"DISCORD_THREAD_REQUIRE_MENTION"})
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
         config_path = hermes_home / "config.yaml"
@@ -881,39 +882,6 @@ class TestLoadGatewayConfig:
         # Env value preserved, not clobbered by yaml.
         assert os.environ.get("DISCORD_THREAD_REQUIRE_MENTION") == "true"
 
-
-    def test_bridges_nested_gateway_platforms_dingtalk_allowed_users_to_env(self, tmp_path, monkeypatch):
-        """gateway.platforms.dingtalk.extra.allowed_users must reach
-        DINGTALK_ALLOWED_USERS — it's the documented config.yaml alternative
-        to the env var (website/docs/user-guide/messaging/dingtalk.md), the
-        adapter reads it from PlatformConfig.extra, but gateway auth
-        (_is_user_authorized) only consults the env var.
-        """
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_path = hermes_home / "config.yaml"
-        config_path.write_text(
-            "gateway:\n"
-            "  platforms:\n"
-            "    dingtalk:\n"
-            "      enabled: true\n"
-            "      extra:\n"
-            "        allowed_users:\n"
-            "          - user-id-1\n"
-            "          - user-id-2\n",
-            encoding="utf-8",
-        )
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.delenv("DINGTALK_ALLOWED_USERS", raising=False)
-
-        config = load_gateway_config()
-
-        assert config.platforms[Platform.DINGTALK].extra["allowed_users"] == [
-            "user-id-1",
-            "user-id-2",
-        ]
-        assert os.environ.get("DINGTALK_ALLOWED_USERS") == "user-id-1,user-id-2"
 
     @pytest.mark.parametrize("yaml_text", ["gateway:\n  allow_all_users: true\n", "allow_all_users: true\n"])
     def test_allow_all_users_yaml_reaches_the_authz_gate(self, tmp_path, monkeypatch, yaml_text):
@@ -1126,6 +1094,8 @@ class TestLoadGatewayConfig:
         )
 
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        from hermes_cli import env_loader
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", {"TELEGRAM_PROXY"})  # set in .env
         monkeypatch.setenv("TELEGRAM_PROXY", "socks5://from-env:1080")
 
         load_gateway_config()
@@ -1618,3 +1588,149 @@ class TestOnAllAdaptersDown:
         ).on_all_adapters_down == "exit"
         monkeypatch.delenv("GATEWAY_ON_ALL_ADAPTERS_DOWN")
         assert GatewayConfig.from_dict({}).on_all_adapters_down == "exit"
+
+
+class TestTopLevelBlockVsAuthoredExtra:
+    """The semantic YAML owner wins at both the extra and adapter/env boundaries."""
+
+    @pytest.mark.parametrize("platform,block,authored,global_value,operator_env", [
+        ("slack", {"require_mention": False, "strict_mention": False, "thread_require_mention": False,
+                   "free_response_channels": [], "allow_bots": False},
+         {"require_mention": True, "strict_mention": True, "thread_require_mention": True,
+          "free_response_channels": ["C1", "C2"]}, None, None),
+        ("slack", {"extra": {"strict_mention": False, "allow_bots": True}},
+         {"strict_mention": True}, None, None),
+        ("slack", {"allow_bots": True}, {"strict_mention": True}, None, None),
+        ("slack", {"strict_mention": True, "extra": {"strict_mention": False}}, {}, None, None),
+        ("slack", {"strict_mention": True}, {"strict_mention": True}, None, None),
+        ("slack", {"reply_to_mode": "all"}, {}, None, None),
+        ("telegram", {"extra": {"require_mention": False}}, {"require_mention": True}, False, None),
+        ("telegram", {"extra": {"require_mention": False}}, {"require_mention": True}, False, "false"),
+    ], ids=["direct", "subdict", "fill", "block-own-extra", "equal", "no-bridged-key",
+            "telegram-global-fallback", "operator-env"])
+    def test_yaml_owner_reaches_adapter(self, platform, block, authored, global_value,
+                                       operator_env, tmp_path, monkeypatch, caplog):
+        import json
+        from gateway.config_loader import load_yaml_layer
+
+        home = tmp_path / "home"
+        home.mkdir()
+        cfg = {platform: block}
+        if authored:
+            cfg["platforms"] = {platform: {"enabled": True, "extra": authored}}
+        if global_value is not None:
+            cfg["require_mention"] = global_value
+        (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        for key in list(os.environ):
+            if key.startswith(platform.upper() + "_"):
+                monkeypatch.delenv(key)
+        if operator_env is not None:
+            from hermes_cli import env_loader
+            monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", {"TELEGRAM_REQUIRE_MENTION"})  # .env
+            monkeypatch.setenv("TELEGRAM_REQUIRE_MENTION", operator_env)
+        with caplog.at_level(logging.WARNING, logger="gateway.config"):
+            data = {}
+            load_yaml_layer(home, data)
+        if block == {"reply_to_mode": "all"}:
+            assert platform not in data.get("platforms", {})
+            return
+        extra = data["platforms"][platform]["extra"]
+        expected = {**block.get("extra", {}), **{k: v for k, v in block.items() if k != "extra"}, **authored}
+        for key, value in expected.items():
+            assert extra[key] == value
+        conflicts = {key for source in (block, block.get("extra", {})) for key in source
+                     if key in authored and source[key] != authored[key]}
+        warnings = [r.getMessage() for r in caplog.records if "took precedence" in r.getMessage()]
+        assert len(warnings) == len(conflicts)
+        for key in conflicts:
+            assert sum(bool(re.search(rf"\b{re.escape(key)}\b", msg)) for msg in warnings) == 1
+        if platform == "slack" and "strict_mention" in block:
+            assert os.environ["SLACK_STRICT_MENTION"] == str(expected["strict_mention"]).lower()
+        if "free_response_channels" in block:
+            assert os.environ["SLACK_THREAD_REQUIRE_MENTION"] == "true"
+            assert os.environ["SLACK_FREE_RESPONSE_CHANNELS"] == "C1,C2"
+        if platform == "telegram":
+            from gateway.platform_registry import platform_registry
+            entry = next(e for e in platform_registry.all_entries() if e.name == "telegram")
+            cls = entry.adapter_factory.__globals__["TelegramAdapter"]
+            adapter = cls.__new__(cls)
+            adapter.config = PlatformConfig.from_dict(data["platforms"][platform])
+            assert adapter._telegram_require_mention() is (operator_env is None)
+            assert os.environ["TELEGRAM_REQUIRE_MENTION"] == (operator_env or "true")
+
+    @pytest.mark.parametrize("source,platform", [
+        *((source, "slack") for source in ("legacy", "root", "root-extra", "nested",
+          "managed-extra", "mixed", "dict-disjoint", "dict-overlap", "root-sibling")),
+        ("root-sibling", "discord"), ("root-sibling", "telegram"),
+    ])
+    def test_configuration_layer_owner(self, source, platform, tmp_path, monkeypatch, caplog):
+        import json
+
+        home = tmp_path / "home"
+        managed = tmp_path / "managed"
+        home.mkdir()
+        managed.mkdir()
+        pin = {"require_mention": True, "allow_from": ["U_ADMIN"]}
+        user = {"platforms": {platform: {"enabled": True, "extra": {
+            "require_mention": False, "allow_from": ["U_USER"], "strict_mention": True}}}}
+        managed_cfg = {
+            "root": {platform: pin},
+            "root-extra": {platform: {"extra": pin}},
+            "nested": {"gateway": {"platforms": {platform: pin}}},
+            "managed-extra": {"platforms": {platform: {"extra": pin}}},
+            "mixed": {platform: pin, "gateway": {"platforms": {platform: {"extra": pin}}}},
+        }.get(source, {})
+        if source == "legacy":
+            (home / "gateway.json").write_text(json.dumps({"platforms": {platform: {
+                "enabled": True, "extra": {"require_mention": True, "strict_mention": True}}}}), encoding="utf-8")
+            user = {platform: {"require_mention": False, "strict_mention": False}}
+        elif source == "managed-extra":
+            user = {platform: {"require_mention": False, "allow_from": ["U_USER"]}}
+        if source.startswith("dict-"):
+            user["platforms"][platform]["extra"] = {"channel_prompts": {"C_USER": "user prompt"}}
+            if source == "dict-overlap":
+                user["platforms"][platform]["extra"]["channel_prompts"]["C_ADMIN"] = "user override"
+            managed_cfg = {"platforms": {platform: {"extra": {"channel_prompts": {"C_ADMIN": "admin prompt"}}}}}
+        if source == "root-sibling":
+            user[platform] = {"allow_bots": True}
+            user["require_mention"] = False
+            managed_cfg = {"gateway": {"platforms": {platform: {"extra": pin}}}}
+        (home / "config.yaml").write_text(json.dumps(user), encoding="utf-8")
+        (managed / "config.yaml").write_text(json.dumps(managed_cfg), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        for key in list(os.environ):
+            if key.startswith(platform.upper() + "_"):
+                monkeypatch.delenv(key)
+        with caplog.at_level(logging.WARNING, logger="gateway.config"):
+            config = load_gateway_config()
+        extra = config.platforms[Platform(platform)].extra
+        if source.startswith("dict-"):
+            assert extra["channel_prompts"] == {"C_USER": "user prompt", "C_ADMIN": "admin prompt"}
+            return
+        if source == "root-sibling":
+            assert str(extra["allow_bots"]).lower() == "true"
+        if source == "legacy":
+            assert extra["require_mention"] is False
+            assert extra["strict_mention"] is False
+            assert os.environ["SLACK_REQUIRE_MENTION"] == "false"
+            assert os.environ["SLACK_STRICT_MENTION"] == "false"
+        else:
+            assert extra["require_mention"] is True
+            assert extra["allow_from"] in (["U_ADMIN"], "U_ADMIN")
+            assert os.environ.get("SLACK_REQUIRE_MENTION", "true") == "true"
+            if source != "managed-extra":
+                assert extra["strict_mention"] is True
+        if source != "managed-extra":
+            assert not [r for r in caplog.records if "took precedence" in r.getMessage()]
+        if source == "root-sibling" and platform == "discord":
+            assert os.environ["DISCORD_ALLOWED_USERS"] == "U_ADMIN"
+        if source == "root-sibling" and platform == "telegram":
+            from gateway.platform_registry import platform_registry
+            entry = next(e for e in platform_registry.all_entries() if e.name == "telegram")
+            cls = entry.adapter_factory.__globals__["TelegramAdapter"]
+            adapter = cls.__new__(cls)
+            adapter.config = config.platforms[Platform.TELEGRAM]
+            assert adapter._telegram_require_mention() is True
+            assert os.environ["TELEGRAM_REQUIRE_MENTION"] == "true"

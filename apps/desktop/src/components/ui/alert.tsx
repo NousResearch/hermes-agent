@@ -24,7 +24,15 @@ const alertVariants = cva(
 )
 
 function Alert({ className, variant, ...props }: React.ComponentProps<'div'> & VariantProps<typeof alertVariants>) {
-  return <div className={cn(alertVariants({ variant }), className)} data-slot="alert" role="alert" {...props} />
+  return (
+    <div
+      className={cn(alertVariants({ variant }), className)}
+      data-slot="alert"
+      data-variant={variant ?? 'default'}
+      role="alert"
+      {...props}
+    />
+  )
 }
 
 function AlertTitle({ className, ...props }: React.ComponentProps<'div'>) {
@@ -41,7 +49,10 @@ function AlertDescription({ className, ...props }: React.ComponentProps<'div'>) 
   return (
     <div
       className={cn(
-        'col-start-2 grid justify-items-start gap-1 text-muted-foreground [&_p]:leading-relaxed',
+        // One column capped at the alert's width, and each child capped at that column: an implicit
+        // `auto` track grows to a long URL's min-content and the text runs past the card instead of
+        // wrapping (start-justified items size to fit-content, which never drops below min-content).
+        'col-start-2 grid grid-cols-[minmax(0,1fr)] justify-items-start gap-1 text-muted-foreground [&_p]:leading-relaxed [&>*]:max-w-full',
         className
       )}
       data-slot="alert-description"

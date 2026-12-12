@@ -1,8 +1,8 @@
 """Contracts: system / process / slash-command / rollback / cron / browser / config RPCs
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
-Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
-``tools/checkpoint_manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
+Several results here are pass-throughs of dicts another module owns (``terminal_backends/process_registry.py``,
+``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
 
@@ -11,7 +11,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .registry import method
+from .common import UndoRollbackHint
+from .registry import canonical_method, method
 
 
 class _Open(Result):
@@ -58,10 +59,12 @@ class ProcessStopParams(Params):
 
 class ProcessStopResult(Result):
     killed: int
+    delegations: int = 0
 
 
 method("process.stop", params=ProcessStopParams, result=ProcessStopResult,
-       doc="Kill every background process in the registry (``/stop``), answering the count killed.")
+       doc="``/stop``: on the shared owner, kill the background processes ``session_id`` owns (required); a "
+           "standalone sidecar kills every process it holds. Answers the count killed.")
 
 
 class AgentsListParams(Params):
@@ -89,7 +92,7 @@ class ProcessListParams(Params):
 
 
 class ProcessEntry(_Open):
-    """``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
+    """``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
 
     session_id: str
     command: str = ""
@@ -107,6 +110,7 @@ class ProcessEntry(_Open):
     notify_on_complete: bool | None = None
     exit_code: int | None = None
     exited_at: float | None = None
+    started_epoch: float | None = None
     completion_reason: str | None = None
     detached: bool | None = None
 
@@ -133,7 +137,7 @@ class ProcessKillStatus(WireEnum):
 
 
 class ProcessKillResult(_Open):
-    """``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
+    """``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
 
     status: ProcessKillStatus
     session_id: str | None = None
@@ -165,6 +169,17 @@ class ShellExecResult(Result):
 
 method("shell.exec", params=ShellExecParams, result=ShellExecResult,
        doc="Run a safe (non-dangerous) shell command captured for ``!cmd`` / inline substitution.")
+
+
+class CanonicalShellExecParams(Params):
+    session_id: str
+    command: str
+    profile: str | None = None
+
+
+canonical_method("shell.exec", params=CanonicalShellExecParams, result=ShellExecResult,
+                 doc="Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in "
+                     "its frozen launch cwd (``gateway/session_shell.py``).")
 
 
 class CliExecParams(Params):
@@ -201,6 +216,10 @@ class ArgumentMode(WireEnum):
 class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
+    desktop_subcommands: list[str] | None = None
+    # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
+    # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
+    slash_exec: bool | None = None
 
 
 class CommandCategory(Result):
@@ -222,6 +241,15 @@ class CommandsCatalogResult(Result):
     skills: dict[str, SkillCatalogEntry] = Field(default_factory=dict)
     skill_count: int = 0
     warning: str = ""
+    # Non-empty when plugin command discovery failed: the plugin list is unknown, not empty.
+    plugin_discovery_error: str = ""
+    # Every plugin command (name without ``/`` -> description), also one a display row such as Ink's
+    # ``/logs`` hides from ``categories``: route on this, not on the display list.
+    plugin_commands: dict[str, str] = Field(default_factory=dict)
+    # The plugin commands registered with ``busy_policy="dispatch"``: a client runs them while a turn runs.
+    plugin_busy_commands: list[str] = Field(default_factory=list)
+    # Retired ``/old`` -> its rendered rename notice; clients answer these before alias/fuzzy matching.
+    retired: dict[str, str] = Field(default_factory=dict)
 
 
 method("commands.catalog", params=CommandsCatalogParams, result=CommandsCatalogResult,
@@ -283,6 +311,8 @@ class SlashExecParams(Params):
     session_id: str
     command: str
     profile: str | None = None
+    # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
+    ask_owner: str | None = None
 
 
 class SlashExecResult(Result):
@@ -347,6 +377,12 @@ method("config.show", params=ConfigShowParams, result=ConfigShowResult,
 class RollbackListParams(Params):
     session_id: str
     profile: str | None = None
+    # Epoch seconds an /undo's span began (``agent/checkpoints/undo_hint.py::undo_span_start``): the result
+    # then carries ``undo_hint`` naming the files that span changed.
+    undo_since: float | None = None
+    # The rewound user row's id (``session.mutate`` rewind's ``target_message.id``): the kept rows before it
+    # bound the span, so a turn another viewer starts after the rewind cannot move it.
+    undo_message_id: int | None = None
 
 
 class RollbackCheckpoint(Result):
@@ -358,6 +394,7 @@ class RollbackCheckpoint(Result):
 class RollbackListResult(Result):
     enabled: bool
     checkpoints: list[RollbackCheckpoint] = Field(default_factory=list)
+    undo_hint: UndoRollbackHint | None = None
 
 
 method("rollback.list", params=RollbackListParams, result=RollbackListResult,
@@ -369,10 +406,13 @@ class RollbackRestoreParams(Params):
     hash: str
     file_path: str | None = None
     profile: str | None = None
+    # A whole-tree restore keeps the user's hand-edits (``CheckpointManager.restore(safe=True)``, as the
+    # gateway text command and the in-process CLI do); ``all`` reverts them too (main's ``--all``).
+    all: bool | None = None
 
 
 class RollbackRestoreResult(_Open):
-    """``tools/checkpoint_manager.py::restore`` outcome; ``history_removed`` is added for a full
+    """``agent/checkpoints/manager.py::restore`` outcome; ``history_removed`` is added for a full
     (non-file) restore that also rewound the live transcript."""
 
     success: bool
@@ -433,7 +473,7 @@ class CronManageParams(Params):
 
 
 class CronJobRow(_Open):
-    """``tools/cronjob_job_args.py::_format_job``."""
+    """``cron/job_args.py::_format_job``."""
 
     job_id: str
     name: str = ""
@@ -450,7 +490,7 @@ class CronJobRow(_Open):
     last_run_at: str | None = None
     last_status: str | None = None
     last_delivery_error: str | None = None
-    last_delivery_unverified: bool | None = None
+    last_delivery_unverified: list[str] | None = None  # unconfirmed ``platform:chat_id[:thread_id]`` targets
     last_fire_error: str | None = None
     last_error: str | None = None
     enabled: bool = True

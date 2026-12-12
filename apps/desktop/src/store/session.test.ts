@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
@@ -535,6 +536,17 @@ describe('mergeSessionPage', () => {
     // The finished session comes from the fresh server payload, not the stale
     // optimistic copy.
     expect(merged.find(s => s.id === 'a')?.message_count).toBe(2)
+  })
+
+  it('does not preserve an omitted internal delegate child even when selected or working', () => {
+    const previous = [
+      session({ id: 'delegate-child', is_internal_child: true, parent_session_id: 'parent' }),
+      session({ id: 'visible-branch', parent_session_id: 'parent' })
+    ]
+
+    const merged = mergeSessionPage(previous, [], ['delegate-child', 'visible-branch'])
+
+    expect(merged.map(s => s.id)).toEqual(['visible-branch'])
   })
 
   it('does not duplicate a working session the server already returned', () => {

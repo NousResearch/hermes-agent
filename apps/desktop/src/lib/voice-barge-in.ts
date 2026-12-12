@@ -7,7 +7,7 @@
 // once tripped it keeps rolling until the user goes quiet, delivering the
 // complete utterance.
 //
-// Phase-aware trigger (mirrors tools/voice_mode.full_duplex_listen on the
+// Phase-aware trigger (mirrors speech/voice/mode.full_duplex_listen on the
 // Python surfaces):
 // - The noise floor is calibrated from QUIET samples only — while no TTS audio
 //   is flowing — and HELD through playback. Calibrating while the speaker is
@@ -21,13 +21,21 @@
 //   backend default, so a Bluetooth HFP headset whose mic sits below the stock
 //   playback clamp can still interrupt (#117801). Unset keeps the stock levels.
 // - Detection is a windowed majority (>=80% of the last SUSTAINED_MS above
-//   trigger) so intra-word energy dips don't reset progress.
+//   trigger) so intra-word energy dips don't reset progress. With the
+//   browser's echo cancellation on the track the window is FAST_SUSTAINED_MS:
+//   the floor, clamp and text echo guards still stand, and a reply that keeps
+//   talking over the user for 300 ms reads as not listening.
+// - Given the conversation's shared mic (voice-shared-mic) the monitor taps
+//   that graph instead of opening a second capture stream.
 
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
+import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import type { MicLevelListener, SharedMic } from '@/lib/voice-shared-mic'
 import { $voiceSilenceMs } from '@/store/voice-prefs'
 
 const CALIBRATION_MS = 400
 const SUSTAINED_MS = 300
+const FAST_SUSTAINED_MS = 180
 const SUSTAINED_MAJORITY = 0.8
 const MIN_TRIGGER_LEVEL = 0.075 // matches the voice loop's silenceLevel
 const FLOOR_MULTIPLIER = 3.5
@@ -36,7 +44,7 @@ const FLOOR_MULTIPLIER = 3.5
 const PLAYBACK_MIN_TRIGGER_LEVEL = 0.14
 const TRIGGER_CEILING_LEVEL = 0.37
 // Backend default for voice.barge_in_threshold_multiplier
-// (tools/voice_mode.DEFAULT_BARGE_MULTIPLIER); the levels above are tuned for it.
+// (speech/voice/mode.DEFAULT_BARGE_MULTIPLIER); the levels above are tuned for it.
 export const DEFAULT_BARGE_IN_THRESHOLD_MULTIPLIER = 3
 const PLAYBACK_GRACE_MS = 500
 const PLAYBACK_GAP_FOR_GRACE_MS = 1_000
@@ -49,8 +57,8 @@ const PRE_ROLL_RESTART_MS = 5_000 // cap pre-roll: restart the recorder while qu
 const UTTERANCE_MAX_MS = 30_000
 
 export interface BargeMonitorCallbacks {
-  /** Sustained speech detected — cut playback / interrupt the turn now. */
-  onSpeech: () => void
+  /** Cut playback / interrupt now; the flag describes capture, not delivery time. */
+  onSpeech: (duringPlayback: boolean) => void
   /**
    * The interrupting utterance, complete from its first syllable (pre-roll
    * included), delivered once the user goes quiet. `null` when capture was
@@ -68,6 +76,11 @@ export interface BargeMonitorCallbacks {
    * null, or non-positive keeps the stock trigger levels.
    */
   thresholdMultiplier?: number | null
+  /** The conversation's capture graph: tap it instead of opening the device. */
+  mic?: SharedMic | null
+  /** Quiet (ms) that ends the captured interruption; read every frame.
+   *  Omitted: the voice loop's `$voiceSilenceMs`. */
+  silenceMs?: () => number
 }
 
 export interface BargeTriggerLevels {
@@ -90,10 +103,12 @@ export function bargeInTriggerLevels(thresholdMultiplier?: number | null): Barge
 
 export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): () => void {
   const { floorMultiplier, playbackMinTrigger } = bargeInTriggerLevels(callbacks.thresholdMultiplier)
+  const shared = callbacks.mic ?? null
   let disposed = false
   let stream: MediaStream | null = null
   let context: AudioContext | null = null
-  let frame: number | null = null
+  let stopShared: (() => void) | null = null
+  let stopMeter: (() => void) | null = null
   let recorder: MediaRecorder | null = null
   let chunks: Blob[] = []
   let mimeType = ''
@@ -101,27 +116,34 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   const cleanup = () => {
     disposed = true
 
-    if (frame !== null) {
-      window.cancelAnimationFrame(frame)
-      frame = null
-    }
+    stopMeter?.()
+    stopMeter = null
 
-    if (recorder && recorder.state !== 'inactive') {
+    if (recorder) {
       recorder.ondataavailable = null
       recorder.onstop = null
 
-      try {
-        recorder.stop()
-      } catch {
-        // already stopped
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop()
+        } catch {
+          // already stopped
+        }
       }
     }
 
     recorder = null
     chunks = []
+    stopShared?.()
+    stopShared = null
     closeMeterContext(context)
     context = null
-    stream?.getTracks().forEach(track => track.stop())
+
+    // The shared stream belongs to the conversation, which releases it.
+    if (!shared) {
+      stream?.getTracks().forEach(track => track.stop())
+    }
+
     stream = null
   }
 
@@ -173,12 +195,16 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   }
 
   const finishCapture = () => {
+    stopMeter?.()
+    stopMeter = null
     const active = recorder
     const type = active?.mimeType || mimeType || 'audio/webm'
 
     if (!active || active.state === 'inactive') {
+      const audio = chunks.length ? new Blob(chunks, { type }) : null
+
       cleanup()
-      callbacks.onUtterance?.(chunks.length ? new Blob(chunks, { type }) : null)
+      callbacks.onUtterance?.(audio)
 
       return
     }
@@ -192,21 +218,40 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
     active.stop()
   }
+
+  // No mediaDevices (an insecure origin): there is no mic to monitor. The conversation's own
+  // listening start already reports that, through the recorder's "microphone unsupported" copy.
+  if (!shared && !navigator.mediaDevices?.getUserMedia) {
+    return cleanup
+  }
+
+  const openOwnStream = async () => {
+    // Don't open a second capture context while the recorder's is still
+    // closing (#75329).
+    await meterContextsClosed()
+
+    if (disposed) {
+      return null
+    }
+
+    const opened = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    })
+
+    if (disposed) {
+      opened.getTracks().forEach(track => track.stop())
+
+      return null
+    }
+
+    return opened
+  }
+
   void (async () => {
     try {
-      // Don't open a second capture context while the recorder's is still
-      // closing (#75329).
-      await meterContextsClosed()
+      stream = shared ? shared.stream : await openOwnStream()
 
-      if (disposed) {
-        return
-      }
-
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
-
-      if (disposed) {
+      if (!stream || disposed) {
         cleanup()
 
         return
@@ -214,25 +259,42 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
       startSegment()
 
-      context = new AudioContext()
-      const analyser = context.createAnalyser()
-      analyser.fftSize = 256
-      context.createMediaStreamSource(stream).connect(analyser)
-
-      const data = new Uint8Array(analyser.fftSize)
+      const audioContext = shared ? null : new AudioContext()
+      context = audioContext
+      const audioNowMs = () => shared?.audioTimeMs() ?? (audioContext?.currentTime ?? 0) * 1_000
+      const echoCancelled = shared
+        ? shared.echoCancellation
+        : stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === true
+      const sustainedMs = echoCancelled ? FAST_SUSTAINED_MS : SUSTAINED_MS
+      const holdMs = callbacks.silenceMs ?? (() => $voiceSilenceMs.get())
       const floorSamples: number[] = []
       const recentAbove: { above: boolean; at: number }[] = []
       let calibratedSince: number | null = null
       let floorLocked = false
       let quietFloor = 0
-      let segmentStartedAt = Date.now()
+      let segmentStartedAt = audioNowMs()
       let wasPlaying = false
       let playbackSeen = false
       let lastPlayingAt = 0
+      let playbackStoppedAt = -Infinity
       let graceUntil = 0
       let tripped = false
       let trippedAt = 0
       let quietSince: number | null = null
+
+      const failMeter = () => {
+        if (disposed) {
+          return
+        }
+
+        cleanup()
+
+        if (tripped) {
+          // Release the conversation's pending capture without transcribing a
+          // potentially truncated command. Explicit cancellation stays silent.
+          callbacks.onUtterance?.(null)
+        }
+      }
 
       const pushFloorSample = (level: number) => {
         floorSamples.push(level)
@@ -244,124 +306,140 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         quietFloor = [...floorSamples].sort((a, b) => a - b)[floorSamples.length >> 1] ?? 0
       }
 
-      const tick = () => {
+      const updateTrigger = (level: number, now: number, playing: boolean) => {
+        // Playback is observed at delivery, not when a queued audio sample was
+        // captured. Historical samples must not backdate playback-onset grace.
+        const playbackNow = audioNowMs()
+
+        if (!playing && wasPlaying) {
+          playbackStoppedAt = playbackNow
+        }
+
+        // Delayed speaker bleed must not become quiet-room speech just because
+        // playback stopped before the capture queue drained.
+        const capturedDuringPlayback = playing || now <= playbackStoppedAt
+
+        // Calibrate from quiet samples, then hold the floor through playback.
+        if (!floorLocked) {
+          if (!capturedDuringPlayback) {
+            calibratedSince ??= now
+            pushFloorSample(level)
+          }
+
+          if (capturedDuringPlayback || (calibratedSince !== null && now - calibratedSince >= CALIBRATION_MS)) {
+            floorLocked = true
+          }
+        }
+
+        // Sentence gaps must not chain playback-onset grace windows.
+        if (playing && !wasPlaying) {
+          if (!playbackSeen || playbackNow - lastPlayingAt >= PLAYBACK_GAP_FOR_GRACE_MS) {
+            graceUntil = playbackNow + PLAYBACK_GRACE_MS
+          }
+
+          playbackSeen = true
+        }
+
+        wasPlaying = playing
+
+        if (playing) {
+          lastPlayingAt = playbackNow
+        }
+
+        let trigger = Math.max(MIN_TRIGGER_LEVEL, quietFloor * floorMultiplier)
+
+        if (capturedDuringPlayback) {
+          trigger = Math.min(Math.max(trigger, playbackMinTrigger), TRIGGER_CEILING_LEVEL)
+        }
+
+        // Track ambient drift while quiet and below trigger.
+        if (floorLocked && !capturedDuringPlayback && level < trigger) {
+          pushFloorSample(level)
+        }
+
+        return trigger
+      }
+
+      const captureLevel = (level: number, now: number, isCurrent: boolean) => {
+        // Playback/generation was already cut; silence ends the captured turn.
+        if (level >= MIN_TRIGGER_LEVEL) {
+          quietSince = null
+        } else {
+          quietSince ??= now
+        }
+
+        if (
+          isCurrent &&
+          ((quietSince !== null && now - quietSince >= holdMs()) || now - trippedAt >= UTTERANCE_MAX_MS)
+        ) {
+          finishCapture()
+        }
+      }
+
+      const onLevel = (level: number, now: number, isCurrent: boolean) => {
         if (disposed) {
           return
         }
 
-        analyser.getByteTimeDomainData(data)
+        if (tripped) {
+          captureLevel(level, now, isCurrent)
 
-        let sum = 0
-
-        for (const value of data) {
-          const centered = value - 128
-          sum += centered * centered
+          return
         }
 
-        const level = Math.min(1, Math.sqrt(sum / data.length) / 42)
-        const now = Date.now()
         const playing = callbacks.isPlaying ? callbacks.isPlaying() : true
+        const trigger = updateTrigger(level, now, playing)
+        const above = floorLocked && level >= trigger && now >= graceUntil
+        recentAbove.push({ above, at: now })
 
-        if (!tripped) {
-          // Quiet-floor calibration: quiet-phase samples only. The floor is
-          // HELD while audio plays — never recalibrated against speaker bleed.
-          if (!floorLocked) {
-            if (!playing) {
-              calibratedSince ??= now
-              pushFloorSample(level)
-            }
+        while (recentAbove.length && now - recentAbove[0].at > sustainedMs) {
+          recentAbove.shift()
+        }
 
-            if (playing || (calibratedSince !== null && now - calibratedSince >= CALIBRATION_MS)) {
-              floorLocked = true
-            }
-          }
+        const aboveCount = recentAbove.reduce((count, sample) => count + (sample.above ? 1 : 0), 0)
+        const spanMs = recentAbove.length ? now - recentAbove[0].at : 0
 
-          // Grace only when playback starts after a real gap, so flapping of
-          // the playing flag between sentences can't chain grace windows.
-          if (playing && !wasPlaying) {
-            if (!playbackSeen || now - lastPlayingAt >= PLAYBACK_GAP_FOR_GRACE_MS) {
-              graceUntil = now + PLAYBACK_GRACE_MS
-            }
+        if (
+          above &&
+          spanMs >= sustainedMs * SUSTAINED_MAJORITY &&
+          aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
+        ) {
+          tripped = true
+          trippedAt = now
+          quietSince = null
+          callbacks.onSpeech(playing || now <= playbackStoppedAt)
 
-            playbackSeen = true
-          }
-
-          wasPlaying = playing
-
-          if (playing) {
-            lastPlayingAt = now
-          }
-
-          // Phase-aware trigger: quiet baseline x multiplier; playback clamps
-          // it up (bleed alone can't trip) but a ceiling keeps speech
-          // reachable even over loud playback.
-          let trigger = Math.max(MIN_TRIGGER_LEVEL, quietFloor * floorMultiplier)
-
-          if (playing) {
-            trigger = Math.min(Math.max(trigger, playbackMinTrigger), TRIGGER_CEILING_LEVEL)
-          }
-
-          // Track ambient drift while quiet and below trigger.
-          if (floorLocked && !playing && level < trigger) {
-            pushFloorSample(level)
-          }
-
-          const above = floorLocked && level >= trigger && now >= graceUntil
-
-          recentAbove.push({ above, at: now })
-
-          while (recentAbove.length && now - recentAbove[0].at > SUSTAINED_MS) {
-            recentAbove.shift()
-          }
-
-          const aboveCount = recentAbove.reduce((count, sample) => count + (sample.above ? 1 : 0), 0)
-          const spanMs = recentAbove.length ? now - recentAbove[0].at : 0
-
-          if (
-            above &&
-            spanMs >= SUSTAINED_MS * SUSTAINED_MAJORITY &&
-            aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
-          ) {
-            tripped = true
-            trippedAt = now
-            quietSince = null
-            callbacks.onSpeech()
-
-            if (!callbacks.onUtterance || !recorder) {
-              cleanup()
-              callbacks.onUtterance?.(null)
-
-              return
-            }
-          } else if (!above) {
-            // Bound the pre-roll while quiet so the utterance blob doesn't
-            // accumulate the whole turn (rotating mid-speech would lose the
-            // onset — the whole point).
-            if (now - segmentStartedAt >= PRE_ROLL_RESTART_MS) {
-              rotateSegment()
-              segmentStartedAt = now
-            }
-          }
-        } else {
-          // Tripped: keep recording until the user goes quiet (endpoint).
-          // Playback/generation was already cut, so silence-vs-speech works.
-          if (level >= MIN_TRIGGER_LEVEL) {
-            quietSince = null
-          } else {
-            quietSince ??= now
-          }
-
-          if ((quietSince && now - quietSince >= $voiceSilenceMs.get()) || now - trippedAt >= UTTERANCE_MAX_MS) {
-            finishCapture()
-
+          if (disposed) {
             return
           }
-        }
 
-        frame = window.requestAnimationFrame(tick)
+          if (!callbacks.onUtterance || !recorder) {
+            cleanup()
+            callbacks.onUtterance?.(null)
+          }
+        } else if (isCurrent && !above && now - segmentStartedAt >= PRE_ROLL_RESTART_MS) {
+          // Bound quiet pre-roll only after queued speech has been considered.
+          rotateSegment()
+          segmentStartedAt = now
+        }
       }
 
-      tick()
+      if (shared) {
+        const offLevel = shared.onLevel(onLevel as MicLevelListener)
+        const offFailure = shared.onFailure(failMeter)
+        stopMeter = offLevel
+        stopShared = () => {
+          offLevel()
+          offFailure()
+        }
+
+        if (shared.failed) {
+          failMeter()
+        }
+      } else if (audioContext) {
+        const source = audioContext.createMediaStreamSource(stream)
+        stopMeter = startVoiceLevelMeter(audioContext, source, onLevel, failMeter).stop
+      }
     } catch {
       cleanup()
     }

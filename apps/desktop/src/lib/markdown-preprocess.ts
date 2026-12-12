@@ -2,14 +2,13 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { mediaKind, mediaMarkdownHref } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
+import { REASONING_TAGS } from '@/lib/reasoning-blocks'
 import { linkifySessionRefs } from '@/lib/session-refs'
+import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
 
-// Same tag set as agent/think_scrubber.py THINK_TAG_NAMES, plus desktop-only
-// `scratchpad`/`analysis`.
-const REASONING_TAGS = 'think|thinking|reasoning|thought|reasoning_scratchpad|scratchpad|analysis'
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
 const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1>\\s*)+`, 'gi')
@@ -32,8 +31,8 @@ const PARTIAL_OPEN_REASONING_TAG_RE = new RegExp(`(^|\\n)[ \\t]*<(?:${REASONING_
 const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
 const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
-const EMPTY_FENCE_BLOCK_RE = /(^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\n|$)/g
-const CODE_FENCE_SPLIT_RE = /((?:```|~~~)[\s\S]*?(?:```|~~~|$))/g
+const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
+const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 // Math spans as remark-math will see them: a `$$…$$` block, which may span
 // lines, or a same-line `$…$`. A delimiter escaped as `\$` is prose — that is
@@ -113,10 +112,6 @@ const URL_LIKE_SPLIT_RE = /(<https?:\/\/[^>\s]+>|https?:\/\/[^\s<>"'`*]+[^\s<>"'
 // literal tilde, so CJK ranges (`1~10`) and approximation prefixes (`~¥0.089`)
 // no longer pair up into a GFM strikethrough span.
 const LONE_TILDE_RE = /(?<![\\~])~(?!~)/g
-// Same shape as DIRECTIVE_LINE_RE, anchored to a single line: escapeLoneTildes
-// tests one line at a time and must not carry the shared regex's `g` flag
-// (stateful lastIndex would skip every other directive line).
-const DIRECTIVE_LINE_ONLY_RE = /^[ \t]*::[a-z][a-z0-9-]{0,63}\{[^{}\n]{0,1024}\}[ \t]*$/
 // HTML-shaped prose tokens (`<tool_call>`, `<observation>`...) that are NOT
 // real inline elements get swallowed by the HTML-aware renderer (parse5 sees
 // an unclosed tag and consumes the rest of the message). Match unknown tag-like
@@ -194,21 +189,285 @@ const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*
 const CITATION_TRANSPORT_MARKER_RE =
   /\uE200(?:cite)?(?:\uE202?turn\d+search\d+)+\uE201?|citeturn\d+search\d+(?:turn\d+search\d+)*/gu
 
+// The `Sources` section header the bundled grounded-citations skill renders —
+// `## Sources` (ATX, 1-6 hashes) or plain `Sources:`, case-insensitive,
+// optionally bolded, colon optional. Mirrors the skill's own header pattern
+// (`_SOURCES_HEADER_RE` in scripts/sources.py) so only the section shape it
+// actually emits is recognized.
+const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
+// Numbered source-list entries inside a `Sources` section — a `[3] https://…`
+// line (optionally behind a list marker or a `-`/`–`/`:` separator), as the
+// bundled grounded-citations skill renders its entries. Such an entry anchors
+// the bare `[3]` marker in prose: the marker cites a listed source, so it
+// must survive the orphan-marker strip (#110370). Entries only count after
+// the LAST `Sources` header and never inside a fenced block, so ordinary
+// `[7] todo` lines or fenced examples can't anchor anything.
+const SOURCE_LIST_ENTRY_RE = /^[ \t]*(?:[-*+][ \t]+)?\[((?:\d+(?:\s*,\s*\d+)*))\][ \t]*(?:[-–:][ \t]*)?https?:\/\/\S/
+// Any fence line toggles code-block state while scanning for the `Sources`
+// section — the same toggle the bundled skill uses to drop fenced code from
+// a draft's prose.
+const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
+
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
 // `[todo](~/todo.md)`, `[log](C:\logs\run.txt)`. Negative lookbehind keeps
-// image syntax (`![alt](path)`) on its existing inline pipeline. The target
-// char class excludes `)`/whitespace, matching how LLMs actually emit these.
-const FILE_LINK_RE = /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target><?(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*>?)\)/gi
+// image syntax (`![alt](path)`) on FILE_IMAGE_RE below so images keep their
+// alt text and render through MarkdownImage instead of file cards. Plain
+// targets exclude `)`/whitespace, matching how LLMs actually emit these;
+// CommonMark angle-bracket destinations (`[notes](<~/My Notes/todo.md>`) are
+// matched separately so paths with spaces route to the preview pipeline too
+// (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
+const FILE_LINK_RE =
+  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
-// A transcript directive on its own line: `::name{...}`. Attribute values are
-// prose the model wrote (a task brief, a question) and read as markdown to the
-// parser — `*by week*` becomes <em>, `a_b c_d` becomes <em>, `~/x` opens
-// strikethrough. Any of those splits the paragraph into element children, the
-// directive stops being text-only, and the raw line paints as the user's
-// message. Same shape as lib/transcript-directives.ts DIRECTIVE_RE.
-const DIRECTIVE_LINE_RE = /^([ \t]*)(::[a-z][a-z0-9-]{0,63}\{[^{}\n]{0,1024}\})[ \t]*$/gm
-const MARKDOWN_INLINE_META_RE = /[\\`*_~[\]<>]/g
+// Local filesystem prefixes recognized on Markdown image destinations
+// (`![alt](target)`): POSIX absolute (`/` but not `//` or `/\`), local
+// `file:///` (empty host only), `~/`, and Windows drive (`C:\`, `C:/`).
+// Remote UNC (`\\host\share`) and remote-host `file://host/...` are excluded
+// intentionally so untrusted markdown cannot trigger silent Windows SMB/NTLM
+// connections on render. Streamdown's rehype-sanitize/rehype-harden strip
+// `file:`/`C:` and block `~/` into `[Image blocked: ...]` before MarkdownImage
+// runs, and percent-encode spaces inside `<...>`. Routing local targets through
+// `#media-image:` preserves alt text, literal spaces, and balanced parentheses.
+const LOCAL_FILESYSTEM_IMAGE_PREFIX_RE = /^(?:file:\/\/\/(?![/\\])|\/(?![/\\])|~\/|[a-z]:[\\/])/i
+
+interface LineImageIndex {
+  closeBracket: Map<number, number>
+  lastDoubleQuote: number
+  lastSingleQuote: number
+  tokenCloseParen: Map<number, number>
+}
+
+function skipHorizontalSpaces(line: string, start: number): number {
+  let index = start
+
+  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) {
+    index += 1
+  }
+
+  return index
+}
+
+/** Single linear pass over one line to pair `![...](` brackets and balanced
+ *  parentheses within non-whitespace tokens, so repeated unmatched openers
+ *  cannot make image rewriting quadratic on the UI thread. */
+function indexLineForImages(line: string): LineImageIndex {
+  const closeBracket = new Map<number, number>()
+  const tokenCloseParen = new Map<number, number>()
+  const bracketStack: number[] = []
+  const parenStack: number[] = []
+  let bracketEscaped = false
+  let lastDoubleQuote = -1
+  let lastSingleQuote = -1
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+
+    if (ch === '"') {
+      lastDoubleQuote = i
+    } else if (ch === "'") {
+      lastSingleQuote = i
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      parenStack.length = 0
+    } else if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')' && parenStack.length > 0) {
+      tokenCloseParen.set(parenStack.pop()!, i)
+    }
+
+    if (bracketEscaped) {
+      bracketEscaped = false
+    } else if (ch === '\\') {
+      bracketEscaped = true
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']' && bracketStack.length > 0) {
+      const open = bracketStack.pop()!
+
+      if (open > 0 && line[open - 1] === '!' && line[i + 1] === '(') {
+        closeBracket.set(open, i)
+      }
+    }
+  }
+
+  return { closeBracket, lastDoubleQuote, lastSingleQuote, tokenCloseParen }
+}
+
+function parseAngleBracketDestination(line: string, start: number): { nextIndex: number; target: string } | null {
+  for (let index = start + 1; index < line.length; index += 1) {
+    const ch = line[index]
+
+    // CommonMark forbids unescaped `<` inside `<...>` destinations; stopping on
+    // `<` also prevents repeated `![a](<` openers from scanning quadratically.
+    if (ch === '<') {
+      return null
+    }
+
+    if (ch === '>') {
+      return { nextIndex: index + 1, target: line.slice(start + 1, index) }
+    }
+  }
+
+  return null
+}
+
+function parseImageDestination(
+  line: string,
+  start: number,
+  lineIndex: LineImageIndex
+): { nextIndex: number; target: string } | null {
+  if (start >= line.length) {
+    return null
+  }
+
+  if (line[start] === '<') {
+    return parseAngleBracketDestination(line, start)
+  }
+
+  let index = start
+
+  while (index < line.length) {
+    const ch = line[index]
+
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ')') {
+      break
+    }
+
+    if (ch === '(') {
+      const close = lineIndex.tokenCloseParen.get(index)
+
+      if (close === undefined) {
+        return null
+      }
+
+      index = close + 1
+      continue
+    }
+
+    index += 1
+  }
+
+  return index === start ? null : { nextIndex: index, target: line.slice(start, index) }
+}
+
+function skipOptionalMarkdownTitle(line: string, start: number, lineIndex: LineImageIndex): number {
+  const quoteStart = skipHorizontalSpaces(line, start)
+
+  if (quoteStart === start || quoteStart >= line.length) {
+    return quoteStart
+  }
+
+  const quote = line[quoteStart]
+
+  if (quote !== '"' && quote !== "'") {
+    return quoteStart
+  }
+
+  const lastQuote = quote === '"' ? lineIndex.lastDoubleQuote : lineIndex.lastSingleQuote
+
+  if (quoteStart >= lastQuote) {
+    return start
+  }
+
+  const close = line.indexOf(quote, quoteStart + 1)
+
+  return skipHorizontalSpaces(line, close + 1)
+}
+
+function parseFilesystemImageAt(
+  line: string,
+  start: number,
+  lineIndex: LineImageIndex
+): { alt: string; end: number; target: string } | null {
+  const altClose = lineIndex.closeBracket.get(start + 1)
+
+  if (altClose === undefined) {
+    return null
+  }
+
+  const destStart = skipHorizontalSpaces(line, altClose + 2)
+  const prefixProbeStart = line[destStart] === '<' ? destStart + 1 : destStart
+
+  if (!LOCAL_FILESYSTEM_IMAGE_PREFIX_RE.test(line.slice(prefixProbeStart, prefixProbeStart + 9))) {
+    return null
+  }
+
+  const parsed = parseImageDestination(line, destStart, lineIndex)
+
+  if (!parsed || !isLocalFilesystemImageTarget(parsed.target)) {
+    return null
+  }
+
+  const afterTitle = skipOptionalMarkdownTitle(line, parsed.nextIndex, lineIndex)
+
+  if (line[afterTitle] !== ')') {
+    return null
+  }
+
+  return { alt: line.slice(start + 2, altClose), end: afterTitle + 1, target: parsed.target }
+}
+
+function rewriteFilesystemImagesInLine(line: string): string {
+  const firstOpen = line.indexOf('![')
+
+  if (firstOpen === -1 || line.indexOf('](', firstOpen + 2) === -1) {
+    return line
+  }
+
+  const lineIndex = indexLineForImages(line)
+
+  if (lineIndex.closeBracket.size === 0) {
+    return line
+  }
+
+  let cursor = 0
+  let out = ''
+
+  while (cursor < line.length) {
+    const start = line.indexOf('![', cursor)
+
+    if (start === -1) {
+      out += line.slice(cursor)
+      break
+    }
+
+    const match = parseFilesystemImageAt(line, start, lineIndex)
+
+    if (!match) {
+      out += line.slice(cursor, start + 2)
+      cursor = start + 2
+      continue
+    }
+
+    out += line.slice(cursor, start)
+    out += `[${match.alt}](${mediaImageMarkdownHref(match.target)})`
+    cursor = match.end
+  }
+
+  return out
+}
+
+function rewriteFilesystemImages(text: string): string {
+  if (!text.includes('![') || !text.includes('](')) {
+    return text
+  }
+
+  return text.split('\n').map(rewriteFilesystemImagesInLine).join('\n')
+}
+
+// Transcript directives (`::name{...}`) carry DATA in their attributes: a task
+// brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here
+// corrupts them (the URL autolinker wraps `url="https://…"` in `<…>`, currency
+// escaping leaves `\$`), and the parser reads what survives as markdown
+// (`*by week*` → <em>, `~/x` → strikethrough), splitting the paragraph so the
+// card is never claimed. So directives are lifted out before the rewrites and
+// put back with every inline metachar backslash-escaped; the parser consumes
+// the escapes and the renderer sees the directive byte-for-byte.
+const MARKDOWN_INLINE_META_RE = /[\\`*_~[\]<>$&]/g
+const DIRECTIVE_SLOT_RE = /\uE000(\d+)\uE001/g
+const DIRECTIVE_OR_CODE_RE = new RegExp(`(${DIRECTIVE_WITH_BODY_RE.source})|${INLINE_CODE_SPLIT_RE.source}`, 'g')
 
 /**
  * Returns true when `body` contains a line that's exactly `marker` (modulo
@@ -322,8 +581,74 @@ function stripReasoningBlocks(text: string): string {
   return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
 }
 
+export interface MarkdownSegment {
+  code: boolean
+  // A closed fence whose closer is the very next line.
+  empty: boolean
+  text: string
+}
+
+// Prose and fenced-code segments in order; joined, they are `text` exactly. A
+// fence opens only on its own line (after any blockquote / list-item prefix)
+// and closes only on a line holding the same character at least as long — the
+// rule normalizeFenceBlocks applies. A ``` inside a code line, or the inner
+// fences of a ````-fenced markdown example, is code, not a boundary: treating it
+// as one ran the prose rewrites over the rest of the listing (`arr[0]` lost its
+// index, `$5` gained a backslash) and dropped the closing fences.
+export function splitFencedCode(text: string): MarkdownSegment[] {
+  const segments: MarkdownSegment[] = []
+  let cursor = 0
+  let fence: null | { marker: string; openerEnd: number; start: number } = null
+
+  for (let lineStart = 0; ;) {
+    const newline = text.indexOf('\n', lineStart)
+    const lineEnd = newline === -1 ? text.length : newline
+    const line = text.slice(lineStart, lineEnd)
+
+    if (!fence) {
+      const open = line.match(FENCE_OPEN_LINE_RE)
+
+      // A backtick run with a backtick in its info string is inline code.
+      if (open && !(open[2][0] === '`' && open[3].includes('`'))) {
+        fence = { marker: open[2], openerEnd: lineEnd, start: lineStart + open[1].length }
+      }
+    } else {
+      const close = line.match(FENCE_CLOSE_LINE_RE)
+
+      if (close && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length) {
+        segments.push(
+          { code: false, empty: false, text: text.slice(cursor, fence.start) },
+          { code: true, empty: lineStart === fence.openerEnd + 1, text: text.slice(fence.start, lineEnd) }
+        )
+        cursor = lineEnd
+        fence = null
+      }
+    }
+
+    if (newline === -1) {
+      break
+    }
+
+    lineStart = newline + 1
+  }
+
+  if (fence) {
+    segments.push(
+      { code: false, empty: false, text: text.slice(cursor, fence.start) },
+      { code: true, empty: false, text: text.slice(fence.start) }
+    )
+  } else {
+    segments.push({ code: false, empty: false, text: text.slice(cursor) })
+  }
+
+  return segments
+}
+
 function stripEmptyFenceBlocks(text: string): string {
-  return text.replace(EMPTY_FENCE_BLOCK_RE, '$1')
+  return splitFencedCode(text)
+    .filter(segment => !segment.empty)
+    .map(segment => segment.text)
+    .join('')
 }
 
 function isUrlOnlyBlock(lines: string[]): boolean {
@@ -396,16 +721,7 @@ function escapeLoneTildes(text: string): string {
         return part
       }
 
-      // Directive lines are shielded verbatim further down the pipeline:
-      // shieldDirectiveLines backslash-escapes every inline metachar (`~`
-      // included) so the card value arrives as ONE text node. Escaping a `~`
-      // here would leave `\\~` after the shield doubles the backslash, and the
-      // parser then emits the stray `\` into the directive's rendered value
-      // (#50871 follow-up: `brief="Sync ~/notes to ~/backup nightly"`).
-      return part
-        .split('\n')
-        .map(line => (DIRECTIVE_LINE_ONLY_RE.test(line) ? line : line.replace(LONE_TILDE_RE, '\\~')))
-        .join('\n')
+      return part.replace(LONE_TILDE_RE, '\\~')
     })
     .join('')
 }
@@ -430,7 +746,9 @@ function escapeUnknownHtmlLikeTags(text: string): string {
 // reads the file directly, remote fetches it over the authenticated /api/fs
 // bridge — so the same transcript works from every machine that opens it.
 function routeFileLinksToPreview(text: string): string {
-  return text.replace(FILE_LINK_RE, (match: string, ...args: unknown[]) => {
+  const withImages = rewriteFilesystemImages(text)
+
+  return withImages.replace(FILE_LINK_RE, (_match: string, ...args: unknown[]) => {
     const groups = args.at(-1) as { label: string; target: string }
     const target = groups.target.replace(/^<|>$/g, '')
 
@@ -440,13 +758,78 @@ function routeFileLinksToPreview(text: string): string {
   })
 }
 
-function rewriteProseSegment(segment: string): string {
+// Mirror of the bundled grounded-citations skill's `_split_draft()`: find the
+// LAST `Sources` header, then collect entry ids only from the section that
+// header opens (fenced code excluded). A marker survives only when this
+// response actually lists a corresponding `[n] url` entry.
+function collectSourceListIds(text: string): Set<string> {
+  const ids = new Set<string>()
+  const lines = text.split('\n')
+  let inFence = false
+  let headerIndex = -1
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+
+    if (FENCE_TOGGLE_RE.test(line)) {
+      inFence = !inFence
+
+      continue
+    }
+
+    if (!inFence && SOURCES_HEADER_RE.test(line)) {
+      headerIndex = index
+    }
+  }
+
+  if (headerIndex === -1) {
+    return ids
+  }
+
+  inFence = false
+
+  for (let index = headerIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index]
+
+    if (FENCE_TOGGLE_RE.test(line)) {
+      inFence = !inFence
+
+      continue
+    }
+
+    if (inFence) {
+      continue
+    }
+
+    const match = line.match(SOURCE_LIST_ENTRY_RE)
+
+    if (match) {
+      for (const id of match[1].split(',')) {
+        ids.add(id.trim())
+      }
+    }
+  }
+
+  return ids
+}
+
+function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
   return linkifySessionRefs(
     escapeLoneTildes(
       autoLinkRawUrls(
         routeFileLinksToPreview(
           escapeUnknownHtmlLikeTags(
-            segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, '').replace(CITATION_MARKER_RE, '')
+            segment
+              .replace(/`{3,}/g, '')
+              .replace(CITATION_TRANSPORT_MARKER_RE, '')
+              .replace(CITATION_MARKER_RE, marker => {
+                const ids = marker
+                  .slice(1, -1)
+                  .split(',')
+                  .map(id => id.trim())
+
+                return ids.every(id => sourceListIds.has(id)) ? marker : ''
+              })
           )
         )
       )
@@ -455,19 +838,31 @@ function rewriteProseSegment(segment: string): string {
 }
 
 /**
- * Backslash-escape markdown inline syntax inside directive lines so the parser
- * yields one text node. The escapes are consumed by the parser, so the
- * directive the renderer sees is byte-for-byte what the model wrote.
+ * Lift every directive outside inline code out of `text`, leaving a slot the
+ * prose rewrites cannot match. `restore` puts each back shielded: inline
+ * markdown backslash-escaped so the parser yields it as plain text.
  */
-export function shieldDirectiveLines(text: string): string {
-  if (!text.includes('::')) {
-    return text
+function liftDirectives(text: string): { text: string; restore: (rewritten: string) => string } {
+  const lifted: string[] = []
+
+  if (text.includes('::') && !text.includes('\uE000')) {
+    // One leftmost-wins scan: a code span that opens first keeps a directive
+    // inside it as code; a directive that opens first keeps the backticks in
+    // its attribute values (`brief="wrap the `run` command"`) as data.
+    text = text.replace(DIRECTIVE_OR_CODE_RE, (match, directive?: string) =>
+      directive ? `\uE000${lifted.push(directive) - 1}\uE001` : match
+    )
   }
 
-  return text.replace(
-    DIRECTIVE_LINE_RE,
-    (_match, indent: string, directive: string) => indent + directive.replace(MARKDOWN_INLINE_META_RE, '\\$&')
-  )
+  return {
+    text,
+    restore: rewritten =>
+      lifted.length === 0
+        ? rewritten
+        : rewritten.replace(DIRECTIVE_SLOT_RE, (_slot, index: string) =>
+            lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&')
+          )
+  }
 }
 
 /**
@@ -483,7 +878,7 @@ export function shieldDirectiveLines(text: string): string {
  * `startsWith('$')` test, so a prose segment that merely opens with a stray
  * dollar can't be mistaken for math.
  */
-function normalizeVisibleProse(text: string): string {
+function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
   return text
     .split(INLINE_CODE_SPLIT_RE)
     .map(part =>
@@ -491,7 +886,7 @@ function normalizeVisibleProse(text: string): string {
         ? part
         : part
             .split(MATH_SPAN_SPLIT_RE)
-            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment)))
+            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
             .join('')
     )
     .join('')
@@ -982,12 +1377,15 @@ export function preprocessMarkdown(text: string): string {
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)
   const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
+  // Anchors come from the response's `Sources` section only: a marker
+  // survives the orphan strip exactly when this response lists a matching
+  // `[n] url` entry there (see collectSourceListIds).
+  const sourceListIds = collectSourceListIds(strippedEmptyFences)
 
-  return strippedEmptyFences
-    .split(CODE_FENCE_SPLIT_RE)
-    .map(part => {
+  return splitFencedCode(strippedEmptyFences)
+    .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
-      if (/^(?:```|~~~)/.test(part)) {
+      if (code) {
         return part
       }
 
@@ -995,10 +1393,11 @@ export function preprocessMarkdown(text: string): string {
       // blocks stay intact. The HTML-depth clamp belongs here for the same
       // reason: a fenced block renders as code and never reaches rehype-raw,
       // so escaping tags inside one would corrupt the listing for nothing.
-      // Directive lines are shielded last, after the prose rewrites have had
-      // their look, so nothing re-introduces markdown into them.
-      return shieldDirectiveLines(
-        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(part))))
+      // Directives sit out the rewrites entirely (see liftDirectives).
+      const { text: prose, restore } = liftDirectives(part)
+
+      return restore(
+        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds))
       )
     })
     .join('')
@@ -1019,10 +1418,9 @@ export function preprocessMarkdown(text: string): string {
  * them regardless of this function.
  */
 export function normalizeFilePreviewMath(text: string): string {
-  return text
-    .split(CODE_FENCE_SPLIT_RE)
-    .map(part => {
-      if (/^(?:```|~~~)/.test(part)) {
+  return splitFencedCode(text)
+    .map(({ code, text: part }) => {
+      if (code) {
         return part
       }
 

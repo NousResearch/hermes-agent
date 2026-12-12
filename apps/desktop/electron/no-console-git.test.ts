@@ -33,8 +33,11 @@ function hangingTreeFixture() {
     const { spawn } = require('node:child_process');
     const worker = String.raw\`const fs = require('node:fs');
       const server = require('node:net').createServer(socket => socket.end());
-      server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.argv[1],
-        JSON.stringify({ pids: [Number(process.argv[2]), process.pid], port: server.address().port })));\`;
+      server.listen(0, '127.0.0.1', () => {
+        fs.writeFileSync(process.argv[1] + '.tmp',
+          JSON.stringify({ pids: [Number(process.argv[2]), process.pid], port: server.address().port }));
+        fs.renameSync(process.argv[1] + '.tmp', process.argv[1]);
+      });\`;
     spawn(process.execPath, ['-e', worker, process.argv[2], String(process.pid)], { stdio: 'inherit' });
     setInterval(() => {}, 1000);
   `
@@ -98,6 +101,34 @@ test('a timed-out git command reaps descendants, including the Windows Python ho
     tree.cleanup()
   }
 }, 20_000)
+
+test('a git command whose output passes its byte limit is killed instead of buffered', async () => {
+  // Two-byte characters: the limit counts bytes, not string length.
+  const flood = 'setInterval(() => process.stdout.write("é".repeat(32768)), 1)'
+  const started = Date.now()
+
+  const error = await execGit(process.execPath, ['-e', flood], { timeoutMs: 15_000, maxOutputBytes: 1024 * 1024 }).catch(
+    error => error
+  )
+
+  expect(error).toMatchObject({ code: 'EMAXBUFFER' })
+  expect(Date.now() - started).toBeLessThan(10_000)
+
+  const small = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(400))'], { maxOutputBytes: 800 })
+  expect(small).toMatchObject({ code: 0, stdout: 'é'.repeat(400) })
+
+  const over = await execGit(process.execPath, ['-e', 'process.stdout.write("é".repeat(401))'], { maxOutputBytes: 800 }).catch(
+    error => error
+  )
+  expect(over).toMatchObject({ code: 'EMAXBUFFER' })
+}, 20_000)
+
+test('a character split across two output chunks decodes whole', async () => {
+  const split = 'process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 50)'
+
+  const result = await execGit(process.execPath, ['-e', split], { maxOutputBytes: 2 })
+  expect(result).toMatchObject({ code: 0, stdout: 'é' })
+})
 
 test('app quit kills a timed git command still running, descendants included', async () => {
   const tree = hangingTreeFixture()

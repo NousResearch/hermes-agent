@@ -142,7 +142,7 @@ def _file_drop_result(path: Path, remainder: str) -> dict:
     return {"path": path, "is_image": path.suffix.lower() in _IMAGE_EXTENSIONS, "remainder": remainder}
 
 
-def _detect_file_drop(user_input: str) -> "dict | None":
+def _detect_file_drop(user_input: str) -> dict | None:
     """Detect a dragged/pasted file path at the start of *user_input* -> ``{path, is_image, remainder}`` or None."""
     from cli import _file_drop_result, _resolve_attachment_path, _split_path_input
     if not isinstance(user_input, str):
@@ -254,33 +254,33 @@ def _apply_bracketed_paste_timeout_patch() -> None:
 
         _BP_TIMEOUT_S = 2.0
 
-        def _patched_vt100_feed(self_parser, data: str) -> None:
-            if self_parser._in_bracketed_paste:
-                self_parser._paste_buffer += data
+        def _patched_vt100_feed(self, data: str) -> None:
+            if self._in_bracketed_paste:
+                self._paste_buffer += data
                 end_mark = "\x1b[201~"
 
-                if end_mark in self_parser._paste_buffer:
-                    end_index = self_parser._paste_buffer.index(end_mark)
-                    paste_content = self_parser._paste_buffer[:end_index]
-                    self_parser.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
-                    self_parser._in_bracketed_paste = False
-                    remaining = self_parser._paste_buffer[end_index + len(end_mark):]
-                    self_parser._paste_buffer = ""
-                    self_parser._hermes_bp_start = None
+                if end_mark in self._paste_buffer:
+                    end_index = self._paste_buffer.index(end_mark)
+                    paste_content = self._paste_buffer[:end_index]
+                    self.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
+                    self._in_bracketed_paste = False
+                    remaining = self._paste_buffer[end_index + len(end_mark):]
+                    self._paste_buffer = ""
+                    self._hermes_bp_start = None
                     if remaining:
-                        _patched_vt100_feed(self_parser, remaining)
+                        _patched_vt100_feed(self, remaining)
                 else:
-                    bp_start = getattr(self_parser, "_hermes_bp_start", None)
+                    bp_start = getattr(self, "_hermes_bp_start", None)
                     now = time.monotonic()
                     if bp_start is None:
-                        self_parser._hermes_bp_start = now
+                        self._hermes_bp_start = now
                     elif now - bp_start > _BP_TIMEOUT_S:
-                        paste_content = self_parser._paste_buffer
-                        self_parser._in_bracketed_paste = False
-                        self_parser._paste_buffer = ""
-                        self_parser._hermes_bp_start = None
+                        paste_content = self._paste_buffer
+                        self._in_bracketed_paste = False
+                        self._paste_buffer = ""
+                        self._hermes_bp_start = None
                         if paste_content:
-                            self_parser.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
+                            self.feed_key_callback(_PtKeyPress(_PtKeys.BracketedPaste, paste_content))
                             logger.warning(
                                 "Bracketed-paste timeout (%.1fs) — flushed %d bytes "
                                 "without end mark. Terminal may have dropped ESC[201~ "
@@ -290,15 +290,15 @@ def _apply_bracketed_paste_timeout_patch() -> None:
             else:
                 # Re-inlined: calling the original would double-buffer after entering paste mode.
                 for i, c in enumerate(data):
-                    if self_parser._in_bracketed_paste:
-                        _patched_vt100_feed(self_parser, data[i:])
+                    if self._in_bracketed_paste:
+                        _patched_vt100_feed(self, data[i:])
                         break
-                    self_parser._input_parser.send(c)
+                    self._input_parser.send(c)
 
         _vt100_mod.Vt100Parser.feed = _patched_vt100_feed
         _vt100_mod._hermes_bp_timeout_patched = True
         logger.debug("Applied Vt100Parser bracketed-paste timeout patch (#16263)")
-    except Exception as exc:  # noqa: BLE001 — defensive: never break startup
+    except Exception as exc:
         logger.debug("Bracketed-paste timeout patch skipped: %s", exc)
 
 
@@ -413,7 +413,7 @@ def _enable_extended_enter_keys(output=None, env: Optional[Mapping[str, str]] = 
     return False
 
 
-def _cli_multiline_shortcuts_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
+def _cli_multiline_shortcuts_enabled(config: Optional[dict[str, Any]] = None) -> bool:
     """``display.cli_multiline_shortcuts`` (default on: Ctrl+J = newline; off restores the legacy c-j submit)."""
     if config is None:
         config = _cli().CLI_CONFIG

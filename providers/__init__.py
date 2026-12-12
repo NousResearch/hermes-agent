@@ -42,10 +42,13 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
@@ -57,10 +60,24 @@ _ALIASES: dict[str, str] = {}
 # ``$HERMES_HOME`` plugin dir) / "runtime" (entry point, legacy module, direct call).
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
+_BUNDLED: dict[str, ProviderProfile] = {}
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
+# Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
+_REGISTRY_GENERATION = 0
 _discovered = False
-_discovering = False
+_discovering = False  # process-wide discovery (``_discover_providers``) is running, on any thread
+_discovery_thread: int | None = None
+_DISCOVERY_DONE = threading.Event()
+_DISCOVERY_DONE.set()
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERY_WAIT_S = 30.0
+# .depth: home scans running on THIS thread (a plugin's import can re-enter one). Thread-local because
+# scans overlap across threads: a shared saved-and-restored flag left True by the last scan to leave.
+_SCANNING_HOME = threading.local()
 _PLUGIN_DIR_STAMP_TTL_SECONDS = 1.0
+# Widest directory mtime granularity in use (FAT rounds to 2 s, HFS+ to 1 s; a kernel without
+# fine-grained timestamps stamps every change within one ~4 ms clock tick alike).
+_PLUGIN_DIR_MTIME_TICK_NS = 2_000_000_000
 
 
 @dataclass
@@ -77,7 +94,21 @@ class _HomeLayer:
     registry: dict[str, ProviderProfile] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
     stamps: tuple = ()
+    # ``plugins.disabled`` when the last scan skipped a plugin it names, else None: enabling it changes no dir
+    disabled: frozenset | None = None
     stamp_checked_at: float | None = None
+    # name -> when its miss last forced a stamp check (see ``_miss_recheck_due``)
+    misses: dict[str, float] = field(default_factory=dict)
+    # plugin dir name -> the error its import raised (``plugin_load_error``), until an import succeeds
+    errors: dict[str, str] = field(default_factory=dict)
+    # module names of plugins whose profiles this layer already holds as plugin-host proxies: the
+    # hosted path's ``sys.modules`` check, so a rescan never re-imports, re-warns or swaps proxies
+    hosted: set[str] = field(default_factory=set)
+    # plugin module base name -> (tree fingerprint, versioned module name it was imported under), and
+    # profile name -> the base name of the plugin whose registration is live: what
+    # ``providers.plugin_reload`` compares and swaps when a plugin is updated (#153300)
+    trees: dict[str, tuple[str, str]] = field(default_factory=dict)
+    owner: dict[str, str] = field(default_factory=dict)
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -87,11 +118,12 @@ _HOME_LAYERS_LOCK = threading.Lock()
 # across the import itself — a thread mid-``import hermes_cli.auth`` (whose import calls
 # ``list_providers()``) would block on it while the scanning thread waits on that module's import lock.
 _REGISTRATION_TARGET: ContextVar[_HomeLayer | None] = ContextVar("_provider_registration_target", default=None)
+# Set by :func:`bundled_profiles`: registrations made in this context are collected, nothing else.
+_COLLECT: ContextVar[list | None] = ContextVar("_provider_collect", default=None)
+_BUNDLED_IMPORT: ContextVar[bool] = ContextVar("_provider_bundled_import", default=False)
 
 # Repo-root ``plugins/model-providers/`` — populated at discovery time.
-_BUNDLED_PLUGINS_DIR = (
-    Path(__file__).resolve().parent.parent / "plugins" / "model-providers"
-)
+_BUNDLED_PLUGINS_DIR = get_bundled_plugins_dir() / "model-providers"
 
 
 def _sync_auth_registry() -> None:
@@ -108,6 +140,7 @@ def _sync_auth_registry() -> None:
     for module, attr in (
         ("hermes_cli.auth", "sync_plugin_provider_registry"),
         ("hermes_cli.models_catalog_static", "sync_plugin_provider_catalog"),
+        ("hermes_cli.config_provider_env", "sync_registered_providers"),
     ):
         sync = getattr(sys.modules.get(module), attr, None)
         if sync is None:
@@ -118,6 +151,11 @@ def _sync_auth_registry() -> None:
             logger.debug("%s sync skipped: %s", module, exc)
 
 
+def _safe_worker() -> bool:
+    from agent.safe_worker_policy import safe_worker_enabled
+    return safe_worker_enabled()
+
+
 def register_provider(profile: ProviderProfile) -> None:
     """Register a provider profile by name and aliases.
 
@@ -126,7 +164,14 @@ def register_provider(profile: ProviderProfile) -> None:
     bundled profiles without editing repo code. A registration made while a
     ``$HERMES_HOME`` plugin is being imported lands in that home's layer.
     """
-    global _PROVIDER_LIST_CACHE
+    global _PROVIDER_LIST_CACHE, _REGISTRY_GENERATION
+    collect = _COLLECT.get()
+    if collect is not None:
+        collect.append(profile)
+        return
+    if _safe_worker() and not _BUNDLED_IMPORT.get():
+        return
+    _REGISTRY_GENERATION += 1
     layer = _REGISTRATION_TARGET.get()
     if layer is not None:
         layer.registry[profile.name] = profile
@@ -135,11 +180,27 @@ def register_provider(profile: ProviderProfile) -> None:
     else:
         _REGISTRY[profile.name] = profile
         _SOURCES[profile.name] = _current_source or "runtime"
+        if _BUNDLED_IMPORT.get():
+            _BUNDLED[profile.name] = profile
         for alias in profile.aliases:
             _ALIASES[alias] = profile.name
         _PROVIDER_LIST_CACHE = None
-    if _discovered and not _discovering:  # post-discovery registration: mirror it immediately
+    if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
+
+
+def bundled_profile(name: str) -> ProviderProfile | None:
+    """Return the bundled registration even if a later profile shadows it.
+
+    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    """
+    if not _discovered:
+        _discover_providers()
+    if (_discovering and _discovery_thread != threading.get_ident()
+            and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
+        logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
+                       _DISCOVERY_WAIT_S, name)
+    return _BUNDLED.get(name)
 
 
 def provider_source(name: str) -> str | None:
@@ -153,6 +214,39 @@ def provider_source(name: str) -> str | None:
     if canonical in layer.registry:
         return "user"
     return _SOURCES.get(canonical)
+
+
+# ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
+# ``resolve_provider``, which formats an AuthError for unregistered names) and loads config
+# on every call — ~2.5 ms per miss (Enough1122's profile on #120901, 40-50x the old miss
+# path). This sits on the profile-miss path that ``model_metadata._strip_provider_prefix``
+# reaches per model/prefix, so it must not be paid per iteration. Memo per home keyed on
+# the config file's ``file_signature`` — the same invalidation signal ``load_config`` uses —
+# so an edit re-arms the next lookup, and multiplex homes never borrow each other's answers.
+_NAMED_CUSTOM_MEMO: dict[str, dict[str, bool]] = {}
+_NAMED_CUSTOM_MEMO_SIG: dict[str, Any] = {}
+_NAMED_CUSTOM_MEMO_NO_SIG = object()
+
+
+def _has_named_custom_provider(name: str, home: Path | None, hkey: str) -> bool:
+    """``has_named_custom_provider`` memoized on the home's config cache version."""
+    from hermes_cli.config_backend import config_cache_version
+
+    try:
+        sig = config_cache_version(home / "config.yaml") if home is not None else None
+    except OSError:
+        sig = None  # no readable config: nothing configured, stable until one appears
+    memo = _NAMED_CUSTOM_MEMO.get(hkey)
+    if memo is None or _NAMED_CUSTOM_MEMO_SIG.get(hkey, _NAMED_CUSTOM_MEMO_NO_SIG) != sig:
+        memo = {}
+        _NAMED_CUSTOM_MEMO[hkey] = memo
+        _NAMED_CUSTOM_MEMO_SIG[hkey] = sig
+    if name in memo:
+        return memo[name]
+    from hermes_cli.runtime_provider_custom import has_named_custom_provider
+
+    memo[name] = has_named_custom_provider(name)
+    return memo[name]
 
 
 def get_provider_profile(name: str) -> ProviderProfile | None:
@@ -175,14 +269,38 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
     # periodic check. ``custom:<route>`` misses resolve to the generic profile below and the
     # picker asks for them once per model, so they wait for the periodic check.
     is_custom_route = isinstance(name, str) and name.lower().startswith("custom:")
-    if profile is None and not is_custom_route and not checked:
+    if profile is None and not is_custom_route and not checked and _miss_recheck_due(layer, name):
         if _refresh_home_layer(layer, home, key, force=True):
             profile = lookup(name)
     # Named custom routes share the generic wire policy unless a plugin
     # explicitly registered that route. Other names retain exact lookup.
     if profile is None and is_custom_route:
         profile = lookup("custom")
+    # Bare named custom providers (not ``custom:<name>``) that are configured in
+    # ``providers:`` / ``custom_providers:`` but lack an explicit profile entry
+    # also share the generic wire policy. The helper is memoized (see
+    # ``_has_named_custom_provider``) so the miss path stays cheap for per-model loops.
+    if profile is None and isinstance(name, str) and not is_custom_route and not _safe_worker():
+        if _has_named_custom_provider(name, home, key):
+            profile = lookup("custom")
     return profile
+
+
+def _miss_recheck_due(layer: _HomeLayer, name: str) -> bool:
+    """Whether a miss for *name* may force a plugin-dir check now: once per name per stamp TTL.
+
+    Registry ids with no profile (``openai-api``, ``xai-oauth`` …) are looked up on every request;
+    re-statting for each defeated the TTL. A new name still forces at once, so a just-installed
+    provider is found on its first request; a repeat miss waits for the periodic check.
+    """
+    now = time.monotonic()
+    last = layer.misses.get(name)
+    if last is not None and now - last < _PLUGIN_DIR_STAMP_TTL_SECONDS:
+        return False
+    if len(layer.misses) >= 512:
+        layer.misses.clear()
+    layer.misses[name] = now
+    return True
 
 
 def routed_model_rejects_vision_tool_messages(provider: str, model: str) -> bool:
@@ -212,6 +330,63 @@ def routed_model_rejects_vision_tool_messages(provider: str, model: str) -> bool
     return target_profile is not None and target_profile.supports_vision_tool_messages is False
 
 
+_HOST_PROFILE_MEMO: dict[tuple, tuple[tuple, ProviderProfile | None]] = {}
+
+
+def registry_generation() -> int:
+    """Counter bumped by every provider registration; key memos of profile answers on it."""
+    return _REGISTRY_GENERATION
+
+
+def bound_registry_key() -> tuple[str, int]:
+    """``(bound home key, registry generation)`` after the periodic plugin-dir check.
+
+    Key for per-home memos of profile-derived answers: each profile home has its own plugins, and
+    any registration (a plugin installed while the process runs) moves the generation.
+    """
+    if not _discovered:
+        _discover_providers()
+    layer, home, key = _bound_home_layer()
+    _refresh_home_layer(layer, home, key)
+    return key, _REGISTRY_GENERATION
+
+
+def _host_claims(host: str, claimed: str) -> bool:
+    claimed = str(claimed or "").strip().lower().rstrip(".")
+    return bool(claimed) and (host == claimed or host.endswith("." + claimed))
+
+
+def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | None:
+    """The registered profile whose declared ``hostnames`` match *url*'s host (exact or subdomain).
+
+    *metadata* also matches ``metadata_hostnames``. Resolved against the bound home's providers, so a
+    ``$HERMES_HOME`` plugin installed after import (or in another profile) is seen; memoized per
+    (home, host) until the registry changes, because wire paths ask on every request.
+    """
+    from utils import base_url_hostname
+
+    host = base_url_hostname(url) if url else ""
+    if not host:
+        return None
+    if not _discovered:
+        _discover_providers()
+    layer, home, key = _bound_home_layer()
+    _refresh_home_layer(layer, home, key)
+    token = (_REGISTRY_GENERATION, id(_REGISTRY), len(_REGISTRY), len(layer.registry))
+    memo_key = (key, host, metadata)
+    cached = _HOST_PROFILE_MEMO.get(memo_key)
+    if cached is not None and cached[0] == token:
+        return cached[1]
+    found = None
+    for profile in list_providers():
+        hosts = (*profile.hostnames, *profile.metadata_hostnames) if metadata else profile.hostnames
+        if any(_host_claims(host, claimed) for claimed in hosts):
+            found = profile
+            break
+    _HOST_PROFILE_MEMO[memo_key] = (token, found)
+    return found
+
+
 def list_providers() -> list[ProviderProfile]:
     """Return all registered provider profiles (one per canonical name); the bound home's
     ``$HERMES_HOME`` plugins shadow process-wide profiles of the same name."""
@@ -233,6 +408,41 @@ def list_providers() -> list[ProviderProfile]:
     return result
 
 
+def unlisted_provider_names() -> set[str]:
+    """Registered profiles that discovery surfaces (provider pickers, setup lists, the accounts tab)
+    must not offer: pre-release ones the user has not opted into.
+
+    Resolution never consults this: an unlisted profile still resolves, authenticates and serves
+    turns by name. A raising ``listed()`` counts as unlisted, because a broken gate must never
+    advertise a dark launch.
+    """
+    hidden: set[str] = set()
+    for profile in list_providers():
+        try:
+            if not profile.listed():
+                hidden.add(profile.name)
+        except Exception:
+            logger.debug("provider %s listed() raised; hiding it", profile.name, exc_info=True)
+            hidden.add(profile.name)
+    return hidden
+
+
+def bound_profile_resolver():
+    """``resolve(name) -> (home plugin profile, process-wide profile)`` for the home bound now.
+
+    *name* may be an alias. For process-wide mirrors read per home (``hermes_cli.auth``'s
+    ``PROVIDER_REGISTRY``), so cheap enough per lookup: no discovery, no miss re-scan; only the
+    periodic plugin-dir stamp check, skipped mid-scan so a plugin reading the mirror while it imports
+    cannot re-enter its own scan.
+    """
+    layer = _bound_home_layer()[0] if _discovery_active() else _home_layer()
+
+    def resolve(name: str) -> tuple[ProviderProfile | None, ProviderProfile | None]:
+        shared = _ALIASES.get(name, name)
+        return layer.registry.get(layer.aliases.get(name) or shared), _REGISTRY.get(shared)
+    return resolve
+
+
 def _home_layer(*, force_stamp_check: bool = False) -> _HomeLayer:
     """The layer for the home bound right now, importing plugin dirs it has not seen yet."""
     layer, home, key = _bound_home_layer()
@@ -240,11 +450,20 @@ def _home_layer(*, force_stamp_check: bool = False) -> _HomeLayer:
     return layer
 
 
+def refresh_bound_home() -> None:
+    """Re-scan the bound home's plugin dirs now and forget its remembered misses: a plugin was just
+    installed or updated there, and the periodic check (or a name's miss back-off) would hide it for up
+    to a TTL. The scan runs even when no plugin dir was added: an update changes files inside one."""
+    layer, home, key = _bound_home_layer()
+    _refresh_home_layer(layer, home, key, force=True, rescan=True)
+    layer.misses.clear()
+
+
 def _bound_home_layer() -> tuple[_HomeLayer, Path | None, str]:
     try:
         from hermes_constants import get_hermes_home, hermes_home_key
 
-        home = get_hermes_home()
+        home = Path(get_hermes_home())
         key = hermes_home_key(home)
     except Exception:
         home, key = None, ""
@@ -255,33 +474,54 @@ def _bound_home_layer() -> tuple[_HomeLayer, Path | None, str]:
     return layer, home, key
 
 
-def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force: bool = False) -> bool:
+def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force: bool = False,
+                        rescan: bool = False) -> bool:
     """Re-stat the layer's plugin dirs when due (or *force*d); True when it stat'ed this call.
+    *rescan* scans even when the dir stamps did not move (an update rewrites files inside a plugin).
 
     Stamps are read before the scan: a plugin that lands mid-scan changes them and the next
     check picks it up. Checking on a short cadence keeps a newly installed plugin discoverable
     without making every model lookup perform two filesystem stats.
     """
     now = time.monotonic()
-    if home is None or not (
+    from agent.safe_worker_policy import safe_worker_enabled
+
+    # A safe worker loads no ``$HERMES_HOME`` provider plugins.
+    if home is None or safe_worker_enabled() or not (
         force
         or layer.stamp_checked_at is None
         or now - layer.stamp_checked_at >= _PLUGIN_DIR_STAMP_TTL_SECONDS
     ):
         return False
     stamps = _plugin_dir_stamps(home)
-    if stamps != layer.stamps:
+    if rescan or stamps != layer.stamps or _skipped_plugin_enabled(layer):
+        # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
+        # look settled afterwards and get remembered over an install that landed mid-scan.
+        settled = _plugin_dir_stamps_settled(stamps)
+        layer.disabled = None  # the scan records it again if it still skips a plugin
         _scan_home_layer(layer, key)
-        layer.stamps = stamps
+        # A stamp still inside its mtime tick may not move for an install landing in that same
+        # tick, which would hide the plugin until some later change: keep it unremembered so the
+        # next periodic check scans again, until the stamps settle.
+        layer.stamps = stamps if settled else ()
         # Publish the completed layer -- stamps AND check time -- before auth
         # sync: it calls list_providers(), which re-enters this function. An
         # unpublished stamp rescanned forever; an unpublished check time
         # re-stats the plugin dirs inside the TTL.
         layer.stamp_checked_at = now
-        if _discovered and not _discovering:
+        if _discovered and not _discovery_active():
             _sync_auth_registry()
     layer.stamp_checked_at = now
     return True
+
+
+def _skipped_plugin_enabled(layer: _HomeLayer) -> bool:
+    """Whether ``plugins.disabled`` moved since a scan skipped a plugin; config is read only in that case."""
+    if layer.disabled is None:
+        return False
+    from hermes_cli.plugins_discovery import _get_disabled_plugins
+
+    return frozenset(_get_disabled_plugins()) != layer.disabled
 
 
 def _plugin_dir_stamps(home: Path) -> tuple:
@@ -292,6 +532,12 @@ def _plugin_dir_stamps(home: Path) -> tuple:
         except OSError:
             return None
     return (stamp(home / "plugins"), stamp(home / "plugins" / "model-providers"))
+
+
+def _plugin_dir_stamps_settled(stamps: tuple) -> bool:
+    """Whether every stamp is at least one mtime tick away from now (either side: clock skew)."""
+    now = time.time_ns()
+    return all(s is None or abs(now - s) >= _PLUGIN_DIR_MTIME_TICK_NS for s in stamps)
 
 
 def _user_plugins_dir() -> Path | None:
@@ -321,39 +567,41 @@ def _installed_plugins_dir() -> Path | None:
         return None
 
 
-def _declares_model_provider_kind(plugin_dir: Path) -> bool:
-    """Whether ``plugin_dir``'s manifest declares ``kind: model-provider``.
-
-    Only that kind is imported from the flat install directory — every other
-    plugin there belongs to ``PluginManager``, which owns its lifecycle and
-    consent flow. Parsed with ruamel.yaml when available, falling back to a line
-    scan so provider discovery never hard-depends on it.
-    """
+def _manifest_field(plugin_dir: Path, key: str) -> str | None:
+    """Top-level ``key`` of ``plugin_dir``'s manifest, or None. Parsed with ruamel.yaml when available,
+    falling back to a line scan so provider discovery never hard-depends on it."""
     for filename in ("plugin.yaml", "plugin.yml"):
         manifest = plugin_dir / filename
         if not manifest.is_file():
             continue
         try:
             text = manifest.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            return False
+        except OSError:
+            return None
+        from hermes_yaml import YAMLError
+        from utils import fast_safe_load
         try:
-            from utils import fast_safe_load
-
             data = fast_safe_load(text)
-            if isinstance(data, dict):
-                return str(data.get("kind", "")).strip() == "model-provider"
-        except Exception:
-            pass
+        except YAMLError:
+            data = None  # malformed third-party manifest: the line scan below recovers the field
+        if isinstance(data, dict):
+            value = data.get(key)
+            return None if value is None else str(value).strip()
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("#") or ":" not in stripped:
                 continue
-            key, _, value = stripped.partition(":")
-            if key.strip() == "kind":
-                return value.strip().strip("\"'") == "model-provider"
-        return False
-    return False
+            name, _, value = stripped.partition(":")
+            if name.strip() == key:
+                return value.strip().strip("\"'")
+        return None
+    return None
+
+
+def _declares_model_provider_kind(plugin_dir: Path) -> bool:
+    """Whether the manifest declares ``kind: model-provider``: only that kind is imported from the flat
+    install directory; every other plugin there belongs to ``PluginManager``."""
+    return _manifest_field(plugin_dir, "kind") == "model-provider"
 
 
 def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
@@ -364,9 +612,8 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     ``kind: model-provider`` (PluginManager owns every other kind there). Per-home module names
     let two profiles carry the same plugin without aliasing each other's registrations.
     """
-    global _discovering
-    token, prior_discovering = _REGISTRATION_TARGET.set(layer), _discovering
-    _discovering = True
+    token = _REGISTRATION_TARGET.set(layer)
+    _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
     try:
         user_dir = _user_plugins_dir()
         if user_dir is not None:
@@ -382,11 +629,54 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
                     _import_plugin_dir(child, "user", home_key=key)
     finally:
         _REGISTRATION_TARGET.reset(token)
-        _discovering = prior_discovering
+        _SCANNING_HOME.depth -= 1
+
+
+def _discovery_active() -> bool:
+    """Whether registrations now land in a registry still being built: process-wide discovery runs, or
+    this thread is inside a home scan. Mirroring into auth or re-checking the home then would read it
+    half-built (or re-enter the scan)."""
+    return _discovering or getattr(_SCANNING_HOME, "depth", 0) > 0
+
+
+def _plugin_disabled(plugin_dir: Path) -> bool:
+    """Whether ``plugins.disabled`` names this plugin, so its import-time code never runs (#137671).
+    Names mirror ``gate_manifest``: the manifest name, the dir, and ``model-providers/<dir>``."""
+    from hermes_cli.plugins import _get_disabled_plugins
+
+    disabled = _get_disabled_plugins()
+    if not disabled:
+        return False
+    names = {plugin_dir.name, f"model-providers/{plugin_dir.name}", _manifest_field(plugin_dir, "name")}
+    if not names & disabled:
+        return False
+    layer = _REGISTRATION_TARGET.get()
+    if layer is not None:
+        layer.disabled = frozenset(disabled)
+    return True
+
+
+def _plugin_recalled(plugin_dir: Path) -> bool:
+    """Whether the catalog removal list names this plugin, so its import-time code never runs: a plugin
+    recalled after it was installed stops loading here as it does in the general loader (``gate_manifest``),
+    through the same offline check, which honours an install made with ``--allow-removed``. The refusal is
+    the dir's recorded load error (``plugin_load_error``)."""
+    from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
+
+    name = _manifest_field(plugin_dir, "name") or plugin_dir.name
+    removed = installed_plugin_removal(name, plugin_dir)
+    if removed is None:
+        return False
+    error = f"removed from the Hermes plugin catalog: {removed.reason or 'no reason recorded'}"
+    logger.warning("Refusing to load provider plugin '%s' — %s; run `hermes plugins remove`", name, error)
+    layer = _REGISTRATION_TARGET.get()
+    if layer is not None:
+        layer.errors[plugin_dir.name] = error
+    return True
 
 
 def _user_module_name(plugin_dir: Path, home_key: str) -> str:
-    digest = hashlib.sha1(home_key.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
 
 
@@ -395,40 +685,125 @@ def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "") -> 
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
-    global _current_source
-    init_file = plugin_dir / "__init__.py"
-    if not init_file.exists():
+    if not (plugin_dir / "__init__.py").exists():
         return
-
-    # Give bundled plugins a stable import path (``plugins.model_providers.<name>``)
-    # so relative imports within the plugin work. User plugins load via
-    # ``importlib.util.spec_from_file_location`` under a per-home module name so
-    # multiple HERMES_HOME profiles don't alias each other.
+    if source != "bundled" and _plugin_disabled(plugin_dir):
+        logger.debug("Skipping disabled provider plugin %s (plugins.disabled)", plugin_dir.name)
+        return
+    if source != "bundled" and _plugin_recalled(plugin_dir):
+        return
     if source == "bundled":
-        module_name = f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}"
-    else:
-        module_name = _user_module_name(plugin_dir, home_key)
+        # A stable import path (``plugins.model_providers.<name>``) so relative imports work.
+        _exec_plugin_module(plugin_dir, source, f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}")
+        return
+    # User plugins load under a per-home module name so profiles don't alias each other.
+    _import_user_plugin_dir(plugin_dir, source, _user_module_name(plugin_dir, home_key))
 
+
+def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> None:
+    """Import a ``$HERMES_HOME`` plugin: into the layer being scanned through ``providers.plugin_reload``,
+    which also swaps in an updated tree whole (#153300); outside a scan (``plugin_dev``) directly."""
+    if _REGISTRATION_TARGET.get() is not None:
+        from providers.plugin_reload import import_into_layer
+        import_into_layer(plugin_dir, source, module_name)
+    else:
+        _import_user_module(plugin_dir, source, module_name)
+
+
+def _import_user_module(plugin_dir: Path, source: str, module_name: str,
+                        code_dir: Callable[[], Path] | None = None) -> None:
+    """*code_dir*: makes the dir in-process code is imported from (a frozen copy of *plugin_dir*), default the
+    dir. Called only on the in-process path: the plugin host reads *plugin_dir*."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    config = load_config_readonly() or {}  # one read decides this load, refusal included
+    if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
+        _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
+    else:
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
+
+
+def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
+                              config: Mapping[str, Any]) -> None:
+    """Register a plugin's profiles as plugin-host proxies. A profile that cannot cross the host
+    boundary (e.g. it overrides ``create_client``) is refused with a stated reason, recorded as the
+    dir's load error, while its hosted siblings keep loading: the same refusal the pip entry-point
+    loader gives. The refusal is decided on *config*, the read that chose this path, never on a
+    later one. The host is keyed by *plugin_dir*."""
+    global _current_source
+    from hermes_cli.plugin_host_profiles import load_hosted_profiles
+    from hermes_cli.plugin_isolation import in_process_provider_refusal
+    layer = _REGISTRATION_TARGET.get()
+    if layer is not None and module_name in layer.hosted:
+        return  # already imported into this home's layer
+    _current_source = source
+    try:
+        hosted, in_process = load_hosted_profiles(plugin_dir, module_name)
+        for profile in hosted:
+            register_provider(profile)
+    except Exception as exc:  # health: allow BLE001 -- plugin load boundary (moved from _import_plugin_dir): one broken plugin never breaks discovery
+        logger.warning("Failed to load user provider plugin %s in the plugin host: %s", plugin_dir.name, exc)
+        _note_load_result(plugin_dir, exc)
+        return
+    finally:
+        _current_source = None
+    # The plugin's own extraction names these profiles, so that answer may only refuse them.
+    refusal = in_process_provider_refusal(plugin_dir.name, in_process, config=config) if in_process else None
+    if refusal is not None:
+        logger.warning("%s", refusal)
+        if layer is not None:
+            layer.errors[plugin_dir.name] = refusal
+    if layer is not None:
+        layer.hosted.add(module_name)
+
+
+def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
+    global _current_source
     if module_name in sys.modules:
         return  # already imported
 
     _current_source = source
     try:
         spec = importlib.util.spec_from_file_location(
-            module_name, init_file, submodule_search_locations=[str(plugin_dir)]
+            module_name, plugin_dir / "__init__.py", submodule_search_locations=[str(plugin_dir)]
         )
         if spec is None or spec.loader is None:
             return
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
-    except Exception as exc:
+        _note_load_result(plugin_dir, None)
+    except Exception as exc:  # health: allow BLE001 -- plugin import boundary (moved from _import_plugin_dir): one broken plugin never breaks discovery
         logger.warning(
             "Failed to load %s provider plugin %s: %s", source, plugin_dir.name, exc
         )
         sys.modules.pop(module_name, None)
+        _note_load_result(plugin_dir, exc)
     finally:
         _current_source = None
+
+
+def _note_load_result(plugin_dir: Path, exc: BaseException | None) -> None:
+    """Record (or clear) a ``$HERMES_HOME`` plugin's import error on the home layer importing it: the
+    general plugin manager lists a model-provider dir with no error, so this is the only record of why it
+    registered nothing."""
+    layer = _REGISTRATION_TARGET.get()
+    if layer is None:  # bundled: process-wide, never a home's plugin
+        return
+    if exc is None:
+        layer.errors.pop(plugin_dir.name, None)
+    else:
+        layer.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"
+
+
+def plugin_load_error(plugin: str) -> str:
+    """The error the bound home's provider plugin dir *plugin* raised on its last import, else ``""``."""
+    return _home_layer().errors.get(plugin, "")
+
+
+def plugin_load_errors() -> dict[str, str]:
+    """Every bound-home provider plugin dir whose last import raised, mapped to its error."""
+    return dict(_home_layer().errors)
 
 
 def _discover_entry_point_providers() -> None:
@@ -499,6 +874,11 @@ def _discover_entry_point_providers() -> None:
                 "entry-point provider %r skipped: not enabled in config", ep.name
             )
             continue
+        from hermes_cli.plugin_isolation import in_process_import_refusal
+        refusal = in_process_import_refusal(f"pip-installed model-provider plugin {ep.name!r}")
+        if refusal:
+            logger.warning("%s", refusal)
+            continue
         try:
             loaded = ep.load()
         except Exception as exc:
@@ -553,29 +933,79 @@ def _requires_arguments(fn) -> bool:
     return False
 
 
+def bundled_profiles() -> list[ProviderProfile]:
+    """Every bundled provider profile, one per name (the last registration wins, in discovery
+    order), WITHOUT config and without touching the registry: each bundled plugin is executed into
+    a private module whose registrations are collected. For descriptive catalogs, which must not
+    depend on config or on discovery having run."""
+    collected: list[ProviderProfile] = []
+    token = _COLLECT.set(collected)
+    try:
+        for child in _bundled_plugin_dirs():
+            init = child / "__init__.py"
+            if not init.exists():
+                continue
+            name = f"_hermes_provider_catalog_{child.name.replace('-', '_')}"
+            spec = importlib.util.spec_from_file_location(name, init, submodule_search_locations=[str(child)])
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module  # relative imports inside the plugin
+            try:
+                spec.loader.exec_module(module)
+            except Exception as exc:  # health: allow BLE001 -- one broken plugin never breaks the catalog
+                logger.debug("provider catalog skipped %s: %s", child.name, exc)
+    finally:
+        _COLLECT.reset(token)
+    return list({p.name: p for p in collected}.values())
+
+
 def _discover_providers() -> None:
-    """Populate the process-wide registry by importing every provider plugin.
+    """Populate the process-wide registry.
 
     Order:
+      0. Pip-installed plugins (``hermes_agent.plugins`` entry points)
       1. Bundled plugins at ``<repo>/plugins/model-providers/<name>/``
       2. Legacy per-file modules at ``providers/<name>.py`` (back-compat)
 
     Each step imports its plugins, which call ``register_provider()`` at
     module-level. Later steps win on name collision. ``$HERMES_HOME`` plugins are
     per profile home and load through :func:`_home_layer` at lookup time.
+    A safe worker runs step 1 only.
     """
-    global _discovered, _discovering
-    if _discovered:
-        return
-    _discovered = True
-    _discovering = True
+    global _discovered, _discovering, _discovery_thread
+    with _DISCOVERY_LOCK:  # one thread runs discovery; the others see it in flight
+        if _discovered:
+            return
+        _DISCOVERY_DONE.clear()
+        _discovery_thread = threading.get_ident()
+        _discovering = True
+        _discovered = True
     try:
-        _run_discovery_steps()
+        (_discover_bundled_providers if _safe_worker() else _run_discovery_steps)()
     finally:
         _discovering = False
+        _discovery_thread = None
+        _DISCOVERY_DONE.set()
         # hermes_cli.auth may have been imported by a plugin during discovery and snapshotted a
         # partial profile list — hand it the complete one (no-op unless auth is already loaded).
         _sync_auth_registry()
+
+
+def _bundled_plugin_dirs() -> list[Path]:
+    if not _BUNDLED_PLUGINS_DIR.is_dir():
+        return []
+    return [child for child in sorted(_BUNDLED_PLUGINS_DIR.iterdir())
+            if child.is_dir() and not child.name.startswith(("_", "."))]
+
+
+def _discover_bundled_providers() -> None:
+    token = _BUNDLED_IMPORT.set(True)
+    try:
+        for child in _bundled_plugin_dirs():
+            _import_plugin_dir(child, "bundled")
+    finally:
+        _BUNDLED_IMPORT.reset(token)
 
 
 def _run_discovery_steps() -> None:
@@ -597,11 +1027,7 @@ def _run_discovery_steps() -> None:
     _discover_entry_point_providers()
 
     # 1. Bundled plugins — shipped with hermes-agent.
-    if _BUNDLED_PLUGINS_DIR.is_dir():
-        for child in sorted(_BUNDLED_PLUGINS_DIR.iterdir()):
-            if not child.is_dir() or child.name.startswith(("_", ".")):
-                continue
-            _import_plugin_dir(child, "bundled")
+    _discover_bundled_providers()
 
     # 2. Legacy single-file profiles at providers/<name>.py. Kept for
     #    back-compat — if someone drops a ``providers/foo.py`` into an

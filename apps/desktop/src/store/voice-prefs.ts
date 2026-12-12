@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
+import { DEFAULT_ENDPOINT_MAX_MS, DEFAULT_ENDPOINT_MS } from '@/lib/voice-endpointing'
 
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
 const AUTO_SPEAK_KEY = 'hermes.desktop.autoSpeakReplies'
@@ -8,15 +9,36 @@ export const $autoSpeakReplies = atom<boolean>(storedBoolean(AUTO_SPEAK_KEY, fal
 // Best-effort persistence must not give config refresh authority again.
 let autoSpeakChosen = readKey(AUTO_SPEAK_KEY) !== null
 
-/** Migrate the legacy value once without editing the backend configuration. */
+/** Migrate the legacy value once without editing the backend configuration.
+ *  Provisional: every client on this machine migrates from the same config, and
+ *  a fresh browser's migrated value must not replace one the user chose in
+ *  native Desktop in the machine's shared preferences (#145213). */
 export function applyAutoSpeakFromConfig(config: { voice?: { auto_tts?: unknown } | null } | null | undefined) {
   if (config != null && !autoSpeakChosen) {
-    void setAutoSpeakReplies(Boolean(config.voice?.auto_tts))
+    storeAutoSpeak(Boolean(config.voice?.auto_tts), true)
   }
 }
 
+function storeAutoSpeak(enabled: boolean, provisional: boolean) {
+  autoSpeakChosen = true
+  persistBoolean(AUTO_SPEAK_KEY, enabled, { provisional })
+  $autoSpeakReplies.set(enabled)
+}
+
+// Follow the toggle in every open window. The preference sync announces another
+// window's change with a `storage` event; without this, turning read-aloud off
+// in one window left every other window still speaking.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === AUTO_SPEAK_KEY) {
+      autoSpeakChosen = event.newValue !== null
+      $autoSpeakReplies.set(storedBoolean(AUTO_SPEAK_KEY, false))
+    }
+  })
+}
+
 // Backend default for `voice.stop_phrases` (DEFAULT_VOICE_STOP_PHRASES in
-// tools/voice_mode_transcript.py), used until `/api/config/defaults` answers.
+// speech/voice_mode_transcript.py), used until `/api/config/defaults` answers.
 const BACKEND_DEFAULT_STOP_PHRASES: readonly string[] = ['stop']
 
 // First configured `voice.stop_phrases` entry — drives the "Say "stop" to end
@@ -130,6 +152,10 @@ const BACKEND_SILENCE_SECONDS_DEFAULT = 3.0
 
 export const $voiceSilenceMs = atom<number>(DESKTOP_SILENCE_MS_DEFAULT)
 
+// The same `voice.silence_duration` only when the user changed it: a fixed
+// hold that overrides Voice Chat's adaptive end-of-turn timing. null = unset.
+export const $voiceSilenceOverrideMs = atom<null | number>(null)
+
 function silenceSeconds(raw: unknown): number | null {
   // `true` must not coerce to 1 s — YAML hands back a bare boolean for a typo'd value.
   const value = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? NaN : Number(raw)
@@ -141,8 +167,27 @@ function silenceSeconds(raw: unknown): number | null {
 export function applyVoiceSilenceMsFromConfig(config: ConfigPayload, defaults?: ConfigPayload) {
   const seconds = silenceSeconds(voiceValue(config, 'silence_duration'))
   const defaultSeconds = silenceSeconds(voiceValue(defaults, 'silence_duration')) ?? BACKEND_SILENCE_SECONDS_DEFAULT
+  const override = seconds !== null && seconds !== defaultSeconds ? seconds * 1_000 : null
 
-  $voiceSilenceMs.set(seconds !== null && seconds !== defaultSeconds ? seconds * 1_000 : DESKTOP_SILENCE_MS_DEFAULT)
+  $voiceSilenceOverrideMs.set(override)
+  $voiceSilenceMs.set(override ?? DESKTOP_SILENCE_MS_DEFAULT)
+}
+
+// `voice.endpoint_ms` / `voice.endpoint_max_ms`: Voice Chat's adaptive
+// end-of-turn hold while live STT runs (lib/voice-endpointing.ts).
+export const $voiceEndpointMs = atom<number>(DEFAULT_ENDPOINT_MS)
+export const $voiceEndpointMaxMs = atom<number>(DEFAULT_ENDPOINT_MAX_MS)
+
+function positiveMs(raw: unknown, fallback: number): number {
+  const value = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? NaN : Number(raw)
+
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+/** Seed the adaptive endpoint holds from a loaded config payload. */
+export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
+  $voiceEndpointMs.set(positiveMs(voiceValue(config, 'endpoint_ms'), DEFAULT_ENDPOINT_MS))
+  $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a
@@ -158,7 +203,5 @@ export function applyThinkingSoundFromConfig(
 
 /** Persist even an unchanged value, so migrating false is also one-time. */
 export async function setAutoSpeakReplies(enabled: boolean): Promise<void> {
-  autoSpeakChosen = true
-  persistBoolean(AUTO_SPEAK_KEY, enabled)
-  $autoSpeakReplies.set(enabled)
+  storeAutoSpeak(enabled, false)
 }

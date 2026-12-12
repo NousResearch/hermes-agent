@@ -106,13 +106,14 @@ def test_no_nudge_after_kanban_complete(clear_kanban_env):
     [
         ("kanban_request_review", "build worker handing off for same-card review"),
         ("kanban_request_changes", "review agent sending the card back"),
+        ("kanban_schedule", "worker parking the card on a timed wait"),
     ],
 )
 def test_no_nudge_after_handoff_tool(clear_kanban_env, tool_name, who):
     """Handoff tools end the worker's turn just like complete/block.
 
     Both move the card out of ``running``, and the worker is told to call
-    them — goals.py's continuation/finalize prompts name
+    them — hermes_cli/goals/kanban_loop.py's continuation/finalize prompts name
     ``kanban_request_review``; the force-loaded sdlc-review skill names
     ``kanban_request_changes``. Nudging afterwards asks a worker that did
     the right thing to close a card it must not close.

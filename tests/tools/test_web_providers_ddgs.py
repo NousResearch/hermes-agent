@@ -46,8 +46,7 @@ def _install_fake_ddgs(monkeypatch, *, text_results=None, text_raises=None, text
                 _time.sleep(text_sleep)
             if text_raises is not None:
                 raise text_raises
-            for hit in (text_results or []):
-                yield hit
+            yield from (text_results or [])
 
     fake.DDGS = _FakeDDGS
     monkeypatch.setitem(sys.modules, "ddgs", fake)
@@ -123,7 +122,7 @@ class TestDDGSProviderSearch:
         monkeypatch.setattr(prov, "_test_hook", "sleep", raising=True)
         monkeypatch.setattr(prov, "_SEARCH_TIMEOUT_SECS", 0.4, raising=True)
         monkeypatch.setattr(prov, "_TERMINATE_GRACE_SECS", 0.5, raising=True)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False)
 
         start = time.monotonic()
         result = prov.DDGSWebSearchProvider().search("hangs forever", limit=5)
@@ -174,7 +173,7 @@ class TestDDGSProcessIsolation:
         monkeypatch.setattr(prov, "_test_hook", "gil", raising=True)
         monkeypatch.setattr(prov, "_SEARCH_TIMEOUT_SECS", 0.5, raising=True)
         monkeypatch.setattr(prov, "_TERMINATE_GRACE_SECS", 0.5, raising=True)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False)
 
         start = time.monotonic()
         result = prov.DDGSWebSearchProvider().search("gil hold", limit=5)
@@ -200,7 +199,7 @@ class TestDDGSProcessIsolation:
         monkeypatch.setattr(prov, "_test_hook", "sleep", raising=True)
         monkeypatch.setattr(prov, "_SEARCH_TIMEOUT_SECS", 30, raising=True)
         monkeypatch.setattr(prov, "_TERMINATE_GRACE_SECS", 0.5, raising=True)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", _interrupt_after_poll)
+        monkeypatch.setattr("tools.context.is_interrupted", _interrupt_after_poll)
 
         start = time.monotonic()
         result = prov.DDGSWebSearchProvider().search("interrupt me", limit=5)
@@ -217,7 +216,7 @@ class TestDDGSProcessIsolation:
         import plugins.web.ddgs.provider as prov
 
         monkeypatch.setattr(prov, "_test_hook", "empty", raising=True)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False)
 
         result = prov.DDGSWebSearchProvider().search("q", limit=5)
         assert result["success"] is True
@@ -237,7 +236,7 @@ class TestDDGSBackendWiring:
 
     def test_auto_detect_picks_ddgs_as_last_resort(self, monkeypatch):
         from tools import web_tools
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {})
+        monkeypatch.setattr(web_tools, "_load_web_config", dict)
         for key in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "PARALLEL_API_KEY",
                     "EXA_API_KEY", "SEARXNG_URL", "BRAVE_SEARCH_API_KEY", "KEENABLE_API_KEY"):
             monkeypatch.delenv(key, raising=False)
@@ -278,7 +277,7 @@ class TestDDGSSearchOnlyErrors:
             return True
 
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_ssrf)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
 
         result_str = asyncio.get_event_loop().run_until_complete(
             web_tools.web_extract_tool(["https://example.com"])

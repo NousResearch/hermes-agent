@@ -12,7 +12,9 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
+import threading
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ from typing import Literal, cast
 
 from hermes_cli.steward import UPDATE_MECHANISMS
 from hermes_cli.update_channel import STABLE_TAG_RE
+from hermes_cli._startup_fast import project_root_str
 
 
 @dataclass(frozen=True)
@@ -58,10 +61,20 @@ def _derived_version(
     return base_version
 
 
+def _git_unusable(cwd: Path | None = None) -> bool:
+    """Missing git, or macOS's uninstalled CLT stub (any launch opens Apple's install dialog)."""
+    from hermes_cli._subprocess_compat import _git_argv0_unusable
+
+    return _git_argv0_unusable(["git"], cwd=cwd)
+
+
 def _run_git(repo_dir: Path, *args: str) -> str | None:
+    if _git_unusable(repo_dir):
+        return None
     try:
         result = subprocess.run(
-            ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir)
+            ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+            timeout=3, cwd=str(repo_dir), check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -71,7 +84,7 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
 
 def _resolve_repo_dir() -> Path | None:
     """Use the executing checkout before a profile's optional clone."""
-    repo_dir = Path(__file__).parent.parent.resolve()
+    repo_dir = Path(project_root_str())
     if (repo_dir / ".git").exists():
         return repo_dir
     # The PROCESS home: this is the running code's identity and is cached
@@ -205,33 +218,42 @@ def _stamp_version_info() -> VersionInfo | None:
 
 
 def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
-    commit = _run_git(repo_dir, "rev-parse", "HEAD")
-    # A detached HEAD has no branch. Leave the field None: every formatter
-    # already prints the commit separately and handles a missing branch.
-    branch = _run_git(repo_dir, "branch", "--show-current")
-    commit_date_raw = _run_git(repo_dir, "log", "-1", "--format=%ct", "HEAD")
-    commit_date: int | None = None
-    if commit_date_raw and commit_date_raw.isdigit():
-        commit_date = int(commit_date_raw)
-    try:
-        # -uno: skip the untracked-file scan. This runs on the startup-banner
-        # path, and a full working-tree walk costs real time on large or cold
-        # checkouts. Same semantics as write_install_stamp.py.
-        status_command = ["git", "status", "--porcelain"]
-        if not include_untracked:
-            status_command.append("-uno")
-        dirty_result = subprocess.run(
-            status_command,
-            capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-            timeout=3,
-            cwd=str(repo_dir),
-        )
-        dirty = dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
-    except (OSError, subprocess.SubprocessError):
-        dirty = False
+    from concurrent.futures import ThreadPoolExecutor
 
-    tags = _run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+    if _git_unusable(repo_dir):
+        return VersionInfo("unknown", "unknown", None, None, None, "git", False, None)
+
+    def _dirty_probe() -> bool:
+        try:
+            # -uno: skip the untracked-file scan. Read-only probe takes no optional lock (#132089).
+            status_command = ["git", "--no-optional-locks", "status", "--porcelain"]
+            if not include_untracked:
+                status_command.append("-uno")
+            dirty_result = subprocess.run(
+                status_command, capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir), check=False,
+            )
+            return dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
+    # and one log call supplies commit + short commit + commit timestamp instead of three spawns.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_head = pool.submit(_run_git, repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
+        f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
+        f_dirty = pool.submit(_dirty_probe)
+        f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+        head_lines = (f_head.result() or "").splitlines()
+        branch = f_branch.result()
+        dirty = f_dirty.result()
+        tags = f_tags.result()
+
+    commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
+    short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
+    commit_date_raw = head_lines[2] if len(head_lines) >= 3 else None
+    commit_date: int | None = int(commit_date_raw) if commit_date_raw and commit_date_raw.isdigit() else None
+
     releases = [
         tag[1:]
         for tag in (tags or "").splitlines()
@@ -246,7 +268,6 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
     ) if releases else None
     if not releases:
         base_version, distance = _calver_release_version(repo_dir) or ("unknown", None)
-    short_commit = _run_git(repo_dir, "rev-parse", "--short=7", "HEAD")
     if base_version == "unknown" and short_commit:
         display_version = f"git.{short_commit}{'.dirty' if dirty else ''}"
     else:
@@ -259,44 +280,85 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
 
 # --- Cache + public API -----------------------------------------------------
 
+logger = logging.getLogger(__name__)
 _cached_version_info: VersionInfo | None = None
+_RESOLVE_LOCK = threading.Lock()
 
 
 def _reset_version_info_cache() -> None:
-    """Test-only cache reset."""
+    """Drop the cached provenance (``get_code_identity(refresh=True)``, tests). Under ``_RESOLVE_LOCK``,
+    so a resolver already running finishes first and cannot repopulate the cache afterwards."""
     global _cached_version_info
-    _cached_version_info = None
+    with _RESOLVE_LOCK:
+        _cached_version_info = None
+
+
+def _stamp_or_none() -> VersionInfo | None:
+    """The install stamp's provenance, or None without a valid stamp.
+
+    A malformed stamp (missing/illegal updateMechanism, mispackaged "light"
+    payload) raises RuntimeError — the build lane that wrote it must be
+    fixed, but a crashing CLI is the wrong failure mode for every uncached
+    caller. Degrade to live git / "unknown" and let the authoring lane's own
+    tests surface the malformed stamp.
+    """
+    try:
+        return _stamp_version_info()
+    except RuntimeError:
+        return None
 
 
 def get_version_info() -> VersionInfo:
-    """Return cached provenance from install stamp, git, or unknown."""
+    """Return cached provenance from install stamp, git, or unknown. Resolved once per process under
+    ``_RESOLVE_LOCK``: a caller arriving while another thread resolves it (:func:`prefetch_version_info`)
+    waits for that answer instead of running git again."""
     global _cached_version_info
+    if (info := _cached_version_info) is not None:
+        return info
+    with _RESOLVE_LOCK:
+        if (info := _cached_version_info) is not None:
+            return info
+
+        # 1. Install stamp (packaged builds: Docker, Nix)
+        info = _stamp_or_none()
+
+        # 2. Live git (source/dev installs)
+        if info is None:
+            repo_dir = _resolve_repo_dir()
+            if repo_dir is not None:
+                info = _git_version_info(repo_dir)
+
+        # 3. Unknown — no stamp, no git
+        if info is None:
+            info = VersionInfo("unknown", "unknown", None, None, None, "unknown")
+
+        _cached_version_info = info
+        return info
+
+
+def prefetch_version_info() -> None:
+    """Resolve :func:`get_version_info` on a daemon thread now, so its git calls (the tag scan alone takes
+    ~0.5-1 s on a source install) overlap the caller's imports instead of blocking its first reader: a
+    gateway's runtime-status write, which every client start waits behind. Never raises."""
     if _cached_version_info is not None:
-        return _cached_version_info
+        return
+    def _resolve() -> None:
+        try:
+            get_version_info()
+        except Exception:  # health: allow BLE001 -- best effort; the first reader resolves it again
+            logger.debug("version info prefetch failed", exc_info=True)
 
-    # 1. Install stamp (packaged builds: Docker, Nix)
-    # A malformed stamp (missing/illegal updateMechanism, mispackaged "light"
-    # payload) raises RuntimeError — the build lane that wrote it must be
-    # fixed, but a crashing CLI is the wrong failure mode for every uncached
-    # caller. Degrade to "unknown" and let the authoring lane's own tests
-    # surface the malformed stamp.
-    try:
-        info = _stamp_version_info()
-    except RuntimeError:
-        info = None
+    threading.Thread(target=_resolve, name="version-info-prefetch", daemon=True).start()  # health: allow HX012 -- process-wide identity, no profile scope to carry
 
-    # 2. Live git (source/dev installs)
-    if info is None:
-        repo_dir = _resolve_repo_dir()
-        if repo_dir is not None:
-            info = _git_version_info(repo_dir)
 
-    # 3. Unknown — no stamp, no git
-    if info is None:
-        info = VersionInfo("unknown", "unknown", None, None, None, "unknown")
+def hermes_user_agent(product: str = "hermes-cli") -> str:
+    """``<product>/<base version>`` for an outbound request.
 
-    _cached_version_info = info
-    return info
+    Call it where the request is built, never at module level: a source checkout resolves the
+    release from git, so a module-level read made every Hermes start pay that walk whether or not
+    it ever sent the request.
+    """
+    return f"{product}/{get_version_info().base_version}"
 
 
 def get_code_identity(refresh: bool = False) -> dict:
@@ -313,9 +375,10 @@ def get_code_identity(refresh: bool = False) -> dict:
     it to re-read identity after swapping the checkout out from under the
     running process.
     """
-    global _cached_version_info
     if refresh:
-        _cached_version_info = None
+        # Taking the lock waits out a resolver already running, so nothing it read before the
+        # checkout moved can land after this clear.
+        _reset_version_info_cache()
     info = get_version_info()
     return {
         "sha": info.commit,
@@ -324,3 +387,28 @@ def get_code_identity(refresh: bool = False) -> dict:
         "source": info.source,
         "commit_date": info.commit_date,
     }
+
+
+def read_checkout_sha() -> str | None:
+    """The running install's commit, re-read now: the stamp's, else ``git rev-parse HEAD``.
+
+    Same answer as ``get_code_identity(refresh=True)["sha"]`` for one git call instead of the
+    whole provenance walk (the tag scan alone costs ~0.35 s in a large clone), which the
+    pending-restart check on every CLI start was paying just to compare SHAs. Drops the cached
+    identity like that refresh does: the checkout may have moved under this process.
+    """
+    _reset_version_info_cache()
+    return installed_commit_sha()
+
+
+def installed_commit_sha() -> str | None:
+    """The commit installed on disk now (:func:`read_checkout_sha`'s answer), keeping the cache.
+
+    For a long-lived process that must report both: :func:`get_code_identity` stays the code it
+    booted from, this names what an update has since put on disk.
+    """
+    stamp = _stamp_or_none()
+    if stamp is not None:
+        return stamp.commit
+    repo_dir = _resolve_repo_dir()
+    return _run_git(repo_dir, "rev-parse", "HEAD") if repo_dir is not None else None

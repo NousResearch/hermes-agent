@@ -13,8 +13,10 @@ interface RosterContentProps {
   b: ReturnType<typeof useBots>
   staleNotice: string | number | null
   isLoading: boolean
-  initialRosterLoading: boolean
-  roster: RosterRow[]
+  rosterDiscoveryPending: boolean
+  loadingLabel: string
+  /** Bots plus gateway rooms: either kind alone is a list to show. */
+  listedCount: number
   error: ReturnType<typeof useRoster>['error']
   gatewayUp: boolean
   refetch: ReturnType<typeof useRoster>['refetch']
@@ -40,12 +42,41 @@ interface RosterContentProps {
   renderHiddenGatewaySection: ReturnType<typeof rosterSectionRenderers>['renderHiddenGatewaySection']
 }
 
+function renderRosterNoMatch({
+  b,
+  query,
+  selectedGateway,
+  rosterDiscoveryPending
+}: Pick<RosterContentProps, 'b' | 'query' | 'selectedGateway' | 'rosterDiscoveryPending'>) {
+  if (rosterDiscoveryPending) {
+    return null
+  }
+
+  return (
+    <div aria-live="polite" className="flex min-h-0 flex-1 flex-col" role="status">
+      <PanelEmpty
+        description={
+          query.trim()
+            ? selectedGateway
+              ? b.roster.noMatchQueryOn(query.trim(), String(selectedGateway.label))
+              : b.roster.noMatchQuery(query.trim())
+            : selectedGateway
+              ? b.roster.noMatchFiltersOn(String(selectedGateway.label))
+              : b.roster.noMatchFilters
+        }
+        icon="search"
+      />
+    </div>
+  )
+}
+
 export function renderRosterContent({
   b,
   staleNotice,
   isLoading,
-  initialRosterLoading,
-  roster,
+  rosterDiscoveryPending,
+  loadingLabel,
+  listedCount,
   error,
   gatewayUp,
   refetch,
@@ -77,11 +108,22 @@ export function renderRosterContent({
           {staleNotice}
         </div>
       ) : null}
-      {(isLoading || initialRosterLoading) && !roster.length ? (
-        <div className="flex flex-1 items-center justify-center">
-          <GlyphSpinner className="text-(--ui-text-tertiary)" spinner="breathe" />
+      {rosterDiscoveryPending && listedCount > 0 ? (
+        <div
+          aria-live="polite"
+          className="flex items-center gap-2 px-3 py-2 text-xs text-(--ui-text-tertiary)"
+          role="status"
+        >
+          <GlyphSpinner spinner="breathe" />
+          <span>{b.roster.loadingGatewayBots}</span>
         </div>
-      ) : error && !roster.length ? (
+      ) : null}
+      {(isLoading || rosterDiscoveryPending) && !listedCount ? (
+        <div aria-live="polite" className="flex flex-1 flex-col items-center justify-center gap-2" role="status">
+          <GlyphSpinner className="text-(--ui-text-tertiary)" spinner="breathe" />
+          <span className="text-xs text-(--ui-text-tertiary)">{loadingLabel}</span>
+        </div>
+      ) : error && !listedCount ? (
         <div className="grid gap-2 px-3 py-4 text-xs text-(--ui-text-tertiary)">
           <div>
             {gatewayUp
@@ -92,7 +134,7 @@ export function renderRosterContent({
             {b.roster.retryNow}
           </Button>
         </div>
-      ) : roster.length === 0 ? (
+      ) : listedCount === 0 ? (
         <PanelEmpty description={b.roster.emptyDesc} icon="hubot" title={b.roster.emptyTitle} />
       ) : allBotsHidden && !hiddenExpanded ? (
         <div className="grid content-start gap-2 px-3 py-4 text-xs text-(--ui-text-tertiary)">
@@ -111,20 +153,7 @@ export function renderRosterContent({
           </Button>
         </div>
       ) : rosterRows.length === 0 && matchingHiddenBots.length === 0 ? (
-        <div aria-live="polite" className="flex min-h-0 flex-1 flex-col" role="status">
-          <PanelEmpty
-            description={
-              query.trim()
-                ? selectedGateway
-                  ? b.roster.noMatchQueryOn(query.trim(), String(selectedGateway.label))
-                  : b.roster.noMatchQuery(query.trim())
-                : selectedGateway
-                  ? b.roster.noMatchFiltersOn(String(selectedGateway.label))
-                  : b.roster.noMatchFilters
-            }
-            icon="search"
-          />
-        </div>
+        renderRosterNoMatch({ b, query, selectedGateway, rosterDiscoveryPending })
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-slot="bots-roster">
           <div className="grid w-full min-w-0 gap-0.5 px-1.5 pb-2">
@@ -143,7 +172,7 @@ export function renderRosterContent({
                 {hasRosterConstraint ? (
                   <div className="flex w-full items-center gap-1 px-2 py-1.5 text-[0.6875rem] font-medium text-(--ui-text-tertiary)">
                     <Codicon name="eye-closed" />
-                    <span>Hidden</span>
+                    <span>{b.roster.hidden}</span>
                     <span className="text-(--ui-text-quaternary)">{matchingHiddenBots.length}</span>
                   </div>
                 ) : (
@@ -153,7 +182,7 @@ export function renderRosterContent({
                     onClick={() => $showHiddenBots.set(!hiddenExpanded)}
                   >
                     <DisclosureCaret open={hiddenExpanded} />
-                    <span>Hidden</span>
+                    <span>{b.roster.hidden}</span>
                     <span className="text-(--ui-text-quaternary)">{hiddenBots.length}</span>
                   </RowButton>
                 )}

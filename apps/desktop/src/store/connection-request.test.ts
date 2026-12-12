@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -150,6 +151,39 @@ describe('connection-request store', () => {
     expect(updated.deadlineAt).toBe(42) // the backend is the owner; the store copies whatever it sends
     expect(updated.targets[0].state).toBe('connected')
     expect(updated.targets[0].connectUrl).toBe('https://l/gmail')
+  })
+
+  it('a live frame whose launch adds an env name or cwd replaces the line, an identical one keeps it', () => {
+    const launch = { kind: 'stdio' as const, target: 'npx -y @acme/mcp' }
+    const mcp = { action: 'enable' as const, kind: 'mcp' as const, launch, name: 'acme', state: 'pending' as const }
+    const req = normalizeConnectionRequest({ ...WIRE, targets: [mcp] }, 's1')!
+    const status = (next: typeof launch & { cwd?: string; env?: string[]; previous_target?: string }) =>
+      applyOperationStatus(req, {
+        deadline_at: WIRE.deadline_at,
+        op_id: 'op-1',
+        seq: nextSeq++,
+        settled: false,
+        settled_by: null,
+        targets: [{ ...mcp, launch: next }]
+      })
+
+    expect(status({ ...launch }).targets[0].launch).toBe(req.targets[0].launch)
+    expect(status({ ...launch, env: ['NODE_OPTIONS'] }).targets[0].launch).toEqual({ ...launch, env: ['NODE_OPTIONS'] })
+    expect(status({ ...launch, cwd: '/w' }).targets[0].launch).toEqual({ ...launch, cwd: '/w' })
+    expect(status({ ...launch, previous_target: 'npx -y @a/old' }).targets[0].launch).toEqual({
+      ...launch,
+      previous_target: 'npx -y @a/old'
+    })
+
+    const updated = applyOperationStatus(req, {
+      deadline_at: WIRE.deadline_at,
+      op_id: 'op-1',
+      seq: nextSeq++,
+      settled: false,
+      settled_by: null,
+      targets: [{ action: 'install', kind: 'mcp', launch, name: 'acme', state: 'pending', update: true }]
+    })
+    expect(updated.targets[0].update).toBe(true)
   })
 
   it('ignores an update for another operation or after settlement', () => {

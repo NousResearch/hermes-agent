@@ -15,6 +15,7 @@ class UpstreamCredential:
     base_url: str  # e.g. ``https://inference-api.nousresearch.com/v1``
     token_type: str = "Bearer"
     expires_at: Optional[str] = None  # ISO-8601, informational
+    extra_headers: tuple[tuple[str, str], ...] = ()  # upstream-required defaults (add-only)
 
 
 class UpstreamAdapter(ABC):
@@ -32,7 +33,7 @@ class UpstreamAdapter(ABC):
 
     @property
     @abstractmethod
-    def allowed_paths(self) -> FrozenSet[str]:
+    def allowed_paths(self) -> frozenset[str]:
         """Paths relative to the proxy's ``/v1`` mount (``"/chat/completions"`` ⇒
         ``/v1/chat/completions``); anything else gets a 404 with a helpful body."""
 

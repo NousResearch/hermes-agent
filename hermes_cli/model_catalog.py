@@ -2,7 +2,7 @@
 
 ``get_catalog()`` returns the parsed manifest: in-process cache (TTL) → disk cache at
 ``~/.hermes/cache/model_catalog.json`` → master URL fetch; any fetch failure keeps the stale copy
-(or ``{}``). ``get_curated_openrouter_models()`` / ``get_curated_nous_models()`` are thin accessors
+(or ``{}``, and the URL is not retried for ``FETCH_RETRY_DELAY_SECONDS``). ``get_curated_openrouter_models()`` / ``get_curated_nous_models()`` are thin accessors
 whose callers fall back to the in-repo lists on ``None``.
 """
 
@@ -18,25 +18,32 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CATALOG_URL = (
     "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json")
-# The Docusaurus site sits behind Vercel, which occasionally 403s non-browser clients (bot
+# The docs site sits behind Vercel, which occasionally 403s non-browser clients (bot
 # challenge); the raw GitHub copy is the same manifest and is not bot-gated.
+# Order matters: the manifest lives in the docs app's public tree, so its raw
+# path is preferred; the legacy website/static path stays second because
+# released clients fetch it and a web redirect cannot repair a raw path.
+# scripts/build_model_catalog.py keeps the two byte-identical.
 DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
+    "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/apps/docs/public/api/model-catalog.json",
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/static/api/model-catalog.json",
 )
 DEFAULT_TTL_MINUTES = 20
 # Legacy key, honoured only when the user set it explicitly; ``ttl_minutes`` is the shipped default.
 DEFAULT_TTL_HOURS = DEFAULT_TTL_MINUTES / 60.0
 DEFAULT_FETCH_TIMEOUT = 8.0
+# After a failed fetch with no cached manifest to serve, the same URL is not retried in this process
+# for this long: an offline user would otherwise wait out the timeout (primary + fallback URL, ~16 s)
+# on every picker build. Same window as the models.dev registry's failure backoff.
+FETCH_RETRY_DELAY_SECONDS = 300.0
 SUPPORTED_SCHEMA_VERSION = 1
-
-_HERMES_USER_AGENT = f"hermes-cli/{get_version_info().base_version}"
 
 # In-process cache, invalidated against the disk file's path + mtime and TTL. The path matters:
 # under a multiplexed gateway each profile has its own ``<home>/cache/model_catalog.json``, and
@@ -44,6 +51,41 @@ _HERMES_USER_AGENT = f"hermes-cli/{get_version_info().base_version}"
 _catalog_cache: dict[str, Any] | None = None
 _catalog_cache_source_mtime: float = 0.0
 _catalog_cache_source_path: str = ""
+# ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
+# keyed by (profile home key, "manifest" | "override", URL): one gateway process serves many profiles,
+# and a dead override must not skip the manifest's fallback chain when both share a URL. Pickers and
+# the gateway's refresh thread touch it concurrently, hence the lock.
+_fetch_retry_after: dict[tuple[str, str, str], float] = {}
+_fetch_retry_lock = threading.Lock()
+
+
+def _backoff_key(kind: str, url: str) -> tuple[str, str, str]:
+    from hermes_constants import hermes_home_key
+    return (hermes_home_key(), kind, url)
+
+
+def _backing_off(kind: str, url: str) -> bool:
+    key = _backoff_key(kind, url)
+    with _fetch_retry_lock:
+        return time.monotonic() < _fetch_retry_after.get(key, 0.0)
+
+
+def _note_fetch_result(kind: str, url: str, ok: bool) -> None:
+    key = _backoff_key(kind, url)
+    with _fetch_retry_lock:
+        if ok:
+            _fetch_retry_after.pop(key, None)
+        else:
+            _fetch_retry_after[key] = time.monotonic() + FETCH_RETRY_DELAY_SECONDS
+
+
+def clear_fetch_backoff() -> None:
+    """Forget the active profile's fetch failures so an explicit refresh retries every URL."""
+    from hermes_constants import hermes_home_key
+    home = hermes_home_key()
+    with _fetch_retry_lock:
+        for key in [k for k in _fetch_retry_after if k[0] == home]:
+            del _fetch_retry_after[key]
 
 
 def _load_catalog_config() -> dict[str, Any]:
@@ -88,7 +130,7 @@ def _cache_path() -> Path:
 def _fetch_manifest(url: str, timeout: float) -> dict[str, Any] | None:
     """HTTP GET the manifest URL and return a validated dict, or None on failure."""
     try:
-        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _HERMES_USER_AGENT})
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": hermes_user_agent()})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
@@ -232,7 +274,10 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
             _spawn_catalog_swr_refresh(cfg["url"])
         return _remember(disk_data, disk_mtime)
 
+    if not force_refresh and disk_data is None and _backing_off("manifest", cfg["url"]):
+        return {}
     fetched = _fetch_manifest_with_fallback(cfg["url"], DEFAULT_FETCH_TIMEOUT)
+    _note_fetch_result("manifest", cfg["url"], fetched is not None)
     if fetched is not None:
         _write_disk_cache(fetched)
         new_disk_data, new_mtime = _read_disk_cache()
@@ -250,17 +295,23 @@ def refresh_interval_seconds() -> float:
 
 
 def refresh_catalogs() -> bool:
-    """Force-refresh every remote catalog the picker reads (manifest, OpenRouter live list, Nous Portal
-    recommendations), writing each disk cache so the next ``/model`` open in ANY process sees them.
-    Blocking; run it off the event loop."""
+    """Force-refresh every remote catalog the picker reads (manifest, OpenRouter live list, and the
+    Nous Portal recommendations for a Nous account, the only reader), writing each disk cache so the
+    next ``/model`` open in ANY process sees them. Blocking; run it off the event loop."""
     if not _load_catalog_config()["enabled"]:
         return False
+    clear_fetch_backoff()  # provider overrides are re-asked too, not only the forced manifest
     catalog = get_catalog(force_refresh=True)
     try:
-        from hermes_cli.models import fetch_nous_recommended_models, fetch_openrouter_models
+        from agent.secret_scope import get_secret
+        from hermes_cli.anon_auth import current_nous_state, is_guest_state
+        from hermes_cli.auth import read_credential_pool
+        from hermes_cli.models import _resolve_nous_portal_url, fetch_nous_recommended_models, fetch_openrouter_models
 
         fetch_openrouter_models(force_refresh=True)
-        fetch_nous_recommended_models(force_refresh=True)
+        logins = [current_nous_state(), *read_credential_pool("nous")]
+        if any(e and not is_guest_state(e) for e in logins) or get_secret("NOUS_API_KEY"):
+            fetch_nous_recommended_models(_resolve_nous_portal_url(), force_refresh=True)
     except Exception:
         logger.debug("provider catalog refresh failed", exc_info=True)
     return bool(catalog)
@@ -277,8 +328,14 @@ def _fetch_provider_override(provider: str) -> dict[str, Any] | None:
     override_url = provider_cfg.get("url")
     if not isinstance(override_url, str) or not override_url.strip():
         return None
-    # Overrides are usually third-party self-hosted: skip the disk cache, re-request every call.
-    return _fetch_manifest(override_url.strip(), DEFAULT_FETCH_TIMEOUT)
+    # Overrides are usually third-party self-hosted: skip the disk cache, re-request every call
+    # (except during a failure backoff; the caller then falls back to the main manifest).
+    override_url = override_url.strip()
+    if _backing_off("override", override_url):
+        return None
+    data = _fetch_manifest(override_url, DEFAULT_FETCH_TIMEOUT)
+    _note_fetch_result("override", override_url, data is not None)
+    return data
 
 
 def _block_of(manifest: dict[str, Any] | None, provider: str) -> dict[str, Any] | None:
@@ -324,28 +381,39 @@ def get_default_model_from_cache(provider: str) -> str | None:
     return _default_model_from_block(_block_of(disk_data, provider)) if disk_data is not None else None
 
 
-def seed_cache_from_checkout(project_root: "Path | str") -> bool:
-    """Overwrite the disk cache with the checkout's ``website/static/api/model-catalog.json``.
-    After ``hermes update`` that file IS the newest catalog, so the picker stays current even when
-    the remote fetch is bot-gated. Validated, then written via the same atomic writer."""
-    src = Path(project_root) / "website" / "static" / "api" / "model-catalog.json"
-    try:
-        with open(src, encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("model catalog seed from checkout skipped (%s): %s", src, exc)
-        return False
-    if not _validate_manifest(data):
-        logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
-        return False
-    _write_disk_cache(data)
-    reset_cache()  # drop the in-process copy so the next read picks up the seed
-    return True
+def seed_cache_from_checkout(project_root: Path | str) -> bool:
+    """Overwrite the disk cache with the checkout's model-catalog manifest.
+
+    After ``hermes update`` that file IS the newest catalog, so the picker stays current even
+    when the remote fetch is bot-gated. The docs app's copy at
+    ``apps/docs/public/api/model-catalog.json`` is preferred; the legacy copy at
+    ``website/static/api/model-catalog.json`` (kept for the raw URL released clients fetch)
+    still seeds pre-relocation checkouts. Validated, then written via the same atomic writer."""
+    for rel in (
+        ("apps", "docs", "public", "api", "model-catalog.json"),
+        ("website", "static", "api", "model-catalog.json"),
+    ):
+        src = Path(project_root).joinpath(*rel)
+        try:
+            with open(src, encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.debug("model catalog seed from checkout skipped (%s): %s", src, exc)
+            continue
+        if not _validate_manifest(data):
+            logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
+            continue
+        _write_disk_cache(data)
+        reset_cache()  # drop the in-process copy so the next read picks up the seed
+        return True
+    return False
 
 
 def reset_cache() -> None:
-    """Clear the in-process cache. Used by tests and ``hermes model --refresh``."""
+    """Clear the in-process cache and fetch-failure backoff. Used by tests and ``hermes model --refresh``."""
     global _catalog_cache, _catalog_cache_source_mtime, _catalog_cache_source_path
+    with _fetch_retry_lock:
+        _fetch_retry_after.clear()
     _catalog_cache = None
     _catalog_cache_source_mtime = 0.0
     _catalog_cache_source_path = ""

@@ -3,8 +3,8 @@
 import json
 from types import SimpleNamespace
 
-import agent.redact as redact
-import tools.terminal_tool as terminal_tool
+from agent import redact
+from tools import terminal_tool
 
 
 SECRET = "OPENAI_API_KEY=sk-testterminalerrorredaction1234567890"
@@ -18,7 +18,6 @@ def _minimal_terminal_config(cwd="/tmp"):
         "host_cwd": None,
         "modal_mode": "auto",
         "docker_image": "",
-        "singularity_image": "",
         "modal_image": "",
         "daytona_image": "",
     }
@@ -107,7 +106,7 @@ def test_environment_creation_import_error_redacts_exception_text(monkeypatch):
     def fail_create_environment(**kwargs):
         raise ImportError(f"backend import failed with {SECRET}")
 
-    monkeypatch.setattr("tools.terminal_tool_backends._create_environment", fail_create_environment)
+    monkeypatch.setattr("terminal_backends.backends._create_environment", fail_create_environment)
 
     result = json.loads(terminal_tool.terminal_tool(command="echo ok"))
 
@@ -126,7 +125,7 @@ def test_background_start_error_redacts_exception_text(monkeypatch):
         def spawn_local(self, **kwargs):
             raise RuntimeError(f"spawn failed with {SECRET}")
 
-    import tools.process_registry as process_registry_mod
+    import terminal_backends.process_registry as process_registry_mod
 
     _patch_common(monkeypatch, Env())
     monkeypatch.setattr(process_registry_mod, "process_registry", FailingRegistry())

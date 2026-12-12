@@ -11,6 +11,7 @@ import threading
 
 import pytest
 
+from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.prompt_builder import STEER_MARKER_OPEN, format_steer_marker
 from run_agent import AIAgent
 from tools.registry import registry
@@ -78,6 +79,55 @@ class TestSteerDrain:
         agent.steer("hello")
         assert agent._drain_pending_steer() == "hello"
         assert agent._pending_steer is None
+
+    def test_withdraw_takes_back_one_unconsumed_ticket_and_keeps_the_rest(self):
+        agent = _bare_agent()
+        agent.steer("first")
+        agent.steer("  two\nlines  ", ticket="t2")
+        agent.steer("two")  # the same text as a line of t2, without a ticket
+        agent.steer("last", ticket="t4")
+        assert agent.withdraw_steer("t2") is True
+        assert agent._pending_steer == "first\ntwo\nlast"
+        assert agent.withdraw_steer("missing") is False
+        assert agent.withdraw_steer("t4") is True
+        assert agent._pending_steer == "first\ntwo"
+
+    def test_withdraw_after_a_drain_took_the_ticket_is_refused_even_if_its_text_is_buffered_again(self):
+        agent = _bare_agent()
+        agent.steer("alpha", ticket="a")
+        assert agent._drain_pending_steer() == "alpha"
+        agent.steer("alpha", ticket="b")
+        assert agent.withdraw_steer("a") is False, "a drain consumed a"
+        assert agent.withdraw_steer("b") is True
+        assert agent._pending_steer is None
+
+    def test_a_drained_steer_put_back_undelivered_keeps_its_ticket(self):
+        from agent.agent_runtime_helpers import _requeue_pending_steer
+        agent = _bare_agent()
+        agent.steer("note")
+        agent.steer("queued prompt", ticket="t")
+        drained = agent._drain_pending_steer() or ""
+        _requeue_pending_steer(agent, drained)  # no tool result took it
+        assert agent._pending_steer == "note\nqueued prompt"
+        assert agent.withdraw_steer("t") is True
+        assert agent._pending_steer == "note"
+
+    def test_the_leftover_drain_hands_back_only_ticketless_steers(self):
+        agent = _bare_agent()
+        agent.steer("typed /steer")
+        agent.steer("queued prompt", ticket="t")
+        assert agent._drain_leftover_steer() == "typed /steer"
+        assert agent._pending_steer == "queued prompt"
+        assert agent._drain_leftover_steer() is None
+        assert agent.withdraw_steer("t") is True
+        assert agent._pending_steer is None
+
+    def test_a_hard_stop_drops_a_ticket_unread(self):
+        agent = _bare_agent()
+        agent.steer("queued prompt", ticket="t")
+        agent.clear_interrupt(hard_cancel=True)
+        assert agent._pending_steer is None
+        assert agent.withdraw_steer("t") is True, "dropped unread: never delivered"
 
 
 
@@ -388,7 +438,7 @@ class TestEmptyHiddenAssistantRehealRegression:
         assert placeholder["role"] == "assistant"
         assert placeholder["content"] == ""
         assert placeholder["display_kind"] == "hidden"
-        assert placeholder["api_content"] == "[response interrupted]"
+        assert placeholder["api_content"] == _INTERRUPTED_PLACEHOLDER
         # The user correction keeps clean text in content and the interruption
         # context only in its own api_content sidecar.
         assert correction["role"] == "user"
@@ -418,7 +468,7 @@ class TestEmptyHiddenAssistantRehealRegression:
         ]
         healed = repair_empty_non_final_messages(rows)
         assistant = next(m for m in healed if m.get("role") == "assistant")
-        assert assistant["content"] == "[response interrupted]"
+        assert assistant["content"] == _INTERRUPTED_PLACEHOLDER
         # The durable list is not mutated (wire-copy-only design).
         assert rows[1]["content"] == ""
 
@@ -477,7 +527,7 @@ class TestSteerInjection:
         """A run that ends right after a steered batch leaves user(steer) as the persisted tail.
         The next real prompt makes two consecutive user rows; the alternation repair must leave
         the steer row byte-identical (append-only persistence cannot follow an in-place merge)."""
-        from agent.agent_runtime_helpers import _merge_consecutive_users
+        from session_rules.turns import _merge_consecutive_users
         from agent.prompt_builder import steer_user_row
 
         steer = steer_user_row("focus on error handling")
@@ -601,8 +651,8 @@ class TestSteerSurvivesRedirectRebuild:
             },
         }
         with (
-            patch("model_tools.get_tool_definitions", return_value=[tool_schema]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.get_tool_definitions", return_value=[tool_schema]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
         ):
             agent = AIAgent(
@@ -668,11 +718,70 @@ class TestSteerSurvivesRedirectRebuild:
         # The rebuild reached the wire: the redirect correction is a real user message.
         assert self.REDIRECT_TEXT in blob
         # The steer accepted just before the redirect must ride the same rebuild
-        # (injected into the newest tool result by the pre-API drain).
+        # (appended after the tool-result tail before the correction rows).
         assert self.STEER_TEXT in blob
         # Fully consumed: nothing left for the finalizer's leftover handoff.
         assert result.get("pending_steer") is None
         assert result["completed"] is True
+
+    @pytest.mark.parametrize(
+        ("previous_turn_used_tool", "current_turn_uses_tool"),
+        [(True, True), (True, False), (False, False)],
+        ids=["next-tool-delivery", "leftover-with-old-tool", "leftover-without-old-tool"],
+    )
+    def test_first_iteration_steer_preserves_previous_turn(
+        self, previous_turn_used_tool, current_turn_uses_tool, monkeypatch,
+    ):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from tests.agent.test_run_agent import _mock_response
+
+        agent = self._loop_agent()
+        history = [{"role": "user", "content": "previous question"}]
+        if previous_turn_used_tool:
+            history.extend([
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "prior_call", "type": "function",
+                    "function": {"name": _STEER_SURVIVAL_TOOL, "arguments": "{}"},
+                }]},
+                {"role": "tool", "tool_call_id": "prior_call", "content": "previous result"},
+            ])
+        history.append({"role": "assistant", "content": "previous final answer"})
+        first_request_tail = deepcopy(history) + [{"role": "user", "content": "new question"}]
+        requests = []
+
+        def model_call(api_kwargs):
+            requests.append(deepcopy(api_kwargs["messages"]))
+            if current_turn_uses_tool and len(requests) == 1:
+                tool_call = SimpleNamespace(
+                    id="current_call", type="function",
+                    function=SimpleNamespace(name=_STEER_SURVIVAL_TOOL, arguments="{}"),
+                )
+                return _mock_response(content=None, finish_reason="tool_calls", tool_calls=[tool_call])
+            return _mock_response(content="new final answer", finish_reason="stop")
+
+        agent._interruptible_api_call = model_call
+        for method in ("_flush_messages_to_session_db", "_persist_session", "_save_trajectory", "_cleanup_task_resources"):
+            monkeypatch.setattr(agent, method, MagicMock())
+
+        assert agent.steer(self.STEER_TEXT) is True
+        result = agent.run_conversation("new question", conversation_history=history)
+
+        assert result["completed"] is True
+        assert requests[0][1:] == first_request_tail
+        if current_turn_uses_tool:
+            first, second = requests
+            assert second[:len(first)] == first
+            tool_call, tool_result, steer = second[len(first):]
+            assert tool_call["tool_calls"][0]["id"] == "current_call"
+            assert tool_result["role"] == "tool" and tool_result["tool_call_id"] == "current_call"
+            assert steer == {"role": "user", "content": format_steer_marker(self.STEER_TEXT).lstrip()}
+            assert result.get("pending_steer") is None
+        else:
+            assert len(requests) == 1
+            assert result["pending_steer"] == self.STEER_TEXT
 
 
 class TestPreApiCallSteerDrain:
@@ -683,9 +792,9 @@ class TestPreApiCallSteerDrain:
 
     def test_pre_api_drain_appends_user_row_and_leaves_tool_row_untouched(self):
         """A steer pending when the loop builds api_messages lands THIS iteration as a
-        standalone user row after the newest tool result; the (already persisted, append-only)
+        standalone user row after the tool-result tail; the (already persisted, append-only)
         tool row is byte-identical afterwards so replay cannot diverge from the live request."""
-        from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
 
         agent = _bare_agent()
         tool_row = {"role": "tool", "content": "output here", "tool_call_id": "tc1"}
@@ -698,7 +807,7 @@ class TestPreApiCallSteerDrain:
             tool_row,
         ]
         agent.steer("focus on error handling")
-        _inject_steer_after_newest_tool_result(agent, messages, agent._drain_pending_steer())
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is True
         assert tool_row == before
         assert messages[-2] is tool_row
         assert messages[-1]["role"] == "user"
@@ -706,7 +815,121 @@ class TestPreApiCallSteerDrain:
         assert "focus on error handling" in messages[-1]["content"]
         assert agent._pending_steer is None
 
+    @staticmethod
+    def _previous_turn_then(*current_turn):
+        return [
+            {"role": "user", "content": "turn1"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            {"role": "assistant", "content": "done1"},
+            *current_turn,
+        ]
 
+    def test_pre_api_drain_never_injects_into_a_previous_turn(self):
+        """#158385: with no tool result yet this turn, the previous turn's tool row must never
+        receive the steer (that would put it before the already-sent final answer); the steer
+        stays buffered, untouched, for the post-tool drain or the turn-end hand-back."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then({"role": "user", "content": "turn2_no_tools_yet"})
+        before = [dict(m) for m in messages]
+        agent.steer("urgent steer", ticket="t-1")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "urgent steer"
+        # Not drained at all: its owner can still withdraw it.
+        assert agent.withdraw_steer("t-1") is True
+
+    def test_pre_api_drain_ignores_a_tool_row_that_is_not_the_tail(self):
+        """No turn boundary is needed: an older tool row followed by any other row is not
+        the live tail, so nothing is drained or inserted."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then()
+        before = [dict(m) for m in messages]
+        agent.steer("urgent steer")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "urgent steer"
+
+    def test_pre_api_drain_still_injects_after_this_turns_tool_result(self):
+        """A tool result of THIS turn at the tail still receives the steer as a standalone
+        user row appended after it."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then(
+            {"role": "user", "content": "turn2 with tools"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+        )
+        prefix = [dict(m) for m in messages]
+        agent.steer("focus on error handling")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is True
+        assert messages[:-1] == prefix
+        assert messages[-1]["role"] == "user"
+        assert "focus on error handling" in messages[-1]["content"]
+        assert agent._pending_steer is None
+
+    def test_pre_api_drain_never_lands_behind_a_redirect_correction(self):
+        """This turn's tool -> assistant placeholder -> user correction rows were already
+        persisted by the redirect; nothing may be inserted before the correction."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then(
+            {"role": "user", "content": "turn2"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+            {"role": "assistant", "content": "partial"},
+            {"role": "user", "content": "redirect", "api_content": "[ctx]\n\nredirect"},
+        )
+        before = [dict(m) for m in messages]
+        agent.steer("late steer")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "late steer"
+
+    def test_redirect_delivers_a_pending_steer_before_its_correction_rows(self):
+        """begin_iteration applies a pending redirect; a steer already pending while the tool
+        result is the tail is appended there first, so the correction stays the newest row."""
+        from types import SimpleNamespace
+
+        from agent.turn_iteration_prep import begin_iteration
+
+        agent = _bare_agent()
+        agent._persist_session = lambda *a, **k: None
+        agent._checkpoint_mgr = SimpleNamespace(new_turn=lambda: None)
+        agent._budget_grace_call = False
+        agent.iteration_budget = SimpleNamespace(consume=lambda: True, used=1, max_total=10)
+        agent._touch_activity = lambda *a, **k: None
+        messages = [
+            {"role": "user", "content": "turn2"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+        ]
+        agent.steer("steer first")
+        agent._pending_redirect = "then redirect"
+        start = begin_iteration(
+            agent, messages=messages, conversation_history=[], original_user_message="turn2",
+            api_call_count=1, interrupted=False, _turn_exit_reason="unknown",
+        )
+        assert start.action == "fallthrough"
+        roles = [m["role"] for m in messages]
+        assert roles == ["user", "assistant", "tool", "user", "assistant", "user"], roles
+        assert "steer first" in messages[3]["content"]
+        assert messages[-1]["content"] == "then redirect"
+        assert agent._pending_steer is None
 
 
 class TestSteerMarkerContract:
@@ -732,21 +955,24 @@ class TestSteerRowIsHumanInput:
         from agent.context_compressor import ContextCompressor, is_user_originated_turn
         from agent.conversation_compression import _is_real_user_message
         from agent.prompt_builder import steer_user_row
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_read import transcript_rows
+        from tests.fixtures.storage_seed import seed_messages, seed_session
 
         row = steer_user_row("focus on the error handling")
         assert _is_real_user_message(row)
         assert is_user_originated_turn(row)
         assert ContextCompressor._is_actionable_user_turn(row)
 
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = open_persistence(profile_scope(home=tmp_path))
         try:
-            db.create_session(session_id="s1", source="cli")
-            db.append_message("s1", role="user", content="first question")
-            db.append_message("s1", role="assistant", content="first answer")
-            db.append_message("s1", role="user", content=row["content"], display_kind=row["display_kind"])
-            recents = db.list_recent_user_messages("s1", limit=5)
-            assert [r["preview"][:5] for r in recents] == [row["content"][:5], "first"]
+            seed_session(db, "s1", "cli")
+            seed_messages(db, "s1", {"role": "user", "content": "first question"},
+                          {"role": "assistant", "content": "first answer"},
+                          {"role": "user", "content": row["content"], "display_kind": row["display_kind"]})
+            recents = [r for r in reversed(transcript_rows(db, "s1"))
+                       if r["role"] == "user" and r["display_kind"] in (None, "", "steer")]
+            assert [r["content"][:5] for r in recents] == [row["content"][:5], "first"]
         finally:
             db.close()
 
@@ -773,7 +999,7 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
     """Projection-side half of #88955: rows persisted BEFORE the writer-side
     ``api_content`` stamp are ``content=""`` + ``display_kind="hidden"`` with
     no sidecar. The send-time projection must give the WIRE copy the neutral
-    ``[response interrupted]`` payload so legacy sessions converge instead of
+    interrupt-placeholder payload so legacy sessions converge instead of
     re-healing forever — while the durable row stays hidden and empty."""
 
     def _loop_agent(self):
@@ -782,8 +1008,8 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         from run_agent import AIAgent
 
         with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
         ):
             agent = AIAgent(
@@ -861,7 +1087,7 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         wire_assistants = [m for m in wire if m.get("role") == "assistant"]
         legacy = wire_assistants[0]
         # Substituted on the wire by the projection (not the sanitizer):
-        assert legacy["content"] == "[response interrupted]"
+        assert legacy["content"] == _INTERRUPTED_PLACEHOLDER
         assert "display_kind" not in legacy
         # #81841: never the interrupt scaffold.
         assert "[This response was interrupted" not in legacy["content"]
@@ -871,7 +1097,7 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         assert "api_content" not in history[1]
 
     def test_hidden_row_with_tool_calls_or_text_is_not_touched(self):
-        from agent.conversation_loop import _clone_message_for_send  # noqa: F401
+        from agent.conversation_loop import _clone_message_for_send
         from unittest.mock import patch
 
         from tests.agent.test_run_agent import _mock_response

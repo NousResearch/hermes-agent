@@ -156,10 +156,14 @@ describe('streaming into a settled transcript', () => {
 
     await findByText('tok0')
 
-    // Let the render-budget backfill finish mounting older rows first, so the
-    // window below measures RE-renders of mounted rows, not first mounts.
-    for (let settle = 0, last = -1; settle < 50 && rootRenders.size !== last; settle += 1) {
-      last = rootRenders.size
+    // Let the render-budget backfill finish mounting older rows, and any async
+    // one-shot work (the code plugin swap) re-render them, so the window below
+    // measures per-chunk RE-renders only. Settle on the render COUNT, not the
+    // mounted-row count: a one-time re-render of a mounted row adds no row.
+    const renderTotal = () => sum(rootRenders, [...rootRenders.keys()]) + sum(textRenders, [...textRenders.keys()])
+
+    for (let settle = 0, last = -1; settle < 50 && renderTotal() !== last; settle += 1) {
+      last = renderTotal()
       await act(async () => {
         await new Promise(resolve => setTimeout(resolve, 50))
       })

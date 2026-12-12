@@ -1,0 +1,95 @@
+"""A user turn merged after a folded todo snapshot survives the next compaction boundary (#137652).
+
+The pre-call repair (``_merge_consecutive_users``) can join the next user message onto a row that already
+carries a snapshot: after a boundary folds the snapshot into the trailing user row and the turn ends with
+no assistant reply (an API error, ``/stop``), or when a standalone snapshot row is followed by the next
+prompt. The stale-snapshot strip used to cut from the header to the end of the content, deleting that
+merged message.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from agent.conversation_compression import _fold_todo_snapshot
+from agent.message_metadata import MERGED_TURN_PREFIX
+from agent.session_persistence import durable_user_row_content
+from session_rules.turns import _merge_consecutive_users
+from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
+
+
+def _agent():
+    store = TodoStore()
+    # A blank line and the footer text inside a task must not end the block.
+    store.write([{"id": "1", "content": "step one\n\nstep two: quote [End of preserved task list] here",
+                  "status": "in_progress"}])
+    return SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda rows: None)
+
+
+def _boundary_then_merge(agent, rows, followup):
+    _fold_todo_snapshot(agent, rows)
+    rows.append({"role": "user", "content": followup})
+    rows, repairs = _merge_consecutive_users(rows)
+    assert repairs == 1
+    return rows
+
+
+def test_user_turn_merged_after_a_snapshot_survives_the_next_boundary():
+    agent = _agent()
+    # Snapshot folded into the trailing user row, then a merged follow-up.
+    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}], "SECOND: update the docs")
+    _fold_todo_snapshot(agent, rows)
+    content = rows[-1]["content"]
+    assert content.startswith("first request\n\nSECOND: update the docs\n\n" + TODO_INJECTION_HEADER)
+    # The stale block is replaced, never stacked.
+    assert content.count(TODO_INJECTION_HEADER) == 1 and content.count("step two") == 1
+    # The durable current-turn override keeps the earlier unanswered turn too.
+    agent._persist_user_message_override = "SECOND: update the docs"
+    persisted, _ = durable_user_row_content(agent, rows[-1], rows[-1]["content"], None)
+    assert persisted == "first request\n\nSECOND: update the docs"
+
+    # A standalone snapshot row that absorbed the next prompt keeps the prompt.
+    rows = _boundary_then_merge(
+        agent, [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok"}], "NEXT PROMPT"
+    )
+    rows.append({"role": "assistant", "content": "working"})
+    _fold_todo_snapshot(agent, rows)
+    assert [row["role"] for row in rows] == ["user", "assistant", "user", "assistant", "user"]
+    assert rows[2]["content"] == "NEXT PROMPT" and "_todo_snapshot_synthetic" not in rows[2]
+
+
+def test_block_folded_before_the_footer_keeps_the_turn_merged_after_it():
+    """Rows folded by an older build carry no footer; the merge boundary still locates the user text."""
+    agent = _agent()
+    legacy = f"first request\n\n{TODO_INJECTION_HEADER}\n- [>] 1. step one\n\nstep two (in_progress)"
+    rows, _ = _merge_consecutive_users([{"role": "user", "content": legacy}, {"role": "user", "content": "SECOND"}])
+    assert rows[-1][MERGED_TURN_PREFIX] == legacy
+    _fold_todo_snapshot(agent, rows)
+    content = rows[-1]["content"]
+    assert content.startswith("first request\n\nSECOND\n\n" + TODO_INJECTION_HEADER)
+    assert content.count(TODO_INJECTION_HEADER) == 1
+
+
+@pytest.mark.parametrize(
+    ("task", "followup"),
+    [
+        # A footer line inside a multiline task must not end the block: the rest of a task that is
+        # completed by the next boundary would otherwise stay behind as stale instructions.
+        ("check\n[End of preserved task list]\nSTALE: delete the build dir", "SECOND"),
+        # The merged user text keeps its own bytes; only the separator goes.
+        ("step one", "    indented_code()\n"),
+    ],
+)
+def test_next_boundary_removes_the_whole_block_and_keeps_the_followup_bytes(task, followup):
+    store = TodoStore()
+    store.write([{"id": "1", "content": task, "status": "in_progress"}])
+    agent = SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda rows: None)
+    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}], followup)
+    store.write([{"id": "1", "content": task, "status": "completed"},
+                 {"id": "2", "content": "next step", "status": "pending"}])
+    _fold_todo_snapshot(agent, rows)
+    content = rows[-1]["content"]
+    assert content.startswith(f"first request\n\n{followup}\n\n{TODO_INJECTION_HEADER}\n- [ ] 2. next step")
+    assert content.count(TODO_INJECTION_HEADER) == 1 and "STALE" not in content

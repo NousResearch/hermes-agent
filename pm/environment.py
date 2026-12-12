@@ -6,9 +6,9 @@ staged toolchain directly without recursing through the worker it is building.
 from __future__ import annotations
 
 import codecs
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import io
 import os
 from pathlib import Path
@@ -19,8 +19,11 @@ import tempfile
 import time
 from typing import TextIO
 
+from pm.filesystem import long_root, native
+from pm.index_config import TIMEOUT_HINT, bridged_index_settings, is_forwarded, is_index_redirect
 from pm.package import InstallError
 from pm.progress import LiveTail, TextSink, verbose_output
+from pm.store import current_target
 
 # Slow steps get a status line; unlisted quick ones (venv, export, pip check)
 # stay silent unless they fail.
@@ -47,6 +50,40 @@ _RESOLVER_MARKERS = (
 
 # A package's own build ran and failed; a fetch/download failure never prints this.
 _BUILD_MARKERS = ("the build backend returned an error",)
+# uv's wording for a network fetch that failed; a bare "operation timed out" can
+# also be a local write on a network mount, which download settings cannot fix.
+_HTTP_FAILURE_MARKERS = ("failed to download", "failed to fetch", "request failed after")
+
+# The index omitted upload times (no PEP 700 metadata), so the release-age cutoff
+# cannot date the file. uv words it as "no solution", but the index is at fault,
+# not the requested set, so it must never read as a dependency conflict (#135589).
+# A seeded lock says "has no publish time"; a cold one only warns the date is missing
+# and hints the version was filtered, so that case needs both lines.
+_UNDATED_PIN = "has no publish time"
+_UNDATED_FILE = ("is missing an upload date", "was filtered by `exclude-newer")
+UNDATED_INDEX_HINT = ("the package index did not report upload times, which locking Hermes's "
+                      "dependencies needs for its 3-day release-age check. Use https://pypi.org/simple "
+                      "or a mirror that serves upload times (pip.conf index-url / UV_INDEX_URL), then retry.")
+
+# uv's own English diagnostic. A localized Windows tail (os error 1224) rides
+# along, but the marker that means "packages may be installed, only the
+# optional compile step failed" is this line. #124268
+_BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
+# Streamed uv output keeps only the last 2000 characters. Resolver markers are
+# stitched back if a later verbose flood evicts them; the bytecode marker has
+# to ride the same path or repair/bootstrap never sees the retry signal, and so
+# does the build marker: a failed native build's traceback runs far past 2000
+# characters, and without it the failure reads as a fetch error, not a verdict.
+# The download markers ride it too: an online Windows sync promotes its seed
+# only on a download failure, and only when no resolver or build marker shows.
+_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS)
+
+# Retries after purging corrupt cached packages. Each round must name a package
+# not purged before, so this bounds a cache with several damaged entries, never
+# a loop on one broken wheel.
+_CACHE_RECOVERY_ROUNDS = 3
+# The pyvenv.cfg key every PM-built environment carries; site ignores keys it does not know.
+PM_BUILT_KEY = "hermes-pm-built"
 
 
 class ResolutionConflict(InstallError):
@@ -55,6 +92,55 @@ class ResolutionConflict(InstallError):
 
 class BuildFailure(InstallError):
     """A package's build backend ran and failed."""
+
+
+def _should_compile_bytecode(target: str) -> bool:
+    """Whether ``uv sync`` should eagerly byte-compile all installed packages.
+
+    On POSIX, ``--compile-bytecode`` prevents a foreground cold-compile stall
+    on first import (#100461). On Windows, eager compilation writes ~24k
+    ``.pyc`` files (~225 MiB) under real-time AV scanning, adding ~30-100 s
+    to every sync and risking AV lock failures (#124268, #142380); letting
+    Python compile only imported modules lazily cuts cold sync by ~16x while
+    adding <1 s once on first import. Sealed bundles still ship pre-baked
+    bytecode via ``scripts/bundles/bytecode.py``.
+    """
+    return not target.startswith("win32")
+
+
+def _is_bytecode_compile_failure(result: subprocess.CompletedProcess) -> bool:
+    """True when uv failed in the optional bytecode-compile step, not the install.
+
+    ``--compile-bytecode`` exists so the first user-facing import does not pay
+    compile cost (#100461). It is not required for a usable environment. Windows
+    real-time AV can lock uv's temporary compile script (os error 1224) after
+    the packages are already on disk (#124268).
+    """
+    if not result.returncode:
+        return False
+    text = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+    return _BYTECODE_COMPILE_MARKER in text
+
+
+def _is_transport_failure(result: subprocess.CompletedProcess) -> bool:
+    """True when uv failed on an HTTP download/fetch and not a resolver or build error."""
+    if not result.returncode:
+        return False
+    lowered = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+    if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
+        return False
+    return any(marker in lowered for marker in _HTTP_FAILURE_MARKERS)
+
+
+def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: bool) -> bool:
+    """True when ``managed_environment`` should seed only bundled sdist builds up front.
+
+    Keyed on PM's payload target (``win32-*``) rather than host OS facts: Windows MSIX
+    payloads unpack ~35k files into read-only WindowsApps where eager copying triggers
+    real-time AV on every file, whereas online ``uv`` downloads and unpacks pure wheels
+    in parallel Rust. Offline calls and caller-supplied caches keep full seeding.
+    """
+    return not explicit_cache and not offline and target.startswith("win32")
 
 
 def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallError:
@@ -66,10 +152,17 @@ def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallErro
     """
     cause = f"uv {stage} exited {returncode}: {output.strip()[-600:]}"
     lowered = output.lower()
+    if _UNDATED_PIN in lowered or all(marker in lowered for marker in _UNDATED_FILE):
+        return InstallError("venv", cause, UNDATED_INDEX_HINT)
     if any(marker in lowered for marker in _RESOLVER_MARKERS):
         return ResolutionConflict("venv", cause)
     if any(marker in lowered for marker in _BUILD_MARKERS):
-        return BuildFailure("venv", cause)
+        from pm.build_compilers import missing_compiler_remedy
+
+        return BuildFailure("venv", cause, missing_compiler_remedy(output))
+    if "operation timed out" in lowered and any(marker in lowered for marker in _HTTP_FAILURE_MARKERS):
+        # uv gave up on its own HTTP timeout/retries before PM's deadline (#148262).
+        return InstallError("venv", cause, TIMEOUT_HINT)
     return InstallError("venv", cause)
 
 
@@ -142,12 +235,12 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
                    timeout: int, output: TextSink) -> subprocess.CompletedProcess:
     """Keep CI progress live, a bounded diagnostic tail, and a wall-clock timeout."""
     deadline = time.monotonic() + timeout
-    proc = subprocess.Popen(command, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(command, cwd=native(cwd), env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=0)
     pipe = proc.stdout
     assert isinstance(pipe, io.TextIOWrapper)  # Popen was given stdout=PIPE and text=True.
     tail = ""
-    conflict = ""
+    observed: dict[str, None] = {}  # every tail marker the stream showed, in order
     try:
         # A descendant can keep stdout open after proc exits. Nonblocking reads
         # bound that drain without leaving a thread stuck in readline()/close().
@@ -167,11 +260,10 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
                 continue
             text = decoder.decode(data, final=not data)
             if text:
-                # Preserve an observed resolver marker even after verbose output
-                # evicts it. Scan across read boundaries, never retain the full log.
-                if not conflict:
-                    lowered = (tail + text).lower()
-                    conflict = next((marker for marker in _RESOLVER_MARKERS if marker in lowered), "")
+                # Remember each marker even after verbose output evicts it past 2000 chars.
+                # Scan across read boundaries, never retain the full log.
+                lowered = (tail + text).lower()
+                observed.update(dict.fromkeys(marker for marker in _STREAM_TAIL_MARKERS if marker in lowered))
                 tail = (tail + text)[-2000:]
                 output.write(text)
                 output.flush()
@@ -188,8 +280,11 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
         raise
     finally:
         pipe.close()
-    if conflict and conflict not in tail.lower():
-        tail = conflict + "\n" + tail[-(2000 - len(conflict) - 1):]
+    if any(marker not in tail.lower() for marker in observed):
+        # Restore every observed marker, not only the missing ones: the room the prefix takes
+        # comes off the head of the tail, where another marker may be sitting.
+        prefix = "\n".join(observed) + "\n"
+        tail = prefix + tail[-(2000 - len(prefix)):]
     return subprocess.CompletedProcess(command, code, "", tail)
 
 
@@ -199,7 +294,6 @@ def _base_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
     Index and transport settings are the exception (pm.index_config): without
     them mirrored and air-gapped networks cannot resolve anything.
     """
-    from pm.index_config import bridged_index_settings, is_forwarded
 
     source = os.environ if env is None else env
     base = {key: value for key, value in source.items()
@@ -210,12 +304,75 @@ def _base_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return base
 
 
+def _same_executable(candidate: Path, pinned: Path) -> bool:
+    left, right = candidate.resolve(), pinned.resolve()
+    if left == right:
+        return True
+    try:
+        if left.samefile(right):
+            return True
+        if not (left.is_file() and right.is_file()) or left.stat().st_size != right.stat().st_size:
+            return False
+        with left.open("rb") as first, right.open("rb") as second:
+            while chunk := first.read(65536):
+                if chunk != second.read(len(chunk)):
+                    return False
+            return not second.read(1)
+    except OSError:
+        return False
+
+
+def _git_path_dirs() -> list[str]:
+    """PATH entries for PM's installed git (if any), ordinary spelling; never installs or raises."""
+    try:
+        from pm.install import installed_package
+        from pm.packages import Git
+        from pm.store import current_target
+
+        installed = installed_package("git")
+        if installed is None:
+            return []
+        raw = Git().env(installed.path, current_target()).get("PATH") or []
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return []
+    entries = [raw] if isinstance(raw, str) else raw
+    return [native(entry) for entry in entries if entry]
+
+
+def _prepend_installed_git(build_env: dict[str, str], *, explicit_env: bool) -> None:
+    """Expose PM's installed git to uv even before ``pm.activate()`` runs.
+
+    ``pyproject.toml`` carries git-sourced requirements that ``uv lock`` must
+    fetch on every platform; standalone processes on stock Windows without
+    system Git otherwise fail with ``Git executable not found``. Callers that
+    passed an explicit ``env`` with no/empty PATH opted out of ambient PATH.
+    """
+    key = next((k for k in build_env if k.upper() == "PATH"), "PATH")
+    existing = build_env.get(key, "")
+    if explicit_env and not existing:
+        return
+    dirs = _git_path_dirs()
+    if not dirs:
+        return
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for entry in dirs:
+        norm = os.path.normcase(entry)
+        if norm not in seen:
+            seen.add(norm)
+            ordered.append(entry)
+    rest = [entry for entry in existing.split(os.pathsep)
+            if entry and os.path.normcase(entry) not in seen]
+    build_env[key] = os.pathsep.join([*ordered, *rest])
+
+
 def managed_environment(destination: Path, *, python: Path | None = None,
                         cache: Path | None = None, env: Mapping[str, str] | None = None,
                         offline: bool = False, explicit: bool = False,
                         output: TextIO | None = None, realize: bool = True) -> PythonEnvironment:
-    from pm._uv import _toolchain
+    from pm._uv import _toolchain  # noqa: TID251
     from pm.packages import uv_cache_dir
+    from pm.store import current_target
 
     tools = _toolchain(explicit=explicit, realize=realize)
     if tools is None:
@@ -223,19 +380,30 @@ def managed_environment(destination: Path, *, python: Path | None = None,
     uv, pinned_python = tools
     python = pinned_python if python is None else python.absolute()
     build_env = _base_environment(env)
-    if sys.platform == "darwin" and python.resolve() == pinned_python.resolve():
-        # PBS's AR still names its deleted build directory. Its CC is already
-        # clang; only the archiver needs a default, and only for our interpreter.
-        build_env.setdefault("AR", "/usr/bin/ar")
+    _prepend_installed_git(build_env, explicit_env=env is not None)
+    if _same_executable(python, pinned_python):
+        # Staged copies (bundle payloads) share our interpreter's sysconfig; foreign ones (e.g. Nix) keep theirs.
+        from pm.build_compilers import pinned_build_defaults
+
+        for key, value in pinned_build_defaults(python, build_env).items():
+            build_env.setdefault(key, value)
+    selective_seed = _use_selective_uv_cache_seed(
+        target=current_target(), offline=offline, explicit_cache=cache is not None,
+    )
+    resolved_cache = (
+        uv_cache_dir(scope="sdists" if selective_seed else "full")
+        if cache is None else cache.absolute()
+    )
     return PythonEnvironment(
         uv=uv, python=python,
-        destination=destination.absolute(), cache=uv_cache_dir() if cache is None else cache.absolute(),
+        destination=destination.absolute(), cache=resolved_cache,
         env=build_env, offline=offline, output=output,
+        _selective_seed=selective_seed,
     )
 
 
 @contextmanager
-def _fresh_build(environment: PythonEnvironment, *, sealed: bool) -> Iterator[None]:
+def _fresh_build(environment: PythonEnvironment, *, sealed: bool, lock: Path | None = None) -> Iterator[None]:
     """Own only the output claimed by this build, including failed validation."""
     out = environment.destination
     # A concurrent creator wins intact: never enter cleanup before mkdir succeeds.
@@ -243,11 +411,11 @@ def _fresh_build(environment: PythonEnvironment, *, sealed: bool) -> Iterator[No
     try:
         environment.create()
         yield
-        environment.check()
+        environment.check(lock)
         if sealed:
             prune_site_pth(out)
     except BaseException:
-        shutil.rmtree(out, ignore_errors=True)
+        shutil.rmtree(long_root(out), ignore_errors=True)
         raise
 
 
@@ -261,6 +429,17 @@ class PythonEnvironment:
     offline: bool = False
     output: TextIO | None = None
     no_config: bool = False
+    _selective_seed: bool = False
+
+    def _can_promote_seed(self, args: Sequence[str], result: subprocess.CompletedProcess) -> bool:
+        """True when a failed online sync can retry after promoting a selective sdist-only seed."""
+        if not self._selective_seed or self.offline or not args or args[0] != "sync":
+            return False
+        if not _is_transport_failure(result):
+            return False
+        from pm.packages import uv_cache_full_seed_pending
+
+        return uv_cache_full_seed_pending()
 
     @property
     def executable(self) -> Path:
@@ -279,16 +458,22 @@ class PythonEnvironment:
             # re-resolving its official-index lockfile against a mirror trips
             # `--locked` (#124418), and a fully-pinned graph never needs a
             # mirror to resolve. Index-REDIRECT settings are dropped; transport
-            # knobs (UV_NATIVE_TLS / UV_INSECURE_HOST / UV_HTTP_TIMEOUT) survive
-            # — corporate networks need them to reach the pinned URLs at all.
-            from pm.index_config import is_index_redirect
-
+            # knobs (pm.index_config.FORWARDED_UV_SETTINGS minus the redirects)
+            # survive — corporate and slow networks need them to reach the pinned URLs.
             env = {key: value for key, value in env.items() if not is_index_redirect(key)}
-        env.update(UV_PYTHON=str(self.python), UV_PROJECT_ENVIRONMENT=str(self.destination),
-                   UV_CACHE_DIR=str(self.cache), UV_PYTHON_DOWNLOADS="never")
+        # uv is a child: it gets the ordinary spelling of store paths (pm.filesystem.native),
+        # or the venv it writes would record the extended-length one in pyvenv.cfg.
+        env.update(UV_PYTHON=native(self.python), UV_PROJECT_ENVIRONMENT=native(self.destination),
+                   UV_CACHE_DIR=native(self.cache), UV_PYTHON_DOWNLOADS="never")
+        # CMake 4 removed compatibility with cmake_minimum_required(VERSION < 3.5),
+        # so an sdist carrying an old minimum dies at CONFIGURE time: python-olm
+        # (mautrix[encryption], the matrix extra) vendors libolm declaring 3.4.
+        # Every source build uv drives inherits this env; older CMake ignores
+        # the variable, and a value the caller or user already set wins.
+        env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
         with tempfile.TemporaryDirectory(prefix="pm-uv-config-") as config:
             env.update(XDG_CONFIG_HOME=config, XDG_CONFIG_DIRS=config)
-            command = [str(self.uv), *args]
+            command = [native(self.uv), *map(native, args)]
             if self.no_config and "--no-config" not in command:
                 command.append("--no-config")
             if self.offline:
@@ -312,13 +497,17 @@ class PythonEnvironment:
                     except BaseException:
                         tail.close(False)
                         raise
-                    tail.close(result.returncode == 0)
+                    if (("--compile-bytecode" in args and _is_bytecode_compile_failure(result))
+                            or self._can_promote_seed(args, result)):
+                        # Caller retries without the flag or after promoting the payload cache.
+                        # A failure banner here would report a recovered install as failed.
+                        tail.discard()
+                    else:
+                        tail.close(result.returncode == 0)
                     return result
-                return subprocess.run(command, cwd=str(cwd), env=env, capture_output=True,
-                                      text=True, encoding="utf-8", errors="replace", timeout=timeout)
+                return subprocess.run(command, cwd=native(cwd), env=env, capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
             except subprocess.TimeoutExpired as exc:
-                from pm.index_config import TIMEOUT_HINT
-
                 # A silent stall against an unreachable index is the #95608 shape;
                 # name the mirror knobs instead of surfacing a raw TimeoutExpired.
                 raise InstallError("venv", f"uv {args[0]} timed out after {timeout}s", TIMEOUT_HINT) from exc
@@ -333,37 +522,57 @@ class PythonEnvironment:
         )
         if result.returncode:
             raise InstallError("venv", f"uv venv failed: {result.stderr[-600:]}")
+        # Marks the environment as PM's whatever interpreter it runs: a checkout `.venv` built by
+        # `pm.build_env --python <any>` is never read as a pre-PM install (pm.extras._built_by_pm).
+        with (self.destination / "pyvenv.cfg").open("a", encoding="utf-8") as cfg:
+            cfg.write(f"{PM_BUILT_KEY} = true\n")
 
-    def lock(self, source: Path, *, upgrade: bool = False, timeout: int = 1800) -> None:
+    def lock(self, source: Path, *, upgrade: bool = False, upgrade_packages: Sequence[str] = (),
+             timeout: int = 1800) -> None:
         command = ["lock", "--python", str(self.python)]
         if upgrade:
             command.append("--upgrade")
+        for requirement in upgrade_packages:
+            command += ["--upgrade-package", requirement]
         result = self._run(command, cwd=source, timeout=timeout)
         if result.returncode:
             raise classify_uv_failure("lock", result.returncode, result.stderr or result.stdout)
 
     def check_lock(self, source: Path) -> None:
-        result = self._run(["lock", "--check", "--python", str(self.python)],
-                           cwd=source, timeout=1800)
+        command = ["lock", "--check", "--python", str(self.python)]
+        # Online, uv re-downloads every direct-URL wheel even when the lock already satisfies
+        # the manifest, so one unreachable release asset (kittentts) failed every CI job's
+        # setup. Offline answers a current lock from the lock alone; only a lock it cannot
+        # vouch for goes online, where uv names what is stale.
+        if not self.offline and replace(self, offline=True, output=None)._run(
+                command, cwd=source, timeout=1800).returncode == 0:
+            return
+        result = self._run(command, cwd=source, timeout=1800)
         if result.returncode:
             raise classify_uv_failure("lock", result.returncode, result.stderr or result.stdout)
 
     def sync(self, source: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
              timeout: int = 1800, frozen: bool = True, all_extras: bool = False,
              no_install_project: bool = False, locked: bool = False,
-             no_default_groups: bool = False) -> None:
+             no_default_groups: bool = False, upgrade: Sequence[str] = (),
+             compile_bytecode: bool | None = None) -> None:
         """Install the root and every member; resolve only in a writable workspace.
 
         ``frozen=False`` is reserved for the caller-owned generated workspace,
-        never the original project's lock. Seed/replay policy belongs to PM.
+        never the original project's lock. Seed/replay policy belongs to PM;
+        *upgrade* is that policy's ``uv lock -P`` list.
         """
         if not frozen:
-            self.lock(source, timeout=timeout)
+            self.lock(source, upgrade_packages=upgrade, timeout=timeout)
         # Locking members alone is insufficient: plain sync only installs root deps.
-        # uv writes no __pycache__ (pip does): without --compile-bytecode the first import
-        # of every module in the foreground of a user request compiles it (#100461).
+        # On POSIX, uv writes no __pycache__ (pip does), so --compile-bytecode avoids a
+        # foreground cold-compile stall on first import (#100461). On Windows, Defender
+        # scans every written .pyc (~24k files), so Python compiles imported modules lazily.
+        use_bytecode = _should_compile_bytecode(current_target()) if compile_bytecode is None else compile_bytecode
         command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
-                   "--python", str(self.python), "--compile-bytecode"]
+                   "--python", str(self.python)]
+        if use_bytecode:
+            command.append("--compile-bytecode")
         if no_default_groups:
             command.append("--no-default-groups")
         if all_extras:
@@ -381,9 +590,136 @@ class PythonEnvironment:
             command += ["--extra", extra]
         for group in sorted(set(groups)):
             command += ["--group", group]
-        result = self._run(command, cwd=source, timeout=timeout)
+        active = self
+
+        def attempt() -> subprocess.CompletedProcess:
+            nonlocal active
+            result = active._run(command, cwd=source, timeout=timeout)
+            if active._can_promote_seed(command, result):
+                active = replace(active, _selective_seed=False)
+                promoted_env = replace(active, offline=True)
+                result = promoted_env._retry_with_full_seed(command, result, cwd=source, timeout=timeout)
+                return promoted_env._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
+            return active._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
+
+        result = self._with_cache_recovery("sync", attempt)
         if result.returncode:
             raise classify_uv_failure("sync", result.returncode, result.stderr or result.stdout)
+
+    def _retry_with_full_seed(self, command: list[str], original: subprocess.CompletedProcess,
+                              *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        """Promote a selective sdist-only seed to the full payload cache and retry offline once."""
+        from pm.packages import uv_cache_dir
+
+        if self.output is not None:
+            self.output.write(
+                "Package download failed; seeding the bundled cache and retrying the install.\n"
+            )
+        uv_cache_dir(scope="full")
+        retried = self._run(command, cwd=cwd, timeout=timeout)
+        if not retried.returncode or ("--compile-bytecode" in command and _is_bytecode_compile_failure(retried)):
+            return retried
+        return original
+
+    def _retry_without_bytecode(self, command: list[str], result: subprocess.CompletedProcess,
+                                *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        if "--compile-bytecode" in command and _is_bytecode_compile_failure(result):
+            # Compile is an optimization. Retry once without the flag so a
+            # locked temp script cannot fail pm repair/bootstrap. Imports
+            # compile lazily on first use.
+            if self.output is not None:
+                self.output.write(
+                    "Bytecode compile failed; retrying the install without it. "
+                    "Modules will compile on first import.\n"
+                )
+            fallback = [arg for arg in command if arg != "--compile-bytecode"]
+            result = self._run(fallback, cwd=cwd, timeout=timeout)
+        return result
+
+    def _with_cache_recovery(self, stage: str, attempt: Callable[[], subprocess.CompletedProcess],
+                             ) -> subprocess.CompletedProcess:
+        """Run *attempt*; if a corrupt cached package failed it, purge it and retry.
+
+        An install interrupted by a machine stop can leave a cache entry whose
+        files are NUL bytes, and uv reuses it on every sync, so a plain retry
+        never helps. Only uv's install-step corruption shapes trigger this
+        (pm.uv_cache_health); every other failure returns untouched for the
+        caller to classify. Each purge also takes every entry that fails the
+        same validation, so one retry normally covers several damaged packages.
+        uv stops at the first broken entry, though, and a dangling pointer is
+        invisible to the scan, so a retry that trips over a DIFFERENT package
+        purges that one too. A package that fails again after its purge ends
+        the loop: the source itself is serving a broken wheel.
+        """
+        from pm.uv_cache_health import corrupt_cached_packages, failed_cached_packages
+
+        purged: set[str] = set()
+        result = attempt()
+        for _ in range(_CACHE_RECOVERY_ROUNDS):
+            if not result.returncode:
+                return result
+            failed = failed_cached_packages(f"{result.stderr or ''}\n{result.stdout or ''}")
+            if not failed or failed <= purged:
+                break
+            names = sorted((failed | corrupt_cached_packages(self.cache)) - purged)
+            if self.output is not None:
+                self.output.write(f"The cached copy of {', '.join(names)} is corrupt; "
+                                  "removing it from the uv cache and retrying the install.\n")
+            try:
+                self.purge_cached_packages(names)
+            except InstallError as exc:
+                # Keep the install failure that started this; the clean error alone hides it.
+                original = f"{result.stderr or ''}\n{result.stdout or ''}".strip()[-600:]
+                raise InstallError(exc.package, f"{exc.cause}; uv {stage} had failed with: {original}",
+                                   exc.remedy) from exc
+            purged.update(names)
+            result = attempt()
+        if not result.returncode or not purged:
+            return result
+        text = f"{result.stderr or ''}\n{result.stdout or ''}"
+        cache = native(self.cache)
+        still = failed_cached_packages(text)
+        if still:
+            remedy = ("the package source is serving a broken wheel; retry later or pin another version"
+                      if still <= purged else "run `hermes pm doctor --repair`, then retry")
+            raise InstallError(
+                "venv",
+                f"uv {stage} exited {result.returncode}: the cached copy of {', '.join(sorted(still))} is "
+                f"still invalid after removing {', '.join(sorted(purged))} from the uv cache at {cache}: "
+                f"{text.strip()[-600:]}",
+                remedy,
+            )
+        if self.offline:
+            raise InstallError(
+                "venv",
+                f"uv {stage} exited {result.returncode}: removed the corrupt cached copy of "
+                f"{', '.join(sorted(purged))} from {cache}, and offline mode cannot fetch it again: "
+                f"{text.strip()[-600:]}",
+                "retry with network access",
+            )
+        return result
+
+    def purge_cached_packages(self, names: Sequence[str]) -> None:
+        """Remove *names* from the uv cache.
+
+        ``uv cache clean`` waits for other uv processes holding the cache, so
+        another profile's sync never loses files it is reading. Archives it
+        leaves behind that still fail validation are then deleted
+        (pm.uv_cache_health.remove_corrupt_entries).
+        """
+        from pm.uv_cache_health import remove_corrupt_entries
+
+        cache = native(self.cache)
+        try:
+            result = replace(self, output=None)._run(["cache", "clean", *names],
+                                                     cwd=self.cache.parent, timeout=900)
+        except InstallError as exc:
+            raise InstallError("uv", f"could not clean the uv cache at {cache}: {exc.cause}",
+                               "stop other Hermes installs and retry") from exc
+        if result.returncode:
+            raise InstallError("uv", f"could not remove {', '.join(names)} from the uv cache at "
+                               f"{cache}: {(result.stderr or result.stdout)[-600:]}")
+        remove_corrupt_entries(self.cache, set(names))
 
     def export_requirements(self, source: Path, out: Path, *, extras: Sequence[str] = (),
                             timeout: int = 1800) -> None:
@@ -396,23 +732,38 @@ class PythonEnvironment:
         if result.returncode:
             raise classify_uv_failure("export", result.returncode, result.stderr or result.stdout)
 
-    def install_requirements(self, requirements: Sequence[str], *, wheelhouse: Path | None = None) -> None:
+    def install_requirements(self, requirements: Sequence[str], *, wheelhouse: Path | None = None,
+                             lock: Path | None = None) -> None:
         if not requirements:
             return
         # A file avoids command-line length limits and shell/marker quoting.
         with tempfile.TemporaryDirectory(prefix="pm-requirements-") as temporary:
             requirements_file = Path(temporary) / "requirements.txt"
             requirements_file.write_text("\n".join(requirements) + "\n", encoding="utf-8")
-            self._install_requirements_file(requirements_file, wheelhouse=wheelhouse)
+            self._install_requirements_file(requirements_file, wheelhouse=wheelhouse, lock=lock)
 
     def _install_requirements_file(self, requirements: Path, *, wheelhouse: Path | None = None,
-                                   timeout: int = 1800) -> None:
+                                   lock: Path | None = None, timeout: int = 1800) -> None:
+        """Install *requirements*; *lock* is the uv.lock they were exported from.
+
+        `uv pip install` re-resolves the export, so the lock's manifest overrides
+        must come back as `--overrides` or the graph the lock resolved is rejected.
+        """
         command = ["pip", "install", "--no-config", "--python", str(self.executable),
                    "--requirements", str(requirements)]
+        if lock is not None:
+            from pm.pip_check import override_requirements
+
+            overrides = override_requirements(lock)
+            if overrides:
+                overrides_file = requirements.with_name("overrides.txt")
+                overrides_file.write_text("\n".join(overrides) + "\n", encoding="utf-8")
+                command += ["--overrides", str(overrides_file)]
         if wheelhouse is not None:
             command += ["--no-index", "--only-binary", ":all:",
                         "--find-links", str(wheelhouse.absolute())]
-        result = self._run(command, cwd=requirements.parent, timeout=timeout)
+        result = self._with_cache_recovery(
+            "pip", lambda: self._run(command, cwd=requirements.parent, timeout=timeout))
         if result.returncode:
             raise classify_uv_failure("pip", result.returncode, result.stderr or result.stdout)
 
@@ -420,8 +771,9 @@ class PythonEnvironment:
         """Install rebuilt wheels whose hashes the bundle manifest owns, not uv.lock."""
         requirements = source / "requirements.txt"
         self.export_requirements(source, requirements, timeout=timeout)
-        self._install_requirements_file(requirements, wheelhouse=wheelhouse, timeout=timeout)
-        self.check()
+        self._install_requirements_file(requirements, wheelhouse=wheelhouse, lock=source / "uv.lock",
+                                        timeout=timeout)
+        self.check(source / "uv.lock")
 
     def prune_cache(self, *, ci: bool = False) -> None:
         command = ["cache", "prune", "--no-config"]
@@ -431,10 +783,23 @@ class PythonEnvironment:
         if result.returncode:
             raise InstallError("uv", f"cache pruning failed: {result.stderr[-600:]}")
 
-    def check(self) -> None:
-        result = self._run(
-            ["pip", "check", "--no-config", "--python", str(self.executable)],
+    def check(self, lock: Path | None = None) -> None:
+        """`uv pip check` the environment; *lock* is the uv.lock it was installed from.
+
+        Mismatches the lock's manifest overrides account for are expected (pm.pip_check).
+        The check is a quiet step, so it runs captured even for a streaming environment:
+        a streamed run keeps only the output's tail, which can drop the report's head.
+        """
+        result = replace(self, output=None)._run(
+            # Forced colour (FORCE_COLOR/CLICOLOR_FORCE) would wrap the report in ANSI pm.pip_check cannot read.
+            ["pip", "check", "--no-config", "--color", "never", "--python", str(self.executable)],
             cwd=self.destination.parent, timeout=60,
         )
-        if result.returncode:
+        if not result.returncode:
+            return
+        from pm.pip_check import unexpected_incompatibilities
+        unexpected = unexpected_incompatibilities(f"{result.stdout or ''}\n{result.stderr or ''}", lock)
+        if unexpected is None:
             raise InstallError("venv", f"dependency validation failed: {result.stderr[-600:]}")
+        if unexpected:
+            raise InstallError("venv", "dependency validation failed: " + "\n".join(unexpected)[-600:])

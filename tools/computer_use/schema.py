@@ -14,7 +14,7 @@ from typing import Any, Dict
 # and the per-turn token cost low. Property groups: capture (mode, app, pid,
 # window_id) / targeting (element, coordinate, button, modifiers) / drag / scroll /
 # set_value / type-key-wait / focus_app / delivery ladder / return shape.
-_PROPERTIES: Dict[str, Any] = {
+_PROPERTIES: dict[str, Any] = {
     "action": {
         "type": "string",
         "enum": [
@@ -44,11 +44,12 @@ _PROPERTIES: Dict[str, Any] = {
         "type": "string",
         "enum": ["som", "vision", "ax"],
         "description": (
-            "Capture mode. `som` (default) is a screenshot with numbered overlays on every "
+            "Capture mode. `som` is a screenshot with numbered overlays on every "
             "interactable element plus the AX tree — best for vision models, lets you click by "
             "element index. `vision` is a plain screenshot. `ax` is the accessibility tree only "
             "(no image; useful for text-only models)."
         ),
+        "default": "som",
     },
     "app": {
         "type": "string",
@@ -93,7 +94,8 @@ _PROPERTIES: Dict[str, Any] = {
     "button": {
         "type": "string",
         "enum": ["left", "right", "middle"],
-        "description": "Mouse button. Defaults to left.",
+        "description": "Mouse button.",
+        "default": "left",
     },
     "modifiers": {
         "type": "array",
@@ -131,7 +133,7 @@ _PROPERTIES: Dict[str, Any] = {
         "description": "Target [x,y] (drag; use when no element available).",
     },
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction."},
-    "amount": {"type": "integer", "description": "Scroll wheel ticks. Default 3."},
+    "amount": {"type": "integer", "description": "Scroll wheel ticks.", "default": 3},
     "value": {
         "type": "string",
         "description": (
@@ -147,34 +149,36 @@ _PROPERTIES: Dict[str, Any] = {
             "Key combo, e.g. 'cmd+s', 'ctrl+alt+t', 'return', 'escape', 'tab'. Use '+' to combine."
         ),
     },
-    "seconds": {"type": "number", "description": "wait: seconds to pause (max 30)."},
+    "seconds": {"type": "number", "description": "wait: seconds to pause.", "maximum": 30},
     "raise_window": {
         "type": "boolean",
         "description": (
             "Only for action='focus_app'. If true, brings the window to front (DISRUPTS the user). "
-            "Default false — input is routed to the app without raising, matching the background "
+            "If false, input is routed to the app without raising, matching the background "
             "co-work model."
         ),
+        "default": False,
     },
     "delivery_mode": {
         "type": "string",
         "enum": ["background", "foreground"],
         "description": (
-            "For input actions (click, type, key, drag, scroll). `background` (DEFAULT) delivers "
+            "For input actions (click, type, key, drag, scroll). `background` delivers "
             "without raising the window or stealing focus. `foreground` briefly fronts the window "
             "then restores focus — a visible change needing its own approval; use it only when a "
             "result's verdict tells you to escalate there. Each result's `verdict` carries the "
             "next step; follow it rather than guessing."
         ),
+        "default": "background",
     },
     "bring_to_front": {
         "type": "boolean",
         "description": (
             "Optional and only valid with delivery_mode='foreground'. Explicitly invokes "
             "cua-driver's standalone bring_to_front tool before the input; it is never passed as "
-            "an input property. This persistent focus change has a separate approval scope. "
-            "Default false."
+            "an input property. This persistent focus change has a separate approval scope."
         ),
+        "default": False,
     },
     "capture_after": {
         "type": "boolean",
@@ -185,10 +189,10 @@ _PROPERTIES: Dict[str, Any] = {
     },
 }
 
-COMPUTER_USE_SCHEMA: Dict[str, Any] = {
+COMPUTER_USE_SCHEMA: dict[str, Any] = {
     "name": "computer_use",
     "description": (
-        "Drive the desktop via cua-driver — screenshots, mouse, keyboard, scroll, drag — on macOS, "
+        "Drive the desktop via cua-driver: screenshots, mouse, keyboard, scroll, drag. macOS, "
         "Windows, and Linux. Input is background-FIRST, not background-only: the default delivery "
         "routes to the target window without stealing the user's cursor or focus (works even on "
         "hidden/minimized windows), and when a result's `verdict` says to escalate you climb — "
@@ -202,7 +206,3 @@ COMPUTER_USE_SCHEMA: Dict[str, Any] = {
     ),
     "parameters": {"type": "object", "properties": _PROPERTIES, "required": ["action"]},
 }
-
-def get_computer_use_schema() -> Dict[str, Any]:
-    """Return the generic OpenAI function-calling schema."""
-    return COMPUTER_USE_SCHEMA

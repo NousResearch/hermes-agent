@@ -1,10 +1,12 @@
 import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
-import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
 import {
   $collapsedTreeSides,
+  $hiddenTreePanes,
+  $layoutTree,
+  isNarrowViewport,
   layoutHasRootSide,
   paneRootSide,
   restoreHiddenTreeSideTabs,
@@ -16,7 +18,7 @@ import {
   shownPanesInGroup,
   type TreeSide
 } from '@/components/pane-shell/tree/store'
-import { matchesQuery } from '@/hooks/use-media-query'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
@@ -25,6 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { $pinnedSessionIds } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -44,7 +47,6 @@ export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
 // among the last 50 rows" — so narrowing the view widens the window it reads.
 export const SIDEBAR_FILTERED_PAGE_SIZE = 300
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const SIDEBAR_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.agentsGroupedByWorkspace'
 const SIDEBAR_CRON_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarCronOpen'
 const SIDEBAR_MESSAGING_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarMessagingOpen'
@@ -59,6 +61,7 @@ const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
 const SIDEBAR_SHOW_ALL_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarShowAllSessions'
 const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
+const SIDEBAR_HIDE_MESSAGING_STORAGE_KEY = 'hermes.desktop.sidebarHideMessaging'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
@@ -114,19 +117,12 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
   return typeof override === 'number' ? override : SIDEBAR_DEFAULT_WIDTH
 })
 
-// Pins and the manual session order are CONNECTION-scoped, not global: they
-// are lists of session ids owned by one gateway's state.db, and multiple
-// windows in this app can be connected to different gateways while sharing
-// one localStorage area. A global key here is how one gateway's pins bleed
-// into another window's sidebar (#77318). The local connection keeps the
-// bare legacy key; remote connections get their own namespaced keys.
-//
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
-export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-  includeProfile: false
-})
+// Re-exported from `./pinned-sessions` so lightweight sync modules can read
+// `$pinnedSessionIds` without pulling in pane-tree layout UI stores.
+export { $pinnedSessionIds }
+
+// Manual session order is CONNECTION-scoped (same gateway-isolation invariant
+// as `$pinnedSessionIds` in `./pinned-sessions`).
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -371,6 +367,10 @@ function sameRowMeta(a: SidebarRowMeta[], b: SidebarRowMeta[]): boolean {
 // flag both filters the list and drives the fetch.
 export const $sidebarShowArchived = persistentAtom(SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY, false, Codecs.bool)
 
+// Hides external messaging-app conversations from the Chats sidebar without
+// archiving, changing unread state, or disconnecting any platform (HADESK-611).
+export const $sidebarHideMessaging = persistentAtom(SIDEBAR_HIDE_MESSAGING_STORAGE_KEY, false, Codecs.bool)
+
 export const $sidebarStatusFilter = persistentAtom<SessionStatusBucket[]>(
   SIDEBAR_STATUS_FILTER_STORAGE_KEY,
   [],
@@ -515,6 +515,24 @@ export function filterVisibleProjects<T extends { id: string; isAuto?: boolean }
   return projects.filter(project => !(project.isAuto && dismissed.has(project.id)))
 }
 
+// Reverse a dismiss: un-hide an auto-derived project so its row returns to the
+// overview. Powers the "Undo" affordance on the hide toast (accidental hides
+// were otherwise irreversible — there is no other restore control). Idempotent
+// when the id isn't currently dismissed.
+export function restoreAutoProject(id: string): void {
+  const current = $dismissedAutoProjectIds.get()
+
+  if (current.includes(id)) {
+    $dismissedAutoProjectIds.set(current.filter(projectId => projectId !== id))
+  }
+}
+
+/** The hide/remove key for a linked lane. Another gateway's lane is keyed by that gateway and profile
+ *  too: a local lane at the same path is a different checkout, and hiding one must not hide the other. */
+export function worktreeDismissalId(id: string, owner?: { connectionId: string; profile: string }): string {
+  return owner ? JSON.stringify(['gateway-lane', owner.connectionId, owner.profile, id]) : id
+}
+
 export function dismissWorktree(id: string, { removed = false }: { removed?: boolean } = {}): void {
   const removedIds = $removedWorktreeIds.get().filter(worktreeId => worktreeId !== id)
   $removedWorktreeIds.set(removed ? [...removedIds, id] : removedIds)
@@ -547,11 +565,11 @@ export function setSidebarWidth(width: number) {
 // caller (titlebar, keybinds, session-search, reveal-file) inherits it instead
 // of re-deriving the narrow branch. Returns true when it handled the intent.
 function revealNarrowPane(id: string, mode: 'close' | 'open' | 'toggle'): boolean {
-  if (typeof window === 'undefined' || !matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (typeof window === 'undefined' || !isNarrowViewport()) {
     return false
   }
 
-  window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id, mode } }))
+  togglePaneReveal(id, mode)
 
   return true
 }
@@ -580,6 +598,56 @@ export function toggleSidebarOpen() {
     setPaneOpen(CHAT_SIDEBAR_PANE_ID, open)
     setTreeSideCollapsed(sidebarSide(), !open)
   }
+}
+
+// POSITIONAL left-side toggle — the mirror of toggleRightSide below. ⌘B and the
+// left titlebar button mean "the sessions sidebar" (pane-bound, above) — but
+// the titlebar's POSITIONAL contract (see titlebar-controls.tsx) says the left
+// button folds everything physically left of main. After ⌘\ the sidebar sits
+// right and the file tree left, so the pane-bound button folds the wrong
+// column; resolve the target from the TREE instead, exactly like the right
+// side: the outermost root-row column left of main, then fold/unfold it
+// through the tree's zone minimize (round-trips like the zone chevron).
+export function toggleLeftSide() {
+  if (revealNarrowPane(CHAT_SIDEBAR_PANE_ID, 'toggle')) {
+    return
+  }
+
+  const group = leftSideGroup()
+
+  if (!group) {
+    // No foldable column on the left: fall back to the semantic sidebar
+    // branch, never the right side.
+    toggleSidebarOpen()
+
+    return
+  }
+
+  if (leftSideShown(group)) {
+    setTreeGroupMinimized(group.id, true)
+
+    return
+  }
+
+  // Hidden — minimized, or its side collapsed by the side's owner (the files
+  // toggle when flipped, or the sidebar). Reopen through that owner so the
+  // store the titlebar reads agrees, then restore the zone like its
+  // rail/chevron does.
+  const pane = group.active ?? group.panes[0]
+  const side = paneRootSide(pane)
+
+  if (side && $collapsedTreeSides.get().has(side)) {
+    const openSide = side === sidebarSide() ? setSidebarOpen : setFileBrowserOpen
+
+    openSide(true)
+  }
+
+  restoreTreePane(pane)
+}
+
+/** ⌘-positional-left's dispatch gate: something foldable lives left of main. */
+export function layoutHasLeftSide(): boolean {
+  return leftSideGroup() !== null || layoutHasRootSide('left')
 }
 
 export function toggleFileBrowserOpen() {
@@ -676,6 +744,42 @@ function rightSideGroup(): GroupNode | null {
 
   return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
 }
+
+// The POSITIONAL left side, derived from the live tree — the mirror of
+// rightSideGroup: the outermost root-row column, when it is a leaf group
+// physically LEFT of main. Catches the same "dragged/preview column" cases the
+// right walk does (here: the file tree after a ⌘\ flip). Null when main is
+// leftmost or the left is a nested split — callers fall back to the semantic
+// sidebar toggle.
+function leftSideGroup(): GroupNode | null {
+  const row = rootRow()
+  const edge = row?.children.at(0)
+
+  if (!row || edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
+    return null
+  }
+
+  return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
+}
+
+// Shown-state for the positional left column, same shape as rightSideShown.
+function leftSideShown(group: GroupNode): boolean {
+  const side = paneRootSide(allPaneIds(group)[0])
+
+  return !group.minimized && !(side && $collapsedTreeSides.get().has(side)) && shownPanesInGroup(group).length > 0
+}
+
+// The positional LEFT edge's open state, for the titlebar button. Falls back
+// to the semantic sidebar flag whenever no leaf column lives left of main
+// (nested split, main leftmost) — the same fallback toggleLeftSide presses.
+export const $leftSideOpen: ReadableAtom<boolean> = computed(
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $routeCollapsedPanes, $sidebarOpen],
+  () => {
+    const group = leftSideGroup()
+
+    return group ? leftSideShown(group) : $sidebarOpen.get()
+  }
+)
 
 // Is the zone actually on screen? `minimized` alone isn't the whole state: a
 // side collapse or chrome-hidden panes take it off screen un-minimized.
@@ -799,6 +903,10 @@ export function setSidebarShowArchived(show: boolean) {
   $sidebarShowArchived.set(show)
 }
 
+export function setSidebarHideMessaging(hide: boolean) {
+  $sidebarHideMessaging.set(hide)
+}
+
 function toggleIn<T extends string>($atom: WritableAtom<T[]>, value: T) {
   const current = $atom.get()
 
@@ -831,6 +939,7 @@ function clearSidebarFilters() {
   $sidebarProfileFilter.set([])
   $sidebarPrFilter.set([])
   $sidebarShowArchived.set(false)
+  $sidebarHideMessaging.set(false)
 }
 
 /** Every knob the filter menu owns, back to the sidebar as it ships. Ordering

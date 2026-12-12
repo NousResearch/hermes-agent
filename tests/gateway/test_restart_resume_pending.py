@@ -27,7 +27,7 @@ PRs #9850, #9934, #7536):
 import asyncio
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -228,7 +228,7 @@ class TestGetOrCreateResumePending:
         """Interrupted platform mappings must not stay pinned to compressed roots."""
         store = _make_store(tmp_path)
         source = _make_source(
-            platform=Platform.WEIXIN,
+            platform=Platform.DISCORD,
             chat_id="wx-chat",
             user_id="wx-user",
         )
@@ -277,6 +277,55 @@ class TestResumePendingSystemNote:
         # But still guards against re-running already-recorded tool calls.
         assert "already appear in the history" in note
 
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_empty_message_note_continues_task_and_guards_unknown_effects(self, interactive):
+        """Startup auto-resume continues the unanswered task on every platform (a chat user no
+        longer gets "restored — what next?"), and a tool call with no recorded result is treated as
+        an unknown effect to inspect, not something to blindly redo."""
+        note = build_resume_recovery_note("restart_timeout", "", interactive=interactive)
+        assert "CONTINUE the interrupted task" in note
+        assert "ask what they would like to do next" not in note
+        assert "skip any unfinished work" not in note
+        assert "first step that has no recorded result" in note
+        assert "UNKNOWN effect" in note
+        assert "inspect current state before retrying" in note
+
+    def test_real_new_message_comes_first_and_can_resume_the_task(self):
+        """After a restart the user is told "send any message and I'll resume": their "continue"
+        must not arrive wrapped in "skip any unfinished work", while an unrelated message still wins."""
+        note = build_resume_recovery_note("restart_timeout", "continue", interactive=True)
+        assert "NEW message below comes first" in note
+        assert "If it asks to continue" in note
+        assert "follow the new message instead" in note
+        assert "skip any unfinished work" not in note
+        assert "UNKNOWN effect" in note
+        assert note.endswith("\n\ncontinue")
+
+    def test_unanswered_tool_call_survives_sequence_repair_in_the_model_facing_history(self):
+        """Sequence repair drops a tool call with no recorded result before the model sees the
+        history, so the resume note itself must carry the call's name, arguments and id."""
+        from session_rules.turns import repair_message_sequence
+        history = [
+            {"role": "user", "content": "buy one unit of SKU-7"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_order_1", "type": "function",
+             "function": {"name": "submit_order", "arguments": '{"sku": "SKU-7", "qty": 1}'}}]},
+        ]
+        note, _ = _prepare_resume_pending_message("restart_timeout", "", interactive=True, history=history)
+        model_facing = [*history, {"role": "user", "content": note}]
+        repair_message_sequence(None, model_facing)
+        assert not any(m.get("tool_calls") for m in model_facing)  # the structured call is gone...
+        seen = "\n".join(str(m.get("content")) for m in model_facing)
+        # ...but the model still sees what may have run.
+        assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
+        assert "outcome UNKNOWN" in seen
+
+    def test_webhook_event_never_selects_ask_the_user(self):
+        """A non-interactive adapter's event carries text too; nobody is there to answer."""
+        from gateway.platforms.webhook import WebhookAdapter
+        note = build_resume_recovery_note(
+            "restart_timeout", "event: order.created", interactive=WebhookAdapter.interactive_resume)
+        assert "ask the user" not in note
+        assert "report that step as unverified" in note
 
 
 
@@ -677,7 +726,7 @@ async def test_startup_auto_resume_freshness_survives_spring_forward(monkeypatch
         marked = datetime(2026, 3, 8, 1, 50)
         now = datetime(2026, 3, 8, 3, 10)
         if aware_marker:
-            marked = datetime.fromtimestamp(marked.timestamp(), tz=timezone.utc)
+            marked = datetime.fromtimestamp(marked.timestamp(), tz=UTC)
 
         class _FrozenDatetime(datetime):
             @classmethod
@@ -1110,7 +1159,7 @@ async def test_auto_resume_sets_sentinel_before_task_execution():
     # The sentinel must be set immediately — before the task starts executing.
     assert pending_entry.session_key in runner._running_agents
     assert runner._running_agents[pending_entry.session_key] is _AGENT_PENDING_SENTINEL
-    assert pending_entry.session_key in runner._running_agents_ts
+    assert runner._session_state(pending_entry.session_key).turn.started_ts
 
     # Release the task and let it complete.
     gate.set()
@@ -1178,8 +1227,6 @@ async def test_auto_resume_runs_agent_exactly_once_through_full_path():
     runner._is_session_run_current = lambda session_key, generation: True
     runner._invalidate_session_run_generation = lambda *a, **k: 0
     runner._claim_active_session_slot = lambda session_key, source: (object(), None)
-    runner._active_session_leases = {}
-    runner._busy_ack_ts = {}
     runner._post_turn_goal_continuation = AsyncMock()
     runner.session_store.get_or_create_session.return_value = None
 
@@ -1307,7 +1354,6 @@ async def test_startup_restore_gate_releases_when_boot_path_send_hangs(
 
     async def never_returns(*_args, **_kwargs):
         await hung.wait()
-        return None
 
     runner._send_restart_notification = never_returns
     runner._claim_pending_obligations = AsyncMock(return_value=[])

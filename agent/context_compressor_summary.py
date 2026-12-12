@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
@@ -10,8 +11,10 @@ from agent.auxiliary_client import AuxiliaryExplicitCancellation
 if TYPE_CHECKING:
     from agent.context_compressor import _HandoffScan
 
+logger = logging.getLogger(__name__)
 
-def _accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
+
+def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
     """Return whether an inspectable callable accepts ``name`` as a keyword."""
     try:
         parameters = inspect.signature(callable_obj).parameters
@@ -27,8 +30,70 @@ def _accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
 
 
 class SummaryDispatchMixin:
+    def adopt_main_credential(self, agent: Any) -> None:
+        """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
+
+        The summary call carries a copy of the main route's key (``main_runtime``, and the pinned route
+        once the aux model fell back). Pool rotation and out-of-process refreshes move the agent's key
+        without moving that copy; Anthropic revokes a rotated OAuth token, so the copy 401s every
+        compaction while the main loop keeps working. Only a copy of the SAME provider and endpoint is
+        replaced: a compressor tracking another route keeps its own key.
+        """
+        from hermes_cli.route_identity import normalize_route_base_url
+
+        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
+        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        if not live or live == self.api_key:
+            return
+        same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()
+        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(
+                getattr(agent, "base_url", "")):
+            self.api_key = live
+
+    def _clear_fallback_latch_after_access_error(self) -> None:
+        """An auth/quota error on the already-pinned main route: drop the latch so the next attempt
+        re-reads ``auxiliary.compression`` instead of re-pinning a dead main route for hours (#138469)."""
+        if getattr(self, "_summary_model_fallen_back", False):
+            self._summary_model_fallen_back = False
+            logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
+
+    def _apply_summary_route(self, call_kwargs: dict, pinned: Optional[dict[str, Any]] = None) -> None:
+        """Pin the summary route onto ``call_kwargs`` for both compression entry points.
+
+        After a fallback, an omitted route is NOT "use the main model": ``call_llm`` re-resolves
+        ``auxiliary.compression`` from config — the model that just failed — and a second fallback
+        is refused, so every later attempt aborts (#123362). Name the main runtime explicitly.
+        A stall-fallback ``pinned`` route replaces the whole route: merged over the main runtime, the
+        main api_key/base_url would ride into the fallback entry's call (to its host, or instead of it).
+        The main route is complete even with empty fields: an authoritative task keeps compression
+        policy but never fills an unset endpoint/key/wire mode from the failed aux route (#130895).
+        """
+        if pinned:
+            # Clear first: a keyless pin (local server) resolves its own credential, never the main one.
+            for key in ("provider", "model", "base_url", "api_key", "api_mode"):
+                call_kwargs.pop(key, None)
+            call_kwargs.update(pinned)
+            return
+        if self.summary_model:
+            call_kwargs["model"] = self.summary_model
+            return
+        if not getattr(self, "_summary_model_fallen_back", False):
+            return
+        from agent.auxiliary_task_config import authoritative_auxiliary_task
+
+        call_kwargs["task"] = authoritative_auxiliary_task(call_kwargs.get("task") or "compression")
+        for key, value in (
+            ("provider", self.provider),
+            ("model", self.model),
+            ("base_url", self.base_url),
+            ("api_key", self.api_key),
+            ("api_mode", getattr(self, "api_mode", "")),
+        ):
+            if value:
+                call_kwargs[key] = value
+
     def _summarize_window(
-        self, messages: List[Dict[str, Any]], turns_to_summarize: List[Dict[str, Any]], scan: "_HandoffScan",
+        self, messages: list[dict[str, Any]], turns_to_summarize: list[dict[str, Any]], scan: _HandoffScan,
         focus_topic: Optional[str], memory_context: str, bypass_cooldown: bool,
     ) -> Optional[str]:
         """Run the summary LLM; a cancellation rolls back the handoff scan's self-heal mutation first.
@@ -50,11 +115,11 @@ class SummaryDispatchMixin:
                 telemetry["failure_class"] = "stall_deterministic_fallback"
             return None
         # Focus-topic derivation scans user turns; only pay when a summary is generated.
-        summary_kwargs: Dict[str, Any] = {
+        summary_kwargs: dict[str, Any] = {
             "focus_topic": focus_topic or self._derive_auto_focus_topic(messages),
             "memory_context": memory_context,
         }
-        if _accepts_keyword_argument(self._generate_summary, "bypass_cooldown"):
+        if accepts_keyword_argument(self._generate_summary, "bypass_cooldown"):
             summary_kwargs["bypass_cooldown"] = bypass_cooldown
         try:
             return self._generate_summary(turns_to_summarize, **summary_kwargs)

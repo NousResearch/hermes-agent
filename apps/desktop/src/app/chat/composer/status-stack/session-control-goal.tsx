@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { writeClipboardText } from '@/lib/clipboard'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -40,6 +41,7 @@ import {
   type SessionControlGoal
 } from '@/store/session-control'
 
+import { GOAL_STATE_ICON_CLASS, GOAL_STATE_LABEL_KEY, goalActionState, goalDisplayState } from './goal-display-state'
 import type { ConfirmState } from './session-control-utils'
 
 interface GoalSectionProps {
@@ -136,7 +138,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const copyCriterionText = useCallback(
     async (text: string) => {
       try {
-        await navigator.clipboard.writeText(text)
+        await writeClipboardText(text)
         onFeedback(null, ctrl.copySuccess)
       } catch {
         onFeedback(ctrl.copyFailure, null)
@@ -145,33 +147,10 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
     [onFeedback, ctrl]
   )
 
-  const visibleState: 'waiting' | 'active' | 'paused' | 'done' = goal.wait_barrier
-    ? 'waiting'
-    : goal.status === 'paused'
-      ? 'paused'
-      : goal.status === 'done'
-        ? 'done'
-        : 'active'
-
-  const iconClass =
-    goal.last_verdict === 'blocked'
-      ? 'text-red-500'
-      : visibleState === 'done'
-        ? 'text-muted-foreground/70'
-        : visibleState === 'active'
-          ? 'text-emerald-500'
-          : 'text-amber-500'
-
-  const stateLabel =
-    goal.last_verdict === 'blocked'
-      ? s.goalBlocked
-      : visibleState === 'waiting'
-        ? s.goalWaiting
-        : visibleState === 'paused'
-          ? s.goalPaused
-          : visibleState === 'done'
-            ? s.goalDone
-            : s.goalActive
+  const displayState = goalDisplayState(goal)
+  const visibleState = goalActionState(displayState)
+  const iconClass = GOAL_STATE_ICON_CLASS[displayState]
+  const stateLabel = s[GOAL_STATE_LABEL_KEY[displayState]]
 
   const headerLabel =
     visibleState === 'done'
@@ -492,7 +471,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               <textarea
                 aria-label={ctrl.criterionLabel}
                 autoFocus
-                className="w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-hidden focus:ring-1 focus:ring-primary"
                 disabled={isBusy}
                 onChange={e => setNewCriterionText(e.target.value)}
                 placeholder={ctrl.addCriterionPlaceholder}

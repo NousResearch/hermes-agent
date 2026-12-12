@@ -51,7 +51,7 @@ def _assert_path_preserved(env):
     """Original PATH entries survive sanitization; the hermes console-script
     dir may be prepended (see _sanitize_subprocess_env, issue #92998) so we
     assert the contract, not byte equality."""
-    from tools.environments.local import _resolve_hermes_bin_dir
+    from terminal_backends.local import _resolve_hermes_bin_dir
 
     path_val = env.get("PATH", "")
     assert path_val.endswith("/usr/bin:/bin"), path_val
@@ -90,7 +90,7 @@ def test_resolve_mcp_invocation_sanitizes_env(monkeypatch):
         cua_backend.subprocess, "run", _capture_run(captured, stdout=manifest)
     )
 
-    cmd, args = cua_backend_driver._resolve_mcp_invocation("cua-driver")
+    cmd, _args = cua_backend_driver._resolve_mcp_invocation("cua-driver")
     assert cmd == "cua-driver"
     _assert_sanitized(captured)
     assert captured["creationflags"] == CREATE_NO_WINDOW

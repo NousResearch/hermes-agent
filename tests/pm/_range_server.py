@@ -25,7 +25,7 @@ class RangeHandler(BaseHTTPRequestHandler):
     etags: bool = True
     chunk: int = 1 << 20             # serve piece size
 
-    def log_message(self, *args):  # noqa: A002 - silence request logging
+    def log_message(self, *args):
         pass
 
     def end_headers(self):
@@ -34,7 +34,7 @@ class RangeHandler(BaseHTTPRequestHandler):
             self.send_header("ETag", '"' + hashlib.sha256(payload).hexdigest() + '"')
         super().end_headers()
 
-    def do_GET(self):  # noqa: N802 - http.server API
+    def do_GET(self):
         payload = self.payloads.get(self.path)
         if payload is None:
             self.send_error(404)
@@ -101,8 +101,7 @@ class RangeHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-@pytest.fixture
-def dl_server():
+def _reset_handler() -> None:
     RangeHandler.payloads = {}
     RangeHandler.ranges_seen = []
     RangeHandler.abort_after = None
@@ -110,6 +109,11 @@ def dl_server():
     RangeHandler.no_range = False
     RangeHandler.etags = True
     RangeHandler.chunk = 1 << 20
+
+
+@pytest.fixture
+def dl_server():
+    _reset_handler()
     server = HTTPServer(("127.0.0.1", 0), RangeHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -118,6 +122,9 @@ def dl_server():
     finally:
         server.shutdown()
         server.server_close()
+        # Tests configure the shared class directly; subclasses served without
+        # this fixture inherit whatever the last test left (e.g. no_range).
+        _reset_handler()
 
 
 def url(server, path: str) -> str:

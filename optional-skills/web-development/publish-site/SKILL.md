@@ -38,7 +38,7 @@ At least ONE authenticated provider CLI (check in this order):
 Plus:
 
 - A directory of static output to publish (site root or a `dist/`/`build/` folder). If the project needs a build step, run it first and publish the output directory, never the source.
-- For local preview sharing: `cloudflared` (optional — `python3 -m http.server` covers local-only preview).
+- For local preview sharing: `cloudflared` (optional — `python3 -m http.server --bind 127.0.0.1` covers local-only preview).
 
 ## How to Run
 
@@ -50,8 +50,8 @@ All commands below run via the `terminal` tool from the site's project directory
 
 | Step | Command |
 |---|---|
-| Local preview | `python3 -m http.server 8080 --directory dist` |
-| Shareable preview | `cloudflared tunnel --url http://localhost:8080` |
+| Local preview | `python3 -m http.server 8080 --bind 127.0.0.1 --directory dist` |
+| Shareable preview | `cloudflared tunnel --url http://127.0.0.1:8080` |
 | Version a deploy | `git add -A && git commit -m "deploy: <what>" && git tag deploy-YYYYMMDD-HHMM` |
 | GitHub Pages (branch mode) | `git subtree push --prefix dist origin gh-pages` |
 | Enable Pages on repo | `gh api repos/{owner}/{repo}/pages -X POST -f 'source[branch]=gh-pages' -f 'source[path]=/'` |
@@ -67,13 +67,13 @@ All commands below run via the `terminal` tool from the site's project directory
 Build if needed (`npm run build`, etc.) and identify the output directory. Serve it:
 
 ```bash
-python3 -m http.server 8080 --directory dist
+python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 ```
 
 For a shareable preview link (user on another machine, or you want their sign-off before going live), open a quick tunnel in a background `terminal` session:
 
 ```bash
-cloudflared tunnel --url http://localhost:8080
+cloudflared tunnel --url http://127.0.0.1:8080
 ```
 
 Give the user the `https://*.trycloudflare.com` URL and get sign-off before deploying. Kill the tunnel afterwards.
@@ -139,7 +139,7 @@ Cloudflare Pages and Netlify also keep per-deploy history in their dashboards ("
 
 - **SPA routes 404 on GitHub Pages.** Pages has no rewrite rules. Copy `index.html` to `404.html` in the output dir (`cp dist/index.html dist/404.html`) so client-side routing recovers. Cloudflare Pages and Netlify handle SPAs via `_redirects` (`/* /index.html 200`).
 - **GitHub Pages build lag.** The site can take 1–10 minutes to appear after the first enable, and ~1 minute per subsequent push. Don't declare failure on the first 404 — poll `curl` a few times before investigating.
-- **Case-sensitive paths.** Pages hosts are case-sensitive Linux; a site that worked on macOS/Windows can 404 on assets referenced as `Logo.PNG` but committed as `logo.png`. Grep the HTML for mismatched casing when an asset 404s.
+- **Case-sensitive paths.** Pages hosts are case-sensitive Linux; a site that worked on macOS/Windows can 404 on assets referenced as `Logo.PNG` but committed as `logo.png`. `search_files` the HTML for mismatched casing when an asset 404s.
 - **Project-page base path.** `https://<owner>.github.io/<name>/` serves under `/<name>/` — absolute asset URLs like `/app.js` break. Use relative paths or set the build tool's base (`vite build --base=/<name>/`).
 - **`wrangler` auth flow needs a browser.** `wrangler login` opens OAuth; in a headless session prefer `CLOUDFLARE_API_TOKEN` (user creates it at dash.cloudflare.com → API Tokens) and never echo the token into logs.
 - **DNS propagation on custom domains.** New CNAMEs can take minutes to hours. Verify against the provider's default URL (`*.pages.dev`, `*.netlify.app`, `*.github.io`) first, then check the custom domain separately — don't conflate the two failures.

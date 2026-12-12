@@ -1,10 +1,10 @@
-// A live call's captions: the voice's own lines, never the answer it reads out, and the user's
+// A live call's captions: the voice's own lines, never what it reads out for Hermes, and the user's
 // words it answered itself shown as "You said" right before that answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { LiveVoiceCaptions } from './live-voice-captions'
+import type { LiveTranscriptFragment } from '@/lib/voice-live'
 
-const ANSWER = 'The tests are fixed and all three pass now. Discount percentages were used as multipliers.'
+import { LiveVoiceCaptions } from './live-voice-captions'
 
 function call() {
   const filed: Array<[string, string | undefined]> = []
@@ -12,12 +12,27 @@ function call() {
 
   const captions = new LiveVoiceCaptions({
     begin: () => (text, speaker) => filed.push([text, speaker]),
-    isSpeaking: () => speaking,
-    shown: () => [ANSWER]
+    isSpeaking: () => speaking
   })
 
   return { captions, filed, setSpeaking: (value: boolean) => (speaking = value) }
 }
+
+const voice = (text: string, startMs = 0, extra: Partial<LiveTranscriptFragment> = {}): LiveTranscriptFragment => ({
+  endMs: startMs,
+  speaker: 'assistant',
+  startMs,
+  text,
+  ...extra
+})
+
+const user = (text: string, startMs = 0, extra: Partial<LiveTranscriptFragment> = {}): LiveTranscriptFragment => ({
+  endMs: startMs,
+  speaker: 'user',
+  startMs,
+  text,
+  ...extra
+})
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -31,15 +46,14 @@ describe('live voice captions', () => {
   it("shows the user's question no Hermes turn took, then the voice's answer to it, even when it restates the result", () => {
     const { captions, filed } = call()
 
-    captions.handOff()
-    captions.voiceSaid('The tests are fixed and all three pass now.')
+    captions.voiceSaid(voice('The tests are fixed and all three pass now.', 0, { relayed: true }))
     vi.advanceTimersByTime(2_000)
     expect(filed).toEqual([])
 
-    captions.userSaid('What have you ')
-    captions.userSaid('found so far?')
-    vi.advanceTimersByTime(1_500)
-    captions.voiceSaid("That's done: the tests are fixed and all three pass now.")
+    captions.userSaid(user('What have you ', 3_000))
+    captions.userSaid(user('found so far?', 3_400))
+    vi.advanceTimersByTime(1_700)
+    captions.voiceSaid(voice("That's done: the tests are fixed and all three pass now.", 5_500))
     vi.advanceTimersByTime(5_000)
 
     expect(filed).toEqual([
@@ -51,86 +65,62 @@ describe('live voice captions', () => {
   it('a request a Hermes turn took shows as its prompt row, not as "You said"; the acknowledgement still shows', () => {
     const { captions, filed } = call()
 
-    captions.userSaid('Fix the failing test in the bike shop project.')
-    vi.advanceTimersByTime(1_300)
-    captions.voiceSaid("Sure, I'll get on that.")
+    captions.userSaid(user('Fix the failing test in the bike shop project.'))
+    vi.advanceTimersByTime(1_000)
+    captions.voiceSaid(voice("Sure, I'll get on that.", 1_000))
     captions.delegated()
     vi.advanceTimersByTime(6_000)
 
     expect(filed).toEqual([["Sure, I'll get on that.", undefined]])
   })
 
-  it('a request said in two breaths is one prompt row: neither half shows as "You said"', () => {
-    const { captions, filed } = call()
-
-    captions.userSaid('In the bike shop project, one of the tests is failing.')
-    vi.advanceTimersByTime(1_300)
-    captions.voiceSaid('Okay.')
-    vi.advanceTimersByTime(1_300)
-    captions.userSaid('Can you figure out why and fix it?')
-    vi.advanceTimersByTime(1_000)
-    captions.delegated()
-    captions.voiceSaid('On it!')
-    vi.advanceTimersByTime(6_000)
-
-    expect(filed).toEqual([
-      ['Okay.', undefined],
-      ['On it!', undefined]
-    ])
-  })
-
   it('words nobody answers still show once they settle', () => {
     const { captions, filed } = call()
 
-    captions.userSaid('Hmm, okay.')
+    captions.userSaid(user('Hmm, okay.'))
     vi.advanceTimersByTime(17_000)
 
     expect(filed).toEqual([['Hmm, okay.', 'user']])
   })
 
-  it('empty user deltas and later hand-offs of the same answer never cut a line into words', () => {
+  it('a hand-off mid-sentence lets the voice finish its own sentence, and the reading is never filed', () => {
     const { captions, filed, setSpeaking } = call()
 
     setSpeaking(true)
-    captions.voiceSaid('Still on it, ')
-    captions.userSaid('')
-    captions.voiceSaid('looking through the project now.')
+    captions.voiceSaid(voice("I'm still "))
+    captions.voiceSaid(voice('on it. The tests ', 0, { relayed: true }))
+    captions.voiceSaid(voice('are fixed and all three pass now.', 0, { relayed: true }))
     setSpeaking(false)
-    vi.advanceTimersByTime(1_300)
-    expect(filed).toEqual([['Still on it, looking through the project now.', undefined]])
-
-    // The answer streams in: handed over sentence by sentence while the voice reads it.
-    captions.handOff()
-    captions.voiceSaid('The tests ')
-    captions.handOff()
-    captions.voiceSaid('are fixed and all three pass now. ')
-    captions.handOff()
-    captions.voiceSaid('Discount percentages were used as multipliers.')
     vi.advanceTimersByTime(2_000)
 
-    expect(filed).toEqual([['Still on it, looking through the project now.', undefined]])
+    expect(filed).toEqual([["I'm still on it.", undefined]])
   })
 
-  it('a slow reply still answers the question, and a slow delegation still takes the request', () => {
+  it("each of a vendor's reply items is its own line, and a cut-off one keeps only the words heard", () => {
     const { captions, filed } = call()
 
-    captions.handOff()
-    captions.voiceSaid('The tests are fixed and all three pass now.')
+    captions.voiceSaid(voice('On it, checking the forecast.', 0, { item: 'item_1' }))
+    captions.voiceSaid(voice('Saturday has the better hiking conditions: sunny and dry.', 0, { item: 'item_2' }))
+    captions.voiceCut('item_2', 'Saturday has the better')
     vi.advanceTimersByTime(2_000)
 
-    captions.userSaid('What have you found so far?')
-    vi.advanceTimersByTime(6_000)
-    captions.voiceSaid('The tests are fixed and all three pass now.')
-    vi.advanceTimersByTime(4_000)
     expect(filed).toEqual([
-      ['What have you found so far?', 'user'],
-      ['The tests are fixed and all three pass now.', undefined]
+      ['On it, checking the forecast.', undefined],
+      ['Saturday has the better', undefined]
     ])
+  })
 
-    captions.userSaid('Now add a test for a zero discount.')
-    vi.advanceTimersByTime(7_000)
-    captions.delegated()
-    vi.advanceTimersByTime(20_000)
-    expect(filed).toHaveLength(2)
+  it('the user\'s words transcribed after the reply began still show before that reply', () => {
+    const { captions, filed } = call()
+
+    // Grok: the reply starts as the user stops; their transcript (stamped when they began) lands later.
+    captions.voiceSaid(voice('Still on it, gathering trail details.', 2_000, { item: 'item_9' }))
+    captions.userSaid(user('How far along are you? ', 1_000, { item: 'item_8' }))
+    vi.advanceTimersByTime(5_000)
+
+    expect(filed).toEqual([
+      ['How far along are you?', 'user'],
+      ['Still on it, gathering trail details.', undefined]
+    ])
   })
 })

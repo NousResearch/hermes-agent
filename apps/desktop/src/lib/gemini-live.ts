@@ -122,6 +122,8 @@ interface GeminiServerFrame {
 interface PendingNotice {
   text: string
   ignoreUserBusy: boolean
+  /** What Gemini says for it reads out text Hermes handed over (its answer). */
+  relayed?: boolean
   /** Background context (`clientContent`, `turnComplete: false`): read later, never spoken on arrival. */
   silent: boolean
 }
@@ -226,6 +228,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // Transcript & tool cancellations
   private transcript: LiveTranscriptFragment[] = []
+  /** The model turn in progress answers a relayed notice: it reads out Hermes' text. */
+  private relaying = false
   private readonly cancelledCalls = new Set<string>()
 
   sessionId: null | string = null
@@ -885,7 +889,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       endMs: now,
       speaker,
       startMs: now,
-      text
+      text,
+      ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
 
     this.transcript.push(fragment)
@@ -1000,6 +1005,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     if (content.interrupted) {
       this.flushPlayback()
       this.turnOpen = false
+      this.relaying = false
 
       if (this.goAwayPending) {
         void this.runDeferredGoAway()
@@ -1007,6 +1013,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.inputTranscription?.text) {
+      this.relaying = false
       this.setUserSpeaking(true)
       this.pushTranscript('user', content.inputTranscription.text)
     }
@@ -1030,6 +1037,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     if (content.turnComplete) {
       this.completeModelTurn()
+      this.relaying = false
     }
   }
 
@@ -1200,7 +1208,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // ── Quiet-moment notice scheduling ──────────────────────────────────────────────────────────
 
-  private queueNotice(text: string, ignoreUserBusy = false, silent = false): void {
+  private queueNotice(text: string, ignoreUserBusy = false, silent = false, relayed = false): void {
     if (this.finalized || this.closing) {
       return
     }
@@ -1218,7 +1226,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
-    this.pendingNotices.push({ ignoreUserBusy, silent, text })
+    this.pendingNotices.push({ ignoreUserBusy, relayed, silent, text })
     this.scheduleNotices(0)
   }
 
@@ -1271,6 +1279,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (text) {
+      this.relaying = notices.some(entry => entry.relayed)
       this.send({ realtimeInput: { text } })
     }
   }
@@ -1299,7 +1308,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     for (const chunk of chunks) {
-      this.queueNotice(`[Task result] ${chunk}`)
+      this.queueNotice(`[Task result] ${chunk}`, false, false, true)
     }
   }
 
@@ -1307,8 +1316,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.instruct(progressInstruction(note))
   }
 
+  /** The close of a long answer, in Gemini's words but restating Hermes' answer. */
   wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    this.instruct(wrapUpInstruction(fullAnswer, remainingItems))
+    const text = wrapUpInstruction(fullAnswer, remainingItems).replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+
+    this.queueNotice(`[System] ${text}`, true, false, true)
   }
 
   /** Steer Gemini mid-conversation (e.g. "The user has finished speaking. Respond now."). */

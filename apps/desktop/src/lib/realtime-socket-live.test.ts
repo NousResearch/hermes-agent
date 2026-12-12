@@ -569,6 +569,64 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     }
   })
 
+  it("marks what the voice reads for Hermes as relayed, never its own words", async () => {
+    installApi('')
+    const h = { ...handlers(), onTranscript: vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>() }
+    const { session, socket } = await connect(h)
+    const spoken = () =>
+      h.onTranscript.mock.calls.flatMap(([fragment]) =>
+        fragment.speaker === 'assistant' ? [[fragment.text, fragment.item, Boolean(fragment.relayed)]] : []
+      )
+
+    // Its own acknowledgement of the hand-off.
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    socket.receive({ delta: "I'll check the forecast.", item_id: 'item_ack', response_id: 'resp_ack', type: 'response.output_audio_transcript.delta' })
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+
+    // Hermes' answer, read out as a forced message.
+    session.speak('call_1', 'Saturday is the better day.')
+    socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
+    socket.receive({ delta: 'Saturday is the better day.', item_id: 'item_say', response_id: 'resp_say', type: 'response.output_audio_transcript.delta' })
+    socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
+
+    // A progress line asked of the model is its own words again.
+    session.progress('call_1', 'Searching trails.')
+    socket.receive({ response: { id: 'resp_progress' }, type: 'response.created' })
+    socket.receive({ delta: 'Still on it.', item_id: 'item_progress', response_id: 'resp_progress', type: 'response.output_audio_transcript.delta' })
+
+    expect(spoken()).toEqual([
+      ["I'll check the forecast.", 'item_ack', false],
+      ['Saturday is the better day.', 'item_say', true],
+      ['Still on it.', 'item_progress', false]
+    ])
+    session.close()
+  })
+
+  it('a barge-in tells the captions which words of the cut-off reply were heard', async () => {
+    vi.useFakeTimers()
+    const clock = playbackClock()
+
+    try {
+      installApi('')
+      const h = { ...handlers(), onTranscriptCut: vi.fn<NonNullable<VoiceLiveHandlers['onTranscriptCut']>>() }
+      const { session, socket } = await connect(h)
+      clock.install()
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      // The whole reply's transcript arrives ahead of its two seconds of audio.
+      socket.receive({ delta: 'Saturday has the better hiking conditions, ', item_id: 'item_1', type: 'response.output_audio_transcript.delta' })
+      socket.receive({ delta: 'sunny and dry with light wind.', item_id: 'item_1', type: 'response.output_audio_transcript.delta' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      clock.now = 0.52
+      socket.receive({ type: 'input_audio_buffer.speech_started' })
+
+      expect(h.onTranscriptCut).toHaveBeenCalledWith('item_1', 'Saturday has the')
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a barge-in cuts the reply being heard, not a later one already queued behind it', async () => {
     vi.useFakeTimers()
     const clock = playbackClock()

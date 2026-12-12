@@ -17,7 +17,7 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Messaging gateway|0|2|0|1|3|3|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09 G28|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
 |Kanban|1|0|2|3|3|3|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01 K13 K14 K15|
-|Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
+|Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and partial API image correspondence runs one tagged sweep.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|1|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16 O18|
 |Total|12|11|25|31|43|19|||
@@ -32,11 +32,12 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 
 |Audit|Numbered register class|Outcome|
 |---|---|---|
-|J24|Scoped hold|One cron job when an old-pin scan calculation is unknown; leave that raw scan row unchanged. A later exact-library scan need not reproduce the earlier result.|
 |A31|Scoped owed input|One missing applicable sign-in store without a proved seeding START; no empty store or fake sign-in.|
+|Q07|Scoped input problem / declared deviation|Pending SQLite write to an original with failed integrity or non-database bytes: preserve that family, report path once, continue other stores/homes. State quarantine stays separate.|
+|A33|Scoped order hold|Unknown once-only pool visit order; withhold only unproved interacting grant components, one report per provider.|
 |A32|Committed outcome|Proved same-account fold at 0.21.1, named by provider only, after commit; separate from A08.|
 
-**Recount:** three additional audit report classes: two scoped holds/owed conditions and one committed outcome, all outside the summary's damaged-input and §4 warning columns (as for scoped K15). No extra damage, warning-only case, or §4 difference counted; no registered notices changed.
+**Recount:** A31 owed input and A32 committed outcome remain; Q07 adds one general scoped SQLite input problem and A33 adds one scoped ordering hold outside the area-subtotal rows. J24 is retired; it never counted in damaged-input or §4 columns.
 
 ## Silent no-write slots: long jumps
 
@@ -131,8 +132,8 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |S07|BLOCKS|INPUT-ERROR|I cursor and done key; R integer parser|A corrupt cursor is not zero.|
 |S09|BLOCKS|INPUT-ERROR|I message IDs; R by-ID SQL|Ambiguous IDs can modify another session.|
 |S10|LOST|INPUT-ERROR|I display holes; R positive cursor|Pagination omits nonpositive IDs.|
-|S11|BLOCKS|INPUT-ERROR|I model_config and edges; R JSON guards|Hold only the affected candidate and dependent proof or real reopen; numbered stamp remains withheld while a held numbered candidate remains. Independent work continues. The next stock stamp-capable open can close the retained rung.|
-|S21|—|INPUT-ERROR|I terminal API text parts and ordered media digests under a proved API startup; R single-sweep iterator|If the tagged transform would change inline images without complete correspondence, preserve those image parts; the independent history branch still applies. No notice.|
+|S11|—|INPUT-ERROR|I model_config and edges; R JSON guards|Continue under tagged guards and publish normal eligible stamp; a tagged failed reopen is not a skip. Independent work continues. The next stock stamp-capable open can close the retained rung.|
+|S21|—|INPUT-ERROR|I terminal API text parts and ordered media; R one iterator per reached sweep|Publish tagged partial result, report store only; no veto.|
 |Q01|BLOCKS|INPUT-ERROR|I database family and snapshots; R repair gates; U unrecorded epoch|Restore authority changed across releases. Final header quarantine moves entries; hold malformed catalogue until staged repair is safe.|
 |Q06|—|INPUT-ERROR|I all typed schema_version rows; R first-row read / whole-table write|Disagreement holds only this store family byte-for-byte; report its identity. Equal duplicate values are ordinary.|
 |F04|BLOCKS|INPUT-ERROR|I index definitions and shadows; R fail-open and rebuild paths|Fail-open is not permission to erase unknown tables.|
@@ -583,7 +584,7 @@ Readers and boundaries: `v1.0.2:persistence/sqlite/conversation/_store/messages.
 
 **INPUT-ERROR** · `state-backfills.md:128–129; state-schema:132,145,156; P1094,1103` · 0.20.1+; numbered 0.23.1+. I model_config and edges; R JSON guards. Unreadable metadata cannot safely receive lineage flags.
 
-Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. Only the dependent candidate/proof and numbered stamp are held; unrelated work continues. The next ordinary stamp-capable Hermes open can advance anyway and close the retained rung. sessions-compression-source, routing-restore-captured-owner, messages-refusal-tail and kanban-tui-subscription-reclaim could cross a missing boundary.
+Use tagged guarded lookups and exact setter. Report store and row ID only. A row skipped by the tag is unchanged; independent work and the normally eligible stamp continue. A tagged failed reopen still fails.
 
 Readers and boundaries: `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` · `v1.0.2:persistence/sqlite/_schema.py:1264` · `v1.0.2:persistence/sqlite/_schema.py:1312` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:28` · `v1.0.2:persistence/sqlite/_schema.py:1220`.
 
@@ -1175,8 +1176,8 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 |S07|Bad UID progress with no done key|Integer conversion can raise; done-key presence bypasses it. Later rowid scan fixes text MAX, not invalid cursor.|Honor genuine done, resume valid chunks; never zero a bad cursor. Stop dependent layout and version advance.|State store ladder|
 |S09|Duplicate or coercion-colliding IDs|Display update addresses ID, refusal logic converts IDs; no uniqueness repair here.|Reject ambiguous writes, preserve queue and counts. Permit read projection, hold completion when skipped work cannot be represented.|Affected IDs and queue|
 |S10|Unfilled display slots at nonpositive IDs|Increasing page scan begins at zero; legacy projection can still read.|Finish reachable pages, preserve unreachable rows; bound loop and do not fabricate positive IDs or full coverage.|Unreachable display rows|
-|S11|Malformed or nonobject JSON on an eligible edge|Guarded writes may still fail or not apply flags; stock numbered stamp can close the repair.|Keep raw JSON; block only the dependent candidate/proof or real reopen and the applicable numbered stamp. Probe independently of writes; unrelated work and S07 still run when reached.|Candidate, dependent proof/rung and shared numbered stamp|
-|S21|Some tagged media substitutions lack full ordered one-to-one correspondence|One tagged sweep may change just a subset of decodable inline parts; further sweeps can reuse the same reference.|Keep suspect inline media, apply independently due history scrub only, do not change digest, references or retained files.|Affected admission payload|
+|S11|Malformed or nonobject JSON on an eligible edge|Exact guards may skip or leave markers unchanged; a real reopen can fail.|Run tagged work, publish eligible numbered stamp, and report store and offending row ID only.|Report only unless the tagged operation fails|
+|S21|Incomplete ordered media correspondence|One tagged sweep may change only some inline parts.|Publish the actual sweep, report store only; a later reached sweep may change more.|Affected API authority store|
 |Q01|Corrupt main store or candidate replacement|Final writer renames the damaged entry and moves only WAL/SHM before opening fresh. Malformed-schema repair is a different branch.|Follow staged quarantine without clobbering older backups (Q05); hold malformed catalogue until staged repair is safe. Use snapshot policy only in its owning path.|Affected store, or shared authority|
 |O18|Duplicate run IDs and reached `run_idempotency_run_id` creation|Tag's independent ADDs remain committed before index failure.|Publish the prefix, keep both rows, name store and index. No later chmod.|Affected runs store only|
 |Q06|Disagreeing typed schema versions|First-row gates and a later whole-table UPDATE can erase contradictory evidence.|Read all rows before writes; hold the affected family with a named damage diagnostic, not a §4 notice.|Affected store family only|

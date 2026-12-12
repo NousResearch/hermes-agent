@@ -112,7 +112,15 @@ Add contextual notice generation, evaluate separately from work selection (§3);
 
 ### 20 · Cron-expression evaluator — needs dependency
 
-Cron: `jobs-{schedule-object,missing-next-slot,offset-reanchor,expression-reanchor}` for paths that compute C or validate cron syntax; not every interval/one-shot needs croniter. “`prev=croniter(str(expr),dt+1s).get_prev(datetime)`” (cron:284); preserve fail-as-match/parked quota/manual exceptions, not just a generic next date. No stdlib equivalent. `croniter` 6.0.0 through 0.22.5, 6.2.4 from 0.22.6 (`cron:391`; `v0.22.5:uv.lock:1023`, root `uv.lock:900–902`): pure Python universal wheels respectively `py2.py3-none-any` and `py3-none-any`, platform tags cover Linux/macOS/Windows x64+arm64 and Android, not proof of working transitive install on each. Both cached wheels declare MIT. Owner decision: the tool uses 6.2.4 only, with the old-target `jobs-scan` compatibility gate in [cron §3](cron.md#jobs-missing-next-slot). The oracle compared both libraries rather than assuming equivalence; outside the gate no job is changed on an old-pin target.
+Cron validation and calculations use the target-pinned vendor evaluator in isolation; do not install both versions on one public import name. Keep upstream runtime resources, provenance and notices; isolate `pytz` version where selected. Pins: `v0.22.5:uv.lock:1014–1020,5261–5266,5335–5336,6053–6054,6676–6677`; `v0.22.6:uv.lock:1025–1030,5479–5484,6390–6391,7020–7021`. The platform marker for croniter is Python ≥3.14; the Windows fallback pin is at lock `:2682` / `:2763`.
+
+| Targets (DATA order) | Exact runtime material | License |
+|---|---|---|
+| 0.20.1–0.22.5 (0.22.2 precedes 0.22.1) | croniter 6.0.0: `croniter/__init__.py`, `croniter/croniter.py`, distribution `LICENSE`; name-isolated. | MIT |
+| 0.22.6–1.0.2 | croniter 6.2.4: same two runtime files, `dist-info/licenses/LICENSE`; bundled tests not runtime. | MIT |
+| Both spans | `python-dateutil==2.9.0.post0`: runtime `dateutil/` package including bundled zone archives; `six==1.17.0`: `six.py`; retain distribution licenses. | dateutil dual Apache-2.0 or BSD-3-Clause; six MIT |
+| Through 0.22.5 only | `pytz` imported at 6.0.0 import: `pytz/` runtime including `zoneinfo/` resources and each `LICENSE.txt`; 2025.2 through 0.21.5, 2026.3.post1 from 0.21.6, through 0.22.5. 6.2.4 has a lazy `pytz` import only for a tzinfo exposing `localize`; not a pinned dependency or a tagged cron input. | Wheel metadata MIT; preserve bundled license text including ZPL 2.1 attribution/terms as supplied. |
+| Host zone rule input; not a croniter dependency | `ZoneInfo` uses target system TZPATH, then available `tzdata`; Windows direct manifest pin `2025.3`, same version in both locks. If replicating the tagged fallback, supply that exact data; otherwise use/declare the target's actual IANA rules and system-local zone through `Machine`. Hash or identify the effective rules where needed for reproducibility. Never substitute pytz's zone files for ZoneInfo or assume installing a fallback overrides system files. | Do not vendor the cached 2026.6 as the 2025.3 fallback; retain the exact fallback distribution's notices if bundled. |
 
 ### 21 · IANA timezone data — needs dependency
 

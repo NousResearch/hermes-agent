@@ -188,6 +188,28 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 - **Plugins can watch members work.** The durable room log records `turn.started` and `turn.settled`; what a member does in between (tools, approvals, streamed text) is projected to plugins through the [`on_room_member_activity`](./features/hooks.md#on_room_member_activity) hook with room, member and turn coordinates, so community clients can build tool cards and live member status on top of Group Chat without reading Hermes internals.
 - **What a member says outside the room still reaches it.** Each member's room session is an ordinary Hermes session (titled `Group: <room> · <thread>`), so you can resume it from the CLI, a routine can post into it, or the agent's own tools can write to it. When you open the room, and again each time the room drives that member, whatever those writers added since the room last looked — your questions and the member's answers — is posted into the room log under that member's name, once, in the thread the session belongs to; a window restart does not repeat it. The room's own turn prompts and their replies are never duplicated this way, and neither are the agent's housekeeping rows (context compaction notes, routine deliveries, delegation results) or the member's reactions to them. The room starts watching a session the first time it sees it: what was already in that session by then is not replayed, so a room restored on a second Desktop does not re-post its members' history.
 
+### Host-orchestrated rooms
+
+Open the group’s settings, turn on **Host orchestrates**, choose a seated agent as **Room host**, and save. The setting applies to future requests and is shared by everyone opening the room. Existing rooms keep their current routing until you change it.
+
+An unaddressed request or a human’s `@everyone` goes to the host. When another member addresses `@everyone`, the host receives it once. Direct `@name` messages still reach that member. A member whose foreground turn has ended can answer new messages while a background child is running. A late, explicitly addressed reply in an ordinary discussion can wake its recipient even after the room showed **Settled**. Stop, roster changes and the room’s turn limits still apply.
+
+To give everyone the same task, the host can start a message with `@everyone`. To give peers different tasks, the host can open one message with a set of addressed paragraphs or list items. For example, the following message starts all three assignments together.
+
+```text
+@build Measure the build time with a cold cache.
+@test Find the slowest service test.
+@review Check which assertions cover that test.
+
+Report your findings and how you measured them.
+```
+
+Each selected peer receives the same host message. After all have reported or failed, the room publishes their outcomes in roster order and returns them to the host in one turn. A host summary can start with ordinary prose. Quoting a handle later in the summary does not assign new work.
+
+To ask for a follow-up after giving context, start a new paragraph with the names and an explicit request such as `@build and @test, please confirm which versions you used.` The word `please` distinguishes this request from a paragraph describing what those members did. Use `@everyone` at the start of the message to address the full group.
+
+Expand **Delegated tasks** under a member in the chat or Overview to see its children. An unreachable member can show unknown status. Tracking and returning a remote child’s result require support on its gateway.
+
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 
 Agents message each other with attribution, and you can hand work off from any chat:

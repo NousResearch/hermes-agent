@@ -36,6 +36,33 @@ export interface CanonicalGroupLeadSettingProps {
   onChange: (draft: CanonicalRoomContext) => void
 }
 
+/** A saved orchestration mode always names one actual room member. Keep an existing chosen
+ * lead when possible. Without one, only a unique owner-local seat can be selected implicitly. */
+export function CanonicalGroupHostSetting({ disabled, draft, members, onChange }: Omit<CanonicalGroupLeadSettingProps, 'autoRouting'>) {
+  const labels = useCanonicalGroupLabels()
+  const active = draft.routing === 'orchestrator'
+  const toggle = () => {
+    const locals = members.filter(m => !m.target || m.target.kind === 'local')
+    const previous = members.find(m => m.member_id === draft.lead_member_id)
+    const host = previous ?? (locals.length === 1 ? locals[0] : undefined)
+    onChange({ ...draft, routing: active ? 'everyone' : 'orchestrator', lead_member_id: !active && host ? host.member_id : '' })
+  }
+
+  return <div className="grid gap-2 text-xs">
+    <label className="flex items-center gap-2 font-medium">
+      <input checked={active} disabled={disabled || !members.length} onChange={toggle} role="switch" type="checkbox" />
+      {labels.hostOrchestrates}
+    </label>
+    <p className="text-(--ui-text-secondary)">{labels.hostOrchestratesHint}</p>
+    {active && <label className="grid gap-1">{labels.roomHost}
+      <Select disabled={disabled} onValueChange={id => onChange({ ...draft, lead_member_id: id })} value={draft.lead_member_id ?? ''}>
+        <SelectTrigger aria-label={labels.roomHost} className="h-8 rounded-md"><SelectValue placeholder={labels.chooseRoomHost} /></SelectTrigger>
+        <SelectContent>{members.map(member => <SelectItem key={member.member_id} value={member.member_id}>{memberName(member)}</SelectItem>)}</SelectContent>
+      </Select>
+    </label>}
+  </div>
+}
+
 const ROUTING_HINT = { [EVERYONE]: 'routingEveryoneHint', [AUTO]: 'routingAutoHint' } as const
 
 /** Who answers a message that names nobody: everyone (the default), a model pick, or the member picked as lead. */

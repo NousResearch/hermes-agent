@@ -423,13 +423,18 @@ class HostedMemberDispatch:
     execution_policy_digest: str
     trace_id: str
 
+    thread_id: str | None = None
+    room_followup: dict[str, Any] | None = None
+
     def as_mapping(self) -> dict[str, Any]:
         """Return the canonical wire mapping used for fingerprinting."""
-        return asdict(self)
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> HostedMemberDispatch:
-        _exact_fields(value, required=set(_DISPATCH_FIELDS) | {"prompt", "prompt_digest"}, label="dispatch")
+        from session_rules.hosted_tasks import validate_room_followup
+        _exact_fields(value, required=set(_DISPATCH_FIELDS) | {"prompt", "prompt_digest"},
+                      optional={"thread_id", "room_followup"}, label="dispatch")
         if not isinstance(prompt := value["prompt"], str) or not prompt.strip():
             raise HostedRoomPeerError("prompt must be a non-empty string")
         text(prompt, error=HostedRoomPeerError, label="prompt", max_bytes=MAX_PROMPT_BYTES, strip=False)
@@ -438,6 +443,8 @@ class HostedMemberDispatch:
             raise HostedRoomPeerError("prompt_digest does not match prompt")
         return cls(
             prompt=prompt, prompt_digest=prompt_digest,
+            thread_id=_identifier(value["thread_id"], field="thread_id") if "thread_id" in value else None,
+            room_followup=validate_room_followup(value["room_followup"]) if "room_followup" in value else None,
             **{name: check(value[name], field=name) for name, check in _DISPATCH_FIELDS.items()})
 
 

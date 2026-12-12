@@ -1726,6 +1726,8 @@ export interface RoomDriverStatus {
   counts: Record<string, number>
   pending_actions: Record<string, unknown>[]
   member_activity?: RoomMemberActivity[]
+  delegation_activity?: RoomDelegationActivity[]
+  delegation_activity_truncated?: boolean
   last_error?: string | null
   max_rounds?: number | null
   max_continues?: number | null
@@ -1742,6 +1744,20 @@ export interface RoomMemberActivity {
   tool?: string | null
   progress_at?: number | null
 }
+export interface RoomDelegationActivity {
+  member_id: string
+  task_id: string
+  execution_generation: number
+  thread_id: string
+  children: RoomDelegatedChild[]
+}
+/** Metadata of an exact room member admission's child. Times are Unix seconds. */
+export interface RoomDelegatedChild {
+  id: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'
+  started_at?: number | null
+  completed_at?: number | null
+}
 export interface PeerRouteStatus {
   room_id: string
   member_id: string
@@ -1751,7 +1767,7 @@ export interface PeerRouteStatus {
 export interface RoomContext {
   purpose: string
   notes: string
-  routing?: 'everyone' | 'lead' | 'auto'
+  routing?: 'everyone' | 'lead' | 'auto' | 'orchestrator'
   lead_member_id?: string
 }
 export interface GroupsSendParams {
@@ -1788,7 +1804,7 @@ export interface GroupsContextParams {
   event_id: string
   purpose: string
   notes: string
-  routing?: 'everyone' | 'lead' | 'auto' | null
+  routing?: 'everyone' | 'lead' | 'auto' | 'orchestrator' | null
   lead_member_id?: string | null
 }
 export interface GroupsContextResult {

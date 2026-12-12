@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from agent.prompt_builder import CONTROL_FRAME_OPENERS
 from gateway import hosted_room_driver as driver
+from gateway import hosted_room_handoffs as peer_handoffs
 from gateway import hosted_room_lead as lead_routing
 from gateway import hosted_room_router as router
 from gateway import hosted_rooms
@@ -29,7 +30,7 @@ from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
 
 
-MAX_DISCUSSION_MEMBERS = 6
+from session_rules.hosted_tasks import MAX_PARALLEL_MEMBERS as MAX_DISCUSSION_MEMBERS
 MIN_DISCUSSION_MEMBERS = 2
 MAX_DISCUSSION_ROUNDS = 3
 MAX_DISCUSSION_MESSAGES = 10
@@ -62,7 +63,7 @@ _MEMBER_CONTROL_FRAME_RELABEL = "[member-quoted "
 _TURN_ID_RE = re.compile(
     r"^d(?P<source>[1-9][0-9]*)\.r(?P<round>0|[1-9][0-9]*)\."
     r"p(?P<position>[0-5])\.s(?P<seen>[1-9][0-9]*)\."
-    r"m(?P<member>[0-9a-f]{24})$")
+    r"m(?P<member>[0-9a-f]{24})(?:\.h(?P<assignment>[1-9][0-9]*)(?P<phase>[mr]))?(?:\.f[0-9a-f]{24})?$")
 
 
 def turn_round(turn_id: str) -> int | None:
@@ -92,8 +93,10 @@ _GATEWAY_EVENT_FIELDS = {
         frozenset({"status", "reason_code", "thread_id", "discussion_event_id"}),
         ("reason_code", "thread_id", "discussion_event_id")),
     "room.stop_requested": (frozenset({"cancel_id"}), ("cancel_id",))}
+from gateway import hosted_room_orchestrator as orchestrator
+
 _EPOCH_STAMPED_KINDS = _TERMINAL_EVENT_KINDS | {
-    "message.member", lead_routing.ASSIGNMENT_EVENT_KIND, router.ROUTED_EVENT_KIND, router.CONTINUED_EVENT_KIND,
+    "message.member", peer_handoffs.EVENT_KIND, peer_handoffs.READ_KIND, orchestrator.KIND, lead_routing.ASSIGNMENT_EVENT_KIND, router.ROUTED_EVENT_KIND, router.CONTINUED_EVENT_KIND,
     *_GATEWAY_EVENT_FIELDS}
 
 
@@ -161,6 +164,8 @@ class DiscussionDecision:
     task: DiscussionTaskPlan | None = None
     #: How many times the user granted this discussion another budget (``room.continued``).
     continues: int = 0
+    tasks: tuple[DiscussionTaskPlan, ...] = ()
+    handoff_seq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -365,6 +370,9 @@ def resolve_mentions(
     for text in texts:
         for match in _MENTION_RE.finditer(str(text or "")):
             handle = match.group(1).casefold()
+            if handle not in by_handle and handle not in {"all", "everyone"}:
+                # Native handles may contain punctuation. An exact handle wins over prose punctuation.
+                handle = handle.rstrip(".:")
             if handle in {"all", "everyone"}:
                 everyone = True
             elif handle in by_handle:
@@ -375,16 +383,21 @@ def resolve_mentions(
 
 
 def _unaddressed_member_mentions(
-    messages: Sequence[_ValidatedEvent], room: DiscussionRoom) -> tuple[DiscussionMember, ...]:
+    messages: Sequence[_ValidatedEvent], room: DiscussionRoom, context=None) -> tuple[DiscussionMember, ...]:
     """Return peers explicitly cited by a Bot and not heard from afterward."""
     cited_at: dict[str, int] = {}
     last_post_at: dict[str, int] = {}
     for event in messages:
         if event.kind != "message.member":
             continue
+        # Independent host assignments have their own result/return contract. Their public
+        # answers neither ask peers to take turns nor acknowledge an ordinary peer request.
+        match = _TURN_ID_RE.fullmatch(str(event.payload.get("turn_id", "")))
+        if match and match.group("assignment"):
+            continue
         speaker_id = str(event.payload["member_id"])
         last_post_at[speaker_id] = event.seq
-        for member in resolve_mentions((str(event.payload["text"]),), room.members, default_all=False):
+        for member in peer_handoffs.directed(room,speaker_id,str(event.payload["text"]),context):
             if member.member_id != speaker_id:
                 cited_at[member.member_id] = event.seq
     return tuple(
@@ -489,6 +502,8 @@ _EVENT_VALIDATORS = {
     "message.user": _validate_user_event, "message.member": _validate_member_message,
     **dict.fromkeys(_TERMINAL_EVENT_KINDS, _validate_terminal_event),
     **dict.fromkeys(_GATEWAY_EVENT_FIELDS, _validate_gateway_event),
+    orchestrator.KIND: orchestrator.validate_event,
+    peer_handoffs.EVENT_KIND: peer_handoffs.validate_event, peer_handoffs.READ_KIND: peer_handoffs.validate_event,
     lead_routing.ASSIGNMENT_EVENT_KIND: lead_routing.validate_assignment_event,
     router.ROUTED_EVENT_KIND: router.validate_routed_event, router.CONTINUED_EVENT_KIND: router.validate_continued_event}
 
@@ -565,7 +580,12 @@ def _derive_member_watermarks(events: Sequence[_ValidatedEvent]) -> dict[tuple[s
                                    if candidate.event_id == event.payload["discussion_event_id"]), None)
             if discussion_seq is None:
                 raise DiscussionValidationError("turn.settled references no matching user discussion")
-            if watermark >= discussion_seq:
+            # A concurrent seat may have published after this turn's input was frozen.
+            # Advancing over our own reply is safe only when it would not mark unseen peer input read.
+            unseen = any(watermark < e.seq < message.seq and e.payload.get("thread_id") == key[0]
+                         and (e.kind == "message.user" or e.kind == "message.member" and e.payload.get("member_id") != key[1])
+                         for e in events)
+            if watermark >= discussion_seq and not unseen:
                 watermark = max(watermark, message.seq)
         watermarks[key] = max(watermarks.get(key, 0), watermark)
     return watermarks
@@ -622,7 +642,8 @@ def _context_lines(context: Mapping[str, str] | None) -> list[str]:
 def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
-    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
+    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False,
+    independent: bool = False, included_event_seqs: list[int] | None = None) -> str:
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
@@ -641,7 +662,8 @@ def _build_prompt(
         '- If you have nothing new to add, reply with exactly "(pass)".']
     rules = [
         "", "Rules for this Discussion:", *participation,
-        "- Mention a teammate by handle to pull them into the next round; do not repeat points already made.",
+        ("- Complete your own assignment and report the result or blocker. The host chooses what happens after all reports."
+         if independent else orchestrator.participation_rule(member, context)),
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
@@ -654,6 +676,8 @@ def _build_prompt(
             selected.append("  [Earlier content omitted to fit this turn.]")
             break
         selected.append(line)
+        if included_event_seqs is not None:
+            included_event_seqs.append(event.seq)
         available -= line_bytes
     selected.reverse()
     if len((prompt := "\n".join([*opening, *selected, *rules])).encode("utf-8")) > driver.MAX_PROMPT_BYTES:
@@ -674,8 +698,14 @@ def _make_task_plan(
     *, room: DiscussionRoom, discussion_event: _ValidatedEvent, member: DiscussionMember, member_index: int,
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
-    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False) -> DiscussionTaskPlan:
+    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
+    room_followup: Mapping[str, Any] | None = None, parallel_members: Sequence[str] = (),
+    host_assignment: Mapping[str, Any] | None = None, peer_handoff_seqs: Sequence[int] = ()) -> DiscussionTaskPlan:
     turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
+    if host_assignment:
+        turn_id += f".h{host_assignment['seq']}{'m' if host_assignment['phase']=='member' else 'r'}"
+    if room_followup:
+        turn_id += ".f" + hashlib.sha256(compact_json(room_followup).encode()).hexdigest()[:24]
     if attachments:
         attachments = driver.validate_bound_task_manifest(list(attachments))
     # A routing turn's id omits its prompt: the planner re-mints it on every replay to find its receipt, and
@@ -686,6 +716,10 @@ def _make_task_plan(
         "room_id": room.room_id,
         "round_index": round_index, "seen_through_seq": seen_through_seq, "source_event_seq": discussion_event.seq,
         "thread_id": discussion_event.payload["thread_id"],
+        **({"host_assignment": dict(host_assignment)} if host_assignment else {}),
+        **({"room_followup": room_followup} if room_followup else {}),
+        **({"parallel_members": list(parallel_members)} if parallel_members else {}),
+        **({"peer_handoff_seqs": list(peer_handoff_seqs)} if peer_handoff_seqs else {}),
         **({"input_context": input_context} if input_context is not None else {}),
         **({"attachments": attachments} if attachments else {}),
         **({"lead_routing": True} if lead_routing else {})})
@@ -701,13 +735,27 @@ def _make_task_plan(
         payload["input_context"] = dict(input_context)
     if lead_routing:
         payload["lead_routing"] = True
+    if host_assignment:
+        payload["host_assignment"] = dict(host_assignment)
+    if peer_handoff_seqs:
+        payload["peer_handoff_seqs"] = list(peer_handoff_seqs)
+    if parallel_members:
+        payload["parallel_members"] = list(parallel_members)
+    if room_followup:
+        payload["room_followup"] = dict(room_followup)
     return DiscussionTaskPlan(
         identity, payload, discussion_event.event_id, member, member_index, round_index, seen_through_seq)
+
+
+def _assignment_turn(event: _ValidatedEvent) -> bool:
+    turn = _TURN_ID_RE.fullmatch(str(event.payload.get("turn_id") or ""))
+    return bool(turn and turn.group("assignment"))
 
 
 def _pending_discussion(validated: Sequence[_ValidatedEvent]) -> _ValidatedEvent | None:
     """Oldest latest-per-thread user message not stopped and not yet completed. A ``room.continued``
     reopens a discussion its earlier activity completed (Continue at the cap)."""
+    from gateway.hosted_room_assignment_policy import reopens
     stopped_through_seq = max((event.seq for event in validated if event.kind == "room.stop_requested"), default=0)
     continued_at = router.continued_through(validated)
     completed_discussion_ids = {
@@ -718,7 +766,8 @@ def _pending_discussion(validated: Sequence[_ValidatedEvent]) -> _ValidatedEvent
         str(event.payload["thread_id"]): event for event in validated if event.kind == "message.user"}
     return next((
         event for event in sorted(latest_by_thread.values(), key=lambda item: item.seq)
-        if event.seq > stopped_through_seq and event.event_id not in completed_discussion_ids), None)
+        if event.seq > stopped_through_seq and (event.event_id not in completed_discussion_ids
+            or peer_handoffs.boundary(validated,event) is not None or reopens(validated,event))), None)
 
 
 def _thread_messages(
@@ -843,8 +892,27 @@ def plan_next_task(
         DiscussionDecision, discussion_event_id=discussion.event_id, source_event_seq=discussion.seq,
         thread_id=thread_id, continues=continues)
     thread_messages, discussion_messages, member_messages = _thread_messages(validated, discussion)
-    if len(member_messages) >= max_messages:
+    from gateway.hosted_room_assignment_policy import plan_host_assignment
+    batch = plan_host_assignment(room, discussion, validated, context, max_rounds, max_messages, decide)
+    if batch is not None and batch.reason != "host_assignments_complete":
+        return batch
+    assigned = set()
+    if batch is not None:
+        # A host's cohort is a subtask of this human request. Finish directly addressed ordinary
+        # seats still owed a turn, without allocating a second one to a peer who received both
+        # its assignment and the original user input together.
+        assigned = {m for e in validated if e.kind == orchestrator.KIND
+                    and e.payload["discussion_event_id"] == discussion.event_id for m in e.payload["member_ids"]}
+        decide = partial(decide, handoff_seq=batch.handoff_seq)
+        member_messages = tuple(e for e in member_messages if not _assignment_turn(e))
+    from gateway.hosted_room_parallel import independent_request, plan_assignments
+    if context.get("routing") != "orchestrator" and independent_request(discussion):
+        return plan_assignments(room, discussion, validated, thread_messages, context, max_messages, decide)
+    if len(member_messages) >= max_messages and batch is None:
         return decide("bounded", "max_messages")
+    if (close := peer_handoffs.boundary(validated, discussion)) is not None:
+        return peer_handoffs.next_turn(room, discussion, validated, thread_messages, discussion_messages, context,
+            _effective_watermarks(validated,initial_watermarks), close, max_rounds, decide)
     routed = router.routed_responders(room, discussion, validated, context)
     if routed is router.ROUTE_PENDING:
         # The router's answer is recorded as ``room.routed`` before any turn is planned, so replay never re-asks.
@@ -856,9 +924,11 @@ def plan_next_task(
     terminals = {
         (int(event.payload["round_index"]), str(event.payload["member_id"])) for event in validated
         if event.kind in _TERMINAL_EVENT_KINDS and event.payload.get("discussion_event_id") == discussion.event_id
-        and event.payload.get("task_id") != routing_task_id}
+        and event.payload.get("task_id") != routing_task_id and not _assignment_turn(event)}
+    terminals.update((0, recipient) for recipient in assigned)
+    selected = orchestrator.human_recipients(room, discussion, context)
     watermarks = _effective_watermarks(validated, initial_watermarks)
-    resume_round = router.resume_round(validated, discussion.event_id, member_messages)
+    resume_round = None if batch is not None else router.resume_round(validated, discussion.event_id, member_messages)
     for round_index in range(max_rounds):
         # The user's message selects the first round, with no mention meaning
         # everyone. Later rounds are opt-in: only a peer explicitly cited by a
@@ -867,8 +937,8 @@ def plan_next_task(
         # complete bounded transcript delta without consuming turns meanwhile.
         responders = (
             (lead_round.responders if lead_round else routed if routed is not None
-             else _first_round_responders(discussion, room)) if round_index == 0
-            else _unaddressed_member_mentions(discussion_messages, room))
+             else selected if selected is not None else _first_round_responders(discussion, room)) if round_index == 0
+            else _unaddressed_member_mentions(discussion_messages, room, context))
         if not responders and round_index == resume_round:
             # The round after the pause: with nobody cited, the whole room picks the discussion back up.
             responders = room.members
@@ -877,6 +947,9 @@ def plan_next_task(
             delta, attachments = _bounded_task_delta(thread_messages, watermark=watermark, member=member)
             if not delta or ((round_index, member.member_id) in terminals and not attachments):
                 continue
+            if batch is not None and sum(e.kind == "message.member" and
+                    e.payload["discussion_event_id"] == discussion.event_id for e in validated) >= max_messages:
+                return decide("bounded", "max_messages")
             seen_through_seq = delta[-1].seq
             prompt = _build_prompt(
                 room=room, member=member, messages=thread_messages, watermark=watermark,
@@ -890,7 +963,7 @@ def plan_next_task(
                 input_context=(validate_task_input({"watermark": watermark, "event_seqs": [event.seq for event in delta]})
                     if freeze_input_context or attachments else None)))
         if not any(int(event.payload["round_index"]) == round_index for event in member_messages):
-            return decide("settled", "silent_round")
+            return batch or decide("settled", "silent_round")
         if round_index == max_rounds - 1:
             return decide("bounded", "max_rounds")
     raise AssertionError("bounded Discussion loop exhausted unexpectedly")
@@ -964,10 +1037,30 @@ def reconstruct_task_plan(
     reconstructed = _make_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
-        input_context=input_context, attachments=attachments, lead_routing=lead_routing)
+        input_context=input_context, attachments=attachments, lead_routing=lead_routing,
+        room_followup=payload.get("room_followup"), parallel_members=payload.get("parallel_members", ()),
+        host_assignment=payload.get("host_assignment"),peer_handoff_seqs=payload.get("peer_handoff_seqs",()))
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed
+
+
+def followup_plan(room_value, source, parent, *, local_profiles):
+    """This member's results return to its original discussion, even after the active projection compacts."""
+    room = validate_room(room_value, local_profiles=local_profiles)
+    member = next((m for m in room.members if m.member_id == parent["payload"]["target_member_id"]), None)
+    match = _TURN_ID_RE.fullmatch(parent["identity"].turn_id)
+    if member is None or not match or _member_digest(member) != match.group("member"):
+        return None
+    source, = _validated_events([source], room=room)
+    ref = {"task_id": parent["identity"].task_id, "execution_generation": parent["execution_generation"],
+           "delegation_ids": parent["result"]["room_followup"]["delegation_ids"]}
+    return _make_task_plan(
+        room=room, discussion_event=source, member=member, member_index=room.members.index(member),
+        round_index=int(match.group("round")), seen_through_seq=source.seq,
+        prompt="Review the completed delegation results for this request. Verify the findings and report the outcome to the room.",
+        input_context={"watermark": 0, "event_seqs": [source.seq]}, room_followup=ref,
+        host_assignment=parent["payload"].get("host_assignment"))
 
 
 def _turn_coordinates(task: DiscussionTaskPlan) -> dict[str, Any]:
@@ -1064,7 +1157,7 @@ _TERMINAL_EFFECTS = {
 
 def plan_publication(
     room_value: Any, events: Sequence[Mapping[str, Any]], task: DiscussionTaskPlan, *, status: TerminalKind,
-    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str]) -> PublicationPlan:
+    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str], suppress_reply: bool = False, room_context=None) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
     A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
@@ -1085,7 +1178,8 @@ def plan_publication(
         and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
     effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred" else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
-    if (effective_status == "settled" and _requires_direct_reply(room, source, task.member, task.round_index)
+    if (not suppress_reply and effective_status == "settled" and (task.payload.get("host_assignment")
+            or _requires_direct_reply(room, source, task.member, task.round_index))
             and is_pass_text(_terminal_text(result, field="text", fallback=""))):
         # The execution completed, but did not answer the user. Publish that
         # failure from the durable receipt without replaying any tools or model calls.
@@ -1097,10 +1191,16 @@ def plan_publication(
     routing = lead_routing.is_routing_task(task)
     # A routing answer is never published as a reply: it becomes the room.assignment ahead of the receipt.
     extra, effects = _TERMINAL_EFFECTS[effective_status](
-        "(pass)" if routing and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
+        "(pass)" if (routing or suppress_reply) and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
         newer_same_thread=newer_same_thread, execution_generation=execution_generation)
     if routing:
         effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects
+    if effective_status == "settled" and (post := next((e for e in effects if e.kind=="message.member"),None)):
+        if marker := (orchestrator.intent(room, task, source, post, room_context) or
+                      peer_handoffs.intent(room, task, source, post, room_context)):
+            effects.append(marker)
+    if read := peer_handoffs.read_effect(room,task):
+        effects.append(read)
     terminal_kind = f"turn.{effective_status}"
     effects.append(EventPlan(
         event_id=terminal_event_id, kind=terminal_kind, actor={"kind": "gateway", "id": room.gateway_id},

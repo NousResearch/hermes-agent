@@ -1,6 +1,7 @@
 import { Button } from '@hermes/plugin-sdk'
 import { Fragment, type MouseEvent, useMemo, useRef } from 'react'
 
+import { delegationActive, type RoomDelegationActivity } from './canonical-group-delegations'
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import type { CanonicalRoomMember } from './canonical-groups'
 import { RoomBotAvatar } from './group-room-avatar'
@@ -11,6 +12,8 @@ import { MemberStatusChip, ROOM_AVATAR_SIZE, RoomCycleFooter, type RoomStatusLab
 export interface CanonicalDriverActivity {
   working?: boolean
   member_activity?: RoomMemberActivity[]
+  delegation_activity?: RoomDelegationActivity[]
+  delegation_activity_truncated?: boolean
   max_rounds?: null | number
 }
 
@@ -125,7 +128,7 @@ export function useCanonicalRoomLive(events: CanonicalGroupEvent[], driver: Cano
 
   return {
     // "Settled" isn't true while a turn waits on a person: its Retry and Discard say what's next.
-    cycle: cycle?.kind === 'settled' && driver?.pending_actions?.length ? null : cycle,
+    cycle: cycle?.kind === 'settled' && (driver?.pending_actions?.length || delegationActive(driver?.delegation_activity, focus)) ? null : cycle,
     statuses,
     working: !!driver?.working || !!activity?.length
   }

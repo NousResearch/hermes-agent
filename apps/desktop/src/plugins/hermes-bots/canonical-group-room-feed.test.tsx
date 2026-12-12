@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -586,4 +586,98 @@ it('moves to the slow backstop once the lease holds and the backend pushes', asy
   const before = stateReads()
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
   expect(stateReads()).toBe(before)
+})
+
+it('shows delegated subagents under their member after the room turn settles and updates on groups.changed', async () => {
+  const members = ['Ada', 'Lin'].map((name, i) => ({
+    member_id: name, profile: 'interactive', handle: name.toLowerCase(), display_name: name,
+    target: { kind: i ? 'peer' : 'local', profile: 'interactive' }
+  }))
+  const cohort = (member: string, statuses: string[]) => ({
+    member_id: member, task_id: `task-${member}`, execution_generation: 1, thread_id: 'thread',
+    children: statuses.map((status, i) => ({ id: `private-${member}-${i}`, status }))
+  })
+  let rows = [cohort('Ada', ['completed', 'running']), cohort('Lin', ['failed', 'unknown'])]
+  const events = [{ seq: 1, event_id: 'asked', kind: 'message.user', actor: { kind: 'user', id: 'u' },
+    payload: { text: 'Investigate', thread_id: 'thread' } }, { seq: 2, event_id: 'settled', kind: 'room.activity',
+    payload: { discussion_event_id: 'asked', thread_id: 'thread', status: 'settled' } }]
+
+  request.mockImplementation(async (_route, method, params) => method === 'groups.state'
+    ? { room: { name: 'Room', room_id: 'feed', latest_seq: 2, members }, change_events: true,
+        driver_status: { working: false, member_activity: [], delegation_activity: rows } }
+    : method === 'groups.log' ? { events: events.filter(e => e.seq > params.since_seq) } : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  const ada = await screen.findByRole('group', { name: 'Ada · Delegated tasks' })
+  const lin = screen.getByRole('group', { name: 'Lin · Delegated tasks' })
+  expect(ada.querySelector('summary')?.textContent).toContain('1 working')
+  expect(ada.querySelector('summary')?.textContent).toContain('1 completed')
+  expect(lin.querySelector('summary')?.textContent).toContain('1 failed')
+  expect(lin.querySelector('summary')?.textContent).toContain('1 unknown')
+  expect(screen.queryByText('private-Ada-0')).toBeNull()
+  fireEvent.click(within(ada).getByText('Ada'))
+  expect(within(ada).getByText('Subagent 2').parentElement?.textContent).toContain('working')
+
+  rows = [cohort('Ada', ['completed', 'completed']), cohort('Lin', ['failed', 'cancelled'])]
+  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
+  await waitFor(() => expect(ada.querySelector('summary')?.textContent).toContain('2 completed'))
+  expect(lin.querySelector('summary')?.textContent).toContain('1 cancelled')
+  expect(within(ada).getByText('Subagent 2').parentElement?.textContent).toContain('completed')
+
+  rows = []
+  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Ada · Delegated tasks' })).toBeNull())
+})
+
+it('opts one message into independent assignments only on a supporting room owner', async () => {
+  let supported = true
+  let hostAssignments = false
+  const sends: string[] = []
+
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.capabilities') {return { methods: ['groups.send'], features: [...(supported ? ['parallel_member_assignments'] : []), ...(hostAssignments ? ['host_parallel_assignments'] : [])] }}
+    if (method === 'groups.state') {return { room: { name: 'Room', members: [], latest_seq: 0 }, driver_status: {} }}
+    if (method === 'groups.log') {return { events: [] }}
+    if (method === 'groups.send') {
+      sends.push(params.payload.text)
+      return { accepted: true, driver_started: true, event: {}, client_event_id: params.event_id }
+    }
+    return {}
+  })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  const input = await screen.findByRole('textbox')
+  const toggle = await screen.findByRole('button', { name: 'Independent assignments' })
+  fireEvent.click(toggle)
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(toggle)
+  fireEvent.change(input, { target: { value: '@everyone Investigate' } })
+  fireEvent.click(toggle)
+  expect((input as HTMLTextAreaElement).value).toBe('/parallel @everyone Investigate')
+  fireEvent.click(toggle)
+  expect((input as HTMLTextAreaElement).value).toBe('@everyone Investigate')
+  fireEvent.click(toggle)
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends).toEqual(['/parallel @everyone Investigate']))
+  await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(''))
+  fireEvent.change(input, { target: { value: 'Discuss the findings' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(sends).toEqual(['/parallel @everyone Investigate', 'Discuss the findings']))
+
+  view.unmount()
+  supported = false
+  const older = render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'old' }} />)
+  const olderInput = await screen.findByRole('textbox')
+  await waitFor(() => expect((olderInput as HTMLTextAreaElement).disabled).toBe(false))
+  expect(screen.queryByRole('button', { name: 'Independent assignments' })).toBeNull()
+  fireEvent.change(olderInput, { target: { value: '  /parallel @everyone Inspect again' } })
+  expect(await screen.findByText('This gateway has not confirmed support for independent assignments.')).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(sends).toHaveLength(2)
+  older.unmount()
+  supported = true
+  hostAssignments = true
+  render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'orchestrated' }} />)
+  const updatedInput = await screen.findByRole('textbox')
+  fireEvent.change(updatedInput, { target: { value: '/parallel @everyone Historical syntax still works' } })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.queryByRole('button', { name: 'Independent assignments' })).toBeNull()
 })

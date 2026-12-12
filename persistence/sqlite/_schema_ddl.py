@@ -477,6 +477,22 @@ CREATE TABLE IF NOT EXISTS async_delegations (
     origin_session_id TEXT NOT NULL DEFAULT ''
 );
 
+-- Retain a room member's bounded local result with its exact parent admission, even after generic ledger pruning.
+CREATE TABLE IF NOT EXISTS room_delegation_results (
+    delegation_id TEXT PRIMARY KEY,
+    parent_admission_id TEXT NOT NULL REFERENCES session_admissions(admission_id) ON DELETE CASCADE,
+    result_text TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_room_delegation_parent ON room_delegation_results(parent_admission_id,delegation_id);
+
+-- Member-visible activity, scoped to an exact verified turn. Never retains private child text.
+CREATE TABLE IF NOT EXISTS room_child_activity (
+    delegation_id TEXT NOT NULL REFERENCES room_delegation_results(delegation_id) ON DELETE CASCADE,
+    task_index INTEGER NOT NULL, status TEXT NOT NULL,
+    dispatched_at REAL NOT NULL, started_at REAL, completed_at REAL,
+    PRIMARY KEY(delegation_id,task_index)
+);
+
 -- Durable subagent records (persistence.authority.subagents): what delegate_task(action='continue') rebuilds a
 -- child from after a restart or crash, and the worktree pin the startup sweep honours (``pinned``).
 CREATE TABLE IF NOT EXISTS resumable_subagents (

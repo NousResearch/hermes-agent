@@ -763,7 +763,7 @@ class SQLiteHostedRoomRepository:
             context = validate_context(
                 purpose, notes, current["routing"] if routing is None else routing,
                 current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            if first is None and context["routing"] == "lead":
+            if first is None and context["routing"] in {"lead", "orchestrator"}:
                 room = _room_row(conn, _SELECT_ROOM, (room_id,), room_id)
                 active = {member["member_id"] for member in json.loads(room["members_json"])}
                 if context["lead_member_id"] not in seated & active:

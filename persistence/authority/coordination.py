@@ -382,6 +382,7 @@ class DelegationRecovery:
     event: JsonValue
     result: JsonValue
     delivery: Literal["pending", "delivered"] = "pending"
+    room_result: str | None = None
 
     def __post_init__(self) -> None:
         if self.delivery not in COMPLETION_DELIVERIES:
@@ -523,15 +524,33 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delegation ledger (agent/subagents/background.py) ──
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '') -> None:
-        """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload."""
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', room_parent: tuple[str, str, int] | None = None) -> None:
+        """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload.
+
+        A room parent must match a started session/admission/generation. Its receipt is created
+        atomically, reserves this ID, and excludes ordinary delivery throughout its lifetime.
+        """
         ...
 
     def prune_delegation_ledger(self) -> None:
         """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the terminal cap, because its child's give-up is routed through it; the pending cap counts and deletes it like any row."""
         ...
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> None:
+    def room_child_rows(self, *, session_id: str, admission_id: str) -> tuple[tuple[str, int, str, float | None, float | None], ...]:
+        """Bounded neutral child metadata for just this session and admission, in dispatch order."""
+        ...
+
+    def room_child_started(self, *, delegation_id: str, task_index: int, at: float) -> None:
+        """Mark an enrolled, queued child started; unknown and terminal children do not change."""
+        ...
+
+    def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
+        """Sorted IDs and terminal flags of this exact session/admission. The optional bounded result
+        remains available after ordinary delegation history is pruned, until its parent is removed.
+        """
+        ...
+
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending", room_result: str | None = None) -> None:
         """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and ``delivery`` (``delivered``: recorded, never offered); a missing row writes nothing. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params`` with nothing written."""
         ...
 

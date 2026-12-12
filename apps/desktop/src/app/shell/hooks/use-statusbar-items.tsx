@@ -769,11 +769,13 @@ export function useStatusbarItems({
           <ContextMeterDetail bar={contextBar} compressions={currentUsage.compressions} />
         ) : undefined,
         // Never self-hide: the meter ships visible, so before the first turn reports
-        // numbers it wears its own name rather than the waiting dash. A chip that
-        // vanished would read as "another item took its spot", and the redesign bar
-        // drops waiting chips entirely — hiding the readout again (HADESK-708).
+        // numbers it wears the toggle's own name rather than the waiting dash. A chip
+        // that vanished would read as "another item took its spot", and the redesign
+        // bar drops waiting chips entirely — hiding the readout again (HADESK-708).
+        // Sharing `toggleLabel` also lets the collapsed/Simple list dedupe the name
+        // instead of printing two synonyms ("Context meter   Context usage").
         id: 'context-usage',
-        label: contextUsage || copy.contextUsage,
+        label: contextUsage || copy.toggleContextUsage,
         menuAlign: 'end',
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: (

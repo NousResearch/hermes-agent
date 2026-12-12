@@ -100,7 +100,11 @@ function legacyHiddenSeed(): string[] {
 
   const v1 = storedHiddenIds(ANCIENT_HIDDEN_STORAGE_KEY)
 
-  return v1 ? v1.filter(id => id !== 'approval-mode') : [...STATUSBAR_HIDDEN_BY_DEFAULT]
+  // An install that never toggled under v2 jumps straight from v1: strip both
+  // defaults this migration surfaces (approval-mode in v2, context-usage now).
+  return v1
+    ? v1.filter(id => id !== 'approval-mode' && id !== 'context-usage')
+    : [...STATUSBAR_HIDDEN_BY_DEFAULT]
 }
 
 export const $statusbarHiddenIds = persistentAtom<string[]>(

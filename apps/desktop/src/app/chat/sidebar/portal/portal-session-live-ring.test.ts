@@ -10,6 +10,10 @@ const INDICATORS = readFileSync(join(HERE, 'portal-sidebar-indicators.css'), 'ut
   .replace(/\/\*[\s\S]*?\*\//g, '')
   .replace(/\s+/g, ' ')
 
+const SIDEBAR = readFileSync(join(HERE, 'portal-sidebar.css'), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/\s+/g, ' ')
+
 const GLYPHS = readFileSync(join(HERE, '../../../../components/ui/portal-status-glyph.css'), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '')
   .replace(/\s+/g, ' ')
@@ -44,10 +48,40 @@ describe('a running chat row wears the live ring (HADESK-708)', () => {
     expect(body).toContain('inset 0 0 0 1.5px')
     expect(body).toContain('var(--portal-text-brand)')
     expect(body).toContain('animation: portal-session-live-ring var(--portal-motion-orbit)')
+    // It rides the fill layer, not the row box, so its inset matches the fill gap.
+    expect(selectors).toContain('::after')
+  })
+
+  it('keeps the ring on the inset fill layer so adjacent running rows never double up', () => {
+    // The fill layers are inset by half the chat fill gap; the ring inherits that
+    // geometry, leaving 4px between two running rows instead of a 3px double rim.
+    expect(SIDEBAR).toContain('inset: calc(var(--portal-sidebar-chat-fill-gap) / 2) 0;')
+
+    // An unselected running row shows only the ring, never the selected fill.
+    const unselected = ruleFor(
+      ".portal-session-row[data-session-state='working']:not([aria-current='page'])::after"
+    )
+
+    expect(unselected.body).toContain('background: transparent')
+
+    // No state paints a shadow on the row box itself.
+    expect(INDICATORS).not.toMatch(/\.portal-session-row\[data-session-state='[a-z-]+'\]\s*\{[^}]*box-shadow/)
+  })
+
+  it('does not strip the rim when the row’s button takes keyboard focus', () => {
+    const selector = '.portal-sidebar .portal-session-row:has(.portal-session-open:focus-visible)'
+    const at = SIDEBAR.indexOf(selector)
+
+    expect(at).toBeGreaterThanOrEqual(0)
+
+    const body = SIDEBAR.slice(SIDEBAR.indexOf('{', at) + 1, SIDEBAR.indexOf('}', at))
+
+    expect(body).toContain('outline:')
+    expect(body).not.toContain('box-shadow')
   })
 
   it('gives a chat waiting on the user a static amber rim instead of motion', () => {
-    const { body } = ruleFor(".portal-session-row[data-session-state='needs-input']")
+    const { body } = ruleFor(".portal-session-row[data-session-state='needs-input']::after")
 
     expect(body).toContain('var(--portal-status-attention)')
     expect(body).not.toContain('animation')

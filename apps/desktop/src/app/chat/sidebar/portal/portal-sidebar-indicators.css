@@ -215,10 +215,12 @@
 
 /* ── Running chat ring & unfinished chat cue (HADESK-708) ───────────────────────────────────── */
 
-/* A running chat wears a crisp inset ring around its row with a slow breathing glow, so parallel
-   sessions read as busy from anywhere in the app: classic's glow band in the redesign's language.
-   The ring is a box-shadow — it cannot shift the row's layout, needs no extra DOM, and an inset
-   shadow stays inside the row's rounded fill where the sidebar's clipping can never crop it.
+/* A running chat wears a crisp inset ring with a slow breathing glow, so parallel sessions read as
+   busy from anywhere in the app: classic's glow band in the redesign's language. The ring rides the
+   row's `::after` fill layer, which already sits `calc(var(--portal-sidebar-chat-fill-gap) / 2) 0`
+   inside the row (portal-sidebar.css): hover/selected fills then sit flush inside the ring, and two
+   adjacent running rows keep the 4px gap instead of colliding as a 3px double border. It needs no
+   extra DOM, and the inset shadow cannot shift the row or overflow the sidebar's clip.
    `stalled`, `delegating` and `background` are all authoritatively live (store/session-dot-state.ts),
    so they keep the ring. A chat waiting on the user drops the motion for a static amber rim: the one
    thing it wants is attention, not noise. */
@@ -237,18 +239,32 @@
   }
 }
 
-.portal-session-row[data-session-state='background'],
-.portal-session-row[data-session-state='delegating'],
-.portal-session-row[data-session-state='stalled'],
-.portal-session-row[data-session-state='working'] {
+.portal-session-row[data-session-state='background']::after,
+.portal-session-row[data-session-state='delegating']::after,
+.portal-session-row[data-session-state='stalled']::after,
+.portal-session-row[data-session-state='working']::after {
   box-shadow:
     inset 0 0 0 1.5px color-mix(in srgb, var(--portal-text-brand) 55%, transparent),
     inset 0 0 0.75rem color-mix(in srgb, var(--portal-text-brand) 10%, transparent);
+  opacity: 1;
   animation: portal-session-live-ring var(--portal-motion-orbit) var(--portal-ease) infinite;
 }
 
-.portal-session-row[data-session-state='needs-input'] {
+/* Keep the layer's selected fill for the open row; an unselected running row shows only the ring. */
+.portal-session-row[data-session-state='background']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='delegating']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='stalled']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='working']:not([aria-current='page'])::after {
+  background: transparent;
+}
+
+.portal-session-row[data-session-state='needs-input']::after {
   box-shadow: inset 0 0 0 1.5px var(--portal-status-attention);
+  opacity: 1;
+}
+
+.portal-session-row[data-session-state='needs-input']:not([aria-current='page'])::after {
+  background: transparent;
 }
 
 /* A finished chat stays flagged until it is opened: the success dot gains a halo (portal-status-glyph
@@ -382,10 +398,10 @@
   }
 
   /* Running chats keep the ring, only its breathing stops. */
-  .portal-session-row[data-session-state='background'],
-  .portal-session-row[data-session-state='delegating'],
-  .portal-session-row[data-session-state='stalled'],
-  .portal-session-row[data-session-state='working'] {
+  .portal-session-row[data-session-state='background']::after,
+  .portal-session-row[data-session-state='delegating']::after,
+  .portal-session-row[data-session-state='stalled']::after,
+  .portal-session-row[data-session-state='working']::after {
     animation: none;
   }
 }
@@ -417,10 +433,10 @@
 
 :root[data-renderer-animations-paused]
   :is(
-    .portal-session-row[data-session-state='background'],
-    .portal-session-row[data-session-state='delegating'],
-    .portal-session-row[data-session-state='stalled'],
-    .portal-session-row[data-session-state='working']
+    .portal-session-row[data-session-state='background']::after,
+    .portal-session-row[data-session-state='delegating']::after,
+    .portal-session-row[data-session-state='stalled']::after,
+    .portal-session-row[data-session-state='working']::after
   ) {
   animation: none !important;
 }

@@ -874,7 +874,6 @@ button.portal-section-title:hover {
 .portal-sidebar .portal-session-row:has(.portal-session-open:focus-visible) {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
-  box-shadow: none;
 }
 
 .portal-session-title,

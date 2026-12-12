@@ -51,10 +51,19 @@ describe('capSpokenReply', () => {
     })
   })
 
-  it('a cut answer still ends on the question it asks the user, after the pointer to the chat', () => {
-    const said = spoken(RESTAURANTS)
+  it('a reply only a little past the cap is spoken whole, question included', () => {
+    expect(capSpokenReply(RESTAURANTS)).toMatchObject({ cut: false, text: RESTAURANTS })
+  })
 
-    expect(capSpokenReply(RESTAURANTS).cut).toBe(true)
+  it('a cut answer still ends on the question it asks the user, after the pointer to the chat', () => {
+    const long = RESTAURANTS.replace(
+      '\n\nWhich one',
+      ' All three are busy on Saturdays, so book early, and each has a bar that takes walk-ins if the dining room is full. ' +
+        'Hestia is the priciest of the three, La Condesa the liveliest, and Roaring Fork the easiest for a big group.\n\nWhich one'
+    )
+    const said = spoken(long)
+
+    expect(capSpokenReply(long).cut).toBe(true)
     for (const name of ['Hestia', 'La Condesa', 'Roaring Fork']) {
       expect(said).toContain(name)
     }

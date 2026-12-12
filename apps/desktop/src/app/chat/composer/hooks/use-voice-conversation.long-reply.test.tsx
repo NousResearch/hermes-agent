@@ -124,11 +124,11 @@ describe('useVoiceConversation long replies', () => {
 
   it('a cut answer that asks the user to pick still ends on its question', async () => {
     const hook = await thinkingTurn()
-    // A live reply (state.db) whose cut fell just before its question: the call then sat silent.
+    // A long live-shaped reply whose cut falls before its question: the call then sat silent.
     reply = {
       id: 'reply-1',
       pending: false,
-      text: 'Three good downtown Austin options for Saturday dinner are:\n\nHestia — contemporary American, live-fire cooking; a standout choice for an elevated, chef-driven experience.\n\nLa Condesa — upscale Mexican; lively, creative food in the heart of downtown, with dinner reservations available nightly.\n\nRoaring Fork — wood-fired American and Southwestern cuisine; a warm, polished spot known for bold flavors and an energetic atmosphere.\n\nWhich one would you like to choose?'
+      text: 'Three good downtown Austin options for Saturday dinner are:\n\nHestia — contemporary American, live-fire cooking; a standout choice for an elevated, chef-driven experience.\n\nLa Condesa — upscale Mexican; lively, creative food in the heart of downtown, with dinner reservations available nightly.\n\nRoaring Fork — wood-fired American and Southwestern cuisine; a warm, polished spot known for bold flavors and an energetic atmosphere. All three are busy on Saturdays, so book early, and each has a bar that takes walk-ins if the dining room is full. Hestia is the priciest of the three, La Condesa the liveliest, and Roaring Fork the easiest for a big group.\n\nWhich one would you like to choose?'
     }
     hook.rerender({ busy: false })
 

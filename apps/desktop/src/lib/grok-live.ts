@@ -59,6 +59,8 @@ const CONNECT_TIMEOUT_MS = 15_000
 const WS_OPEN = 1
 /** A tool-call response whose transcript has fewer words than this did not acknowledge the hand-off. */
 const SPOKEN_ACK_MIN_WORDS = 2
+// A forced message that never starts (dropped server-side) must not hold the queue.
+const FORCED_MESSAGE_START_MS = 2_500
 
 type ToolAction = NonNullable<VoiceLiveDelegationOptions['action']>
 
@@ -114,6 +116,8 @@ export class GrokLiveSession implements VoiceLiveTransport {
   /** Assistant transcript of the response in progress (did the model speak before handing off?). */
   private responseTranscript = ''
   private responseActive = false
+  private readonly speechQueue: string[] = []
+  private forcedStartTimer: number | undefined = undefined
   /** Sent once the response in progress is done: xAI refuses a second response while one runs. */
   private readonly afterResponse: Array<() => void> = []
   sessionId: null | string = null
@@ -315,6 +319,14 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
   private onResponseDone(): void {
     this.responseActive = false
+    window.clearTimeout(this.forcedStartTimer)
+    const queued = this.speechQueue.shift()
+
+    if (queued) {
+      this.sendForcedMessage(queued)
+
+      return
+    }
 
     for (const next of this.afterResponse.splice(0)) {
       next()
@@ -380,20 +392,41 @@ export class GrokLiveSession implements VoiceLiveTransport {
   }
 
   /** Exact text in the voice, no model pass (xAI `force_message`). */
+  /** A forced message cuts off the one still being spoken, so each waits for the last to finish. */
   private speakVerbatim(text: string): void {
     const trimmed = text.trim()
 
-    if (trimmed) {
-      this.send({
-        item: {
-          content: [{ text: trimmed, type: 'output_text' }],
-          interruptible: true,
-          role: 'assistant',
-          type: 'force_message'
-        },
-        type: 'conversation.item.create'
-      })
+    if (!trimmed) {
+      return
     }
+
+    if (this.responseActive || this.speechQueue.length > 0) {
+      this.speechQueue.push(trimmed)
+
+      return
+    }
+
+    this.sendForcedMessage(trimmed)
+  }
+
+  private sendForcedMessage(text: string): void {
+    // response.created marks it active; until then nothing else may start speaking over it.
+    this.responseActive = true
+    window.clearTimeout(this.forcedStartTimer)
+    this.forcedStartTimer = window.setTimeout(() => {
+      if (!this.responseTranscript) {
+        this.onResponseDone()
+      }
+    }, FORCED_MESSAGE_START_MS)
+    this.send({
+      item: {
+        content: [{ text, type: 'output_text' }],
+        interruptible: true,
+        role: 'assistant',
+        type: 'force_message'
+      },
+      type: 'conversation.item.create'
+    })
   }
 
   private systemNote(text: string): void {
@@ -504,6 +537,7 @@ export class GrokLiveSession implements VoiceLiveTransport {
   /** The user started talking: the server cut its response, drop what is queued locally. */
   private flushPlayback(): void {
     const wasPlaying = this.playing.size > 0
+    this.speechQueue.length = 0
 
     for (const source of this.playing) {
       source.onended = null

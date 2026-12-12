@@ -11,6 +11,8 @@
 
 /** Words of an ordinary reply spoken before the cut. */
 export const LONG_REPLY_WORDS = 60
+// Prose is cut only once it runs well past the cap (90 words), never at 61.
+const WORD_CUT_SLACK = 1.5
 
 const LIST_ITEM_RE = /^[ \t]*(?:[-*•]|\d+[.)])[ \t]+\S.*$/gm
 const LIST_LINE_RE = /^[ \t]*(?:[-*•]|\d+[.)])[ \t]+\S/
@@ -124,6 +126,11 @@ function blockCut(raw: string): CappedReply | null {
 
 /** An ordinary long reply: whole sentences up to the one that reaches LONG_REPLY_WORDS. */
 function wordCut(raw: string): CappedReply | null {
+  // Cutting a reply only a little past the cap saves seconds and costs the sentences that matter.
+  if (wordCount(raw) < LONG_REPLY_WORDS * WORD_CUT_SLACK) {
+    return null
+  }
+
   for (const match of raw.matchAll(BOUNDARY_RE)) {
     const end = match.index + match[0].length
 

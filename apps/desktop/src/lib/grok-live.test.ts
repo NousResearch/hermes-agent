@@ -156,8 +156,22 @@ describe('GrokLiveSession', () => {
       item: { call_id: 'call_1', output: JSON.stringify({ status: 'working' }), type: 'function_call_output' },
       type: 'conversation.item.create'
     })
+    socket.receive({ type: 'response.done' })
     session.speak('call_1', 'You have two meetings tomorrow.')
     expect(forced(socket)).toEqual(['You have two meetings tomorrow.'])
+    session.close()
+  })
+
+  it('a forced message waits for the one being spoken instead of cutting it off', async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    session.speak('call_1', 'Hestia, contemporary American.')
+    session.speak('call_1', 'Which one would you like?')
+    expect(forced(socket)).toEqual(['Hestia, contemporary American.'])
+    socket.receive({ type: 'response.created' })
+    socket.receive({ delta: 'Hestia', type: 'response.output_audio_transcript.delta' })
+    socket.receive({ type: 'response.done' })
+    expect(forced(socket)).toEqual(['Hestia, contemporary American.', 'Which one would you like?'])
     session.close()
   })
 

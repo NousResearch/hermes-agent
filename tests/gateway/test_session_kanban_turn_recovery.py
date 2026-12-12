@@ -71,7 +71,7 @@ def test_failed_turn_retries_in_place_from_frame_carrier(tmp_path, monkeypatch):
 def test_unprovable_claim_denies_retry_and_goal_continuation(tmp_path, monkeypatch):
     path, context, frame = _claimed_frame(tmp_path, monkeypatch, expired=True, goal_mode=True)
     goal_calls = []
-    monkeypatch.setattr("hermes_cli.goals.run_kanban_goal_loop", lambda **kw: goal_calls.append(kw))
+    monkeypatch.setattr("hermes_cli.kanban_goal_loop.run_kanban_goal_loop", lambda **kw: goal_calls.append(kw))
     agent = _Agent([dict(FAILED)])
 
     result = session_kanban.run_worker_turns(agent, frame, [])

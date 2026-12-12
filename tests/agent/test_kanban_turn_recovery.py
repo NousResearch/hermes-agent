@@ -680,7 +680,7 @@ def goal_spy(monkeypatch):
     pre-existing (its status check sees only run identity, not the claim lease); the
     invariant under test is the call-site veto."""
     calls: list = []
-    monkeypatch.setattr("hermes_cli.goals.run_kanban_goal_loop", lambda **kw: calls.append(kw))
+    monkeypatch.setattr("hermes_cli.kanban_goal_loop.run_kanban_goal_loop", lambda **kw: calls.append(kw))
     return calls
 
 

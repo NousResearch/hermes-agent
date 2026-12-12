@@ -6,6 +6,7 @@ import re
 import socket
 import sqlite3
 import sys
+import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -76,6 +77,17 @@ def _zone() -> tzinfo:
     return datetime.now(UTC).astimezone().tzinfo or UTC
 
 
+def _umask() -> int:
+    # The only portable read is set-and-restore; the tool is single-threaded when it asks.
+    current = os.umask(0o077)
+    os.umask(current)
+    return current
+
+
+def _no_pause(seconds: float) -> None:
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Machine:
     """Host observations plus injectable generators. Family is the sys.platform spelling."""
@@ -93,6 +105,15 @@ class Machine:
     trigram: bool
 
     pid: int = 0
+    # Permission bits the process withholds from a file it creates. A store or file the release
+    # creates without setting a mode gets `0o666 & ~umask`; publish that with `home.chmod`.
+    umask: int = 0o022
+    # The release's own waits between retries of a transient error. The default does not wait.
+    pause: Callable[[float], None] = _no_pause
+
+    def created_mode(self, requested: int = 0o666) -> int:
+        """Mode of a file the release creates with ``requested`` bits and no later chmod."""
+        return requested & ~self.umask
 
     def new_uuid(self) -> str:
         return str(UUID(hex=self.new_uuid_hex()))
@@ -113,4 +134,6 @@ class Machine:
                 sqlitex.fts5_available(probe),
                 sqlitex.trigram_available(probe),
                 os.getpid(),
+                _umask(),
+                time.sleep,
             )

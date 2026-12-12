@@ -58,10 +58,21 @@ target release, which passes exist and which slots each has.
   `state.stop`). No recovery the release does not perform and no conservatism it does not have,
   unless a `Damaged input (<id>)` line of the catalogue says so; every deliberate deviation is
   declared on the variant as a `Deviation` with its catalogue reference.
+- UNKNOWN COLUMNS (user decision): where the release rebuilds a table from its declared columns,
+  a column the release does not declare is dropped with its data, exactly as a real update drops
+  it, and nothing is reported. Not a deviation, not a hold, not a notice. The original store is
+  kept until `finalize`.
 - A datum at its path IS Hermes's datum: no heuristics deciding whether a file 'looks like' Hermes
   data. Levels are detection's job (`ctx.evidence`); a pass does not re-detect.
 - MACHINE FACTS only through `Machine`; platform-dependent bytes only through the writers with an
   explicit `platform=`.
+- CREATED FILES AND STORES: the engine stages everything private. A store or file the release
+  creates WITHOUT setting a mode ends up with the process default, so the pass publishes
+  `home.chmod(rel, machine.created_mode())` (`0o666 & ~machine.umask`; pass the requested bits
+  when the release creates with others); one the release chmods gets that mode. The fresh
+  lineages were built with umask 022. Test with an injected umask other than 022 too.
+- WAITS: where the release sleeps between retries of a transient error, call
+  `machine.pause(seconds)`; never `time.sleep` (the default machine does not wait).
 - The pass repeats to its fixed point as repeated runs of the release would (the framework does
   this); one invocation must settle the datum and a second must be skipped.
 - OWNERSHIP: a golden stage is the result of ALL passes of a release. Establish from the tagged
@@ -80,8 +91,9 @@ target release, which passes exist and which slots each has.
 For each pass you own, for the targets the delegation names: the pass module, its memory module,
 the routine packages, variant tests, pass tests, the golden comparison for every lineage that
 contains each pair (rich and fresh), the level test on later stages, one crash-and-recover test,
-and three mutations with the test that caught each. Acceptance commands: `ruff check` and `pytest`
-on your owned paths plus `tests/test_registry.py tests/test_independence.py`;
+and three mutations with the test that caught each. Acceptance commands: `ruff check src tests`
+and `pytest tests/passes tests/routines tests/test_registry.py tests/test_independence.py` (ALL of
+`tests/passes`, not only your directories: `tests/passes/test_boundaries.py` checks your modules);
 `python3 docs/catalogue/gen_plan.py --check`; `python -m hermes_upgrade.passes` and
 `python -m hermes_upgrade.passes --deviations`.
 

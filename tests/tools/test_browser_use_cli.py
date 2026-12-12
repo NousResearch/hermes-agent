@@ -811,6 +811,17 @@ class TestBrowserExecSandboxBoundary:
         assert "error" in result
         assert "could not verify" in result["error"]
 
+    @pytest.mark.parametrize("config", [{}, {"env_type": None}, {"env_type": ""}, {"env_type": "   "}])
+    def test_missing_backend_setting_refuses_closed(self, monkeypatch, config):
+        monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: config)
+        monkeypatch.setattr(
+            bu_cli, "_find_cli",
+            lambda: (_ for _ in ()).throw(AssertionError("must refuse when backend is missing")),
+        )
+        result = json.loads(bu_cli.browser_exec("print(page_info())"))
+        assert "error" in result
+        assert "could not verify" in result["error"]
+
     def test_local_backend_allows_browser_harness(self, tmp_path, monkeypatch):
         monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: {"env_type": "local"})
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho ok\n')

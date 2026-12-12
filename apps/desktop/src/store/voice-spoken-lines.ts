@@ -364,14 +364,14 @@ export function noteVoiceAside(storedSessionId: null | string | undefined): () =
 
 /** Where a line bound at `anchor` (the chat when it began) is filed with the chat at `now`. */
 function fileSlot(anchor: Anchor, now: Anchor): Anchor {
-  if (!anchor || !now || anchor.turnId === now.turnId) {
-    return anchor && now ? anchor : now
+  if (!now || anchor?.turnId === now.turnId) {
+    return now && anchor
   }
 
   // A request made while the line was said (the voice's "Sure, on it." begins as the user's words
-  // become a prompt row) is what the line belongs to. It began before that turn did, so it opens
-  // the turn's work even once the answer is in: filed after the answer, it showed below the voice's
-  // later lines, out of the order said.
+  // become a prompt row, or before the chat had any prompt) is what the line belongs to. It began
+  // before that turn did, so it opens the turn's work even once the answer is in: filed after the
+  // answer, it showed below the voice's later lines, out of the order said.
   return { placement: 'work', turnId: now.turnId }
 }
 

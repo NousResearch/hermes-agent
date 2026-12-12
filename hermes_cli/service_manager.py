@@ -562,22 +562,37 @@ class S6ServiceManager:
 
     @staticmethod
     def _render_finish_script() -> str:
-        """Finish script: exit 78 (EX_CONFIG, fatal config) and clean exit 0 (intentional stop —
-        restarting would turn every normal exit into a reconnect storm) both map to 125 so s6 stops
-        restarting; only other non-zero exits let s6 restart normally.
+        """Finish script: record the death cause, then decide whether s6 restarts the slot.
 
-        When the gateway exits with EX_CONFIG (78) — a fatal configuration error such as a token collision
-        or no messaging platforms — we tell s6-supervise to stop restarting by exiting 125 (permanent
-        failure). A clean exit 0 is an intentional stop, not a crash: restarting after it turns any normal
-        gateway exit into a reconnect loop (the ashriel-discord storm in #76435 — 1,000+ connections and a
-        provider token reset). See #51228, #76435.
+        ``$1`` is the run script's exit code and ``$2`` the signal that killed it — 256 in ``$1``
+        marks a signal death (s6-supervise 2.15; a normal exit passes its real code and 0). s6 hands
+        both to ``finish`` and nothing else ever sees them,
+        so an unrecorded ``$2`` makes a SIGBUS (7), a SIGKILL from a sibling reaper (9) and an
+        in-product ``--replace`` all read as the same event: the next life's bare
+        ``exited UNCLEANLY (no exit path ran)`` line, with the killer unnamed. Emit one stable line
+        BEFORE the restart decision: ``gateway finish: code=<n> signal=<n>``.
+
+        Two sinks, deliberately, because they reach different readers:
+          * stderr → inherited by s6-supervise → s6-svscan → the container's stream (kubelet →
+            Loki, where ``exited UNCLEANLY`` and the crash alert live, so the cause is adjacent);
+          * stdout → this slot's ``log/run`` (s6-log) → ``$HERMES_HOME/logs/gateways/<profile>/``,
+            the gateway's own durable log for an operator on the box.
+
+        Restart semantics are the reason this script exists at all: exit 78 (EX_CONFIG, fatal
+        config) and clean exit 0 (intentional stop — restarting would turn every normal exit into a
+        reconnect storm) both map to 125 so s6 stops restarting; only other non-zero exits let s6
+        restart normally.
         """
         from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
         code = GATEWAY_FATAL_CONFIG_EXIT_CODE
         return (
             "#!/command/with-contenv sh\n"
             "# shellcheck shell=sh\n"
-            "# $1 = exit code from the run script.\n"
+            "# $1 = exit code from the run script, $2 = signal number (0 when it exited itself).\n"
+            "# Record the cause before the restart decision: only this line names the signal.\n"
+            'hermes_finish_cause="gateway finish: code=${1:-0} signal=${2:-0}"\n'
+            'printf \'%s\\n\' "$hermes_finish_cause" >&2\n'
+            'printf \'%s\\n\' "$hermes_finish_cause"\n'
             f"# Exit {code} (EX_CONFIG) = fatal config error — don't restart.\n"
             "# Exit 0 (clean stop) = intentional stop — don't restart.\n"
             f'if [ "$1" = "{code}" ]; then\n'

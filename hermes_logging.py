@@ -163,6 +163,25 @@ def _safe_stderr():  # type: ignore[return]
         return stream  # best-effort: no buffer / wrapping failed -> original stream
 
 
+def emit_to_container_stream(line: str) -> None:
+    """Write a diagnostic line to stderr as well as into the log files.
+
+    The container stream (kubelet → Loki) is stderr, and it carries WARNING and above only — and
+    before ``setup_logging`` runs it carries nothing at all, because no stderr handler exists yet
+    (``_start_gateway_configure_logging`` installs one only under ``-v``). So a plain
+    ``logger.warning`` reaches ``agent.log``/``errors.log`` on the PVC, the one surface an incident
+    responder cannot read once the container is gone: a reaper's SIGKILL and an OOM SIGKILL both
+    read as ``gateway finish: code=256 signal=9`` there.
+
+    Callers that need a cause line to survive *beside* the death echo it here before signalling, and
+    keep their ``logger`` call for the durable record.
+    """
+    try:
+        print(line, file=_safe_stderr(), flush=True)
+    except Exception:  # health: allow BLE001 -- observability must never abort a reaper or a takeover
+        logging.getLogger(__name__).debug("Could not echo %r to the container stream", line, exc_info=True)
+
+
 class _RedactingStdio:
     """Text stream proxy that redacts each write: a detached gateway's stdout/stderr IS a
     persisted log (``logs/gateway-stdio.log``), and agent status lines (provider error echoes)

@@ -1689,13 +1689,15 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
  *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
- *  `useI18nConfigStatus` reports whether the agent's language config is still
- *  loading or failed; it lives apart from `useI18n` so a profile switch does not
- *  re-render every component that only reads strings. */
+ *  `useI18n` also carries `isLoadingConfig` / `configLoadError`;
+ *  `useI18nConfigStatus` reads just those, for a component that only needs the
+ *  status (the app's own `useI18n` omits them so a profile switch does not
+ *  re-render every component that only reads strings). */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
   type I18nConfigStatus,
+  type I18nContextWithConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1706,7 +1708,7 @@ export {
   type PluginShellWording,
   type PluginTranslate,
   translateNow,
-  useI18n,
+  useI18nWithConfigStatus as useI18n,
   useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'

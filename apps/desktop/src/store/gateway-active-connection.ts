@@ -27,3 +27,14 @@ export function publishActiveConnection(connection: HermesConnection, foreign = 
     setConnection(connection)
   }
 }
+
+// A route riding the shared primary publishes its own descriptor. A failed
+// remote probe still rides (#96493) but resolves none: fall back to the
+// primary's own, never leave the previous agent's as the window's route.
+export function publishRider(connection: HermesConnection | null): void {
+  if (connection) {
+    publishActiveConnection(connection)
+  } else {
+    republishPrimaryConnection()
+  }
+}

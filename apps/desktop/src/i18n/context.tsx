@@ -349,3 +349,14 @@ export function useI18n(): I18nContextValue {
 export function useI18nConfigStatus(): I18nConfigStatus {
   return useContext(I18nConfigStatusContext)
 }
+
+/** The plugin SDK's `useI18n` shape: strings plus config status, as before the
+ *  two contexts split. App code keeps the cheaper `useI18n`. */
+export type I18nContextWithConfigStatus = I18nConfigStatus & I18nContextValue
+
+export function useI18nWithConfigStatus(): I18nContextWithConfigStatus {
+  const value = useI18n()
+  const status = useI18nConfigStatus()
+
+  return useMemo(() => ({ ...value, ...status }), [value, status])
+}

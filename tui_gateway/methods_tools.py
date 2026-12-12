@@ -396,6 +396,10 @@ def _(rid, params: dict) -> dict:
                 if after == loaded:
                     break
                 loaded = after
+            else:
+                # The config moved on every pass, so the servers may hold an older one than any rev read
+                # here: report none, and the config watcher reloads the rev it sees next.
+                loaded = ""
         _refresh_session_agent()
         _mcp_reload_loaded_rev = loaded
         _mcp_reload_loaded_scope = target_scope_key
@@ -410,10 +414,14 @@ def _(rid, params: dict) -> dict:
             return _finish_reload(rid, params, coalesced=False)
     gen_before = _mcp_reload_gen
     with _mcp_reload_lock:
+        # Only the config watcher's rev requests coalesce. A rev-less one (/reload mcp, Desktop, the CLI)
+        # may have been asked for after the edit the finished reload never read, and only its own pass
+        # wakes disconnected servers.
         coalesced = (
-            _mcp_reload_gen > gen_before
+            bool(req_rev)
+            and req_rev == _mcp_reload_loaded_rev
+            and _mcp_reload_gen > gen_before
             and _mcp_reload_loaded_scope == target_scope_key
-            and (not req_rev or req_rev == _mcp_reload_loaded_rev)
         )
         _refresh_session_agent() if coalesced else _do_full_reload()
     with _session_profile_runtime_scope({"profile_home": target_home}):

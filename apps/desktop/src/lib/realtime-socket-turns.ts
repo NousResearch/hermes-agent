@@ -167,14 +167,17 @@ export class ResponseTurns {
     this.sayLine(trimmed, relayed)
   }
 
-  /** Ask the model for a turn now, or once the slot is free and the user is not talking. */
-  requestResponse(kind: TurnKind = 'progress'): void {
+  /** Ask the model for a turn now, or once the slot is free and the user is not talking. `note`
+   *  sends the instruction the turn answers: a waiting progress line's goes with its turn, so one
+   *  dropped or skipped never reaches the model. */
+  requestResponse(kind: TurnKind = 'progress', note: () => void = () => {}): void {
     const create = () => {
       this.reserveSlot(kind === 'close')
       this.io.create()
     }
 
     if (this.canStartTurn()) {
+      note()
       create()
 
       return
@@ -185,7 +188,16 @@ export class ResponseTurns {
       return
     }
 
-    this.afterResponse.splice(0, this.afterResponse.length, create)
+    if (kind === 'progress') {
+      this.afterResponse.splice(0, this.afterResponse.length, () => {
+        note()
+        create()
+      })
+    } else {
+      note()
+      this.afterResponse.splice(0, this.afterResponse.length, create)
+    }
+
     this.deferredKind = kind
   }
 

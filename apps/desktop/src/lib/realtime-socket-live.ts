@@ -595,8 +595,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     const text = content.replace(/\s+/g, ' ').trim()
 
     if (text) {
-      this.systemNote(`[System] ${text}`)
-      this.turns.requestResponse(kind)
+      this.turns.requestResponse(kind, () => this.systemNote(`[System] ${text}`))
     }
   }
 

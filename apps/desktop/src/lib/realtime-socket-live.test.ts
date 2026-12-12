@@ -387,7 +387,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     session.close()
   })
 
-  it("a progress line asked for after a waiting nudge neither replaces it nor drops it with Hermes' answer", async () => {
+  it("a progress line asked for behind a waiting nudge neither replaces it nor steers its turn", async () => {
     installApi('')
     const { session, socket } = await connect()
     const creates = () => socket.sent.filter(event => event.type === 'response.create').length
@@ -400,6 +400,10 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
 
     expect(creates()).toBe(1)
+    // The one turn answers the user: the skipped progress line's instruction never reached the model.
+    const sent = JSON.stringify(socket.sent)
+    expect(sent).toContain('Respond now to what they said.')
+    expect(sent).not.toContain('Now searching the web.')
     session.close()
   })
 

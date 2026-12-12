@@ -17,9 +17,11 @@ interface StatusDrawerSurface {
   setupChat: boolean
 }
 
-/** The compact composer starts its drawer collapsed. Every other composer keeps its saved drawer
- *  state, at any width: the HUD is 620px wide (compact) and, like the setup chat, renders no toggle
- *  to reopen a collapsed drawer with. */
+/** The compact composer starts its drawer expanded: an empty status stack still
+ *  collapses to nothing, so a phone sees the task list as soon as there is one.
+ *  Every other composer keeps its saved drawer state, at any width: the HUD is
+ *  620px wide (compact) and, like the setup chat, renders no toggle to reopen a
+ *  collapsed drawer with. */
 export function useStatusDrawer(sessionKey: string | null, { compact, setupChat }: StatusDrawerSurface) {
   const compactDefault = compact && !setupChat
   const scope = useComposerScope()
@@ -39,9 +41,10 @@ export function useStatusDrawer(sessionKey: string | null, { compact, setupChat 
   const saved = useStoreSelector($collapsedStatusDrawers, keys => key !== null && keys.includes(key))
   const draftKey = key ?? ownerKey
   const [draft, setDraft] = useState({ key: draftKey, collapsed: false })
-  // Compact viewports (< 640px) default the status/git strip collapsed locally
-  // without mutating desktop's persisted `$collapsedStatusDrawers`.
-  const [compactLocal, setCompactLocal] = useState({ key: draftKey, collapsed: true })
+  // Compact viewports (< 640px) start the status/git strip expanded locally
+  // (an empty stack hides itself), without mutating desktop's persisted
+  // `$collapsedStatusDrawers`.
+  const [compactLocal, setCompactLocal] = useState({ key: draftKey, collapsed: false })
 
   // Unsaved drafts have no durable preference. Never carry their choice into
   // a stored conversation selected from the sidebar or a subsequent new chat.
@@ -50,11 +53,11 @@ export function useStatusDrawer(sessionKey: string | null, { compact, setupChat 
   }
 
   if (compactLocal.key !== draftKey) {
-    setCompactLocal({ key: draftKey, collapsed: true })
+    setCompactLocal({ key: draftKey, collapsed: false })
   }
 
   const desktopCollapsed = key ? saved : draft.key === draftKey && draft.collapsed
-  const collapsed = compactDefault ? (compactLocal.key === draftKey ? compactLocal.collapsed : true) : desktopCollapsed
+  const collapsed = compactDefault ? (compactLocal.key === draftKey ? compactLocal.collapsed : false) : desktopCollapsed
 
   // Stable ids for the two drawer regions (status stack, coding row) their toggles control.
   const statusDrawerId = useId()

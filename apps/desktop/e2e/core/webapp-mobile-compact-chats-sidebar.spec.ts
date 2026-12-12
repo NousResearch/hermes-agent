@@ -84,7 +84,9 @@ async function openChatsSheet(page: Page): Promise<void> {
 
   if (!(await sidebar.isVisible())) {
     await page
-      .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="portal-sidebar-toggle"]')
+      .locator(
+        '[data-slot="portal-compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
+      )
       .filter({ visible: true })
       .first()
       .tap()

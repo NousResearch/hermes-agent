@@ -9,7 +9,7 @@ import copy
 from typing import Any, Iterable, Mapping
 
 from persistence.authority.runtime import LocalSnapshot, PreparedMutation
-from session_rules.legacy_local import bindings_agree, owners_agree
+from session_rules.legacy_local import bindings_agree, login_owned_by, owners_agree
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 
@@ -87,7 +87,8 @@ def _same_history_owner(meta: Mapping[Any, Any], sessions: Mapping[str, Any], an
     routeless_peer = row["source"] == anchor["source"] and not _routed(anchor)
     row_owner = _owner_user(row, rule)
     return binding is not None or ((history_row(row, rule) or routeless_peer)
-                                   and (row_owner in (None, "") or owners_agree(row_owner, anchor["user_id"], rule)))
+                                   and (row_owner in (None, "") or owners_agree(row_owner, anchor["user_id"], rule)
+                                        or login_owned_by(row, anchor["user_id"], rule)))
 
 
 def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str, rule: Any = None) -> list[str]:

@@ -38,7 +38,11 @@ import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
 import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
-import type { PluginUpdateAllTranslations, PluginUpdateTranslations } from './types_plugin_update'
+import type {
+  DesktopHalfMismatchTranslations,
+  PluginUpdateAllTranslations,
+  PluginUpdateTranslations
+} from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -481,6 +485,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     errors: {
       elevenLabsNeedsKey: string
+      noSttProvider: string
       elevenLabsRejectedKey: string
       diskFull: string
       storageFailure: string
@@ -503,6 +508,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voice: {
       configureSpeechToText: string
       couldNotStartSession: string
+      /** Auto's engine refused to start; the call moved to `next`. */
+      autoFallback: (engine: string, vendor: string, next: string) => string
+      /** A live call moved off the subscription onto the API key. */
+      authFallbackQuota: (engine: string, account: string, vendor: string) => string
+      authFallbackRefused: (engine: string, account: string, vendor: string) => string
+      /** A chosen engine's subscription call was refused and nothing took over. */
+      subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
+      useApiKey: (vendor: string) => string
       microphoneAccessDenied: string
       microphoneConstraintsUnsupported: string
       microphoneFailed: string
@@ -514,6 +527,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noMicrophone: string
       noSpeechDetected: string
       playbackFailed: string
+      ackCode: string
+      ackDefault: string
+      /** Said when words spoken mid-task join the running turn. */
+      ackSteer: string
+      ackWeb: string
+      promptApproval: (what: string) => string
+      promptChoices: (list: string) => string
+      fullAnswerInChat: string
+      /** Progress lines: plain words for where the task is, never a tool's name. Each kind has a
+       *  second line (`…Later`) for the next one, so the same words never come twice in a row. */
+      progressCode: string
+      progressCodeLater: string
+      progressDefault: string
+      progressDefaultLater: string
+      progressRead: string
+      progressReadLater: string
+      progressSearch: string
+      progressSearchLater: string
+      speechFailed: (provider: string) => string
+      speechKeyRejected: (provider: string) => string
+      speechProviderUnknown: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -523,6 +557,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       liveEnded: string
       liveEndedConnectionLost: string
       liveEndedClosed: string
+      liveEndedSessionLimit: string
+      liveCallAgain: string
       liveError: string
       liveDelegationFailed: string
       liveUnavailable: (reason: string) => string
@@ -1032,6 +1068,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       minimizeToTrayUnavailable: string
       none: string
       noneParen: string
+      builtinEngine: string
       builtinOnly: string
       notSet: string
       commaSeparated: string
@@ -1827,6 +1864,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       nousAuthFailed: string
       nousAuthFailedMessage: string
       nousAuthTryAgain: string
+      oauthAuthDoneTitle: (provider: string) => string
+      oauthAuthDoneMessage: string
+      oauthAuthFailed: (provider: string) => string
       noApiKeyRequired: string
       postSetupHint: (step: string) => string
       postSetupInstalledHint: string
@@ -1978,6 +2018,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     tabPlugins: string
     plugins: PluginUpdateTranslations &
       PluginUpdateAllTranslations &
+      DesktopHalfMismatchTranslations &
       PluginPreviewAccessTranslations & {
         agentTitle: string
         agentBlurb: string
@@ -1987,6 +2028,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         halfAgent: string
         halfAgentIn: (profile: string) => string
         defaultProfile: string
+        pluginOptions: string
+        updatesSection: string
+        autoUpdateHint: string
+        localFilesSection: string
+        reloadLocalPlugins: string
+        reloadLocalPluginsHint: string
         kindAgent: string
         kindDesktop: string
         kindBoth: string
@@ -2325,11 +2372,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       debugShareDesc: string
       debugShareConfirm: string
       debugShareConfirmDesc: string
+      debugShareSend: string
       debugShareRunning: string
-      debugShareLinks: string
+      debugShareSent: string
+      debugShareSentDesc: string
+      debugShareViewLink: string
+      debugShareReference: string
       debugShareFailed: string
+      debugShareBackendTooOld: string
       copyLink: string
       linkCopied: string
+      copyId: string
+      idCopied: string
       curator: string
       curatorDesc: string
       curatorPaused: string
@@ -2722,6 +2776,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     failedDelete: string
     failedCopy: string
     failedLoadSoul: string
+    unfinishedDelete: string
     failedSaveSoul: string
     failedCreate: string
     failedRename: string
@@ -3100,9 +3155,41 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineChained: string
     voiceEngineLive: string
     voiceEngineLiveNeedsKey: string
+    voiceEngineGeminiLive: string
+    voiceEngineGeminiLiveNeedsKey: string
+    /** Under the missing-key rows: live engines are the vendor's, not a Nous subscription's. */
+    voiceEngineNotInNous: string
+    /** Live voice accounts panel (Settings → Voice): subscription sign-in vs API key per engine. */
+    voiceAccessDescription: string
+    voiceAccessUse: (engine: string) => string
+    voiceAccessAuto: string
+    voiceAccessSubscriptionOnly: string
+    voiceAccessApiKeyOnly: (vendor: string) => string
+    voiceAccessSignedIn: (account: string) => string
+    voiceAccessNotSignedIn: (account: string) => string
+    voiceAccessNoSubscription: (engine: string, vendor: string) => string
+    voiceAccessKeyAdded: (vendor: string) => string
+    voiceAccessKeyMissing: (vendor: string) => string
+    voiceAccessAddKey: string
+    /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
+    voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
+    voiceAccessNextApiKey: (vendor: string) => string
+    voiceAccessNextNone: string
+    /** The profile holds the other credential, but the choice excludes it. */
+    voiceAccessNextPinned: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string
+    voiceEngineGeminiLiveShort: string
+    voiceEngineAuto: string
+    voiceEngineAutoPicked: (engine: string) => string
+    voiceEngineGrokLive: string
+    voiceEngineGrokLiveNeedsKey: string
+    voiceEngineElevenLabsLive: string
+    voiceEngineElevenLabsLiveNeedsKey: string
+    voiceEngineElevenLabsLiveShort: string
+    voiceEngineGrokLiveShort: string
+    voiceEngineSignIn: (account: string) => string
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string
@@ -3193,6 +3280,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     subagent: string
     goalActive: string
     goalBlocked: string
+    goalNeedsYou: string
     goalDone: string
     goalPaused: string
     goalWaiting: string
@@ -3322,6 +3410,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
+      /** Review header line while the pane belongs to a chat other than the focused one. */
+      pinnedTo: (title: string) => string
+      pinnedToOtherChat: string
       readOnlyScope: string
       commit: string
       commitAndPush: string
@@ -3660,6 +3751,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     customModel: string
     addCustomModelAction: string
     customModelPlaceholder: string
+    /** A search with no match offered as a custom model id on one provider. */
+    customModelUse: (model: string, provider: string) => string
     today: string
     week: string
     month: string
@@ -3776,6 +3869,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       smartDescription: string
       off: string
       offDescription: string
+      unread: string
+      unreadDescription: string
     }
     statusbar: {
       unknown: string
@@ -3832,6 +3927,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleVersion: string
       toggleFreeTier: string
       toggleWorkspace: string
+      moreProjects: string
       cacheHitRateTitle: string
       tokensPerSecondTitle: string
       togglePlanUsage: string
@@ -4124,6 +4220,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingResponse: string
       loadingLocalModel: (model: string) => string
       processingPrompt: string
+      waitingForModel: (model: string) => string
+      waitingForResponse: string
+      waitingFirstToken: (model: string) => string
+      waitingSlowModel: (model: string) => string
+      waitingSlowResponse: string
+      stillThinking: string
+      reviewingToolOutput: string
+      continuingWithModel: (model: string) => string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string
@@ -4132,6 +4236,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       worked: string
       workedFor: (duration: string) => string
       turnDuration: (duration: string) => string
+      reviewGroup: (count: number) => string
       today: (time: string) => string
       yesterday: (time: string) => string
       copy: string
@@ -4244,6 +4349,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       filesChanged: (count: number) => string
       reviewChanges: string
       readAloudFailed: string
+      /** Caption group of lines Voice Chat said that are not the answer. */
+      saidAloud: string
+      /** Lead of a caption row with words the user said to a live voice that answered them itself. */
+      youSaid: string
       preparingAudio: string
       stopReading: string
       readAloud: string
@@ -4272,18 +4381,28 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     catalogInstall: CatalogInstallTranslations
     mcpSetup: {
       installTitle: string
+      updateTitle: string
       enableTitle: string
+      disableTitle: string
+      removeTitle: string
       authorizeTitle: string
       installAction: string
+      updateAction: string
       enableAction: string
+      disableAction: string
+      removeAction: string
       authorizeAction: string
       installed: (server: string) => string
+      updated: (server: string) => string
       enabled: (server: string) => string
+      disabled: (server: string) => string
+      removed: (server: string) => string
       authorized: (server: string) => string
       failed: (server: string) => string
       toolCount: (count: number) => string
       launchCommand: (target: string) => string
       launchRemote: (target: string) => string
+      launchPrevious: (target: string) => string
       /** The env var names a stdio server adds (comma-joined); values never reach the card. */
       launchEnv: (keys: string) => string
       launchCwd: (dir: string) => string
@@ -4451,6 +4570,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionBusy: string
     branchStopCurrent: string
     branchNoText: string
+    branchHistoryMissing: string
+    branchHistoryTooLarge: string
+    branchHistoryUnreadable: string
     branchTitle: (n: number) => string
     branchFailed: string
     deleteFailed: string

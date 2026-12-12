@@ -183,6 +183,14 @@ Idempotent. No-op on non-Windows.
 
 **Opt out:** `HERMES_DISABLE_WINDOWS_UTF8=1` in the environment falls back to the legacy cp1252 stdio path. Useful for bisecting an encoding bug; unlikely to be the right setting in normal operation.
 
+## No implicit current-folder search for bare program names
+
+Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the **parent process's current directory before `PATH`** — both `CreateProcess` and `cmd.exe` do. Hermes's working directory is the repository it is working in, so a `git.exe` committed to that repo's root would run as you on the next `git status`.
+
+Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment; the standalone update check sets the same variable (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, in processes started through those entry points, `shutil.which()` skips the implicit entry for a bare program name looked up as an executable, as Python 3.12+ does when the variable is set; the standalone update check sets only the variable.
+
+Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
+
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 
 Pre-#21561, pressing `Ctrl-X Ctrl-E` or typing `/edit` silently did nothing on Windows. prompt_toolkit has a hardcoded POSIX-absolute fallback list (`/usr/bin/nano`, `/usr/bin/pico`, `/usr/bin/vi`, …) that never resolves on Windows — even with full Git for Windows installed.
@@ -314,12 +322,13 @@ Windows package removal instead of deleting that root to repair an app.
 ## Browser tool
 
 The browser tool (`browser_exec`) is part of Hermes's Python environment, and
-the self-contained MSIX ships its driver (`browser-harness`) in its payload.
-For local browsing, Hermes launches the pinned Chromium that PM installs on
-first browser use into `%LOCALAPPDATA%\hermes\tools` (gated by
-`security.allow_lazy_installs`, or pre-install with `hermes pm install chromium`);
-set `browser.executable_path` to use another Chromium-family binary. Cloud
-browsers are selected in `hermes tools`.
+the self-contained MSIX ships its driver (`browser-harness`) and the pinned
+Chromium in its payload. The MSIX signs that Chromium with the app's
+certificate, so Smart App Control allows it. Without the MSIX, Hermes launches
+the pinned Chromium that PM installs (`hermes pm install chromium`). That build
+is unsigned, and Smart App Control can block it. Set `browser.executable_path`
+to use another Chromium-family binary. Cloud browsers are selected in
+`hermes tools`.
 
 On Windows ARM64, the pinned Chromium is the x64 build and runs under
 Windows' x64 emulation. This differs from the native ARM64 Python runtime.

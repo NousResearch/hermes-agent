@@ -65,7 +65,9 @@ test('redesigned web app stays usable on touch screens and restores the classic 
 
       if (!(await sidebar.isVisible())) {
         await page
-          .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="portal-sidebar-toggle"]')
+          .locator(
+            '[data-slot="portal-compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
+          )
           .filter({ visible: true })
           .first()
           .tap()
@@ -76,11 +78,11 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       expect(bounds!.x).toBeGreaterThanOrEqual(0)
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width)
       // Below 1024px the sidebar opens as a narrow overlay sheet whose backdrop covers the chat bar;
-      // dismiss it with Escape (or tap Hide sidebar when docked on wide viewports).
+      // dismiss it with Escape (or tap Hide chats when docked on wide viewports).
       if (viewport.width < 1024) {
         await page.keyboard.press('Escape')
       } else {
-        await page.getByRole('button', { name: 'Hide sidebar', exact: true }).filter({ visible: true }).first().tap()
+        await page.getByRole('button', { name: 'Hide chats', exact: true }).filter({ visible: true }).first().tap()
       }
 
       await expect(sidebar).not.toBeVisible()
@@ -100,7 +102,9 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       // The usage-stats offer is a card at the foot of the chat sidebar; it needs the sidebar open.
       if (!(await sidebar.isVisible())) {
         await page
-          .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="portal-sidebar-toggle"]')
+          .locator(
+            '[data-slot="portal-compact-nav-toggle"], [data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]'
+          )
           .filter({ visible: true })
           .first()
           .tap()
@@ -140,7 +144,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await exerciseManagementEntries(page, true)
 
     if (!(await page.locator('.portal-sidebar').isVisible())) {
-      await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap()
+      await page.getByRole('button', { name: 'Show chats', exact: true }).tap()
     }
 
     // Dark lets the wing show through the translucent sidebar as a faint trace; light's 98%-opaque
@@ -224,7 +228,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await go('/')
 
     if (!(await page.locator('.portal-sidebar').isVisible())) {
-      await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap()
+      await page.getByRole('button', { name: 'Show chats', exact: true }).tap()
     }
 
     await page.getByRole('button', { name: 'New group chat', exact: true }).tap()

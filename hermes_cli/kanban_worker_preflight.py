@@ -2,6 +2,8 @@
 policy, and the refusal itself. Imports no gateway runner: the dispatcher reads config only."""
 import logging
 
+from hermes_cli.auth_constants import OAUTH_BASE_URL_ENV_VARS as _RUNTIME_BASE_URL_ENV
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,12 +53,6 @@ def _turn_provider(held, identity) -> str:
         return resolve_provider(str(held.get('provider') or ''))
     except AuthError:
         return identity
-
-
-# Overrides the runtime reads in a provider's own resolver rather than through its registry ``base_url_env_var``.
-_RUNTIME_BASE_URL_ENV = {'openai-codex': 'HERMES_CODEX_BASE_URL', 'nous': 'NOUS_INFERENCE_BASE_URL',
-                         'qwen-oauth': 'HERMES_QWEN_BASE_URL',
-                         'qwen-subscription': 'HERMES_QWEN_SUBSCRIPTION_BASE_URL'}
 
 
 def _route_base_url(identity, held, entry) -> str:

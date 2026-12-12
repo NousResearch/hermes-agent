@@ -22,7 +22,7 @@ import { FadeScroll } from '@/components/ui/fade-scroll'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MessageSquarePlus, MoreVertical, Plus } from '@/lib/icons'
+import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilities'
 import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
@@ -176,7 +176,7 @@ function GroupChatRowActions({ label, onDisband, onOpen }: GroupChatRowActionsPr
           size="icon-xs"
           variant="ghost"
         >
-          <MoreVertical aria-hidden />
+          <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -214,7 +214,9 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
           >
             <Codicon className="portal-group-icon" name="organization" />
             <span className="portal-session-title">{group}</span>
-            <span className="portal-session-meta">{b.group.memberCount(members.length)}</span>
+            <span className="portal-session-meta" data-slot="group-chat-meta">
+              {b.group.memberCount(members.length)}
+            </span>
           </RowButton>
           <GroupChatRowActions label={label} onDisband={onDisband} onOpen={onOpen} />
         </div>

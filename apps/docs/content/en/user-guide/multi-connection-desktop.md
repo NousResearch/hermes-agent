@@ -213,11 +213,31 @@ The union roster is what multi-machine surfaces (and the built-in
   bare name.
 - Every registered machine, SSH included, connects when Desktop starts and
   stays connected: its default agent holds one open connection for the life
-  of the window and is redialed every 30 seconds while it is down. An
-  unreachable machine reports per-row instead of breaking the roster. With a
+  of the window and reconnects through the normal retry backoff when it drops.
+  A machine that stops answering (powered off, VPN down) is retried at a
+  slower pace, at most every 5 minutes, so it reconnects by itself once it is
+  back. A permanent startup failure (a broken local install) stays parked until
+  an explicit retry, recovery signal or connection edit. The
+  machine's dot in the sidebar (and its status in the machine menu and on the
+  Machines page) follows that connection: green while it is open, orange while
+  it dials, grey once it drops. An unreachable machine reports per-row instead
+  of breaking the roster. With a
   remote primary, **This device** is kept connected too when Hermes is
   installed here, so its local gateway starts with Desktop. Terminals and
   running work on a machine keep going when you pick another one.
+- **Terminals run on the machine you pick.** A new terminal opens on the
+  machine in front (the remote one when a remote is active); the chevron
+  beside **+** in the terminal rail, or a right-click on **+**, opens one on
+  This device or any other saved machine. Every tab on another machine carries
+  that machine's name, and once tabs run on more than one machine This device
+  tabs are named too. A tab keeps its machine for good. On an SSH machine the
+  shell is a login shell over that SSH connection. On a URL or Cloud machine it
+  is that gateway's own host terminal: the shell runs as the remote gateway's
+  user under its `terminal` settings, opened with a one-use ticket that the
+  connection's own sign-in mints and the socket presents outside its URL. A
+  remote whose Hermes predates host terminals says so in the tab instead of
+  opening a shell here. Removing a machine closes its terminals and ends their
+  shells on it first.
 - Opening an agent dials **its own machine** — chats, sessions, and memory
   live on the machine that owns the agent, exactly as if you were using
   that instance directly.

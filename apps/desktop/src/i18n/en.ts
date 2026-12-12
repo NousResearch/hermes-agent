@@ -4790,6 +4790,7 @@ export const en: Translations = {
       worked: 'Worked',
       workedFor: duration => `Worked for ${duration}`,
       turnDuration: duration => `This turn took ${duration}`,
+      reviewGroup: count => `${count} self-improvement reviews`,
       today: time => `Today, ${time}`,
       yesterday: time => `Yesterday, ${time}`,
       copy: 'Copy',

@@ -5252,6 +5252,7 @@ export const frOverrides = {
       worked: 'A travaillé',
       workedFor: duration => `A travaillé pendant ${duration}`,
       turnDuration: duration => `Ce tour a duré ${duration}`,
+      reviewGroup: count => `${count} révisions d’auto-amélioration`,
       today: time => `Aujourd'hui, ${time}`,
       yesterday: time => `Hier, ${time}`,
       copy: 'Copier',

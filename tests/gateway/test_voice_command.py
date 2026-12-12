@@ -499,8 +499,8 @@ class TestVoiceChannelCommands:
 
     @pytest.mark.asyncio
     async def test_join_announces_active_voice_pipeline(self, runner):
-        """The join reply says which pipeline engaged — the realtime start
-        falls back to classic silently, so users need this to tell."""
+        """The join reply says which pipeline engaged: Grok Voice falls back to classic
+        silently, so users need this to tell."""
         mock_channel = MagicMock()
         mock_channel.name = "General"
         mock_adapter = AsyncMock()
@@ -512,15 +512,11 @@ class TestVoiceChannelCommands:
         event = self._make_discord_event()
         runner.adapters[event.source.platform] = mock_adapter
 
-        mock_adapter.voice_realtime_brain = MagicMock(return_value="supervisor")
+        mock_adapter.voice_realtime_session = MagicMock(return_value=object())
         result = await runner._handle_voice_channel_join(event)
         assert "realtime supervisor" in result
 
-        mock_adapter.voice_realtime_brain = MagicMock(return_value="ears")
-        result = await runner._handle_voice_channel_join(event)
-        assert "realtime transcription" in result
-
-        mock_adapter.voice_realtime_brain = MagicMock(return_value="")
+        mock_adapter.voice_realtime_session = MagicMock(return_value=None)
         result = await runner._handle_voice_channel_join(event)
         assert "classic transcription" in result
 
@@ -667,7 +663,7 @@ class TestVoiceChannelCommands:
 
     @pytest.mark.asyncio
     async def test_consult_shares_bound_session_and_channel_prompt(self, runner):
-        """A supervisor consult is a normal TEXT turn in the bound text channel's session (same
+        """A Grok Voice hand-off is a normal TEXT turn in the bound text channel's session (same
         key as typed messages) and still gets the channel's operator prompt."""
         from gateway.config import Platform
         from gateway.session import build_session_key
@@ -697,7 +693,7 @@ class TestVoiceChannelCommands:
 
     @pytest.mark.asyncio
     async def test_consult_skips_transcript_echo_and_dedup(self, runner):
-        """Consults are the voice model's restatement, not the user's words: no [Voice] caption,
+        """Hand-offs are the voice model's restatement, not the user's words: no [Voice] caption,
         and repeating the same task is not an STT duplicate."""
         from gateway.config import Platform
         bound_source = SessionSource(

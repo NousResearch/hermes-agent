@@ -69,7 +69,7 @@ function installBridge(mode: 'always' | 'ask') {
     shell: () => '/bin/bash'
   })
 
-  const answer = <T,>(value: T) => Promise.resolve(value)
+  const answer = <T>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
     authorize: (params, agent) => answer(authority.authorize(params, agent)),
@@ -155,7 +155,11 @@ describe('device.* server requests', () => {
 
   it('Deny answers denied and no grant exists for a later exec', async () => {
     const { run } = installBridge('ask')
-    const { settled: authorized } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'rm x', tool: 'terminal' })
+    const { settled: authorized } = deliver('device.authorize', {
+      device_id: DEVICE_ID,
+      summary: 'rm x',
+      tool: 'terminal'
+    })
 
     await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
     await answerDeviceConsent($deviceConsents.get()[0], 'deny')
@@ -206,7 +210,9 @@ describe('device.* server requests', () => {
     await setUserDeviceMode({ profile: 'reviews' }, 'off')
 
     expect(await reviews.settled).toEqual({ result: { denied: true, reason: 'off' } })
-    expect($deviceConsents.get()).toEqual([expect.objectContaining({ agent: { connectionId: null, profile: 'default' } })])
+    expect($deviceConsents.get()).toEqual([
+      expect.objectContaining({ agent: { connectionId: null, profile: 'default' } })
+    ])
     // A later request from that agent is refused by main without a card.
     expect(
       await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'id', tool: 'terminal' }, 'reviews').settled

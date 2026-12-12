@@ -49,8 +49,19 @@ it('brings back every open tab the toggle closed, through the tools’ own store
   $terminalTakeover.set(true)
   registerToolOpenState('files', () => $fileBrowserOpen.get())
   registerToolOpenState('terminal', () => $terminalTakeover.get())
-  bindPaneVisibility('files', $fileBrowserOpen, () => setFileBrowserOpen(false), () => setFileBrowserOpen(true))
-  bindToolPaneCollapse('terminal', $terminalTakeover, () => $terminalTakeover.set(false), () => $terminalTakeover.set(true), atom(false))
+  bindPaneVisibility(
+    'files',
+    $fileBrowserOpen,
+    () => setFileBrowserOpen(false),
+    () => setFileBrowserOpen(true)
+  )
+  bindToolPaneCollapse(
+    'terminal',
+    $terminalTakeover,
+    () => $terminalTakeover.set(false),
+    () => $terminalTakeover.set(true),
+    atom(false)
+  )
   revealTreePane('files')
 
   expect(toggleDeveloperToolPanel()).toBe(true)

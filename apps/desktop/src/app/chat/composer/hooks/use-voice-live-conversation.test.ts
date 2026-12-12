@@ -6,7 +6,8 @@ import { en } from '@/i18n/en'
 import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
-import { delegationPrompt, useVoiceLiveConversation } from './use-voice-live-conversation'
+import { delegationPrompt } from './live-voice-prompt'
+import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
 /** A reply as the chat hands it to the voice: its bubbles in order, joined on a blank line. */
 interface VoiceReply {

@@ -10,16 +10,17 @@ import { useVoiceLiveConversation } from './use-voice-live-conversation'
 // (live-voice-corrections.ts::overtakenByAside, requestSuperseded). GPT-Live is the transport.
 
 interface VoiceReply {
-  bubbles: { correction: number; id: string; text: string }[]
+  bubbles: { correction: number; id: string; startedAt?: number; text: string }[]
   corrections: number
   id: string
   pending: boolean
   text: string
 }
 
-function voiceReply(pending: boolean, ...bubbles: [id: string, text: string][]): VoiceReply {
+/** A bubble's third field is when its message began (seconds, the chat's message clock). */
+function voiceReply(pending: boolean, ...bubbles: [id: string, text: string, startedAt?: number][]): VoiceReply {
   return {
-    bubbles: bubbles.map(([id, text]) => ({ correction: 0, id, text })),
+    bubbles: bubbles.map(([id, text, startedAt]) => ({ correction: 0, id, ...(startedAt !== undefined && { startedAt }), text })),
     corrections: 0,
     id: bubbles[0][0],
     pending,
@@ -29,7 +30,7 @@ function voiceReply(pending: boolean, ...bubbles: [id: string, text: string][]):
 
 const transport = vi.hoisted(() => ({
   handlers: [] as VoiceLiveHandlers[],
-  sessions: [] as { speak: ReturnType<typeof vi.fn> }[]
+  sessions: [] as { dropQueuedSpeech: ReturnType<typeof vi.fn>; speak: ReturnType<typeof vi.fn> }[]
 }))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
@@ -41,6 +42,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       activeDelegationId: null | string = null
       close = vi.fn()
       connected = true
+      dropQueuedSpeech = vi.fn()
       instruct = vi.fn()
       progress = vi.fn()
       sessionId: null | string = null
@@ -116,8 +118,9 @@ describe('Live voice: an answer the user changed is never read out', () => {
       })
     }
     const said = () => session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
+    const now = () => Date.now() / 1000
 
-    return { aside, handlers, hook, onAside, said, session, wait }
+    return { aside, handlers, hook, now, onAside, said, session, wait }
   }
 
   const PARIS = voiceReply(false, ['a1', 'Lisbon will be warmest at 15 degrees. Paris reaches 11.'])
@@ -151,11 +154,12 @@ describe('Live voice: an answer the user changed is never read out', () => {
   // request's turn ran, and the Paris answer, delivered again below its prompt row, was read first.
   it('a request that supersedes a finished, unheard answer never has that answer voiced for it', async () => {
     const turn: Turn = { reply: null, steps: 2, tool: null }
-    const { handlers, hook, said, wait } = await delegatingWithAside(turn)
+    const { handlers, hook, now, said, wait } = await delegatingWithAside(turn)
 
     await wait(4_000)
     act(() => handlers.onSpeakingChange?.(true))
-    turn.reply = PARIS
+    const parisAt = now()
+    turn.reply = voiceReply(false, ['a1', PARIS.text, parisAt])
     hook.rerender({ busy: false })
     await wait(300)
     act(() => {
@@ -164,12 +168,55 @@ describe('Live voice: an answer the user changed is never read out', () => {
     act(() => handlers.onSpeakingChange?.(false))
     hook.rerender({ busy: true })
     await wait(2_000)
-    turn.reply = voiceReply(false, ['a1-again', PARIS.text], ROME)
+    // The earlier turn's answer, delivered again as a new message below the new request's row.
+    turn.reply = voiceReply(false, ['a1-again', PARIS.text, parisAt], [...ROME, now()])
     hook.rerender({ busy: false })
     await wait(6_000)
 
     expect(said()).not.toContain('Paris')
     expect(said()).toContain('Rome reaches 14.')
+  })
+
+  // Greptile on #168915: matching the abandoned answer by its words also dropped the new turn's
+  // own result when it repeated a sentence.
+  it("the new request's result is voiced in full even when it repeats the unheard answer's words", async () => {
+    const turn: Turn = { reply: null, steps: 2, tool: null }
+    const { handlers, hook, now, said, wait } = await delegatingWithAside(turn)
+
+    await wait(4_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    turn.reply = voiceReply(false, ['b1', 'The build passed.', now()])
+    hook.rerender({ busy: false })
+    await wait(300)
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 3, speaker: 'user', startMs: 2, text: 'Rerun it and deploy.' }])
+    })
+    act(() => handlers.onSpeakingChange?.(false))
+    hook.rerender({ busy: true })
+    await wait(2_000)
+    turn.reply = voiceReply(false, ['b2', 'The build passed.', now()], ['b3', 'Deployment finished.', now()])
+    hook.rerender({ busy: false })
+    await wait(6_000)
+
+    expect(said()).toContain('The build passed.')
+    expect(said()).toContain('Deployment finished.')
+  })
+
+  // Greptile on #168915: a request replaced on the app's side (not by a new GPT-Live delegation)
+  // left its sentences queued in the transport, read out once the voice went quiet.
+  it('a request replaced while its reply is queued for the voice has that queue dropped', async () => {
+    const turn: Turn = { reply: null, steps: 2, tool: null }
+    const { handlers, session, wait } = await delegatingWithAside(turn)
+
+    await wait(4_000)
+    session.dropQueuedSpeech.mockClear()
+    await act(async () => {
+      await handlers.onDelegation('d1', [{ endMs: 3, speaker: 'user', startMs: 2, text: 'Cancel that.' }], {
+        action: 'cancel'
+      })
+    })
+
+    expect(session.dropQueuedSpeech).toHaveBeenCalled()
   })
 
   it('an aside Hermes read at a later step leaves its answer to be voiced as usual', async () => {

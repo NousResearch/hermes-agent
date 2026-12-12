@@ -318,6 +318,13 @@ export function useVoiceLiveConversation({
     return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
   }, [corrections, ledger])
 
+  /** The request was replaced (a redirect, a cancel, a newer request): nothing of its reply is
+   *  said from here, including what the transport still holds for the voice to read. */
+  const forgetUnsaid = useCallback(() => {
+    ledger.clear()
+    sessionRef.current?.dropQueuedSpeech?.()
+  }, [ledger])
+
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
       setStatus('idle')
@@ -391,7 +398,7 @@ export function useVoiceLiveConversation({
       submit: () => void
     ) => {
       idleHoldMsRef.current = STEER_SETTLE_MS
-      ledger.clear()
+      forgetUnsaid()
       void Promise.resolve(steer(prompt))
         .catch(() => false)
         .then(accepted => {
@@ -596,7 +603,7 @@ export function useVoiceLiveConversation({
           delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
           void latest.current.onInterrupt?.()
           setDelegation(null)
-          ledger.clear()
+          forgetUnsaid()
           progressNoteRef.current = null
           sentNoteRef.current = null
           resultFlowingRef.current = false
@@ -660,7 +667,7 @@ export function useVoiceLiveConversation({
           setDelegation(delegationId)
           corrections.requestSuperseded(superseded)
           taskInCallRef.current = true
-          ledger.clear()
+          forgetUnsaid()
           progressNoteRef.current = null
           sentNoteRef.current = null
           turnObservedRef.current = false
@@ -751,7 +758,7 @@ export function useVoiceLiveConversation({
     corrections,
     end,
     finishedNote,
-    ledger,
+    forgetUnsaid,
     levelStore,
     refreshStatus,
     setDelegation,

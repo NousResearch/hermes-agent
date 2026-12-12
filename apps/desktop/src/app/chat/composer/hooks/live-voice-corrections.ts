@@ -1,4 +1,3 @@
-import { normalizeWs } from '@/lib/chat-messages/parts'
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 
@@ -12,7 +11,7 @@ import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word
 export interface PendingVoiceResponse {
   /** The reply's bubbles in order (`text` is them joined on a blank line). `correction`: how many
    *  spoken correction rows (a steer's, an aside's: `display_metadata.voice_aside`) come before it. */
-  bubbles: readonly { correction: number; id: string; text: string }[]
+  bubbles: readonly { correction: number; id: string; startedAt?: number; text: string }[]
   /** How many such rows the reply's window holds. */
   corrections: number
   id: string
@@ -81,14 +80,22 @@ export interface SpeakableTurn {
   steps?: number
 }
 
+const overtakenTurn = (response: PendingVoiceResponse) => ({
+  at: Date.now() / 1000,
+  ids: new Set(response.bubbles.map(bubble => bubble.id))
+})
+
 export class LiveVoiceCorrections {
   /** Hermes' result was handed to the voice and it has not finished saying it yet. */
   private resultAiring = false
   /** Hermes' step count when an aside joined the running turn, until the turn shows whether it
    *  read the aside (see `overtakenByAside`). */
   private asideAtStep: null | number = null
-  /** What the turn wrote before it could read that aside (normalized bubble texts). */
-  private overtaken: null | Set<string> = null
+  /** The turn whose answer an aside or a newer request overtook: its bubbles, by message id, and
+   *  when it was overtaken (seconds, the chat's message clock). A bubble is that turn's when it is
+   *  one of those messages or began before then (the earlier turn's final answer delivered again
+   *  below the new request's row). Never by wording: a new turn may repeat a sentence it still owns. */
+  private overtaken: null | { at: number; ids: ReadonlySet<string> } = null
   /** Something written after the overtaken answer has been seen: that answer never comes back. */
   private overtakenSuperseded = false
   private resultEndedAt = 0
@@ -127,7 +134,7 @@ export class LiveVoiceCorrections {
     this.requestChanged()
 
     if (response?.bubbles.length) {
-      this.overtaken = new Set(response.bubbles.map(bubble => normalizeWs(bubble.text)))
+      this.overtaken = overtakenTurn(response)
     }
   }
 
@@ -143,7 +150,7 @@ export class LiveVoiceCorrections {
       } else if (response.pending) {
         return null
       } else {
-        this.overtaken = new Set(response.bubbles.map(bubble => normalizeWs(bubble.text)))
+        this.overtaken = overtakenTurn(response)
         this.asideAtStep = null
       }
     }
@@ -154,7 +161,9 @@ export class LiveVoiceCorrections {
       return response
     }
 
-    const bubbles = response.bubbles.filter(bubble => !overtaken.has(normalizeWs(bubble.text)))
+    const bubbles = response.bubbles.filter(
+      bubble => !overtaken.ids.has(bubble.id) && !(bubble.startedAt !== undefined && bubble.startedAt < overtaken.at)
+    )
     const first = bubbles[0]
 
     if (first) {

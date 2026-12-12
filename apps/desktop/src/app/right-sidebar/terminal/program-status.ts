@@ -29,11 +29,11 @@ export type ProgramStatusReport =
   | { id: string; type: 'clear' }
   | { id: string; record: ProgramStatusRecord; type: 'set' }
 
-/** One terminal's records keyed by id (`''` = root) plus whether a finished or
- *  failed record arrived while the tab was out of view. */
+/** One terminal's records keyed by id (`''` = root) plus the ids whose finished
+ *  or failed result arrived while the tab was out of view. */
 export interface TerminalProgramStatus {
   records: Readonly<Record<string, ProgramStatusRecord>>
-  unseen: boolean
+  unseen: Readonly<Record<string, true>>
 }
 
 /** What the tab paints: the loudest record, or nothing when every record is idle. */
@@ -47,6 +47,9 @@ export interface ProgramStatusSummary {
 
 const STATES = new Set<string>(['blocked', 'done', 'error', 'idle', 'working'])
 const KINDS = new Set<string>(['auth', 'permission', 'question'])
+// Records one terminal keeps; a new id past this evicts the oldest, so output
+// spraying distinct ids (a `cat` of a log full of reports) stays bounded.
+export const MAX_RECORDS = 64
 // The whole sequence (ESC ] 7501 ; … ST) is at most 4096 bytes.
 const MAX_PAYLOAD = 4096 - '\x1b]7501;'.length - '\x1b\\'.length
 const ID_SEGMENT = /^[A-Za-z0-9_.+-]{1,32}$/
@@ -184,7 +187,12 @@ export function applyProgramStatus(
   report: Exclude<ProgramStatusReport, { type: 'query' }>
 ): Record<string, ProgramStatusRecord> {
   if (report.type === 'set') {
-    return { ...records, [report.id]: report.record }
+    const next = { ...records, [report.id]: report.record }
+    const ids = Object.keys(next)
+
+    ids.slice(0, Math.max(0, ids.length - MAX_RECORDS)).forEach(id => delete next[id])
+
+    return next
   }
 
   return report.id ? Object.fromEntries(Object.entries(records).filter(([key]) => !isUnder(key, report.id))) : {}
@@ -206,7 +214,7 @@ export function summarizeProgramStatus(status: TerminalProgramStatus | undefined
   for (const entry of Object.entries(status.records)) {
     const { state } = entry[1]
 
-    if (state === 'idle' || ((state === 'done' || state === 'error') && !status.unseen)) {
+    if (state === 'idle' || ((state === 'done' || state === 'error') && !status.unseen[entry[0]])) {
       continue
     }
 
@@ -254,7 +262,7 @@ const isViewing = (id: string) => $activeTerminalId.get() === id && $paneVisible
 
 function update(id: string, next: (current: TerminalProgramStatus) => TerminalProgramStatus | null): void {
   const all = $terminalProgramStatus.get()
-  const result = next(all[id] ?? { records: {}, unseen: false })
+  const result = next(all[id] ?? { records: {}, unseen: {} })
   const copy = { ...all }
 
   if (result && Object.keys(result.records).length) {
@@ -268,13 +276,30 @@ function update(id: string, next: (current: TerminalProgramStatus) => TerminalPr
   $terminalProgramStatus.set(copy)
 }
 
-export function reportTerminalProgramStatus(id: string, report: Exclude<ProgramStatusReport, { type: 'query' }>): void {
+/** Apply one report. A result that newly arrives while the tab is out of view is
+ *  marked unseen for its own id; `replay` (scrollback history re-run on
+ *  reconnect) rebuilds records without marking anything new. */
+export function reportTerminalProgramStatus(
+  id: string,
+  report: Exclude<ProgramStatusReport, { type: 'query' }>,
+  replay = false
+): void {
   update(id, current => {
     const records = applyProgramStatus(current.records, report)
-    const settled = report.type === 'set' && (report.record.state === 'done' || report.record.state === 'error')
-    const before = report.type === 'set' ? current.records[report.id]?.state : undefined
+    const unseen = Object.fromEntries(Object.keys(current.unseen).filter(key => key in records).map(key => [key, true]))
 
-    return { records, unseen: settled && before !== report.record.state ? !isViewing(id) : current.unseen }
+    if (report.type === 'set') {
+      const { state } = report.record
+      if (current.records[report.id]?.state !== state) {
+        delete unseen[report.id]
+
+        if ((state === 'done' || state === 'error') && !replay && !isViewing(id)) {
+          unseen[report.id] = true
+        }
+      }
+    }
+
+    return { records, unseen: unseen as Record<string, true> }
   })
 }
 
@@ -296,8 +321,8 @@ function forgetTerminalProgramStatus(id: string): void {
 function markActiveSeen(): void {
   const id = $activeTerminalId.get()
 
-  if (id && $paneVisible('terminal').get() && $terminalProgramStatus.get()[id]?.unseen) {
-    update(id, current => ({ ...current, unseen: false }))
+  if (id && $paneVisible('terminal').get() && Object.keys($terminalProgramStatus.get()[id]?.unseen ?? {}).length) {
+    update(id, current => ({ ...current, unseen: {} }))
   }
 }
 
@@ -384,15 +409,24 @@ export function watchReporterExit(id: string, shellForeground: () => Promise<boo
   }
 }
 
-/** Feed one xterm's OSC 7501 reports into the store. `reply` writes back to the
- *  shell; it answers the support query (always with ST: xterm does not expose
- *  which terminator the query used). OSC 133;A (prompt start) ends the run, and
- *  so does the reporting program leaving the foreground (`shellForeground`). */
+export interface ProgramStatusTracking {
+  /** Whether output being parsed is replayed history, not the live shell. */
+  isReplaying: () => boolean
+  /** Writes back to the shell (the support query's answer). */
+  reply: (data: string) => void
+  /** Whether the shell holds the foreground; null when it cannot tell. */
+  shellForeground?: () => Promise<boolean | null>
+}
+
+/** Feed one xterm's OSC 7501 reports into the store. It answers the support
+ *  query (always with ST: xterm does not expose which terminator the query
+ *  used). OSC 133;A (prompt start) ends the run, and so does the reporting
+ *  program leaving the foreground. Replayed history rebuilds records without
+ *  marking results new. */
 export function trackTerminalProgramStatus(
   id: string,
   term: Terminal,
-  reply: (data: string) => void,
-  shellForeground?: () => Promise<boolean | null>
+  { isReplaying, reply, shellForeground }: ProgramStatusTracking
 ): () => void {
   bindSeen()
 
@@ -405,7 +439,7 @@ export function trackTerminalProgramStatus(
       if (report?.type === 'query') {
         reply(QUERY_REPLY)
       } else if (report) {
-        reportTerminalProgramStatus(id, report)
+        reportTerminalProgramStatus(id, report, isReplaying())
         exitWatch?.reported()
       }
 

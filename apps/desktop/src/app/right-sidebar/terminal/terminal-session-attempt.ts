@@ -53,8 +53,9 @@ interface SessionAttemptOptions {
   isDisposed: () => boolean
   /** True while restored local history is parsing; its query replies must not reach the shell. */
   isReplayingHistory: () => boolean
-  /** The attempt adopted a live session: seed size, shell name and selection. */
-  onStarted: (session: HermesTerminalSession) => void
+  /** The attempt adopted a live session: seed size, shell name and selection.
+   *  `fresh` is false only when it re-attached to a shell that was already running. */
+  onStarted: (session: HermesTerminalSession, fresh: boolean) => void
   /** Cwd for the next shell; read at each start so a retry follows a `cd`. */
   resolveCwd: () => string
   /** Runs once start metadata says whether the server replays history itself. */
@@ -72,6 +73,8 @@ export interface SessionAttemptController {
   input: (data: string) => void
   /** Whether the current shell is server-owned (replayed and resumed by the server). */
   isPersistent: () => boolean
+  /** Whether output now reaching the terminal is replayed history. */
+  isReplaying: () => boolean
   /** Release the current attempt: unsubscribe, then detach or dispose its shell. */
   release: () => void
   start: () => void
@@ -160,6 +163,8 @@ export function createSessionAttemptController(
       adoptTerminalGateway(id, gateway)
     }
 
+    const resuming = resumeOnly
+
     void terminalApi
       // Prefer the last observed cwd so retry/relaunch stays in the same directory.
       .start({ cols: term.cols, cwd: resolveCwd(), restoreKey: id, resumeOnly, rows: term.rows, ...gateway })
@@ -195,7 +200,7 @@ export function createSessionAttemptController(
         restoreHistory()
         attemptSessionId = session.id
         sessionIdRef.current = session.id
-        onStarted(session)
+        onStarted(session, !resuming)
 
         subscriptions.push(
           terminalApi.onData(session.id, (data, options) => {
@@ -312,8 +317,10 @@ export function createSessionAttemptController(
       })
   }
 
+  const isReplaying = () => replayWrites > 0 || isReplayingHistory()
+
   const input = (data: string) => {
-    if (replayWrites || isReplayingHistory()) {
+    if (isReplaying()) {
       return
     }
 
@@ -336,6 +343,7 @@ export function createSessionAttemptController(
   return {
     input,
     isPersistent: () => persistent,
+    isReplaying,
     release: () => cleanupAttempt?.(),
     start: startSession
   }

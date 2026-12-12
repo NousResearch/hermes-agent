@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   $terminalProgramStatus,
   applyProgramStatus,
+  MAX_RECORDS,
   parseProgramStatus,
   type ProgramStatusRecord,
   reportTerminalProgramStatus,
@@ -50,17 +51,38 @@ describe('OSC 7501 program status', () => {
     records = applyProgramStatus(records, set('builder', { state: 'error' }))
 
     // blocked outranks error and working; a child without app takes its parent's.
-    expect(summarizeProgramStatus({ records, unseen: true })).toMatchObject({ app: 'deploy', state: 'blocked' })
+    expect(summarizeProgramStatus({ records, unseen: { builder: true } })).toMatchObject({ app: 'deploy', state: 'blocked' })
 
     // clear with an id takes that record and its subtree only (`eu` here, not `builder`).
     records = applyProgramStatus(records, { id: 'eu', type: 'clear' })
-    expect(summarizeProgramStatus({ records, unseen: true })?.state).toBe('error')
+    expect(summarizeProgramStatus({ records, unseen: { builder: true } })?.state).toBe('error')
     // A result the user already looked at falls away; running work still shows.
-    expect(summarizeProgramStatus({ records, unseen: false })?.state).toBe('working')
+    expect(summarizeProgramStatus({ records, unseen: {} })?.state).toBe('working')
 
     records = applyProgramStatus(records, { id: '', type: 'clear' })
     expect(records).toEqual({})
-    expect(summarizeProgramStatus({ records: { '': { state: 'idle' } }, unseen: true })).toBeNull()
+    expect(summarizeProgramStatus({ records: { '': { state: 'idle' } }, unseen: {} })).toBeNull()
+  })
+
+  it('marks each new result unseen on its own, never from replayed history, and keeps a bounded record set', () => {
+    // An error the user already looked at, then a new success while the tab is out of view.
+    $terminalProgramStatus.set({ t1: { records: { lint: { state: 'error' } }, unseen: {} } })
+    reportTerminalProgramStatus('t1', { id: 'test', record: { state: 'done' }, type: 'set' })
+    expect(summarizeProgramStatus($terminalProgramStatus.get().t1)?.state).toBe('done')
+
+    // The same kind of result replayed from scrollback on reconnect is not new.
+    reportTerminalProgramStatus('t1', { id: 'build', record: { state: 'error' }, type: 'set' }, true)
+    expect(summarizeProgramStatus($terminalProgramStatus.get().t1)?.state).toBe('done')
+
+    let records = {}
+
+    for (let i = 0; i < MAX_RECORDS + 6; i++) {
+      records = applyProgramStatus(records, { id: `job${i}`, record: { state: 'done' }, type: 'set' })
+    }
+
+    expect(Object.keys(records)).toHaveLength(MAX_RECORDS)
+    expect(records).toHaveProperty(`job${MAX_RECORDS + 5}`)
+    $terminalProgramStatus.set({})
   })
 })
 

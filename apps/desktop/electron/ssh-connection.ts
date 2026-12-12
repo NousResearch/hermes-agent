@@ -948,6 +948,23 @@ class SshConnection {
     this._logLine('control master established')
   }
 
+  /** Whether forwards ride a ControlMaster (POSIX), which `open()` must establish first. */
+  get multiplexed(): boolean {
+    return Boolean(this._mux)
+  }
+
+  /**
+   * No-mux only: a forward that confirmed local forwarding has authenticated and reached the host,
+   * which is all `open()`'s `exit 0` proves, so the connection counts as opened without that extra
+   * ssh process (close() then stops its tunnels as usual).
+   */
+  adoptOpenedByForward(): void {
+    if (!this._mux && !this._closed && this._tunnels.size > 0) {
+      this._opened = true
+      this._logLine('connection verified by its forwards (no-mux)')
+    }
+  }
+
   // Liveness. Mux: `-O check` against the master socket. No-mux: a cheap
   // one-shot exec — "alive" means "we can still authenticate and run".
   async isAlive({ signal }: any = {}) {
@@ -1366,7 +1383,8 @@ class SshConnection {
     this._lineStreams.clear()
     const action = this._mux ? this._controlMasters.release(this.controlPath, this) : 'exit-master'
 
-    if (!this._opened) {
+    // A no-mux tunnel can exist before `open()` ran (the fast attach's forwards): still stop it.
+    if (!this._opened && (this._mux || this._tunnels.size === 0)) {
       return
     }
 

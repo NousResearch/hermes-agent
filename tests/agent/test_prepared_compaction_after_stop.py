@@ -66,7 +66,7 @@ def test_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(stopped):
         return real(agent_, messages, origin=origin)
 
     with (
-        patch("model_tools.handle_function_call", side_effect=run_tool),
+        patch("tools.calls.handle_function_call", side_effect=run_tool),
         patch.object(pc, "maybe_prepare", side_effect=spy),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),

@@ -6,6 +6,7 @@ duplicate-credential helper, so all three name the same profiles + key names (ne
 from __future__ import annotations
 
 import io
+import types
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -65,3 +66,57 @@ def test_distinct_tokens_and_shared_non_singleton_keys_are_not_findings(homes):
     assert gm.duplicate_credential_findings() == []
     assert not gm.build_migration_plan().blocked
     assert "both hold" not in _surfaces()
+
+
+def _signal_env(account: str) -> str:
+    return f"SIGNAL_HTTP_URL=http://127.0.0.1:8080\nSIGNAL_ACCOUNT={account}\n"
+
+
+def test_duplicate_signal_account_is_a_finding(homes):
+    """#141392: Signal has no token, the registered number is the credential. A profile whose
+    ``.env`` copies the default profile's ``SIGNAL_ACCOUNT`` must surface like a duplicated
+    ``TELEGRAM_BOT_TOKEN``, and the remedy must name the key, not a "signal token"."""
+    default, worker = homes
+    (default / ".env").write_text(_signal_env("+15550001111"), encoding="utf-8")
+    (worker / ".env").write_text(_signal_env("+15550001111"), encoding="utf-8")
+
+    findings = gm.duplicate_credential_findings()
+    assert len(findings) == 1
+    line = findings[0]
+    assert "'default'" in line and "'worker'" in line and "(SIGNAL_ACCOUNT)" in line
+    assert "signal token" not in line
+    assert gm.build_migration_plan().blockers == findings
+    out = _surfaces()
+    assert out.count(line) == 2  # once from doctor, once from gateway status
+    assert "5550001111" not in out  # the number never reaches any surface
+
+
+def test_distinct_signal_accounts_are_not_findings(homes):
+    default, worker = homes
+    (default / ".env").write_text(_signal_env("+15550001111"), encoding="utf-8")
+    (worker / ".env").write_text(_signal_env("+15550002222"), encoding="utf-8")
+
+    assert gm.duplicate_credential_findings() == []
+    assert not gm.build_migration_plan().blocked
+
+
+def test_signal_probe_matches_runtime_when_a_stray_token_is_present():
+    """Preflight/runtime parity: the Signal adapter never consumes ``config.token``, so a generic
+    ``token`` left in a Signal block must not decide the claim on either side."""
+    from gateway.config import PlatformConfig
+    from gateway.run import GatewayRunner
+    from plugins.platforms.signal.adapter import SignalAdapter
+
+    fp = GatewayRunner._adapter_credential_fingerprint
+
+    def cfg(token, account):
+        return PlatformConfig(enabled=True, token=token, extra={"account": account})
+
+    a, same_account, other_account = cfg("stray-1", "+15550001111"), cfg("stray-2", "+15550001111"), cfg("stray-1", "+15550002222")
+    for left, right, collide in ((a, same_account, True), (a, other_account, False)):
+        assert (fp(SignalAdapter(left)) == fp(SignalAdapter(right))) is collide  # runtime
+        assert (fp(gm._credential_probe(left)) == fp(gm._credential_probe(right))) is collide  # preflight
+    assert fp(gm._credential_probe(a)) == fp(SignalAdapter(a))
+    # Token-identified platforms are untouched: without an account the token still decides.
+    assert fp(gm._credential_probe(PlatformConfig(enabled=True, token="bot-token"))) == \
+        fp(types.SimpleNamespace(token="bot-token"))

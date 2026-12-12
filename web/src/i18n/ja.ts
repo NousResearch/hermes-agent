@@ -10,6 +10,9 @@ export const ja: Translations = {
     delete: "削除",
     refresh: "更新",
     retry: "再試行",
+    loadFailed:
+      "{what} を読み込めませんでした。ダッシュボードサーバーが実行中であることを確認し、「再試行」をクリックしてください。",
+    loadFailedDetails: "詳細: {detail}",
     search: "検索...",
     loading: "読み込み中...",
     create: "作成",
@@ -43,6 +46,9 @@ export const ja: Translations = {
     expand: "展開",
     general: "一般",
     messaging: "メッセージング",
+    gateway: "ゲートウェイ",
+    gatewayHint:
+      "メッセージングプラットフォーム、API サーバー、Webhook は Channels ページで設定します。これらはゲートウェイ全体の設定です（プロキシ / リレーモードとグローバル許可リスト）。",
     pluginLoadFailed:
       "このプラグインのスクリプトを読み込めませんでした。Network タブ（dashboard-plugins/…）とサーバーのプラグインパスをご確認ください。",
     pluginNotRegistered:
@@ -60,7 +66,9 @@ export const ja: Translations = {
     activeSessionsLabel: "アクティブなセッション:",
     gatewayStatusLabel: "ゲートウェイの状態:",
     gatewayStrip: {
+      degraded: "劣化",
       failed: "起動に失敗しました",
+      heartbeatStale: "ハートビートが古い",
       off: "オフ",
       running: "実行中",
       starting: "起動中",
@@ -90,6 +98,48 @@ export const ja: Translations = {
     statusOverview: "ステータス概要",
     system: "システム",
     webUi: "Web UI",
+    managingProfile: "管理中のプロファイル",
+    currentProfileOption: "このダッシュボード ({name})",
+    managingProfileBanner:
+      "プロファイル '{name}' を管理中 — 設定、キー、スキル、MCP、モデル、新しいチャットはそのプロファイルに適用されます。",
+    memoryOomRestartBanner:
+      "エージェントが予期せず再起動しました。メモリ不足が原因の可能性が高いです。長時間のセッションや多数の同時タスクはメモリ使用量を増やします。",
+    memoryCriticalBanner:
+      "エージェントのメモリがほとんど残っておらず、再起動する可能性があります。アイドル状態のセッションを閉じるか、メモリの増設をご検討ください。",
+    memoryElevatedBanner: "エージェントのメモリ残量が少なくなっています。",
+    diskCriticalBanner:
+      "エージェントのディスクがほぼ満杯です。新しいメッセージ、メモリ、設定の保存に失敗する可能性があります。",
+    diskElevatedBanner:
+      "エージェントのディスク使用量が増えています。古いセッションを消去するか、ストレージの拡張をご検討ください。",
+    multiplexStandaloneBanner:
+      "ゲートウェイは 1 つのプロファイルのみを提供しています。提供対象外: {profiles}。理由: {reason}。修正: hermes gateway migrate --multiplex",
+    dismiss: "閉じる",
+    sharedMetricsTitle: "Hermes の改善にご協力ください",
+    sharedMetricsBody:
+      "共有されるメトリクスは上限のあるカウンターのみで、プロンプト、ファイル、パス、エラーテキストが含まれることはありません。共有すると、1 日に 1 回 Nous へ送信されます。",
+    sharedMetricsReaskBody:
+      "再度の確認です: 以前のバージョンでは、この質問に気づく前に「結構です」が保存されてしまう場合がありました。",
+    sharedMetricsShare: "Nous と共有",
+    sharedMetricsOff: "結構です",
+    sharedMetricsDetails: "詳細",
+    sharedMetricsSaveFailed: "選択を保存できませんでした",
+    dashboardMovingMeta: "旧ダッシュボード / 提供終了",
+    dashboardMovingNotice: "このダッシュボードは {date} に Hermes Web アプリへ移行します。",
+    dashboardMovingTitle: "ダッシュボードが移行します",
+    dashboardMovingBody:
+      "エージェント、チャット、スキル、ルーティンはそのまま引き継がれます。同じサインインをご利用ください。",
+    dashboardMovingMachineTitle: "あなたのクラウドマシン",
+    dashboardMovingMachineDetail: "新しいアプリで作業を続ける",
+    dashboardMovingMachineReady: "準備完了",
+    dashboardMovingMachineStarting: "起動中",
+    dashboardMovingMachineDown: "オフライン",
+    dashboardMovingMachineNotAvailable: "まだ利用できません",
+    dashboardMovingMachineNotAvailableDetail:
+      "Web アプリはまだこのマシンにありません",
+    dashboardMovingSettingsTitle: "詳細設定",
+    dashboardMovingSettingsDetail: "エージェント設定で利用可能",
+    dashboardMovingOpen: "Web アプリで開く",
+    dashboardMovingLater: "後で",
   },
 
   // ── System page: Memory section ──
@@ -109,6 +159,7 @@ export const ja: Translations = {
     activeSessions: "アクティブなセッション",
     connected: "接続済み",
     connectedPlatforms: "接続済みプラットフォーム",
+    disabled: "無効",
     disconnected: "切断",
     error: "エラー",
     failed: "失敗",
@@ -122,6 +173,9 @@ export const ja: Translations = {
     platformError: "エラー",
     recentSessions: "最近のセッション",
     restartGateway: "ゲートウェイを再起動",
+    restartGatewayConfirmMessage:
+      "Hermes ゲートウェイプロセスを再起動します。接続されているチャンネルとアクティブなセッションは、再起動後に再接続されます。",
+    restartGatewayConfirmTitle: "ゲートウェイを再起動しますか？",
     restartingGateway: "ゲートウェイを再起動しています…",
     running: "実行中",
     runningRemote: "実行中 (リモート)",
@@ -130,6 +184,10 @@ export const ja: Translations = {
     startedInBackground: "バックグラウンドで起動しました — 進行状況はログをご確認ください",
     stopped: "停止",
     updateHermes: "Hermes を更新",
+    updateHermesConfirmMessage:
+      "hermes update を実行し、完了後にゲートウェイを再起動します。アクティブなセッションは、それまでプロンプトキャッシュを保持します。",
+    updateHermesConfirmNow: "今すぐ更新",
+    updateHermesConfirmTitle: "Hermes を更新しますか？",
     updatingHermes: "Hermes を更新しています…",
     waitingForOutput: "出力を待機しています…",
   },
@@ -238,6 +296,11 @@ export const ja: Translations = {
   },
 
   cron: {
+    loadWhat: "cron ジョブ",
+    // Script-only mode on, Script field empty. `no_agent` is the config key, not a term the
+    // user has seen; name the field they must fill instead.
+    scriptRequired:
+      "スクリプトのみのジョブにはスクリプトパスが必要です。Script フィールドに入力するか、ジョブをプロンプトモードに戻してください。",
     confirmDeleteMessage:
       "ジョブをスケジュールから削除します。この操作は取り消せません。",
     confirmDeleteTitle: "スケジュールされたジョブを削除しますか？",
@@ -287,6 +350,10 @@ export const ja: Translations = {
     noJobs: "Cron ジョブが設定されていません。上で作成してください。",
     last: "前回",
     next: "次回",
+    /** Replaces `next` when the stored next_run_at is already past the scheduler grace. */
+    overdueSince: "期限超過",
+    /** Banner when the ticker heartbeat is stale; {when} is a relative time such as "7h ago". */
+    schedulerLastTicked: "スケジューラーの最終実行は {when} です — その後に期限を迎えたジョブはまだ実行されていません",
     pause: "一時停止",
     resume: "再開",
     triggerNow: "今すぐ実行",
@@ -296,6 +363,9 @@ export const ja: Translations = {
       discord: "Discord",
       slack: "Slack",
       email: "Email",
+      needsHomeChannel: "先にホームチャンネルを設定してください",
+      noneConfigured:
+        "メッセージングプラットフォームが設定されていません。レポートを配信するには Channels で設定してください。",
     },
   },
 
@@ -329,6 +399,39 @@ export const ja: Translations = {
     created: "作成しました",
     deleted: "削除しました",
     renamed: "名前を変更しました",
+    activeProfile: "アクティブなプロファイル",
+    activeBadge: "アクティブ",
+    setActive: "アクティブに設定",
+    activeSet: "アクティブなプロファイルを設定しました",
+    gatewayRunning: "ゲートウェイ実行中",
+    gatewayStopped: "ゲートウェイ停止中",
+    gatewayRunningWarning:
+      "このプロファイルのゲートウェイは実行中です — 停止されます。",
+    aliasBadge: "エイリアス",
+    description: "説明",
+    descriptionPlaceholder:
+      "このプロファイルが得意なことは？kanban タスクを役割で振り分けるために使われます。",
+    noDescription: "説明はありません",
+    editDescription: "説明を編集",
+    descriptionSaved: "説明を保存しました",
+    reviewBadge: "レビュー",
+    autoGenerate: "自動生成",
+    generating: "生成中…",
+    describeFailed: "説明を生成できませんでした",
+    distribution: "ディストリビューション",
+    advancedOptions: "詳細オプション",
+    cloneAll: "すべて複製（メモリ、セッション、スキル、状態）",
+    noSkillsOption: "バンドル済みスキルを含めない",
+    descriptionOptional: "説明 (任意)",
+    modelOptional: "モデル (任意)",
+    modelInherit: "複製元 / デフォルトを継承",
+    modelLoading: "モデルを読み込んでいます…",
+    modelNone:
+      "モデルプロバイダーがまだ設定されていません。Keys で API キーを追加するか、Models でプロバイダーにサインインしてください。",
+    editModel: "モデルを変更",
+    modelSaved: "モデルを更新しました",
+    modelSelect: "モデルを選択",
+    actions: "アクション",
   },
 
   pluginsPage: {
@@ -376,14 +479,37 @@ export const ja: Translations = {
     autoUpdate: "自動更新",
     autoUpdateDesc: (hours: number) =>
       `ゲートウェイのチェック時（${hours} 時間ごと）にプラグインの更新を自動適用します。更新されたコードは新しいセッションで読み込まれます。`,
+    updateConsentBody: (name: string, sha: string) =>
+      `${name} の新しいカタログピン (${sha}) には、インストール済みバージョンにはない画面要素が追加されています。信頼できる場合のみ適用してください:`,
+    updateScanBody: (name: string, count: number) =>
+      `セキュリティスキャンで、${name} の新しいコードに ${count} 件の指摘がありました。ソースを信頼できる場合のみ更新してください:`,
+    updateScanBlocked: (name: string) =>
+      `セキュリティスキャンで、${name} の新しいコードが危険と判定されました。更新は適用されませんでした。`,
     versionBadge: "バージョン",
     showInSidebar: "サイドバーに表示",
     hideFromSidebar: "サイドバーから非表示",
+    catalogHeading: "プラグインカタログ",
+    catalogHint:
+      "Nous がレビューし、正確なコミットにピン留めされた厳選プラグインです。サプライチェーン面で安全なバージョンを使うには、ここからインストールしてください。",
+    catalogSearchPlaceholder: "カタログを検索...",
+    catalogEmpty: "一致するカタログエントリがありません。",
+    catalogEmptyDocsLink: "Hermes プラグインについて",
+    catalogInstallBtn: "インストール",
+    catalogInstalledBadge: "インストール済み ✓",
+    catalogUpdateBtn: "更新があります",
+    catalogRemovedBadge: "削除済み",
+    catalogConfirmTitle: "このプラグインをインストールしますか？",
+    catalogConfirmInstallNote: "プラグインはインストール後すぐに有効になります。",
+    catalogRequiresEnv: "環境変数が必要",
+    removedFromCatalog: "カタログから削除済み",
   },
 
   skills: {
     title: "スキル",
     searchPlaceholder: "スキルとツールセットを検索...",
+    loadWhat: "スキル",
+    browseHub: "スキルハブを見る",
+    createSkill: "スキルを作成",
     enabledOf: "{enabled}/{total} 有効",
     all: "すべて",
     categories: "カテゴリ",
@@ -399,6 +525,10 @@ export const ja: Translations = {
     setupNeeded: "セットアップが必要",
     disabledForCli: "CLI では無効",
     more: "+{count} 件",
+    profileSelector: "プロファイル",
+    currentProfile: "現在のプロファイル ({name})",
+    managingProfile:
+      "プロファイル '{name}' を管理中 — 切り替えはそのプロファイルに適用され、このダッシュボードには適用されません。",
   },
 
   config: {
@@ -522,6 +652,12 @@ export const ja: Translations = {
   theme: {
     title: "テーマ",
     switchTheme: "テーマを切り替え",
+    fontTitle: "フォント",
+    fontDefault: "テーマのデフォルト",
+    fontDefaultHint: "有効なテーマのフォントを使用",
+    fontSans: "ゴシック体",
+    fontSerif: "明朝体",
+    fontMono: "等幅",
   },
 
   achievements: {
@@ -676,6 +812,9 @@ export const ja: Translations = {
     createTask: "この列にタスクを作成",
     noTasks: "— タスクはありません —",
     unassigned: "未割り当て",
+    needsAssignee: "担当者が必要",
+    needsAssigneeHint:
+      "依存関係は満たされていますが、プロファイルを割り当てるまでディスパッチャーはこのタスクをスキップします。",
     untitled: "（タイトルなし）",
     loadingDetail: "読み込み中…",
     addComment: "コメントを追加…（Enter で送信）",
@@ -780,6 +919,8 @@ export const ja: Translations = {
       "このタスクをアーカイブしますか？既定のボードビューから消えます。",
     confirmBlocked:
       "このタスクをブロック中にしますか？ワーカーの取得は解放されます。",
+    confirmScheduled:
+      "このタスクをスケジュール済みに移動しますか？人によるブロックではなく、既知の時間遅延の場合に使用してください。",
     completionSummary:
       "{label} の完了サマリ。これはタスクの結果として保存されます。",
     completionSummaryRequired:
@@ -797,6 +938,30 @@ export const ja: Translations = {
       "ワークスペースのパス（任意、空の場合は担当者から導出）",
     logTruncated: "（最後の 100 KB を表示中 — 完全なログは ",
     logAt: "）",
+    newTaskTitle: "新しいタスク — {column}",
+    taskTitleLabel: "タイトル",
+    assigneeLabel: "担当者",
+    assigneeLabelHint: "（空欄 = ディスパッチャーが選択）",
+    skillsLabel: "スキル",
+    skillsLabelHint: "（任意、カンマ区切り）",
+    parentLabel: "親タスク",
+    parentLabelHint: "（親タスクが完了するまで子タスクはブロックされます）",
+    create: "作成",
+    boardSettings: "設定",
+    boardSettingsTitle:
+      "ボード設定 — 名前、説明、新しいタスクが継承するデフォルトのプロジェクトディレクトリ",
+    boardSettingsTitleFor: "ボード設定 — {name}",
+    projectDirectoryOverrideHint:
+      "新しいタスクはこれをワークスペースのデフォルトとして継承します。各タスクは作成ダイアログで上書きできます。",
+    saving: "保存中…",
+    commentHint:
+      "コメントはワーカーの次回実行時、または kanban_show() で届きます — 先にタスクをブロックする必要はありません。",
+    commentHintTitle:
+      "コメントはタスクのワーカーと話すためのチャンネルです。スレッドにはすぐに届くため、先にタスクをブロックする必要はありません。実行中のワーカーは次回の kanban_show() や再起動時にスレッドを受け取ります。ブロックは、ワーカーを停止させて入力を待たせたい場合にのみ使います。",
+    trash: {
+      confirmTitle: "タスクを削除しますか？",
+      confirmManyTitle: "{n} 件のタスクを削除しますか？",
+    },
   },
   channelsCatalog: {
     title: "インストール可能",

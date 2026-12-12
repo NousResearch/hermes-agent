@@ -475,6 +475,11 @@ function footerGates(message: ChatMessage): { branchRowSessions?: string[]; inte
   return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
 }
 
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it).
+function submissionMeta(message: ChatMessage): { submissionId?: string } {
+  return message.submissionId ? { submissionId: message.submissionId } : {}
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -500,7 +505,14 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
       attachments: [],
       createdAt,
-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
+      metadata: {
+        custom: {
+          attachmentRefs: message.attachmentRefs ?? [],
+          ...reactionMeta,
+          ...timelineMeta,
+          ...submissionMeta(message)
+        }
+      }
     } as ThreadMessage
   }
 

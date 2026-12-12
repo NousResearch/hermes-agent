@@ -89,6 +89,7 @@ import {
   $reviewScopeCwd,
   $reviewScopeTarget,
   closeReview,
+  focusedReviewOrigin,
   openReview,
   REVIEW_PANE_ID
 } from '@/store/review'
@@ -677,7 +678,14 @@ bindPaneVisibility(
   'review',
   computed([$reviewOpen, $hasWorkspace], (open, workspace) => open && workspace),
   closeReview,
-  () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
+  // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
+  () => {
+    const origin = $reviewScopeCwd.get()
+      ? { cwd: $reviewScopeCwd.get(), target: $reviewScopeTarget.get() }
+      : focusedReviewOrigin()
+
+    openReview(origin.cwd, origin.target)
+  }
 )
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(

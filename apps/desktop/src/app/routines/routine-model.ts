@@ -1,4 +1,4 @@
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow, SessionInfo } from '@/hermes'
 
 import { parseCronDeliveryTargets } from '../cron/cron-job-model'
 import { jobDeliveryFailed, jobLastRunFailed, jobState, jobTitle, nextRunOverdueMs } from '../cron/job-state'
@@ -296,13 +296,32 @@ const EXECUTION_CHIP: Record<string, RunChip> = {
 
 /**
  * A run's outcome chip, only where the backend says so: a run the scheduler still owns is running; a
- * title the backend wrote for the row carries that verdict, for the newest run and every older one
- * alike; otherwise the job's newest ledger attempt names its own execution's verdict. Any other run
- * carries none (never a guessed "Succeeded").
+ * matched terminal outcome belongs to that row, even after a newer attempt. Older backends can
+ * still supply a status title or a matching latest execution; never guess an outcome otherwise.
  */
-export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
+export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
   if (run.source === 'cron' && run.ended_at == null && run.scheduler_owned) {
     return 'running'
+  }
+
+  const latest = job.latest_execution
+  const sameExecution = latest && run.cron_execution_id && run.cron_execution_id === latest.id ? latest : null
+  const outcome = run.execution_outcome
+
+  if (outcome) {
+    // Delivery can settle after the run. The job may have refreshed before the history query;
+    // do not turn a confirmed delivery failure back into success while either snapshot catches up.
+    const delivery = outcome.delivery_outcome
+    if (
+      outcome.status === 'completed' &&
+      (!delivery || delivery === 'queued') &&
+      sameExecution?.status === 'completed' &&
+      sameExecution.delivery_outcome === 'failed'
+    ) {
+      return 'delivery'
+    }
+
+    return executionChip(outcome)
   }
 
   const output = outputRunStatus(run)
@@ -311,12 +330,10 @@ export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>
     return output.chip
   }
 
-  const execution = job.latest_execution
+  return sameExecution ? executionChip(sameExecution) : null
+}
 
-  if (!execution || !run.cron_execution_id || run.cron_execution_id !== execution.id) {
-    return null
-  }
-
+function executionChip(execution: { delivery_outcome?: null | string; status: string }): null | RunChip {
   if (execution.status === 'completed') {
     return execution.delivery_outcome === 'failed' ? 'delivery' : 'succeeded'
   }

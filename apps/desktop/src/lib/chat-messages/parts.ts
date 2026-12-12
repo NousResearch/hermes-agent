@@ -398,6 +398,17 @@ export interface UnspokenTurnSpeech {
   pending: boolean
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
+  /** The same text per bubble, in order. */
+  bubbles: UnspokenBubble[]
+  /** How many `continuesTurn` rows (spoken corrections and asides) the collected window holds. */
+  corrections: number
+}
+
+export interface UnspokenBubble {
+  id: string
+  text: string
+  /** How many of those rows come before this bubble: a bubble after the last one answers it. */
+  correction: number
 }
 
 /**
@@ -436,11 +447,17 @@ export function collectUnspokenTurnSpeech(
     }
   }
 
-  let id: string | null = null
   let pending = false
-  const parts: string[] = []
+  let corrections = 0
+  const bubbles: UnspokenBubble[] = []
 
   for (const message of messages.slice(spokenIndex + 1)) {
+    if (message.role === 'user' && continuesTurn(message)) {
+      corrections += 1
+
+      continue
+    }
+
     if (message.role !== 'assistant' || message.hidden) {
       continue
     }
@@ -453,15 +470,16 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    id ??= message.id
-    parts.push(text)
+    bubbles.push({ correction: corrections, id: message.id, text })
   }
 
-  if (!id) {
+  const first = bubbles[0]
+
+  if (!first) {
     return null
   }
 
-  return { id, pending, text: parts.join('\n\n') }
+  return { bubbles, corrections, id: first.id, pending, text: bubbles.map(bubble => bubble.text).join('\n\n') }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()

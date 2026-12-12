@@ -375,7 +375,6 @@
   "composer.voiceEngineChainedShort": ["ar","ja","ru","zh-hant"],
   "composer.voiceEngineChangeFailed": ["ar","ja","ru","zh-hant"],
   "composer.voiceEngineLive": ["ar","ja","ru","zh-hant"],
-  "composer.voiceEngineLiveNeedsKey": ["ar","ja","ru","zh-hant"],
   "composer.voiceEngineLiveShort": ["ar","ja","ru","zh-hant"],
   "composer.wakeWord": ["ar"],
   "composer.wakeWordListening": ["ar"],

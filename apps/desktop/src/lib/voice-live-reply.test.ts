@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { sanitizeTextForSpeech } from './speech-text'
-import { replySentences, unfinishedTail } from './voice-live-reply'
+import { replySentences } from './voice-live-reply'
 
 const streaming = { final: false, sealed: false }
 const sealed = { final: true, sealed: true }
@@ -59,10 +59,5 @@ describe('replySentences', () => {
 
   it('holds the trailing paragraph back while it streams mid-sentence', () => {
     expect(replySentences('Madrid is cool.\n\nParis is', streaming)).toEqual(['Madrid is cool.'])
-  })
-
-  it('names the unfinished sentence a streaming reply stops on', () => {
-    expect(unfinishedTail('Madrid is cool. Paris')).toEqual(['Paris'])
-    expect(unfinishedTail('Madrid is cool.')).toEqual([])
   })
 })

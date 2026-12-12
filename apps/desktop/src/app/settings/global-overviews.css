@@ -3,6 +3,11 @@
 .global-settings-overview {
   --settings-section-gap: var(--portal-page-rhythm);
   display: grid;
+  /* One column that never grows past the page: an implicit auto track sizes to its widest child's
+     min-content, so one long unbroken line (an errors.log traceback) widened every card on the page
+     past the window instead of scrolling inside the log viewer. The section, disclosure-body and
+     model-settings stacks below are the same one-column grids and carry the same bound. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--settings-section-gap);
 }
 
@@ -110,6 +115,7 @@
 /* Section head: inherits shared .portal-section-head geometry (flush on left and right text edges). */
 .global-settings-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 
@@ -193,6 +199,7 @@
 
 .global-settings-disclosure-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   padding: 0 var(--portal-settings-inset) var(--portal-card-pad-block);
 }
@@ -262,6 +269,7 @@
 /* Model settings' blocks: 24px in global Settings, the page rhythm inside Agent Settings (895:22651). */
 .model-settings-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 

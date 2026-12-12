@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
@@ -50,6 +51,10 @@ interface VoiceConversationOptions {
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
   onSubmit: (text: string) => Promise<void> | void
+  /** The voice starts a line that is not the reply (acknowledgement, progress, "Got it, adding
+   *  that."): where to show it once its audio starts (bound now, to the chat on screen), or null.
+   *  Shown in the chat only (store/voice-spoken-lines.ts), never submitted. */
+  beginSpokenLine?: () => null | ((text: string) => void)
   /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
   voicePrompts?: VoicePrompts
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
@@ -151,6 +156,37 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
   }
 }
 
+type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
+
+/** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
+const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
+  ({
+    code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
+    default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
+    read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
+    search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
+  }) as const
+
+/** Play a cached acknowledgement line; once its audio starts, mark the turn's timing and show
+ *  the line where it was bound when it began (`show`). */
+function speakVoiceAck(
+  text: string,
+  owner: OwnerScope,
+  ackLines: readonly string[],
+  timing: VoiceTurnClock,
+  show: null | ((text: string) => void)
+): Promise<boolean> {
+  return playSpeechText(text, {
+    ...owner,
+    onFirstAudio: () => {
+      timing.mark('ack_play')
+      show?.(text)
+    },
+    prerendered: () => cachedVoiceAck(text, owner, ackLines),
+    source: 'voice-conversation'
+  })
+}
+
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
@@ -163,6 +199,7 @@ export function useVoiceConversation({
   onStopWord,
   onAside,
   onSubmit,
+  beginSpokenLine,
   voicePrompts,
   onTranscribeAudio,
   pendingResponse: pendingReply,
@@ -283,13 +320,7 @@ export function useVoiceConversation({
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
 
-  const progressCopy = () =>
-    ({
-      code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
-      default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
-      read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
-      search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
-    }) as const
+  const progressCopy = () => voiceProgressCopy(voiceCopy)
 
   // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
   const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()).flat(), voiceCopy.ackSteer]
@@ -300,13 +331,7 @@ export function useVoiceConversation({
     progressCopy,
     steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text =>
-      playSpeechText(text, {
-        ...ownerRef.current,
-        onFirstAudio: () => timing.mark('ack_play'),
-        prerendered: () => cachedVoiceAck(text, ownerRef.current, ackLines()),
-        source: 'voice-conversation'
-      })
+    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -1678,6 +1703,14 @@ export function useVoiceConversation({
         pendingStartRef.current = true
         setStatus('idle')
 
+        return
+      }
+
+      // The user is still talking (a barge capture is open): the reply waits for their words.
+      // Started under them, its playback makes echo cancellation mute the rest of the sentence,
+      // so the capture hears a pause and ends on a fragment ("Actually, swap"). The capture's
+      // end moves the status, which runs this effect again.
+      if (response && bargeCapturePendingRef.current) {
         return
       }
 

@@ -824,6 +824,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
 
   return (
     <OverlayView
+      // The redesign trades classic's corner close for a Back arrow at the top-start corner: it
+      // returns to the page Settings was opened from (HADESK-717), as Escape does.
+      back={simplified}
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}

@@ -13,6 +13,7 @@ import pytest
 
 from speech.voice import gemini_live, grok_live, live, live_engines
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
+from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
 _KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30}
@@ -41,8 +42,13 @@ def keys(monkeypatch):
     def key_for(mode):
         return _KEYS[mode] if mode in state.available else ""
 
-    monkeypatch.setattr(live, "_resolve_credentials", lambda _s: (key_for("gpt-live"), "https://openai.test/v1"))
-    monkeypatch.setattr(grok_live, "_credentials", lambda _s: (key_for("grok-live"), "https://xai.test/v1"))
+    def cred(mode, base, source):
+        return live_auth.LiveCredential(key_for(mode), base, live_auth.KIND_API_KEY, source) if key_for(mode) else None
+
+    monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY))
+    monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
+        "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY)) else [], None, c))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     return state
@@ -267,3 +273,158 @@ def test_missing_credential_refuses_before_any_network(keys, monkeypatch):
 def test_unknown_engine_is_a_bad_request():
     with pytest.raises(ValueError):
         create_live_session(LiveSessionRequest(engine="carrier-pigeon"))
+
+
+def _jwt(claims):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{body}.sig"
+
+
+_SIGN_IN = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-live-test"}})
+_CODEX_BASE = "https://chatgpt.com/backend-api/codex"
+
+
+@pytest.fixture
+def openai_creds(monkeypatch):
+    """Which GPT-Live credentials the profile holds: an OpenAI API key and/or the ChatGPT sign-in."""
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+    from tools import tool_backend_helpers
+
+    state = type("Creds", (), {"api_key": "", "signed_in": False})()
+
+    def codex(**_kw):
+        if not state.signed_in:
+            raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
+        return {"api_key": _SIGN_IN, "base_url": _CODEX_BASE, "provider": "openai-codex"}
+
+    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key", lambda: state.api_key)
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
+    return state
+
+
+@pytest.mark.parametrize("auth, inline, api_key, signed_in, source", [
+    # auto: the subscription the user already pays for first, whatever keys exist.
+    (None, "sk-inline", "sk-env", True, "ChatGPT subscription"),
+    ("auto", "", "sk-env", True, "ChatGPT subscription"),
+    (None, "", "", True, "ChatGPT subscription"),
+    (None, "", "sk-env", False, "OpenAI API key"),
+    (None, "sk-inline", "sk-env", False, "voice.gpt_live.api_key"),
+    ("api_key", "", "sk-env", True, "OpenAI API key"),
+    ("subscription", "", "sk-env", False, None),
+    ("api_key", "", "", True, None),
+    (None, "", "", False, None),
+])
+def test_gpt_live_auth_preference_orders_the_credentials(openai_creds, auth, inline, api_key, signed_in, source):
+    """``voice.gpt_live.auth`` decides which credential the next call uses; status reports which
+    ones exist and never carries a secret."""
+    openai_creds.api_key, openai_creds.signed_in = api_key, signed_in
+    section = {**({"api_key": inline} if inline else {}), **({"auth": auth} if auth else {})}
+    status = live.gpt_live_status({"gpt_live": section})
+    assert (status["available"], status["source"], status["auth"]) == (source is not None, source, auth or "auto")
+    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(inline or api_key)}
+    assert not any(secret in json.dumps(status) for secret in ("sk-inline", "sk-env", _SIGN_IN))
+    if source is None:
+        assert status["reason"]
+
+
+def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypatch):
+    """With only the ChatGPT sign-in, the renderer's offer goes to the subscription call endpoint
+    on the sign-in (never the metered API) and its SDP answer comes back in the API's shape."""
+    openai_creds.signed_in = True
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "cedar"}})
+    seen = {}
+
+    class _Answer(_Resp):
+        headers = {"Location": "/v1/live/rtc_sub123"}
+
+        def __init__(self):
+            self._raw = b"v=0\r\nanswer"
+
+    def chatgpt(req, timeout=0):
+        seen.update(url=req.full_url, headers={k.lower(): v for k, v in req.header_items()},
+                    body=json.loads(req.data))
+        return _Answer()
+
+    monkeypatch.setattr(live, "open_credentialed_url", chatgpt)
+    history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer", history=history))
+
+    assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
+    assert result["session"] == {"id": "rtc_sub123"}
+    assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
+    assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
+    assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"
+    body = seen["body"]
+    assert body["sdp"] == "v=0 offer"
+    assert body["session"]["model"] == live.CHATGPT_LIVE_MODEL
+    assert body["session"]["delegation"] == {"type": "client"}
+    assert body["session"]["initial_items"] == history
+    # An API-only voice is not sent to the subscription endpoint; its own default speaks.
+    assert "audio" not in body["session"]
+
+
+def _gpt_live_vendor(monkeypatch, chatgpt_status):
+    """ChatGPT's call endpoint answers ``chatgpt_status`` with its voice-limit notice; the API
+    answers with an SDP answer. Returns the URLs dialled, in order."""
+    import io
+    import urllib.error
+
+    dialled = []
+    notice = json.dumps({"voice_limit_message": {"description_markdown": "Voice is unavailable until usage resets."}})
+
+    def vendor(req, timeout=0):
+        dialled.append(req.full_url.split("?")[0])
+        if "/realtime/calls" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, chatgpt_status, "Refused", {}, io.BytesIO(notice.encode()))
+        return _Resp({"session": {"id": "live_key"}, "transport": {"type": "webrtc", "sdp": "answer"}})
+
+    monkeypatch.setattr(live, "open_credentialed_url", vendor)
+    return dialled
+
+
+@pytest.mark.parametrize("chatgpt_status, reason", [(429, "quota"), (403, "refused")])
+def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds, monkeypatch, chatgpt_status, reason):
+    openai_creds.api_key, openai_creds.signed_in = "sk-env", True
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    dialled = _gpt_live_vendor(monkeypatch, chatgpt_status)
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert dialled == [f"{_CODEX_BASE}/realtime/calls", "https://api.openai.com/v1/live/sessions"]
+    assert result["transport"]["sdp"] == "answer"
+    assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
+                                       "detail": "Voice is unavailable until usage resets."}
+
+
+def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(openai_creds, monkeypatch):
+    openai_creds.api_key, openai_creds.signed_in = "sk-env", True
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"auth": "subscription"}})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert dialled == [f"{_CODEX_BASE}/realtime/calls"]  # the key is never billed unasked
+    assert "ChatGPT plan's voice allowance is used up" in str(err.value)
+    assert "Voice is unavailable until usage resets." in str(err.value)
+    assert "Set GPT-Live to use your OpenAI API key in Settings → Voice (voice.gpt_live.auth: api_key)" in str(err.value)
+
+
+def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_working(openai_creds, monkeypatch):
+    import httpx
+    from hermes_cli import auth_codex
+
+    openai_creds.api_key = "sk-env"
+
+    def unreachable(**_kw):
+        raise httpx.ConnectError("auth.openai.com unreachable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreachable)
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+
+    assert live.gpt_live_status({})["source"] == "OpenAI API key"
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+    assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"

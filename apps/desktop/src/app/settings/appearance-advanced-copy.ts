@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale } from '@/i18n'
+import type { BundledLocale } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 
 type Row = readonly [title: string, description: string]
 
@@ -214,9 +215,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   }
 }
 
-export function appearanceAdvancedCopy(locale: string): AppearanceAdvancedCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const appearanceAdvancedCopy = redesignCopy('appearanceAdvanced', COPY)
 
 const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
   en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
@@ -230,6 +229,4 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
 }
 
-export function readingWidthLabels(locale: string): { comfortable: string; wide: string; full: string } {
-  return READING_WIDTH_LABELS[isBundledLocale(locale) ? locale : 'en']
-}
+export const readingWidthLabels = redesignCopy('readingWidthLabels', READING_WIDTH_LABELS)

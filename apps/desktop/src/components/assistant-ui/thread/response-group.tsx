@@ -1,10 +1,11 @@
 import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, createContext, memo, type ReactNode, use, useMemo } from 'react'
+import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
+import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
 import { ReviewNoteGroup } from './review-note-group'
@@ -18,6 +19,7 @@ import {
   turnWorkRow,
   TurnWorkSummary
 } from './turn-work-fold'
+import { VoiceSpokenLines } from './voice-spoken-lines'
 
 interface GroupMessage {
   role: string
@@ -57,6 +59,8 @@ interface ResponseRow {
   rows: number[]
   /** A self-improvement review notice (SystemMessage's `review:` row). */
   review?: boolean
+  /** A prompt's voice turn id: the turn its spoken lines (`VoiceSpokenLines`) belong to. */
+  voiceTurn?: string
 }
 
 interface ResponseSection {
@@ -70,6 +74,7 @@ interface ResponseSection {
   promptId?: string
   /** A run of self-improvement review notices. */
   review?: boolean
+  voiceTurn?: string
 }
 
 type ThreadMessages = readonly (GroupMessage & { id: string })[]
@@ -101,6 +106,8 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
+    // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
+    const chatId = useStore(useSessionView().$transcriptStoredId)
     const signature = useAuiState(s => {
       const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
 
@@ -117,7 +124,8 @@ export const ResponseMessages = memo(
                   hasText: contentHasVisibleText(message.content),
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
                   ...(message.role === 'system' &&
-                    REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true })
+                    REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
+                  ...(message.role === 'user' && { voiceTurn: voiceTurnId(id, message.metadata?.custom?.submissionId) })
                 }
               ]
             : []
@@ -142,7 +150,16 @@ export const ResponseMessages = memo(
         const section: ResponseSection =
           (response && previous?.response) || (row.review && previous?.review)
             ? previous!
-            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId, review: row.review }
+            : {
+                key: row.id,
+                ids: [],
+                assistantIds: [],
+                rows: [],
+                response,
+                promptId,
+                review: row.review,
+                voiceTurn: row.voiceTurn
+              }
 
         if (section !== previous) {
           result.push(section)
@@ -159,21 +176,34 @@ export const ResponseMessages = memo(
       return result
     }, [signature])
 
-    return sections.map(section =>
-      section.response ? (
-        <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
-          <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
-            {section.ids.map(id => (
-              <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
-            ))}
-          </TurnWorkSection>
-        </ResponseMessageIds.Provider>
-      ) : section.review && section.ids.length > 1 ? (
-        <ReviewNoteGroup components={components} ids={section.ids} key={section.key} />
-      ) : (
-        <ThreadPrimitive.Unstable_MessageById components={components} key={section.key} messageId={section.ids[0]!} />
-      )
-    )
+    // Voice Chat's spoken lines (not its answer) sit under the prompt they followed, and the ones
+    // said after the answer close the turn.
+    const voiceTurnOf = (section: ResponseSection) =>
+      section.voiceTurn && chatId ? voiceTurnKey(chatId, section.voiceTurn) : null
+
+    const voiceTurns = sections.flatMap(section => voiceTurnOf(section) ?? [])
+
+    return [
+      ...sections.map(section =>
+        section.response ? (
+          <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
+            <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
+              {section.ids.map(id => (
+                <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
+              ))}
+            </TurnWorkSection>
+          </ResponseMessageIds.Provider>
+        ) : section.review && section.ids.length > 1 ? (
+          <ReviewNoteGroup components={components} ids={section.ids} key={section.key} />
+        ) : (
+          <Fragment key={section.key}>
+            <ThreadPrimitive.Unstable_MessageById components={components} messageId={section.ids[0]!} />
+            {voiceTurnOf(section) && <VoiceSpokenLines placement="work" turnId={voiceTurnOf(section)!} />}
+          </Fragment>
+        )
+      ),
+      ...voiceTurns.map(turn => <VoiceSpokenLines key={`voice-after:${turn}`} placement="after" turnId={turn} />)
+    ]
   },
   (previous, next) => previous.components === next.components && sameIds(previous.ids, next.ids)
 )

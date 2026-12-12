@@ -62,6 +62,9 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   composerPlaceholder: string
   groupDetails: string
   stopGroup: string
+  /** The room Stop's visible word. It must appear inside `stopGroup`, the button's accessible
+   *  name, so speech control can select it by what it shows (the core `stop` word does not, in ru). */
+  stopShort: string
   pendingApproval: string
   pendingRetry: string
   pendingDiscard: string
@@ -228,6 +231,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Message the group — @mention to assign',
     groupDetails: 'Group details',
     stopGroup: 'Stop the group',
+    stopShort: 'Stop',
     pendingApproval: '{name} is asking for approval. You decide.',
     pendingRetry: '{name}’s turn has not finished. Retry it?',
     pendingDiscard: 'Discard {name}’s turn? Work already done will not be undone.',
@@ -391,6 +395,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'グループにメッセージ — @メンションで担当を指名',
     groupDetails: 'グループの詳細',
     stopGroup: 'グループを停止',
+    stopShort: '停止',
     pendingApproval: '{name} が承認を求めています。判断してください。',
     pendingRetry: '{name} のターンはまだ完了していません。再試行しますか？',
     pendingDiscard: '{name} のターンを破棄しますか？すでに行われた作業は元に戻りません。',
@@ -554,6 +559,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '发消息给群组 — @提及以指派',
     groupDetails: '群组详情',
     stopGroup: '停止群组',
+    stopShort: '停止',
     pendingApproval: '{name} 正在请求批准，由你决定。',
     pendingRetry: '{name} 的回合尚未完成。要重试吗？',
     pendingDiscard: '丢弃 {name} 的回合？已经完成的工作不会被撤销。',
@@ -717,6 +723,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '傳訊息給群組 — @提及以指派',
     groupDetails: '群組詳細資料',
     stopGroup: '停止群組',
+    stopShort: '停止',
     pendingApproval: '{name} 正在請求核准，由你決定。',
     pendingRetry: '{name} 的回合尚未完成。要重試嗎？',
     pendingDiscard: '捨棄 {name} 的回合？已完成的工作不會被復原。',
@@ -880,6 +887,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'راسل المجموعة — اذكر @بوتًا لتكليفه',
     groupDetails: 'تفاصيل المجموعة',
     stopGroup: 'إيقاف المجموعة',
+    stopShort: 'إيقاف',
     pendingApproval: '{name} يطلب موافقة. القرار لك.',
     pendingRetry: 'لم ينتهِ دور {name} بعد. هل تعيد المحاولة؟',
     pendingDiscard: 'هل تريد تجاهل دور {name}؟ لن يتم التراجع عن العمل الذي أُنجز بالفعل.',
@@ -1046,6 +1054,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Сообщение группе — @упомяните, чтобы поручить',
     groupDetails: 'Сведения о группе',
     stopGroup: 'Остановить группу',
+    stopShort: 'Остановить',
     pendingApproval: '{name} просит одобрения. Решать вам.',
     pendingRetry: 'Ход {name} ещё не завершён. Повторить?',
     pendingDiscard: 'Отбросить ход {name}? Уже выполненная работа не будет отменена.',
@@ -1211,6 +1220,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Message au groupe — @mentionnez pour assigner',
     groupDetails: 'Détails du groupe',
     stopGroup: 'Arrêter le groupe',
+    stopShort: 'Arrêter',
     pendingApproval: '{name} demande une approbation. À vous de décider.',
     pendingRetry: 'Le tour de {name} n’est pas terminé. Réessayer ?',
     pendingDiscard: 'Abandonner le tour de {name} ? Le travail déjà effectué ne sera pas annulé.',
@@ -1377,6 +1387,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Nachricht an die Gruppe — @erwähnen, um zuzuweisen',
     groupDetails: 'Gruppendetails',
     stopGroup: 'Gruppe stoppen',
+    stopShort: 'Stoppen',
     pendingApproval: '{name} bittet um Freigabe. Du entscheidest.',
     pendingRetry: 'Der Turn von {name} ist noch nicht abgeschlossen. Erneut versuchen?',
     pendingDiscard: 'Den Turn von {name} verwerfen? Bereits ausgeführte Arbeit wird nicht rückgängig gemacht.',
@@ -1542,6 +1553,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Mensaje al grupo — @menciona para asignar',
     groupDetails: 'Detalles del grupo',
     stopGroup: 'Detener el grupo',
+    stopShort: 'Detener',
     pendingApproval: '{name} pide aprobación. Tú decides.',
     pendingRetry: 'El turno de {name} no ha terminado. ¿Reintentar?',
     pendingDiscard: '¿Descartar el turno de {name}? El trabajo ya realizado no se deshará.',

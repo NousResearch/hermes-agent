@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { ArtifactFilter } from '../artifacts/artifact-utils'
@@ -412,9 +413,7 @@ const ar: LibraryCopy = {
 
 const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function libraryCopy(locale: string): LibraryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const libraryCopy = redesignCopy('library', COPY)
 
 export function useLibraryCopy(): LibraryCopy {
   return libraryCopy(useI18n().locale)

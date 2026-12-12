@@ -1511,23 +1511,38 @@ export function useVoiceConversation({
     }
   }, [handleTurn])
 
+  const resumeRunningTurn = useCallback(async () => {
+    // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and wait
+    // on the turn again; the drive effect re-arms the listener, so speech can steer or cancel it.
+    const conversation = conversationRef.current
+    const current = () => conversationRef.current === conversation && enabledRef.current && !mutedRef.current
+
+    // A mic that will not open is reported by the next listening start; the reply is still spoken.
+    await listener.ensureMic(voiceCopy, current).catch(() => null)
+
+    if (current() && awaitingSpokenResponseRef.current && statusRef.current === 'idle') {
+      setStatus('thinking')
+    }
+  }, [listener, voiceCopy])
+
   const toggleMute = useCallback(() => {
-    setMuted(value => {
-      const next = !value
+    const next = !mutedRef.current
 
-      if (next) {
-        // Muted means no audio leaves the device: the shared mic closes too
-        // and reopens on unmute.
-        clearTurnTimeout()
-        releaseCapture()
-        setStatus('idle')
-      } else if (enabledRef.current && !busyRef.current && statusRef.current === 'idle') {
-        pendingStartRef.current = true
-      }
+    mutedRef.current = next
+    setMuted(next)
 
-      return next
-    })
-  }, [releaseCapture])
+    if (next) {
+      // Muted means no audio leaves the device: the shared mic closes too and reopens on unmute.
+      clearTurnTimeout()
+      releaseCapture()
+      setStatus('idle')
+    } else if (enabledRef.current && statusRef.current === 'idle' && awaitingSpokenResponseRef.current) {
+      void resumeRunningTurn()
+    } else if (enabledRef.current && statusRef.current === 'idle') {
+      // Listening starts now, or once a running typed turn ends.
+      pendingStartRef.current = true
+    }
+  }, [releaseCapture, resumeRunningTurn])
 
   useEffect(() => {
     if (!enabled) {

@@ -20,6 +20,7 @@ import {
   requestComposerGetDraft,
   requestComposerInsert,
   requestComposerInsertAcked,
+  requestComposerQuote,
   requestComposerSetDraft,
   requestModelMenuToggle
 } from './focus'
@@ -531,5 +532,35 @@ describe('insert acknowledgement', () => {
     await new Promise(resolve => window.setTimeout(resolve, 5))
 
     expect(seen).toEqual(['untracked'])
+  })
+})
+
+describe('requestComposerQuote', () => {
+  it('sends a Markdown quote in quote mode to the owning composer', async () => {
+    const seen: unknown[] = []
+    const off = onComposerInsertRequest(detail => seen.push(detail))
+
+    try {
+      expect(requestComposerQuote('line one\nline two', 'tile:abc')).toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(seen).toEqual([{ mode: 'quote', target: 'tile:abc', text: '> line one\n> line two' }])
+    } finally {
+      off()
+    }
+  })
+
+  it('sends nothing for whitespace-only text', async () => {
+    const seen: unknown[] = []
+    const off = onComposerInsertRequest(detail => seen.push(detail))
+
+    try {
+      expect(requestComposerQuote('  \n ', 'main')).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(seen).toEqual([])
+    } finally {
+      off()
+    }
   })
 })

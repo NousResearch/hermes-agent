@@ -102,7 +102,8 @@ export const composerHost = {
 
   /** Append text to a composer's draft through the app's own insert modes
    *  ('block' = paragraph at end, 'inline' = same line, 'prefix' = start —
-   *  the slash-command seat). Acknowledged like `setDraft`: resolves true
+   *  the slash-command seat, 'quote' = paragraph at end with the caret on a
+   *  fresh paragraph below it). Acknowledged like `setDraft`: resolves true
    *  when a mounted surface claimed and applied the text, false when the
    *  text trims to nothing or no surface answers for the address within the
    *  bus settle window — never a silent no-op. */

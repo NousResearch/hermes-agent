@@ -5,7 +5,7 @@
 // AssistantMessage's action bar hide the button entirely when no handler is
 // supplied, matching how onDismissError/onRestoreToMessage already behave.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -29,6 +29,7 @@ const startManualProviderOAuth = vi.hoisted(() => vi.fn())
 const requestModelMenuToggle = vi.hoisted(() => vi.fn<() => boolean>(() => true))
 const requestComposerSubmit = vi.hoisted(() => vi.fn<(text: string, options?: unknown) => boolean>(() => true))
 const requestComposerInsert = vi.hoisted(() => vi.fn())
+const requestComposerQuote = vi.hoisted(() => vi.fn<(text: string, target?: unknown) => boolean>(() => true))
 const openExternalLink = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/external-link', async importOriginal => ({
@@ -39,6 +40,7 @@ vi.mock('@/lib/external-link', async importOriginal => ({
 vi.mock('@/app/chat/composer/focus', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestComposerInsert: (text: string, options?: unknown) => requestComposerInsert(text, options),
+  requestComposerQuote: (text: string, target?: unknown) => requestComposerQuote(text, target),
   requestComposerSubmit: (text: string, options?: unknown) => requestComposerSubmit(text, options),
   requestModelMenuToggle: () => requestModelMenuToggle()
 }))
@@ -515,6 +517,25 @@ describe('error card layout (Error System Overhaul)', () => {
     render(<Harness assistant={truncated()} />)
     fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorContinue }))
     expect(requestComposerInsert).toHaveBeenCalledWith('continue', { target: 'main' })
+  })
+
+  it("quotes the reply into the composer that owns the transcript, not the main chat's", async () => {
+    requestComposerQuote.mockClear()
+
+    const { container } = render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, target: 'tile:abc' }}>
+        <Harness />
+      </ComposerScopeProvider>
+    )
+
+    // The harness also renders the user turn, whose bubble has its own Reply.
+    await screen.findAllByRole('button', { name: en.assistant.thread.reply })
+    const actions = container.querySelector<HTMLElement>('[data-slot="aui_msg-actions"]')!
+    fireEvent.click(within(actions).getByRole('button', { name: en.assistant.thread.reply }))
+
+    expect(requestComposerQuote).toHaveBeenCalledTimes(1)
+    expect(requestComposerQuote.mock.calls[0][1]).toBe('tile:abc')
+    expect(String(requestComposerQuote.mock.calls[0][0]).trim()).not.toBe('')
   })
 
   it('names an out-of-credits turn on its card too: the banner may be off screen', async () => {

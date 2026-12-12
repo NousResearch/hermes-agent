@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 // User messages should render the bare-minimum of markdown: backtick `code`
-// spans and ``` fenced blocks. We deliberately don't pull in the full
+// spans, ``` fenced blocks, and `> ` quote blocks (quote-replies). We deliberately don't pull in the full
 // assistant Markdown pipeline (Streamdown + KaTeX + syntax highlighter)
 // because user input rarely contains structured docs and the heavy pipeline
 // adds a lot of runtime cost per bubble.
@@ -92,6 +92,71 @@ function splitFences(text: string): TopSegment[] {
   return segments
 }
 
+interface QuoteSegment {
+  kind: 'quote'
+  text: string
+}
+
+interface ProseSegment {
+  kind: 'prose'
+  text: string
+}
+
+const QUOTE_LINE_RE = /^ {0,3}>/
+const QUOTE_MARKER_RE = /^ {0,3}> ?/
+const FENCE_LINE_RE = /^ {0,3}```/
+
+/** Split text into runs of `> ` quote lines and the prose between them.
+ *  Fence-aware: a `>` line inside an unquoted ``` block stays code. A quote is
+ *  a block, so blank lines that only separated it from its neighbours are
+ *  dropped rather than rendered as extra empty lines. */
+export function splitQuotes(text: string): Array<ProseSegment | QuoteSegment> {
+  const segments: Array<ProseSegment | QuoteSegment> = []
+  let inFence = false
+
+  for (const line of text.split('\n')) {
+    const quoted = !inFence && QUOTE_LINE_RE.test(line)
+
+    if (!quoted && FENCE_LINE_RE.test(line)) {
+      inFence = !inFence
+    }
+
+    const kind = quoted ? 'quote' : 'prose'
+    const body = quoted ? line.replace(QUOTE_MARKER_RE, '') : line
+    const last = segments[segments.length - 1]
+
+    if (last?.kind === kind) {
+      last.text += `\n${body}`
+    } else {
+      segments.push({ kind, text: body })
+    }
+  }
+
+  if (segments.length === 1) {
+    return segments
+  }
+
+  return segments
+    .map((segment, index): ProseSegment | QuoteSegment => {
+      if (segment.kind === 'quote') {
+        return segment
+      }
+
+      let body = segment.text
+
+      if (index > 0) {
+        body = body.replace(/^\n+/, '')
+      }
+
+      if (index < segments.length - 1) {
+        body = body.replace(/\n+$/, '')
+      }
+
+      return { kind: 'prose', text: body }
+    })
+    .filter(segment => segment.kind === 'quote' || segment.text.trim())
+}
+
 function splitInlineCode(text: string): InlineNode[] {
   const nodes: InlineNode[] = []
   let cursor = 0
@@ -119,11 +184,41 @@ interface UserMessageTextProps {
   className?: string
 }
 
-export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) => {
+export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) => (
+  <span className={cn('block', className)} data-slot="aui_user-message-text">
+    <MessageBlocks text={text} />
+  </span>
+)
+
+/** Quote blocks render as a blockquote whose body goes back through here, so
+ *  nested quotes and quoted code keep their formatting. */
+const MessageBlocks: FC<{ text: string }> = ({ text }) => {
+  const blocks = useMemo(() => splitQuotes(text), [text])
+
+  return (
+    <>
+      {blocks.map((block, index) =>
+        block.kind === 'quote' ? (
+          <blockquote
+            className="my-1 border-l-2 border-(--ui-stroke-secondary) pl-2.5 opacity-75"
+            data-slot="aui_user-quote"
+            key={`quote-${index}`}
+          >
+            <MessageBlocks text={block.text} />
+          </blockquote>
+        ) : (
+          <ProseBlock key={`prose-${index}`} text={block.text} />
+        )
+      )}
+    </>
+  )
+}
+
+const ProseBlock: FC<{ text: string }> = ({ text }) => {
   const top = useMemo(() => splitFences(text), [text])
 
   return (
-    <span className={cn('block', className)} data-slot="aui_user-message-text">
+    <>
       {top.map((segment, segmentIndex) => {
         if (segment.kind === 'fence') {
           return (
@@ -143,7 +238,7 @@ export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) =
           </Fragment>
         )
       })}
-    </span>
+    </>
   )
 }
 

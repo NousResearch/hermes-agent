@@ -14,6 +14,7 @@ import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/componen
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
+import { quoteBlock } from '@/lib/quote-reply'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
 import { $floatingComposerOwner } from './floating-state'
@@ -23,7 +24,9 @@ import { placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 /** Composer routing key. The main chat is `'main'`, the edit composer
  *  `'edit'`; scoped composers (session tiles) use `'tile:<id>'`. */
 export type ComposerTarget = 'edit' | 'main' | (string & {})
-export type ComposerInsertMode = 'block' | 'inline' | 'prefix'
+/** 'quote' appends like 'block' but leaves the caret on a fresh paragraph
+ *  under the text, so a reply typed next is not swallowed by the `> ` quote. */
+export type ComposerInsertMode = 'block' | 'inline' | 'prefix' | 'quote'
 
 export interface FocusDetail {
   target: ComposerTarget
@@ -344,6 +347,23 @@ export const requestComposerInsert = (
   }
 
   dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target), text: trimmed })
+}
+
+/** Reply to a message: seed `target`'s composer with `text` as a Markdown
+ *  quote and focus it. Callers pass the composer that OWNS the message (its
+ *  ComposerScope target, or the selection's `data-composer-target`), so a
+ *  reply from a session tile lands in that tile, not the main chat. */
+export const requestComposerQuote = (text: string, target: ComposerTarget | 'active' = 'active'): boolean => {
+  const quote = quoteBlock(text)
+
+  if (!quote) {
+    return false
+  }
+
+  requestComposerInsert(quote, { mode: 'quote', target })
+  requestComposerFocus(target)
+
+  return true
 }
 
 /** Acked insert for the plugin SDK (`host.composer.insertText`).

@@ -398,6 +398,13 @@ export interface UnspokenTurnSpeech {
   pending: boolean
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
+  /** The same text per bubble, in order: a steer cuts a bubble out of what is spoken by its id. */
+  bubbles: UnspokenBubble[]
+}
+
+export interface UnspokenBubble {
+  id: string
+  text: string
 }
 
 /**
@@ -436,9 +443,8 @@ export function collectUnspokenTurnSpeech(
     }
   }
 
-  let id: string | null = null
   let pending = false
-  const parts: string[] = []
+  const bubbles: UnspokenBubble[] = []
 
   for (const message of messages.slice(spokenIndex + 1)) {
     if (message.role !== 'assistant' || message.hidden) {
@@ -453,15 +459,16 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    id ??= message.id
-    parts.push(text)
+    bubbles.push({ id: message.id, text })
   }
 
-  if (!id) {
+  const first = bubbles[0]
+
+  if (!first) {
     return null
   }
 
-  return { id, pending, text: parts.join('\n\n') }
+  return { bubbles, id: first.id, pending, text: bubbles.map(bubble => bubble.text).join('\n\n') }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()

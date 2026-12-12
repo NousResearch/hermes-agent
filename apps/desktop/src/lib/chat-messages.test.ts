@@ -1529,7 +1529,12 @@ describe('collectUnspokenTurnSpeech', () => {
       assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
     ]
 
-    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({ id: 'a2', pending: false, text: 'The top story is about Rust.' })
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      bubbles: [{ id: 'a2', text: 'The top story is about Rust.' }],
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
   })
 
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {

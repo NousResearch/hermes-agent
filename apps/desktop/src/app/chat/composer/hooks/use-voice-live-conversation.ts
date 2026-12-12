@@ -14,7 +14,7 @@ import {
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
-import { replySentences, SpokenLedger, unfinishedTail, unheardAnswerContext } from '@/lib/voice-live-reply'
+import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
@@ -49,9 +49,27 @@ const FINISHED_NOTE_HOLD_MS = 2_000
 const FINISHED_NOTE_POLL_MS = 300
 
 interface PendingVoiceResponse {
+  /** The reply's bubbles in order (`text` is them joined on a blank line). */
+  bubbles: readonly { id: string; text: string }[]
   id: string
   pending: boolean
   text: string
+}
+
+/** The part of the reply after the bubble a steer cut off. The cut bubble is tracked by id, so the
+ *  words it still gains before the redirect seals it are never voiced either; nor is anything above
+ *  it (the answer the user steered away from). Null when nothing follows it yet. */
+function afterSteerCut(response: null | PendingVoiceResponse, cutId: null | string): null | PendingVoiceResponse {
+  const cut = cutId && response ? response.bubbles.findIndex(bubble => bubble.id === cutId) : -1
+
+  if (!response || cut < 0) {
+    return response
+  }
+
+  const bubbles = response.bubbles.slice(cut + 1)
+  const first = bubbles[0]
+
+  return first ? { ...response, bubbles, id: first.id, text: bubbles.map(bubble => bubble.text).join('\n\n') } : null
 }
 
 interface VoiceLiveConversationOptions {
@@ -241,6 +259,8 @@ export function useVoiceLiveConversation({
   const ledgerRef = useRef<null | SpokenLedger>(null)
   ledgerRef.current ??= new SpokenLedger()
   const ledger = ledgerRef.current
+  /** The bubble the last steer cut off (see `afterSteerCut`); once that reply is consumed it matches nothing. */
+  const steerCutRef = useRef<null | string>(null)
   // Submitted while the superseded turn still ran: its busy is not this request's.
   const awaitingFreshTurnRef = useRef(false)
   // How long idle must hold before the turn counts as over (longer right after a steer).
@@ -426,7 +446,7 @@ export function useVoiceLiveConversation({
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
   const unheardFinishedAnswer = useCallback((): string[] => {
-    const response = latest.current.pendingResponse()
+    const response = afterSteerCut(latest.current.pendingResponse(), steerCutRef.current)
 
     if (!response || response.pending || busyRef.current) {
       return []
@@ -660,8 +680,11 @@ export function useVoiceLiveConversation({
         if (options?.action === 'steer' && busyRef.current && onSteer) {
           // The redirect restarts the turn: a longer quiet spell before it counts as over.
           idleHoldMsRef.current = STEER_SETTLE_MS
-          // It also cuts the answer mid-sentence: that fragment is never spoken.
-          ledger.mark(unfinishedTail(latest.current.pendingResponse()?.text ?? ''))
+          // It also cuts the answer off: the bubble streaming now (whatever words it still gains before
+          // the redirect seals it) and everything above it are never spoken; the redirected answer is
+          // a fresh reply after it.
+          steerCutRef.current = latest.current.pendingResponse()?.bubbles.at(-1)?.id ?? steerCutRef.current
+          ledger.clear()
           void Promise.resolve(onSteer(prompt))
             .catch(() => false)
             .then(accepted => {
@@ -856,7 +879,7 @@ export function useVoiceLiveConversation({
       trackBusy()
       sendProgressNote()
 
-      const response = latest.current.pendingResponse()
+      const response = afterSteerCut(latest.current.pendingResponse(), steerCutRef.current)
       const now = Date.now()
       speakWhileWaiting(now, Boolean(response))
 

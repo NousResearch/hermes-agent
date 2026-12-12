@@ -82,6 +82,11 @@ _TASK_ID = _arg("task_id")
 _TASK_IDS = _arg("task_ids", nargs="+")
 _SLUG = _arg("slug")
 _TENANT = _arg("--tenant", help="Tenant namespace")
+_FEATURE = _arg(
+    "--feature",
+    help="Short feature slug (e.g. 'changelog') tagging the feature this card "
+         "builds. Children inherit the parent's tag unless set here; two "
+         "parents on different features are rejected.")
 _PRIORITY = _arg("--priority", type=int, default=0, help="Priority tiebreaker")
 _RECLAIM_REASON = _reason("Human-readable reason (recorded on the reclaimed event)")
 _NOTIFY_TARGET = (
@@ -166,6 +171,7 @@ _SPECS = [
                   "Mutually exclusive with --body."),
         _arg("--assignee", help="Profile name to assign"),
         _arg("--parent", action="append", default=[], help="Parent task id (repeatable)"),
+        _FEATURE,
         _arg("--workspace",
              help="scratch | worktree | worktree:<path> | dir:<path> (default: scratch; "
                   "an explicit 'scratch' also opts out of a project-scoped board's project)"),
@@ -237,6 +243,7 @@ _SPECS = [
         _arg("--assignee"),
         _arg("--status", choices=sorted(kb.VALID_STATUSES)),
         _arg("--tenant"),
+        _FEATURE,
         _arg("--session",
              help="Filter by originating chat/agent session id (set on tasks created from inside an ACP loop)"),
         _arg("--archived", action="store_true", help="Include archived tasks"),

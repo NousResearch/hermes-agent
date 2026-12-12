@@ -74,6 +74,9 @@ Rules:
     and the system will route to the default_assignee.
   - Each child task body is what a fresh worker will read with no other
     context — be specific about goal, approach, and acceptance criteria.
+  - Feature tag: every child automatically inherits the root card's feature
+    slug (shown as "Feature" below), so a feature's cards and PRs group
+    together. Do NOT invent per-child tags — decomposition keeps the tag.
 
 When the task is genuinely a single unit of work (no useful decomposition),
 return:
@@ -96,6 +99,7 @@ No preamble, no closing remarks, no code fences. Output only the JSON object.
 
 _USER_TEMPLATE = """Task id: {task_id}
 Title: {title}
+Feature: {feature}
 Body:
 {body}
 

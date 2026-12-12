@@ -5226,6 +5226,7 @@ export const esOverrides = {
       worked: 'Trabajó',
       workedFor: duration => `Trabajó durante ${duration}`,
       turnDuration: duration => `Este turno tomó ${duration}`,
+      reviewGroup: count => `${count} revisiones de automejora`,
       today: time => `Hoy, ${time}`,
       yesterday: time => `Ayer, ${time}`,
       copy: 'Copiar',

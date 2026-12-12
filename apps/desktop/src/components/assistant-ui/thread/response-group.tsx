@@ -7,6 +7,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
   finiteSeconds,
@@ -37,6 +38,9 @@ export function responseMessageRole(message: GroupMessage): string {
   return background ? 'background' : message.role
 }
 
+/** The marker status.ts types a `review.summary` notice with (SystemMessage paints it). */
+const REVIEW_NOTICE_RE = /^review:/
+
 export const ResponseMessageIds = createContext<readonly string[]>([])
 
 interface ResponseMessagesProps {
@@ -51,6 +55,8 @@ interface ResponseRow {
   role: string
   hasText: boolean
   rows: number[]
+  /** A self-improvement review notice (SystemMessage's `review:` row). */
+  review?: boolean
 }
 
 interface ResponseSection {
@@ -62,6 +68,8 @@ interface ResponseSection {
   response: boolean
   /** The user row the response answers, which times its work. */
   promptId?: string
+  /** A run of self-improvement review notices. */
+  review?: boolean
 }
 
 type ThreadMessages = readonly (GroupMessage & { id: string })[]
@@ -107,7 +115,9 @@ export const ResponseMessages = memo(
                   id,
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
-                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])]
+                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
+                  ...(message.role === 'system' &&
+                    REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true })
                 }
               ]
             : []
@@ -128,10 +138,11 @@ export const ResponseMessages = memo(
         const response = row.role === 'assistant' || row.role === 'background'
         const previous = result.at(-1)
 
+        // Back-to-back review notices share one line (ReviewNoteGroup), like responses share a section.
         const section: ResponseSection =
-          response && previous?.response
-            ? previous
-            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId }
+          (response && previous?.response) || (row.review && previous?.review)
+            ? previous!
+            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId, review: row.review }
 
         if (section !== previous) {
           result.push(section)
@@ -157,6 +168,8 @@ export const ResponseMessages = memo(
             ))}
           </TurnWorkSection>
         </ResponseMessageIds.Provider>
+      ) : section.review && section.ids.length > 1 ? (
+        <ReviewNoteGroup components={components} ids={section.ids} key={section.key} />
       ) : (
         <ThreadPrimitive.Unstable_MessageById components={components} key={section.key} messageId={section.ids[0]!} />
       )

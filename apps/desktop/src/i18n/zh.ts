@@ -4647,6 +4647,7 @@ export const zhOverrides = {
       worked: '已工作',
       workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本轮耗时 ${duration}`,
+      reviewGroup: count => `${count} 次自我改进回顾`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
       copy: '复制',

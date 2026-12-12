@@ -101,6 +101,12 @@ class RangeHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
+class RangeServer(HTTPServer):
+    # The downloader opens eight ranges concurrently. macOS resets connections
+    # that overflow the default listen queue while this server handles a request.
+    request_queue_size = 64
+
+
 def _reset_handler() -> None:
     RangeHandler.payloads = {}
     RangeHandler.ranges_seen = []
@@ -114,7 +120,7 @@ def _reset_handler() -> None:
 @pytest.fixture
 def dl_server():
     _reset_handler()
-    server = HTTPServer(("127.0.0.1", 0), RangeHandler)
+    server = RangeServer(("127.0.0.1", 0), RangeHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

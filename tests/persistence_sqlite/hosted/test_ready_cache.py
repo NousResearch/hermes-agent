@@ -96,9 +96,18 @@ def test_a_recreated_file_with_the_same_size_and_mtime_never_reuses_the_answer(t
 
     assert _step_current(ready_true, path, lambda: nullcontext(None))
     assert len(evaluations) == 1
-    path.unlink()
-    path.write_bytes(b"0" * 64)
-    os.utime(path, ns=(original[2], original[2]))
+    # The replacement is built while the original is still linked, with an fd held on it so its inode
+    # cannot be freed and recycled (ext4 reuses a freed inode for the very next create), then
+    # os.replace'd onto the path. The new file therefore always carries a different inode; an
+    # unlink-then-create would only hold on filesystems that do not recycle.
+    held = os.open(path, os.O_RDONLY)
+    try:
+        replacement = tmp_path / "replacement.db"
+        replacement.write_bytes(b"0" * 64)
+        os.utime(replacement, ns=(original[2], original[2]))
+        os.replace(replacement, path)
+    finally:
+        os.close(held)
     replaced = _file_shape(path)
     assert replaced[1] != original[1] and replaced[2] == original[2] and replaced[3] == original[3]
     assert _step_current(ready_true, path, lambda: nullcontext(None))

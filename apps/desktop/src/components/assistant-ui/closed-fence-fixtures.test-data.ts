@@ -1,0 +1,11 @@
+// Each payload includes the final line ending before its closing delimiter.
+const sentences = ['The quarterly report shows steady growth across all sectors.',
+  'Regional performance exceeded expectations by twelve percent.',
+  'Customer retention rates improved for the third consecutive month.', ''].join('\n')
+
+export const closedFences = [
+  ...['', 'text', 'txt', 'text title=sample.txt', 'gdscript'].map(info => ({ info, body: sentences })),
+  { info: 'yaml', body: 'providers:\n  - name: deepseek\n  - name: openai\n' },
+  { info: 'widgettag', body: '- Note: **important** step here\n- Follow the downgrade guide\n' },
+  { info: 'prompt', body: '1. 这是一个较长的中文提示词，包含编号和具体步骤说明。\n2. 第二行继续描述用户希望保留的完整提示词内容。\n' },
+]

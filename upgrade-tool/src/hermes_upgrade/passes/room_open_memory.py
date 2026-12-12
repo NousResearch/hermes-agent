@@ -23,6 +23,8 @@ class Memory:
     import_pending: bool = False
     unreadable: bool = False
     journal_pending: bool = False
+    existing: bool = True
+    journal_after: str = "inherit"
 
 
 type State = PassState[Memory]

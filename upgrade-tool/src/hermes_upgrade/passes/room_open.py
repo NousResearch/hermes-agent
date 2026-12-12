@@ -1,4 +1,16 @@
-"""Prepare authority in each startup placement; import only into the root shared store."""
+"""Prepare authority in startup placements; import only into the root shared store.
+
+Router claims are class (c) starting in 0.23.0: the fixed declaration is
+independent of which call will acquire it. The target `_claim` and final
+`claim_router_call`/`release_router_call` consume that declaration; no row
+operation is replayed (class (b)).
+
+| Target | Declaration and consumer |
+| --- | --- |
+| 0.23.0 | v0.23.0:tui_gateway/hosted_room_router_call.py:85-87,105-125 |
+| 0.23.4 | v0.23.4:persistence/sqlite/gateway/hosted_rooms.py:68-70,764-786 |
+| 1.0.2 | v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:69-71,862-884 |
+"""
 
 import re
 import sqlite3
@@ -9,7 +21,7 @@ import yaml
 from ruamel.yaml.error import YAMLError
 
 from hermes_upgrade import git_tag
-from hermes_upgrade.engine.api import HomeView, StepContext, UpgradeError
+from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
 from hermes_upgrade.passes.machine import Machine
@@ -18,14 +30,23 @@ from hermes_upgrade.passes.room_open_memory import (
     SHARED_DB,
     STATE_DB,
     Memory,
+    State,
     apply_journal,
     journal_action,
     needs_import,
     read_config,
 )
-from hermes_upgrade.routines import rooms_import_pre_isolation, rooms_reconcile_authority
+from hermes_upgrade.routines import (
+    rooms_import_pre_isolation,
+    rooms_reconcile_authority,
+    rooms_router_claims_schema,
+)
 
-VARIANTS = (*rooms_reconcile_authority.VARIANTS, *rooms_import_pre_isolation.VARIANTS)
+VARIANTS = (
+    *rooms_reconcile_authority.VARIANTS,
+    *rooms_import_pre_isolation.VARIANTS,
+    *rooms_router_claims_schema.VARIANTS,
+)
 
 
 def _members(ctx: StepContext) -> Iterator[Member]:
@@ -145,25 +166,41 @@ def _open_work(
             memory = Memory(
                 needs_import(conn, key, ctx.target), journal_pending=write_open and action == "wal"
             )
-        if write:
-            conn = home.store(key)
-            apply_journal(conn, machine, action)
+    except (OSError, sqlite3.Error):
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(unreadable=True, existing=False)
+        return
+    if write:
+        # Staging failures belong to the tool, not the tagged SQLite opener.
+        conn = home.store(key)
+    try:
+        if write and conn is not None:
             memory = Memory(needs_import(conn, key, ctx.target))
-            if created:
-                # v2026.9.21:hermes_cli/sqlite_util.py:42-63 and v1.0.2:_hosted_store.py:72-76
-                # create via sqlite3.connect, without chmod. Canonical holder creation is state-open.
-                home.chmod(key, machine.created_mode())
-    except (OSError, sqlite3.Error, UpgradeError):
+            if created or not since(ctx.target, "0.23.0"):
+                apply_journal(conn, machine, action)
+            else:
+                memory.journal_after = action
+    except sqlite3.Error:
         if write and created and home.info(key, follow_symlinks=False) is not None:
             home.remove(key)
         with closing(sqlite3.connect(":memory:")) as empty:
-            yield empty, Memory(unreadable=True)
+            yield empty, Memory(unreadable=True, existing=False)
         return
+    if write and created:
+        # v2026.9.21:hermes_cli/sqlite_util.py:42-63 and v1.0.2:_hosted_store.py:72-76
+        # create via sqlite3.connect, without chmod. Canonical holder creation is state-open.
+        home.chmod(key, machine.created_mode())
     if conn is not None and memory is not None:
         yield conn, memory
     else:
         with closing(sqlite3.connect(":memory:")) as empty:
-            yield empty, Memory(needs_import(empty, key, ctx.target))
+            yield empty, Memory(needs_import(empty, key, ctx.target), existing=False)
+
+
+def _save(conn: sqlite3.Connection, state: State, stopped: bool) -> None:
+    # Journal mode commits outside the schema transaction; don't publish it on a failed declaration.
+    if not stopped and state.extra.journal_after != "inherit":
+        apply_journal(conn, state.machine, state.extra.journal_after)
 
 
 def _boundary(target: str) -> str:
@@ -180,6 +217,7 @@ BINDING = Binding(
     _open_work,
     members=_members,
     writes=_writes,
+    save=_save,
     groups={
         t: (Group(slots[0].name, slots[-1].name, "atomic", _boundary(t)),)
         for t, plan in PLANS.items()

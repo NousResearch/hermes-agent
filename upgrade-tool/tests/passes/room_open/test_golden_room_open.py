@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
-from test_room_open import execute
+from test_room_open import CLAIMS_SQL, execute, query
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
@@ -41,6 +41,11 @@ SHARED = harness.Owned(
     }, tables=CORE | {"hosted_room_legacy_imports"},
 )
 ENGINE = [harness.Owned(".upgrade"), harness.Owned(".upgrade/**")]
+CLAIMS = [
+    harness.Owned(path, objects={"hosted_room_router_claims", "sqlite_autoindex_hosted_room_router_claims_1"},
+                  tables={"hosted_room_router_claims"})
+    for path in ("state.db", "shared-state.db")
+]
 OWED_REVOCATIONS = [
     harness.Owned(path, objects={"hosted_room_owed_revokes", "sqlite_autoindex_hosted_room_owed_revokes_1"},
                   tables={"hosted_room_owed_revokes"})
@@ -97,6 +102,29 @@ def opener_input(lineage, source, target, scratch):
     return root
 
 
+CLAIMS_CATALOG = (
+    "SELECT type,name,sql FROM sqlite_master WHERE tbl_name='hosted_room_router_claims' ORDER BY name"
+)
+CLAIMS_ROWS = "SELECT * FROM hosted_room_router_claims ORDER BY room_id, discussion_event_id"
+
+
+def check_claims(root, oracle, old_rows, configured):
+    # The driver never invokes router claims. Use its input rows and the tagged
+    # declaration independently; page allocation depends on unrelated driver actions.
+    candidates = {root / "shared-state.db"}
+    if configured or (root / "gateway_state.json").is_file():
+        candidates.add(root / "state.db")
+    if configured:
+        candidates.add(root / "profiles/fixture/state.db")
+    for path in [*root.rglob("state.db"), *root.rglob("shared-state.db")]:
+        expected = old_rows.get(path)
+        if expected is not None or path in candidates:
+            assert query(path, CLAIMS_CATALOG) == oracle, path
+            assert query(path, CLAIMS_ROWS) == (expected or []), path
+        else:
+            assert query(path, CLAIMS_CATALOG) == [], path
+
+
 def compare(root: Path, lineage: str, source: str, target: str) -> None:
     # Before isolation, only the root state is a startup placement. The driver also opens
     # fixture paths explicitly; do not make those extra calls part of the production gate.
@@ -105,8 +133,9 @@ def compare(root: Path, lineage: str, source: str, target: str) -> None:
     harness.assert_owned_matches(root, lineage, target, owned=owned + prerequisites)
     if (lineage, target) != ("0.21.4", "0.23.1"):
         fixture = [harness.Owned("config.yaml")] if target in {"0.22.7", "0.23.1"} else []
+        claims = CLAIMS if RELEASES.index(target) >= RELEASES.index("0.23.0") else []
         harness.assert_rest_untouched(
-            root, lineage, source, owned=[*owned, *prerequisites, *ENGINE, *fixture]
+            root, lineage, source, owned=[*owned, *prerequisites, *ENGINE, *fixture, *claims]
         )
 
 
@@ -117,14 +146,25 @@ def test_golden(tmp_path, lineage, source, target):
     before = harness.snapshot(root) if reconstructed else None
     configured = target in {"0.22.7", "0.23.1"}
     config_before = (root / "config.yaml").read_bytes() if configured else None
+    claims_active = RELEASES.index(target) >= RELEASES.index("0.23.0")
+    old_claims = {}
+    if claims_active:
+        for path in [*root.rglob("state.db"), *root.rglob("shared-state.db")]:
+            if query(path, CLAIMS_CATALOG):
+                old_claims[path] = query(path, CLAIMS_ROWS)
+        with closing(sqlite3.connect(":memory:")) as oracle:
+            oracle.execute(CLAIMS_SQL)
+            claims_catalog = oracle.execute(CLAIMS_CATALOG).fetchall()
     _, result = execute(root, target)
     assert not result.owed
+    if claims_active:
+        check_claims(root, claims_catalog, old_claims, configured)
     if config_before is not None:
         assert (root / "config.yaml").read_bytes() == config_before
     compare(root, lineage, source, target)
     if before is not None:
         after = harness.snapshot(root)
-        owned = [*OWED_REVOCATIONS, *ENGINE]
+        owned = [*OWED_REVOCATIONS, *CLAIMS, *ENGINE]
         outside = [rest.format() for path in sorted(before.keys() | after.keys())
                    for change in harness.changes(path, after.get(path), before.get(path), target, expand=True)
                    if (rest := change.partition(owned)[1])]
@@ -136,6 +176,12 @@ def test_golden(tmp_path, lineage, source, target):
 def test_later(tmp_path, lineage, later):
     root = harness.stage(lineage, later, tmp_path)
     paths = [*root.rglob("state.db"), *root.rglob("shared-state.db")]
+    # The driver didn't exercise the router verb. Settle its one lazy declaration
+    # before checking that already-current later images aren't rewritten.
+    for path in (root / "state.db", root / "shared-state.db"):
+        if path.is_file():
+            with closing(sqlite3.connect(path)) as db:
+                db.execute(CLAIMS_SQL)
     before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in paths]
     reporter, result = execute(root, "0.23.1")
     assert not result.owed

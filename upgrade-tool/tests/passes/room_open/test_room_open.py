@@ -11,8 +11,8 @@ import pytest
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
-from hermes_upgrade.engine.home import discover
-from hermes_upgrade.engine.runner import run
+from hermes_upgrade.engine.home import View, discover
+from hermes_upgrade.engine.runner import MigrationRolledBackError, run
 from hermes_upgrade.passes import plan, registry, room_open
 from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.machine import Machine
@@ -342,6 +342,83 @@ def test_failed_write_opener_does_not_stop_canonical_sibling(tmp_path, monkeypat
     assert any("room-open" in item.message for item in result.owed)
     assert shared.read_bytes() == before
     assert query(profile / "state.db", "SELECT room_id FROM hosted_rooms") == []
+
+
+# v0.23.0:tui_gateway/hosted_room_router_call.py:85-87,105-110 (DDL only).
+CLAIMS_SQL = """CREATE TABLE IF NOT EXISTS hosted_room_router_claims (
+    room_id TEXT NOT NULL, discussion_event_id TEXT NOT NULL, owner TEXT NOT NULL, expires_at REAL NOT NULL,
+    PRIMARY KEY(room_id, discussion_event_id))"""
+
+
+def physical(path):
+    info = path.stat()
+    return path.read_bytes(), info.st_ino, S_IMODE(info.st_mode), info.st_mtime_ns
+
+
+@pytest.mark.parametrize("target", ["0.23.0", "0.23.4", "1.0.2"])
+def test_router_claims_declaration_and_inode_stability(tmp_path, target):
+    db = tmp_path / "shared-state.db"
+    create(db, "CREATE TABLE unrelated(note)")
+    oracle = tmp_path / "oracle.db"
+    create(oracle, CLAIMS_SQL)
+    _, result = execute(tmp_path, target)
+    assert not result.owed
+    schema = (
+        "SELECT type,name,sql FROM sqlite_master WHERE tbl_name='hosted_room_router_claims' ORDER BY name"
+    )
+    assert query(db, schema) == query(oracle, schema)
+    assert query(db, "SELECT * FROM hosted_room_router_claims") == []
+    # The next opener cannot take over or expire a previous owner's row.
+    create(db, "INSERT INTO hosted_room_router_claims VALUES ('r','e','old-owner',0)")
+    before = physical(db)
+    reporter, result = execute(tmp_path, target)
+    assert not result.owed
+    assert reporter.step_finished.call_args.kwargs["skipped"]
+    assert physical(db) == before
+    assert query(db, "SELECT * FROM hosted_room_router_claims") == [("r", "e", "old-owner", 0)]
+
+
+def test_router_claims_do_not_create_absent_placement(tmp_path):
+    _, result = execute(tmp_path, "0.23.0")
+    assert not result.owed
+    assert not (tmp_path / "shared-state.db").exists()
+    assert not (tmp_path / "state.db").exists()
+
+
+def test_router_claims_sqlite_failure_keeps_bytes_and_allows_sibling(tmp_path):
+    shared = tmp_path / "shared-state.db"
+    collision = "CREATE TABLE unrelated(note); CREATE INDEX hosted_room_router_claims ON unrelated(note)"
+    create(shared, collision)
+    oracle = tmp_path / "oracle.db"
+    create(oracle, collision)
+    with pytest.raises(sqlite3.OperationalError, match="already an index named hosted_room_router_claims"):
+        create(oracle, CLAIMS_SQL)
+    (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    before = physical(shared)
+    _, result = execute(tmp_path, "0.23.0")
+    assert len(result.owed) == 1
+    assert "G24" in result.owed[0].message
+    assert physical(shared) == before
+    assert query(profile / "state.db", "SELECT * FROM hosted_room_router_claims") == []
+
+
+def test_router_claims_staging_failure_is_fatal_with_cause(tmp_path, monkeypatch):
+    path = tmp_path / "shared-state.db"
+    create(path, "CREATE TABLE unrelated(note)")
+    before = physical(path)
+    failure = OSError("staging medium failed")
+
+    def fail(_home, _key):
+        raise failure
+
+    monkeypatch.setattr(View, "store", fail)
+    with pytest.raises(MigrationRolledBackError, match="staging medium failed") as caught:
+        execute(tmp_path, "0.23.0")
+    assert caught.value.__cause__ is failure
+    assert physical(path) == before
 
 
 @pytest.mark.parametrize("version", [1, 9999])

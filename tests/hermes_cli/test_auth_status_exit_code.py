@@ -106,6 +106,23 @@ def test_json_mode_prints_nothing_but_the_object(status_seams, capsys):
     assert capsys.readouterr().out.strip().startswith("{")
 
 
+def test_json_mode_drains_heal_notices_instead_of_printing_them(status_seams, monkeypatch, capsys):
+    """stdout carries the object alone, so a heal notice is drained rather than rendered."""
+    drained: list[str] = []
+    printed: list[str] = []
+    monkeypatch.setattr(
+        auth_commands.auth_mod, "consume_oauth_heal_notices",
+        lambda: drained.append("drained") or ["healed the forked grant"])
+    monkeypatch.setattr(auth_commands, "_print_oauth_heal_notices", lambda: printed.append("human"))
+    status_seams({"logged_in": True, "auth_type": "oauth"})
+
+    _run(json=True)
+
+    assert drained == ["drained"]
+    assert printed == []
+    assert json.loads(capsys.readouterr().out)["logged_in"] is True
+
+
 def test_json_rejected_for_a_plugin_provider_that_owns_its_status(status_seams, monkeypatch, capsys):
     """Core cannot promise JSON-only stdout when a plugin's auth_handler renders the report."""
     monkeypatch.setattr(auth_commands, "plugin_auth_handler", lambda provider: (lambda action, args: True))
@@ -138,3 +155,17 @@ def test_parser_accepts_json_flag_and_defaults_it_off():
     build_auth_parser(parser.add_subparsers(), cmd_auth=lambda args: None)
     assert parser.parse_args(["auth", "status", "nous", "--json"]).json is True
     assert parser.parse_args(["auth", "status", "nous"]).json is False
+
+
+def test_parsed_json_flag_drives_the_command_contract(status_seams, capsys):
+    """The two halves agree end to end: real argv in, JSON object out, exit 1 on logged out."""
+    parser = argparse.ArgumentParser()
+    build_auth_parser(parser.add_subparsers(), cmd_auth=lambda args: None)
+    args = parser.parse_args(["auth", "status", PROVIDER, "--json"])
+    status_seams({"logged_in": False})
+
+    with pytest.raises(SystemExit) as exc:
+        auth_commands.auth_status_command(args)
+
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["provider"] == PROVIDER

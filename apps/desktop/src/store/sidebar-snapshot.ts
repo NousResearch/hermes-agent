@@ -27,6 +27,7 @@
 import { atom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
+import { sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
@@ -76,12 +77,14 @@ interface PaintedScope {
 let painted: PaintedScope = { key: null, source: 'none' }
 let persistTimer: number | undefined
 let bootInstalled = false
+// Serialized `rows` payload last persisted (or hydrated) per scope so unchanged
+// periodic sidebar refreshes skip rewriting ~240 KB + the scope index into LevelDB.
+const lastSavedRowsByScope = new Map<string, string>()
 // The last resolved machine this window published. `$connection` goes null on
 // a reconnect blip, and cold boot has no descriptor yet; keeping the observed
 // coordinate means an empty atom is never read as "this is the local machine".
 let observedMachine = 'local'
 let connectionObserved = false
-
 function observeConnection(): void {
   if ($connection.get()) {
     observedMachine = sidebarSnapshotMachineKey($connection.get())
@@ -91,13 +94,18 @@ function observeConnection(): void {
 
 /** The machine coordinate a snapshot key is scoped to. A registry id alone is
  *  not enough: a Settings apply can re-point the same id at a different
- *  backend, so the resolved base URL rides along. Local keeps the bare
+ *  backend, so the endpoint rides along. For SSH that is the host, not the
+ *  base URL: the tunnel's loopback port changes every launch, and a cache
+ *  keyed on it never paints a relaunch (HADESK-478). The configured SSH
+ *  port does ride along (`sshTargetKey`). Local keeps the bare
  *  coordinate every single-backend install already shares. */
 export function sidebarSnapshotMachineKey(connection: HermesConnection | null | undefined): string {
   const connectionId = connection?.connectionId?.trim()
 
   if (connection && connectionId && connectionId !== 'local') {
-    return `registry:${encodeURIComponent(connectionId)}:${encodeURIComponent(connection.baseUrl ?? '')}`
+    const endpoint = connection.remoteKind === 'ssh' ? `ssh:${sshTargetKey(connection)}` : (connection.baseUrl ?? '')
+
+    return `registry:${encodeURIComponent(connectionId)}:${encodeURIComponent(endpoint)}`
   }
 
   if (connection?.mode === 'remote') {
@@ -161,6 +169,7 @@ export function currentSidebarSnapshotScope(): null | string {
  *  not listed here is deliberately dropped before it reaches localStorage. */
 const SNAPSHOT_ROW_FIELDS = [
   'title',
+  'title_source',
   'profile',
   'connection_id',
   'source',
@@ -179,6 +188,8 @@ const SNAPSHOT_ROW_FIELDS = [
   'parent_session_id',
   '_reset_from',
   '_branched_from',
+  'fork_after_row_id',
+  'first_branch_message',
   '_lineage_root_id',
   '_lineage_ids',
   'continuation_kind',
@@ -245,6 +256,10 @@ function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
 const number = (value: unknown, fallback = 0): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
 const optionalNumber = (value: unknown): null | number => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 const optionalString = (value: unknown): null | string => (typeof value === 'string' ? value : null)
+const optionalTitleSource = (value: unknown): SessionInfo['title_source'] =>
+  value === 'user' || value === 'llm' || value === 'derived' ? value : undefined
+const optionalNonNegativeInt = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 
 const stringList = (value: unknown): string[] | undefined =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
@@ -267,6 +282,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
   const parsed: SessionInfo = {
     id,
     title: optionalString(row.title),
+    title_source: optionalTitleSource(row.title_source),
     profile: typeof row.profile === 'string' ? row.profile : undefined,
     connection_id: typeof row.connection_id === 'string' ? row.connection_id : undefined,
     source: optionalString(row.source),
@@ -284,6 +300,8 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     parent_session_id: optionalString(row.parent_session_id),
     _reset_from: optionalString(row._reset_from),
     _branched_from: optionalString(row._branched_from),
+    fork_after_row_id: optionalNonNegativeInt(row.fork_after_row_id),
+    first_branch_message: typeof row.first_branch_message === 'string' ? row.first_branch_message : undefined,
     _lineage_root_id: optionalString(row._lineage_root_id),
     _lineage_ids: stringList(row._lineage_ids),
     continuation_kind: row.continuation_kind === 'compression' ? 'compression' : undefined,
@@ -317,7 +335,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
 
 /** Decode a raw stored value. Returns null for absence, malformed JSON, a
  *  different schema, or a non-array payload — "no usable cache". */
-export function decodeSidebarSnapshot(raw: null | string): null | SessionInfo[] {
+function decodeStoredSnapshot(raw: null | string): null | { rows: SessionInfo[]; rowsJson: string } {
   if (raw === null) {
     return null
   }
@@ -340,11 +358,18 @@ export function decodeSidebarSnapshot(raw: null | string): null | SessionInfo[] 
     return null
   }
 
-  return stored.rows.slice(0, SIDEBAR_SNAPSHOT_MAX_ROWS).flatMap(row => {
+  const bounded = stored.rows.slice(0, SIDEBAR_SNAPSHOT_MAX_ROWS)
+  const rows = bounded.flatMap(row => {
     const parsedRow = parseStoredRow(row)
 
     return parsedRow ? [parsedRow] : []
   })
+
+  return { rows, rowsJson: JSON.stringify(bounded) }
+}
+
+export function decodeSidebarSnapshot(raw: null | string): null | SessionInfo[] {
+  return decodeStoredSnapshot(raw)?.rows ?? null
 }
 
 function readIndex(): SnapshotIndexEntry[] {
@@ -375,14 +400,20 @@ function readIndex(): SnapshotIndexEntry[] {
   }
 }
 
-function writeIndex(entries: SnapshotIndexEntry[]): void {
-  writeKey(SIDEBAR_SNAPSHOT_INDEX_KEY, JSON.stringify(entries))
+function writeIndex(entries: SnapshotIndexEntry[]): boolean {
+  return writeKey(SIDEBAR_SNAPSHOT_INDEX_KEY, JSON.stringify(entries))
+}
+
+function isNewestInIndex(key: string): boolean {
+  const entries = readIndex()
+
+  return entries.length > 0 && entries.reduce((a, b) => (b.at >= a.at ? b : a)).key === key
 }
 
 /** Record `key` as freshly written, evicting the oldest scopes (and deleting
  *  their keys) past the cap. A corrupt index is replaced, not trusted. */
-function touchIndex(key: string, at: number): void {
-  const entries = readIndex().filter(entry => entry.key !== key)
+function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] = readIndex()): boolean {
+  const entries = baseEntries.filter(entry => entry.key !== key)
   entries.push({ key, at })
 
   if (entries.length > SIDEBAR_SNAPSHOT_MAX_SCOPES) {
@@ -392,12 +423,65 @@ function touchIndex(key: string, at: number): void {
       const evicted = entries.shift()
 
       if (evicted) {
+        lastSavedRowsByScope.delete(evicted.key)
         writeKey(evicted.key, null)
       }
     }
   }
 
-  writeIndex(entries)
+  return writeIndex(entries) && entries.some(entry => entry.key === key)
+}
+
+/** Evict oldest cached scopes one at a time when a write hits quota, stopping
+ *  immediately if deletion itself fails (e.g. read-only storage). */
+function writeWithQuotaRecovery(scopeKey: string, encoded: string, savedAt: number): boolean {
+  if (writeKey(scopeKey, encoded)) {
+    return touchIndex(scopeKey, savedAt)
+  }
+
+  const remaining = readIndex().sort((a, b) => a.at - b.at)
+  let indexDirty = false
+
+  for (let i = 0; i < remaining.length; ) {
+    const candidate = remaining[i]
+
+    if (!candidate || candidate.key === scopeKey) {
+      i += 1
+      continue
+    }
+
+    if (!writeKey(candidate.key, null)) {
+      break
+    }
+
+    remaining.splice(i, 1)
+    lastSavedRowsByScope.delete(candidate.key)
+    indexDirty = true
+
+    if (writeKey(scopeKey, encoded)) {
+      return touchIndex(scopeKey, savedAt, remaining)
+    }
+  }
+
+  if (indexDirty) {
+    writeIndex(remaining)
+  }
+
+  return false
+}
+
+/** Drop memoized rows for scopes the newest index no longer lists. A second
+ *  window can replace the shared index from a stale read without touching this
+ *  window's page key, so the memo must not suppress the identical refresh that
+ *  would put the page back under eviction. */
+function invalidateUnindexedMemos(): void {
+  const indexed = new Set(readIndex().map(entry => entry.key))
+
+  for (const key of lastSavedRowsByScope.keys()) {
+    if (!indexed.has(key)) {
+      lastSavedRowsByScope.delete(key)
+    }
+  }
 }
 
 function removeFromIndex(key: string): void {
@@ -425,29 +509,39 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   const bounded = boundedRows(rows)
 
   if (bounded.length === 0) {
+    lastSavedRowsByScope.delete(scopeKey)
     writeKey(scopeKey, null)
     removeFromIndex(scopeKey)
 
     return
   }
 
-  const payload: StoredSidebarSnapshot = {
-    v: SIDEBAR_SNAPSHOT_VERSION,
-    savedAt: Date.now(),
-    rows: bounded.map(snapshotRow)
-  }
-
-  let encoded: string
+  let rowsJson: string
 
   try {
-    encoded = JSON.stringify(payload)
+    rowsJson = JSON.stringify(bounded.map(snapshotRow))
   } catch {
     return
   }
 
+  if (lastSavedRowsByScope.get(scopeKey) === rowsJson) {
+    // The rows are already stored; still mark the scope as recently used, or a scope the user
+    // keeps open but whose chats did not change would be the first one evicted.
+    if (!isNewestInIndex(scopeKey)) {
+      touchIndex(scopeKey, Date.now())
+    }
+
+    return
+  }
+
+  const savedAt = Date.now()
+  const encoded = `{"v":${SIDEBAR_SNAPSHOT_VERSION},"savedAt":${savedAt},"rows":${rowsJson}}`
+  lastSavedRowsByScope.delete(scopeKey)
+
   try {
-    writeKey(scopeKey, encoded)
-    touchIndex(scopeKey, payload.savedAt)
+    if (writeWithQuotaRecovery(scopeKey, encoded, savedAt)) {
+      lastSavedRowsByScope.set(scopeKey, rowsJson)
+    }
   } catch {
     // writeKey already swallows quota/permission errors. This guards a future
     // change to that contract: the sidebar must keep working without a cache.
@@ -458,7 +552,8 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
  *  module's own snapshot) and mark the sidebar as quietly refreshing. Never
  *  replaces live rows. Returns the number of rows painted. */
 export function hydrateSidebarSnapshot(scopeKey: string): number {
-  const rows = readSidebarSnapshot(scopeKey)
+  const decoded = decodeStoredSnapshot(readKey(scopeKey))
+  const rows = decoded?.rows ?? null
   const current = $sessions.get()
 
   if (painted.source === 'live' && painted.key === scopeKey && current.length > 0) {
@@ -484,6 +579,10 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
     return 0
   }
 
+  if (decoded && readIndex().some(entry => entry.key === scopeKey)) {
+    lastSavedRowsByScope.set(scopeKey, decoded.rowsJson)
+  }
+
   setSessions(rows)
   painted = { key: scopeKey, source: 'snapshot' }
   $sidebarSnapshotRefreshing.set(true)
@@ -498,6 +597,20 @@ export function isSidebarSnapshotPainted(scopeKey: string): boolean {
   return painted.source === 'snapshot' && painted.key === scopeKey
 }
 
+/** True once a live page (populated or explicitly empty) has already settled for
+ *  `scopeKey`, so subsequent background refreshes do not re-raise loading skeletons. */
+export function isSidebarSnapshotLive(scopeKey: string): boolean {
+  return painted.source === 'live' && painted.key === scopeKey
+}
+
+/** Reset painted live/snapshot provenance when a gateway switch wipes the sidebar
+ *  lists so the incoming gateway's initial refresh raises skeletons cleanly. */
+export function resetSidebarSnapshotLiveState(): void {
+  cancelSnapshotPersist()
+  painted = { key: null, source: 'none' }
+  $sidebarSnapshotRefreshing.set(false)
+}
+
 /** Follow the window's (machine, profile) coordinate. On a machine change the
  *  previous machine's cache is dropped before the new scope hydrates, so a
  *  cold launch on a remote gateway cannot paint this machine's cached chats.
@@ -507,7 +620,7 @@ export function isSidebarSnapshotPainted(scopeKey: string): boolean {
  *  same-machine profile/scope change keeps live rows (the agents view is a
  *  filter, not another backend). */
 export function ensureSidebarSnapshotForScope(scopeKey: string): void {
-  if (painted.key === scopeKey && $sessions.get().length > 0) {
+  if (painted.key === scopeKey && (painted.source === 'live' || $sessions.get().length > 0)) {
     return
   }
 
@@ -577,9 +690,9 @@ function cancelSnapshotPersist(): void {
  *  next account's launch must not paint the previous account's chats. */
 export function clearAllSidebarSnapshots(): void {
   cancelSnapshotPersist()
+  lastSavedRowsByScope.clear()
   painted = { key: null, source: 'none' }
   $sidebarSnapshotRefreshing.set(false)
-
   const keys = new Set(readIndex().map(entry => entry.key))
 
   // Also sweep keys the index lost (a crash between save and touchIndex, or an
@@ -672,6 +785,22 @@ export function installSidebarSnapshotBoot(): void {
       ensureSidebarSnapshotForScope(scope)
     }
   })
+  // Another window writing, removing or clearing a snapshot invalidates this
+  // window's dedup cache so the next local change persists cleanly.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+      if (event.key === null) {
+        lastSavedRowsByScope.clear()
+      } else if (event.key.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`)) {
+        lastSavedRowsByScope.delete(event.key)
+
+        if (event.key === SIDEBAR_SNAPSHOT_INDEX_KEY) {
+          invalidateUnindexedMemos()
+        }
+      }
+    })
+  }
+
   // Renames, optimistic removals and activity bumps mutate $sessions directly;
   // the debounce coalesces a burst of per-turn updates into one write.
   $sessions.subscribe(() => scheduleSnapshotPersist())
@@ -680,6 +809,7 @@ export function installSidebarSnapshotBoot(): void {
 /** Test-only: reset module bookkeeping without touching storage. */
 export function _resetSidebarSnapshotForTests(): void {
   cancelSnapshotPersist()
+  lastSavedRowsByScope.clear()
 
   painted = { key: null, source: 'none' }
   observedMachine = 'local'

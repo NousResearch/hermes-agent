@@ -35,6 +35,7 @@ import {
 import { $profileColors, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PageCard, PageSection } from '../redesign/page-section'
 import { ListRow, ToggleRow } from '../settings/primitives'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
@@ -42,6 +43,7 @@ import { agentProfilesQuery, useAgentDialogs } from './agent-dialogs'
 import { type AgentRouteOwner, agentSettingsKey, type AgentSettingsOwner } from './data'
 import { useDefaultAgent } from './default-agent'
 import { useOverviewActionsCopy } from './overview-actions-copy'
+import { PortalPetAvatarPicker } from './portal-pet-avatar-picker'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentSettingsSearch } from './settings-routes'
 
@@ -268,13 +270,12 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
   return (
     <>
       {soul.data.exists === false && <p>{t.profiles.soulMissing}</p>}
-      <section className="agent-settings-instructions-section">
-        {redesign && (
-          <header>
-            <h3>SOUL.md</h3>
-            <p>{c.soulDescription}</p>
-          </header>
-        )}
+      <PageSection
+        className="agent-settings-instructions-section"
+        description={redesign ? c.soulDescription : undefined}
+        heading="h3"
+        title={redesign ? 'SOUL.md' : undefined}
+      >
         <div className="agent-settings-instructions">
           <CodeEditor
             className="rounded-none border-0"
@@ -282,7 +283,14 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
             filePath="SOUL.md"
             framed
             initialValue={draft.text ?? soul.data.content}
-            onChange={text => setDraft(current => ({ ...current, text, revision: current.revision + 1 }))}
+            // Typing back to the saved text is not a draft: Save rests and leaving does not ask.
+            onChange={text =>
+              setDraft(current => ({
+                ...current,
+                text: text === soul.data.content ? null : text,
+                revision: current.revision + 1
+              }))
+            }
             onSave={() => void save()}
           />
           <div className="agent-settings-instructions-footer">
@@ -302,7 +310,7 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
             </Button>
           </div>
         </div>
-      </section>
+      </PageSection>
       {draft.error && <p role="alert">{draft.error}</p>}
     </>
   )
@@ -313,13 +321,12 @@ interface AgentSettingsGroupProps {
   children: ReactNode
 }
 
-/** A titled card of settings rows (895:9666): 15 Medium heading, 12px to an r4 card. */
+/** A titled card of settings rows on the shared borderless bleeding card (HADESK-379). */
 function AgentSettingsGroup({ title, children }: AgentSettingsGroupProps) {
   return (
-    <section className="agent-settings-group">
-      <h3>{title}</h3>
-      <div className="agent-settings-card">{children}</div>
-    </section>
+    <PageSection className="agent-settings-group" heading="h3" title={title}>
+      <PageCard className="agent-settings-card">{children}</PageCard>
+    </PageSection>
   )
 }
 
@@ -372,9 +379,7 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
         canvas.width = edge
         canvas.height = edge
         const side = Math.min(width, height)
-        canvas
-          .getContext('2d')!
-          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
+        canvas.getContext('2d')!.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
         resolve(canvas.toDataURL('image/png'))
       } catch (error) {
         reject(error)
@@ -409,13 +414,15 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
   )
 }
 
-/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
-function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232), with the
+ *  classic Pet tab's pets as a photo source (HADESK-273). */
+export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+  const { t } = useI18n()
   const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
   useStore($portalAgentPhotos)
   const colors = useStore($profileColors)
-  const [pickerOpen, setPickerOpen] = useState(false)
+  const [picker, setPicker] = useState<'artwork' | 'pet' | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
@@ -425,6 +432,8 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
 
   const applyAppearance = (patch: PortalAgentAppearancePatch) =>
     persistPortalAgentAppearance({ connectionId, profile }, patch)
+
+  const togglePicker = (next: 'artwork' | 'pet') => setPicker(open => (open === next ? null : next))
 
   const uploadPhoto = async (file: File | undefined) => {
     if (!file || uploading) {
@@ -448,19 +457,28 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
   }
 
   return (
-    <div className="agent-avatar-setting">
+    <div className="agent-avatar-setting" data-photo={resolved.image ? '' : undefined}>
       <ListRow
         action={
           <div className="agent-avatar-setting-actions">
             <AgentOrb connectionId={connectionId} profile={profile} size={36} />
             <Button
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen(open => !open)}
+              aria-expanded={picker === 'artwork'}
+              onClick={() => togglePicker('artwork')}
               size="sm"
               type="button"
               variant="secondary"
             >
-              {pickerOpen ? 'Done' : 'Choose artwork'}
+              {picker === 'artwork' ? 'Done' : 'Choose artwork'}
+            </Button>
+            <Button
+              aria-expanded={picker === 'pet'}
+              onClick={() => togglePicker('pet')}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {picker === 'pet' ? 'Done' : t.settings.appearance.pet.chooseTitle}
             </Button>
             <Button
               disabled={uploading}
@@ -495,7 +513,7 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
         description="Pick one of 256 cyanotype artworks and mask mode for this agent."
         title="Artwork"
       />
-      {pickerOpen ? (
+      {picker === 'artwork' ? (
         <div className="agent-avatar-picker-panel">
           <AgentOrbPicker
             color={resolved.mask.hue}
@@ -505,6 +523,18 @@ function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             onColor={hue => void applyAppearance({ color: hue })}
             onIndex={index => void applyAppearance({ image: null, index, inverted: resolved.inverted })}
             onInverted={inverted => void applyAppearance({ image: null, index: resolved.index, inverted })}
+          />
+        </div>
+      ) : null}
+      {picker === 'pet' ? (
+        <div className="agent-avatar-picker-panel">
+          <PortalPetAvatarPicker
+            disabled={uploading}
+            onPick={image => {
+              setPicker(null)
+              void applyAppearance({ image })
+            }}
+            owner={owner}
           />
         </div>
       ) : null}

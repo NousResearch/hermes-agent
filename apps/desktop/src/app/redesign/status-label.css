@@ -9,7 +9,7 @@
   align-items: center;
   padding-inline: 0.375rem;
   border-radius: var(--portal-radius-chip);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-semibold);
   letter-spacing: var(--portal-tracking-chip);

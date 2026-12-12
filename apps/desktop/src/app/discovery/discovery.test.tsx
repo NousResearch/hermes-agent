@@ -7,6 +7,7 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { $cronJobs } from '@/store/cron'
 import { bindDesktopMetrics, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { $firstTimeSplash } from '@/store/first-time-splash'
+import { $globalNavCollapsed } from '@/store/global-nav'
 import { $guidanceLedger } from '@/store/guidance-ledger'
 import { $itemIndex } from '@/store/item-index'
 import { $newVersionReady } from '@/store/new-version'
@@ -65,6 +66,7 @@ beforeEach(() => {
   $apiRequestScope.set({ connectionId: 'gateway', profile: 'default' })
   bindDesktopMetrics(null, 'gateway|default')
   $shellChoice.set(true)
+  $globalNavCollapsed.set(false)
   $guidanceLedger.set({})
   $traySeen.set([])
   $trayCleared.set([])
@@ -181,6 +183,17 @@ describe('the rename splash in the shell', () => {
     )
   })
 
+  it('shows the kept Library count without reading chat transcripts to refresh it', () => {
+    renderShell()
+    act(() => {
+      $sessions.set([chat])
+      $sessionsLoading.set(false)
+    })
+
+    expect(splash()).not.toBeNull()
+    expect(Object.values($itemIndex.get()).some(owner => owner.refreshing)).toBe(false)
+  })
+
   it('says every row’s line at rest, and lights a row’s place only once it is hovered or focused', () => {
     renderShell()
     act(() => {
@@ -217,6 +230,33 @@ describe('the notifications tray', () => {
     fireEvent.click(within(entry).getByRole('button', { name: copy.renameItem.action }))
     expect($renameSplash.get()).toBe('reopened')
     expect(splash()).not.toBeNull()
+  })
+
+  it('carries the open state on the bell while its tray is open, and drops it on close', () => {
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('carries the open state on the collapsed bell icon too', () => {
+    $globalNavCollapsed.set(true)
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('announces a newer deployed build with a way to load it now', () => {

@@ -157,6 +157,8 @@ def _build_mcp_http_client(
 
 def _pgroup_alive(pgid: Optional[int]) -> bool:
     """Signal 0 to the group succeeds iff any member is alive (POSIX only)."""
+    if pgid is None:
+        return False
     try:
         os.killpg(pgid, 0)  # windows-footgun: ok — guarded by AttributeError below
         return True
@@ -892,7 +894,9 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
     "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT", "PROCESSOR_ARCHITECTURE",
     "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
-    "USERPROFILE", "WINDIR"})
+    "USERPROFILE", "WINDIR",
+    # hermes_bootstrap's switch: without it a server's own bare-name spawns search its cwd first.
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH"})
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -905,7 +909,7 @@ def _workspace_folder() -> str:
         root = _authoritative_workspace_root()
     except Exception:
         root = None
-    return root or os.getcwd()
+    return root or _runtime_cwd.process_cwd() or os.path.expanduser("~")
 
 
 def _workspace_basename() -> str:
@@ -925,6 +929,10 @@ class _RenderedStr(str):
     (or empty) and kept its placeholder; a re-render (connect renders again under the owner's fresh
     scope) retries from ``template``, while a fully resolved value is final. ``unset_ref``: the
     template was one whole env reference that missed."""
+
+    template: str
+    missed: bool
+    unset_ref: bool
 
     def __new__(cls, text: str = "", template: Optional[str] = None, missed: bool = False, unset_ref: bool = False):
         rendered = super().__new__(cls, text)
@@ -985,9 +993,14 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if not candidates or any(command.lower().endswith(ext.lower()) for ext in exts):
         candidates = [command]
     directories = str(path_arg or "").split(os.pathsep)
-    if sys.platform == "win32" and os.curdir not in directories:
-        directories.insert(0, os.curdir)  # Windows resolves from the cwd first
+    # Resolver policy (it cannot change the parent's own CreateProcess lookup): search the cwd first
+    # unless the child env carries ``NoDefaultCurrentDirectoryInExePath`` (only the name counts).
+    no_cwd = any(key.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH" for key in env)
+    if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
+        directories.insert(0, os.curdir)
     for raw in directories:
+        if not raw and no_cwd:
+            continue  # resolver policy: with the switch an empty component is not the cwd; "." still is
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue
@@ -1314,6 +1327,12 @@ def _interpolate_env_vars(value):
     return value
 
 
+class _UnresolvedMcpEnvError(ValueError):
+    def __init__(self, message: str, *, failure_class: str) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
+
+
 def _require_rendered_remote(server_name: str, config: dict) -> dict:
     """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
     ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
@@ -1324,10 +1343,11 @@ def _require_rendered_remote(server_name: str, config: dict) -> dict:
     unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
     if unresolved:
         refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
-        unset = ValueError(f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
-                           ".env or secret source")
-        unset.failure_class = "missing_credentials"
-        raise unset
+        raise _UnresolvedMcpEnvError(
+            f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
+            ".env or secret source",
+            failure_class="missing_credentials",
+        )
     return config
 
 

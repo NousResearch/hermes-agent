@@ -117,6 +117,11 @@ def _stages(job: dict, receipt: str) -> bool:
                for step in job.get("steps", []))
 
 
+def workflow_jobs(name: str) -> dict:
+    """Load the ``jobs`` mapping of a workflow under ``.github/workflows/``."""
+    return load(ROOT / ".github/workflows" / name)["jobs"]
+
+
 def universal_assembler(jobs: dict) -> str:
     return _only([name for name, job in jobs.items() if _stages(job, "windows-universal")],
                  "universal bundle assembly")
@@ -177,7 +182,8 @@ def commit_summary(jobs: dict) -> str:
 def phase_result(jobs: dict) -> str:
     """The stable-phase verdict: the job that judges every phase job's result."""
     return _only([name for name, job in jobs.items()
-                  if any({"RELEASE_NEEDS", "SKIP_TESTS"} <= set(step.get("env") or {})
+                  if any("RELEASE_NEEDS" in (step.get("env") or {})
+                         and "phase_jobs" in step.get("run", "")
                          for step in job.get("steps", []))], "stable phase result")
 
 
@@ -247,7 +253,7 @@ def evaluate(expression, inputs, needs, *, cancelled=False, failed=False, job_if
     expression = re.sub(r'!(?!=)', ' not ', expression)
     expression = re.sub(r'\btrue\b', 'True', expression)
     expression = re.sub(r'\bfalse\b', 'False', expression)
-    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {
+    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {  # noqa: S307 -- evaluates the repo's own workflow if: expressions, rewritten to Python, with no builtins
         'always': lambda: True, 'cancelled': lambda: cancelled,
         'success': lambda: not (cancelled or failed), 'failure': lambda: failed,
         'contains': lambda value, needle: needle in value,

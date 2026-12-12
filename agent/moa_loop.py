@@ -1387,7 +1387,7 @@ class MoAChatCompletions:
                 self._fanout_last_state_sig = state_sig
                 self._fanout_iteration_count += 1
             # Iteration 1 is on-cadence; then every Nth iteration after it.
-            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs:
+            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs and self._ref_cache_key is not None:
                 return self._ref_cache_key
 
         return (self.preset_name, _hash_messages(sig_messages), tuple(_slot_label(s) for s in reference_models))

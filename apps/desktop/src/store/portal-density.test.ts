@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
 const KEY = 'hermes.desktop.portalDensity.v1'

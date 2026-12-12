@@ -639,6 +639,33 @@ def test_successful_sync_of_the_same_inputs_retires_their_failed_sync_record(sou
 
 
 @pytest.mark.platforms("posix")
+def test_a_borrowing_roots_failing_sync_stops_at_the_retry_cap(source_launch, tmp_path, monkeypatch):
+    """A borrowing root's sync that keeps raising is counted, and past the cap a launch neither
+    syncs again nor takes the update lock (#140902)."""
+    from hermes_cli import update_lock
+    from pm import environments
+
+    root, _store_python, _ = source_launch
+    monkeypatch.setattr(environments, "owning_home_root", lambda _root: tmp_path / "owner")
+    syncs, locks, acquire = [], [], update_lock.UpdateLock.acquire
+
+    def failing_sync(*_args, **_kwargs):
+        syncs.append(1)
+        raise InstallError("venv", "uv sync exited 2")
+
+    monkeypatch.setattr(venv_sync, "_sync_source_dependencies", failing_sync)
+    monkeypatch.setattr(update_lock.UpdateLock, "acquire", lambda self: locks.append(1) or acquire(self))
+    record = venv_sync._completion_attempts_path(root)
+    for _ in range(venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS + 2):
+        with pytest.raises((InstallError, RuntimeError)) as refused:
+            venv_sync.prepare_launch(root, [])
+        assert record.is_file(), "a failed borrowed sync was not counted"
+        os.utime(record, (1.0, 1.0))  # past any backoff window
+    assert len(syncs) == len(locks) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS
+    assert "hermes pm install" in str(refused.value)  # the owner's `hermes update` cannot reach this home
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize(("supervised", "attempts", "code"), [
     ("1", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, GATEWAY_FATAL_CONFIG_EXIT_CODE), ("1", 1, 1), ("", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, 1),
 ])

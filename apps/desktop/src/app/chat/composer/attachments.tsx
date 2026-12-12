@@ -17,10 +17,13 @@ import { openPreview } from '@/store/preview'
 
 export function AttachmentList({
   attachments,
-  onRemove
+  onRemove,
+  portal = false
 }: {
   attachments: ComposerAttachment[]
   onRemove?: (id: string) => void
+  /** The redesign's chip: filename + extension only; size/type only when the upload failed. */
+  portal?: boolean
 }) {
   return (
     <div
@@ -32,10 +35,22 @@ export function AttachmentList({
           attachment={attachment}
           key={attachment.occurrenceId ? `occ:${attachment.occurrenceId}` : attachment.id}
           onRemove={onRemove}
+          portal={portal}
         />
       ))}
     </div>
   )
+}
+
+
+/** Redesign chips name the file and its extension; classic keeps the label as authored. */
+function attachmentDisplayLabel(label: string, portal: boolean): string {
+  return portal ? (label.split(/[\\/]/).pop() ?? label) : label
+}
+
+/** Size/type is diagnostic on the redesign: only an upload error earns the second line. */
+function attachmentDisplayDetail(detail: string | undefined, portal: boolean, hasUploadError: boolean): string | undefined {
+  return portal && !hasUploadError ? undefined : detail
 }
 
 const KIND_ICONS = {
@@ -72,7 +87,15 @@ function AttachmentThumb({ attachment }: { attachment: ComposerAttachment }) {
   )
 }
 
-function AttachmentPill({ attachment, onRemove }: { attachment: ComposerAttachment; onRemove?: (id: string) => void }) {
+function AttachmentPill({
+  attachment,
+  onRemove,
+  portal = false
+}: {
+  attachment: ComposerAttachment
+  onRemove?: (id: string) => void
+  portal?: boolean
+}) {
   const { t } = useI18n()
   const c = t.composer
 
@@ -85,6 +108,8 @@ function AttachmentPill({ attachment, onRemove }: { attachment: ComposerAttachme
   const canPreview = attachment.kind !== 'folder' && attachment.kind !== 'terminal' && !isUploading
 
   const detail = attachment.detail && attachment.detail !== attachment.label ? attachment.detail : undefined
+  const shownLabel = attachmentDisplayLabel(attachment.label, portal)
+  const shownDetail = attachmentDisplayDetail(detail, portal, hasUploadError)
 
   // Keep full image bytes out of composer state. New chips read their path only
   // when clicked; previewUrl remains a compatibility fallback for older drafts.
@@ -191,16 +216,16 @@ function AttachmentPill({ attachment, onRemove }: { attachment: ComposerAttachme
             <AttachmentThumb attachment={attachment} />
             <span className="min-w-0">
               <span className="block truncate text-[0.72rem] font-medium leading-4 text-foreground/90">
-                {attachment.label}
+                {shownLabel}
               </span>
-              {detail && (
+              {shownDetail && (
                 <span
                   className={cn(
                     'block truncate text-[0.62rem] leading-3.5',
                     hasUploadError ? 'text-destructive/80' : 'text-muted-foreground/65'
                   )}
                 >
-                  {detail}
+                  {shownDetail}
                 </span>
               )}
             </span>

@@ -443,7 +443,7 @@ def _default_platform_hint(platform_key: str, tool_names: Any = ()) -> str:
                 from hermes_cli.plugins import discover_plugins
                 discover_plugins()
                 _entry = platform_registry.get(platform_key)
-            hint = (_entry and _entry.platform_hint) or ""
+            hint = (_entry.platform_hint if _entry is not None else None) or ""
             _notes = [note for tool, note in ((_entry and _entry.platform_hint_tool_notes) or {}).items()
                       if tool in (tool_names or ())]
             if hint and _notes:
@@ -745,6 +745,8 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     if getattr(agent, "_bot_mode_protocol", True):
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
+    from agent.user_device_prompt import agent_user_device_block
+    parts.append(agent_user_device_block(agent))  # "" unless the session has the user's computer
     return parts
 
 

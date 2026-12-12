@@ -1,5 +1,17 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, createContext, memo, type ReactNode, useMemo, useState } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  Fragment,
+  memo,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useNavigate } from 'react-router'
 
 import {
@@ -11,10 +23,20 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import {
@@ -42,6 +64,13 @@ function renderMenuContent(content: NonNullable<StatusbarItem['menuContent']>, c
   return <StatusbarMenuCloseContext.Provider value={close}>{content}</StatusbarMenuCloseContext.Provider>
 }
 
+/** Set by a host whose chips can be dragged (the redesign's status bar). There a menu chip opens
+ *  when a press is let go without becoming a drag, not at the press the way Radix's trigger does:
+ *  Radix's press handler cancels the pointerdown the drag needs and would pop the menu under every
+ *  drag. `pressBecameDrag` says whether the press being let go turned into a drag. Without a host
+ *  (the classic bar) the trigger keeps Radix's behaviour. */
+export const StatusbarDragHostContext = createContext<null | { pressBecameDrag: () => boolean }>(null)
+
 /** What an opted-in readout shows until its first value arrives. */
 export const STATUSBAR_WAITING = '—'
 
@@ -49,11 +78,15 @@ export interface StatusbarMenuItem {
   id: string
   icon?: ReactNode
   label: string
+  checked?: boolean
   className?: string
   disabled?: boolean
   hidden?: boolean
   href?: string
   onSelect?: () => void
+  separatorBefore?: boolean
+  /** A submenu of further rows (it scrolls when long): the row opens it instead of selecting. */
+  submenu?: readonly StatusbarMenuItem[]
   title?: string
   to?: string
 }
@@ -76,6 +109,7 @@ export interface StatusbarItem {
   // A render fn receives a `close()` to dismiss the popover from inside the content.
   menuContent?: ((close: () => void) => ReactNode) | ReactNode
   menuItems?: readonly StatusbarMenuItem[]
+  onMenuOpenChange?: (open: boolean) => void
   onSelect?: (modifiers: StatusbarSelectModifiers) => void
   /** Keybind action id — when set, the tooltip shows the label + keybind hint. */
   actionId?: string
@@ -270,6 +304,63 @@ function StatusbarVisibilityMenu({
 }
 
 /** The live ⌘⇧S hint on the hide row — the way back once the bar is gone. */
+const STATUSBAR_MENU_ROW_CLASS = 'gap-2 text-foreground focus:bg-accent [&_svg]:size-4'
+
+function StatusbarMenuRowContent({ item }: { item: StatusbarMenuItem }) {
+  return (
+    <>
+      {item.icon}
+      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+      {item.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+    </>
+  )
+}
+
+/** One row of a statusbar item's menu: a link, an action, or a submenu of further rows. */
+function StatusbarMenuRow({ item, navigate }: { item: StatusbarMenuItem; navigate: ReturnType<typeof useNavigate> }) {
+  if (item.submenu) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger className={cn(STATUSBAR_MENU_ROW_CLASS, item.className)} disabled={item.disabled}>
+          {item.icon}
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="w-56">
+          {item.submenu
+            .filter(child => !child.hidden)
+            .map(child => (
+              <StatusbarMenuRow item={child} key={child.id} navigate={navigate} />
+            ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    )
+  }
+
+  return (
+    <DropdownMenuItem
+      // The checkmark names the current choice (the chat's own project) for assistive tech too.
+      aria-current={item.checked || undefined}
+      className={cn(STATUSBAR_MENU_ROW_CLASS, item.className)}
+      disabled={item.disabled}
+      onSelect={() => {
+        if (item.to) {
+          void navigate(item.to)
+        }
+
+        item.onSelect?.()
+      }}
+    >
+      {item.href ? (
+        <a className="inline-flex w-full items-center gap-2" href={item.href} rel="noreferrer" target="_blank">
+          <StatusbarMenuRowContent item={item} />
+        </a>
+      ) : (
+        <StatusbarMenuRowContent item={item} />
+      )}
+    </DropdownMenuItem>
+  )
+}
+
 function StatusbarHideHint() {
   const hint = useKeybindHint('view.toggleStatusbar')
 
@@ -290,6 +381,12 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   navigate: ReturnType<typeof useNavigate>
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const dragHost = useContext(StatusbarDragHostContext)
+  // The document listeners of a press still waiting for its release; dropped on unmount so a late
+  // release never reaches a chip that is gone.
+  const disposePress = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => disposePress.current?.(), [])
 
   // Render escape hatch: the contribution owns its own chrome/state/tooltip.
   if (item.render) {
@@ -307,13 +404,74 @@ export const StatusbarItemView = memo(function StatusbarItemView({
   )
 
   if (item.variant === 'menu' && (item.menuContent || !!item.menuItems?.length)) {
+    const changeMenuOpen = (next: boolean) => {
+      setMenuOpen(next)
+      item.onMenuOpenChange?.(next)
+    }
+
+    // In a drag host the press only arms: the release opens (or closes) the menu unless the press
+    // became a drag. Keys stay with Radix; a click without a pointer press (assistive tech) toggles.
+    const openOnRelease = dragHost
+      ? {
+          onClick: (event: { detail: number }) => {
+            if (event.detail === 0) {
+              changeMenuOpen(!menuOpen)
+            }
+          },
+          onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+            if (event.button !== 0 || event.ctrlKey) {
+              return
+            }
+
+            // Still claimed from Radix (which would toggle on press) even when the press is ignored.
+            event.preventDefault()
+
+            // A second finger's press neither arms a release of its own nor replaces the first one's.
+            if (!event.isPrimary) {
+              return
+            }
+
+            disposePress.current?.()
+
+            const wasOpen = menuOpen
+            const activePointerId = event.pointerId
+            const doc = event.currentTarget.ownerDocument
+
+            const dispose = () => {
+              doc.removeEventListener('pointerup', settle)
+              doc.removeEventListener('pointercancel', settle)
+
+              if (disposePress.current === dispose) {
+                disposePress.current = null
+              }
+            }
+
+            const settle = (released: PointerEvent) => {
+              if (released.pointerId !== activePointerId) {
+                return
+              }
+
+              dispose()
+
+              if (released.type === 'pointerup' && !dragHost.pressBecameDrag()) {
+                changeMenuOpen(!wasOpen)
+              }
+            }
+
+            doc.addEventListener('pointerup', settle)
+            doc.addEventListener('pointercancel', settle)
+            disposePress.current = dispose
+          }
+        }
+      : undefined
+
     // The `Tip` helper can't wrap a menu: its TooltipTrigger needs a DOM child,
     // but DropdownMenu's Root renders no element, so the hover listeners never
     // land on the button and the tooltip silently never shows. Compose the two
     // trigger Slots directly onto the same <button> instead (both asChild), the
     // way profile-switcher.tsx stacks Popover/ContextMenu/Tooltip triggers.
     const trigger = (
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild {...openOnRelease}>
         <button className={cn(STATUSBAR_ACTION_CLASS, item.className)} disabled={item.disabled} type="button">
           {content}
         </button>
@@ -321,7 +479,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
     )
 
     return (
-      <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
+      <DropdownMenu onOpenChange={changeMenuOpen} open={menuOpen}>
         {item.title ? (
           <TooltipProvider delayDuration={0}>
             <Tooltip>
@@ -342,36 +500,11 @@ export const StatusbarItemView = memo(function StatusbarItemView({
             ? renderMenuContent(item.menuContent, () => setMenuOpen(false))
             : (item.menuItems ?? [])
                 .filter(menuItem => !menuItem.hidden)
-                .map(menuItem => (
-                  <DropdownMenuItem
-                    className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
-                    disabled={menuItem.disabled}
-                    key={menuItem.id}
-                    onSelect={() => {
-                      if (menuItem.to) {
-                        navigate(menuItem.to)
-                      }
-
-                      menuItem.onSelect?.()
-                    }}
-                  >
-                    {menuItem.href ? (
-                      <a
-                        className="inline-flex w-full items-center gap-2"
-                        href={menuItem.href}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </a>
-                    ) : (
-                      <>
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </>
-                    )}
-                  </DropdownMenuItem>
+                .map((menuItem, index) => (
+                  <Fragment key={menuItem.id}>
+                    {index > 0 && menuItem.separatorBefore && <DropdownMenuSeparator />}
+                    <StatusbarMenuRow item={menuItem} navigate={navigate} />
+                  </Fragment>
                 ))}
         </DropdownMenuContent>
       </DropdownMenu>

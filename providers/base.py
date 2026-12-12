@@ -59,6 +59,36 @@ class PKCEStartResult(TypedDict, total=False):
     on_complete: Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 
 
+class AccountUsagePolicy(TypedDict, total=False):
+    """Optional ``account_usage_policy()`` return value: how surfaces fetch and show account usage.
+
+    Every field is optional and normalized defensively (``agent.account_usage.account_usage_policy``):
+    an unknown or malformed value falls back to its default and never raises. A plugin returns a
+    plain ``dict``, so it never needs to import this class.
+
+    ``fetch_mode``: ``"background"`` (default; catalog reads refresh the cache) or ``"on_demand"``
+    (only an explicit picker/``/usage``/``/status`` read fetches; catalog reads never poll).
+    ``display_mode``: ``"low_only"`` (default; a chip only when nearly spent) or ``"persistent"``
+    (one pooled allowance, always shown). ``show_in_status``: include the usage block in
+    ``/status`` (default False). These three are orthogonal and honored for any declared policy.
+
+    Persistent display only (a ``low_only`` chip ignores them and its rows never carry them):
+    ``precision``: decimal places, 0 or 1 (default 1). ``warn_used_percent``/``danger_used_percent``:
+    threshold colors (defaults 80/95). ``show_unavailable``: say ``Usage temporarily unavailable``
+    instead of hiding a failed read (default True). ``summary_label``: heading of the pooled
+    allowance in ``/usage`` and ``/status`` (fallback: the snapshot title).
+    """
+
+    fetch_mode: str
+    display_mode: str
+    precision: int
+    warn_used_percent: float
+    danger_used_percent: float
+    show_in_status: bool
+    show_unavailable: bool
+    summary_label: str
+
+
 def _profile_user_agent() -> str:
     """Return a ``hermes-cli/<version>`` UA string, with a stable fallback.
 
@@ -362,6 +392,14 @@ class ProviderProfile:
         """
         return None
 
+    def account_usage_policy(self) -> Mapping[str, Any] | None:
+        """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
+
+        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
+        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
+        """
+        return None
+
     def resolve_aux_model(self, *, vision: bool = False) -> str:
         """Return a LIVE cheap-model id for auxiliary tasks, or "".
 
@@ -577,7 +615,7 @@ class ProviderProfile:
         This is the hook that lets a provider ship *outside* this tree: with it,
         a profile registered from ``~/.hermes/plugins/model-providers/`` or a
         pip entry point can supply its own transport without any core edit. See
-        ``website/docs/developer-guide/model-provider-plugin.md``.
+        ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
         return None
 
@@ -784,6 +822,11 @@ class ProviderProfile:
     static_models: tuple = field(default=(), kw_only=True)
     # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+    # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
+    # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns
+    # the relay rule: list what that endpoint serves, and for a host the provider does not run, return its
+    # curated list or None without sending the credential to the vendor's own host.
+    relay_aware_catalog: bool = field(default=False, kw_only=True)
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,

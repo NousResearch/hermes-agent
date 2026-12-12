@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from gateway.run_turn import GatewayTurnMixin
 from gateway.session import Platform, SessionSource
 from gateway.turn_context import TurnContext
+from agent.primary_auth_fallback import set_pending_fallback, take_pending_fallback
 from hermes_cli.auth import AuthError
 
 
@@ -92,18 +93,18 @@ def test_credential_resolution_fallback_reaches_agent_notice_not_agent_kwargs():
     assert "openai-codex/gpt-5.6-sol" in notice and "anthropic/claude-sonnet-5" in notice
     assert "_fallback_notice" not in _RecordingAgent.built_kwargs
     # Consumed by the turn: a later resolution without fallback must not re-attach a stale notice.
-    assert runner._pre_agent_fallback_notice is None
+    assert take_pending_fallback() == (None, None)
 
 
 def test_model_override_fast_path_clears_stale_notice():
     """The /model-override fast path returns before the pop; a notice stashed by an earlier resolution
     (hygiene, inbound, another session) must not survive to attach to this session's turn."""
     runner = _runner_with_real_runtime_resolution()
-    runner._pre_agent_fallback_notice = "⚠️ Provider fallback: stale"
+    set_pending_fallback("⚠️ Provider fallback: stale", {"provider": "nous", "model": "hermes-5"})
     override = {"model": "claude-sonnet-5", "provider": "anthropic", "api_key": "k", "base_url": "u"}
     runner._peek_session_state.return_value = SimpleNamespace(conversation=SimpleNamespace(model_override=override))
     with patch("gateway.run._resolve_gateway_model", return_value="gpt-5.6-sol"), \
          patch("gateway.run._credential_pool_for_provider", return_value=None):
         model, runtime = runner._resolve_session_agent_runtime(session_key="test-session-key")
     assert (model, runtime["provider"]) == ("claude-sonnet-5", "anthropic")
-    assert runner._pre_agent_fallback_notice is None
+    assert take_pending_fallback() == (None, None)

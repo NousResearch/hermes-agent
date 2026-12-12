@@ -231,6 +231,34 @@ def test_external_process_plugin_relogin_is_its_declared_login_command(monkeypat
     assert relogin_command_hint("cli-declares") == expected
 
 
+@pytest.mark.platforms("posix")
+def test_declared_login_wins_over_a_pool_auth_handler_on_every_relogin_surface(install_provider, monkeypatch, tmp_path):
+    """An external-process plugin that ships an ``auth_handler`` (a credential pool of logins) AND
+    declares its CLI login must get that login on the chat copy, the cron/gateway hint and the
+    Desktop "Sign in again" card: ``hermes auth add`` only adds a pool row, which never renews the
+    CLI's own expired login (hermes-official-plugins#686)."""
+    exe = tmp_path / "vendor cli" / "vendor"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    plugin_dir = install_provider("cli-pool")
+    init = plugin_dir / "__init__.py"
+    init.write_text(init.read_text(encoding="utf-8").replace(
+        'auth_type="oauth_external"',
+        f'auth_type="external_process", process_command={str(exe)!r}, login_args=("auth", "login")'),
+        encoding="utf-8")
+    _rediscover()
+    monkeypatch.setattr("hermes_constants.profile_cli_selector", lambda: "")
+
+    from agent.turn_failure_copy import oauth_relogin_command, relogin_command_hint
+    from hermes_cli.web_server_oauth import _external_process_cli_command
+
+    expected = f"'{exe}' auth login"
+    assert oauth_relogin_command("cli-pool") == expected
+    assert relogin_command_hint("cli-pool") == expected
+    assert _external_process_cli_command("cli-pool", "hermes auth add cli-pool") == expected
+
+
 def test_external_process_plugin_without_declared_login_keeps_hermes_model(monkeypatch, tmp_path):
     """No ``login_args``: the hint stays ``hermes model`` and still never runs the status probe."""
     _declares_login(monkeypatch, tmp_path, login_args=())

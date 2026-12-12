@@ -82,6 +82,9 @@
 [data-catalog-variant=showcase] .catalog-card-metadata { padding-inline: 24px; }
 [data-catalog-card]:not([data-catalog-variant=default]) .catalog-card-description { -webkit-line-clamp: 3; }
 [data-catalog-card][data-catalog-variant=compact] { height: auto; }
+/* A bento cell IS the row: fill it even when the variant's own rule sizes to content, so every
+   card in a shelf shares the row's height and its footer lands on the same baseline. */
+.catalog-bento > [data-catalog-card][data-catalog-variant] { height: 100%; }
 [data-catalog-variant=compact] .catalog-card-topline { margin-bottom: 0; }
 .catalog-card-topline { flex-shrink: 0; }
 .catalog-feature-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
@@ -111,7 +114,7 @@
 @container (max-width: 540px) { .catalog-developer { aspect-ratio: auto; padding: 24px; } .catalog-developer-art { right: -15%; background: color-mix(in srgb, var(--color-primary) 30%, transparent); } }
 @container (max-width: 960px) { .catalog-bento, .catalog-feature-row, .catalog-filtered-results > :is(.masonry, .catalog-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); } .catalog-bento { grid-auto-flow: row dense; } .catalog-bento > [data-catalog-card] { grid-column: auto / span var(--bento-w, 1); grid-row: auto / span var(--bento-h, 1); } }
 @container (max-width: 720px) { .catalog-bento, .catalog-filtered-results > :is(.masonry, .catalog-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); } .catalog-banner-list { grid-template-columns: minmax(0, 1fr); } .catalog-section-heading { padding-top: 32px; } .catalog-filter-bar > div:first-child { flex-wrap: wrap; } }
-@container (max-width: 440px) { .catalog-bento, .catalog-feature-row, .catalog-filtered-results > :is(.masonry, .catalog-grid) { grid-template-columns: minmax(0, 1fr); } .catalog-bento > [data-catalog-card] { grid-column: auto; grid-row: auto; } [data-catalog-variant=hero] .catalog-card-copy { max-width: 100%; } }
+@container (max-width: 440px) { .catalog-bento, .catalog-feature-row, .catalog-filtered-results > :is(.masonry, .catalog-grid) { grid-template-columns: minmax(0, 1fr); } .catalog-bento > [data-catalog-card] { grid-column: auto; grid-row: auto; } .catalog-filtered-results > .catalog-grid { grid-auto-rows: auto; } [data-catalog-variant=hero] .catalog-card-copy { max-width: 100%; } }
 
 /* In V2's narrow catalog, artwork gets its own space instead of sitting under copy. */
 @container (max-width: 440px) {
@@ -136,11 +139,45 @@
 
 /* The redesign's section heading role (Agent Overview 877, Settings 1036:7481: 15px Medium, the
    column's own left edge), so the catalog's shelves read like every other page's sections. */
-/* Catalog cards sit on the redesign's card radius, not the classic scale's. */
-:root[data-shell='portal'] :is([data-catalog-card], .catalog-featured-track, .catalog-developer, [data-catalog-skeleton] :is(.catalog-skeleton-hero, .catalog-skeleton-card)) { border-radius: var(--portal-radius-card); }
+/* Catalog cards sit on the redesign's shared card radius (HADESK-379) and disable paint
+   containment on discovery sections so their 24px/16px horizontal bleed is never clipped. */
+:root[data-shell='portal'] .catalog-discovery > section[data-catalog-section] { content-visibility: visible; }
+:root[data-shell='portal'] :is([data-catalog-card], .catalog-featured-track, .catalog-developer, [data-catalog-skeleton] :is(.catalog-skeleton-hero, .catalog-skeleton-card)) { border-radius: var(--portal-radius-settings-card); }
 :root[data-shell='portal'] .catalog-section-heading { padding-inline: 0; }
 :root[data-shell='portal'] .catalog-section-heading h2 { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.1; letter-spacing: 0; }
 :root[data-shell='portal'] .catalog-section-heading p { font-size: var(--portal-type-ui-size); }
+/* A category page owns the page head (HADESK-387, like Connections' category page): the breadcrumb
+   takes the page top band so the H1 lands at 48 (24 compact), its description sits 6px under it,
+   and the page's 24px gap follows before the catalog's toolbar. */
+:root[data-shell='portal'] .catalog-drilldown-head {
+  display: flex;
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  flex-direction: column;
+  padding: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb)) var(--page-content-inset)
+    var(--portal-page-header-gap);
+}
+:root[data-shell='portal'] .catalog-drilldown-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-xl-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-display);
+  line-height: 1.1;
+}
+/* 14 / 20 Mona Sans Medium, 72% ink: the shared page description (HADESK-387). */
+:root[data-shell='portal'] .catalog-drilldown-subtitle {
+  margin: 0.375rem 0 0;
+  color: var(--portal-page-description-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: 0;
+  line-height: var(--portal-settings-section-line);
+}
+:root[data-shell='portal'] .catalog-drilldown-subtitle-divider { color: var(--portal-text-quaternary); }
 :root[data-shell='portal'] [data-catalog-variant='showcase'] .catalog-card-title { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.35; }
 :root[data-shell='portal'] :is(.catalog-card-topline, [data-catalog-metadata], [data-catalog-metadata] span) { font-size: var(--portal-type-meta-size); }
 :root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-title { height: var(--portal-type-section-size); margin-block: 0; }

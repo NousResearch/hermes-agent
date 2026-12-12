@@ -57,7 +57,7 @@ def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
     if (refused := run_elsewhere_refusal()) is not None:
         raise CommandTokenError(refused)
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S602 -- key_cmd is an operator-configured shell command, never model input
             command, stdin=subprocess.DEVNULL, shell=True, capture_output=True, text=True, errors="replace", timeout=_MINT_TIMEOUT_SECONDS,
             env=served_profile_child_env(inherit_credentials=True),
             check=False,

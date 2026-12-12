@@ -112,7 +112,9 @@ test('a previously ready local gateway only allows setup again for explicit repa
 
   gate.continueLocal()
   await initialSetup
+  assert.equal(gate.wasLocalGatewayReady(), false)
   gate.markLocalGatewayReady()
+  assert.equal(gate.wasLocalGatewayReady(), true)
 
   await assert.rejects(gate.wait(bootstrapBackend), /Retry the gateway connection/)
   // Installer entries outside the primary boot (secondary profiles, gateway restarts) ask the same question.

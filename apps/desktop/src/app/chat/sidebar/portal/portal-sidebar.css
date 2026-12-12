@@ -1669,6 +1669,23 @@ button.portal-section-title:hover {
   height: 0.875rem;
 }
 
+/* A search holds the card open: the disabled arrow sits in a wrapper that takes the hover and focus
+   its tip needs (a disabled button gets neither), in the arrow's own slot. */
+.portal-sidebar .portal-agent-collapse-hold {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-control);
+}
+
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse {
+  pointer-events: none;
+}
+
+.portal-sidebar .portal-agent-collapse-hold:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 /* No hover on touch: the menu shows and carries the new chat, so the plus steps aside. */
 @media (hover: none), (pointer: coarse) {
   .portal-sidebar :is(.portal-agent-collapse, .portal-agent-menu-trigger) {

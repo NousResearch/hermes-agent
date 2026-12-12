@@ -23,6 +23,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority
 from agent.subagents.results import _finalize_child_results
+from agent.subagents.status import child_runtime_route, shared_route_value
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -456,9 +457,8 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         # Call-wide goals: completion formatting indexes them by task_index.
         goals=[t["goal"] for t in unit.task_list], context=unit.context,
         toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-        # creds["model"] is None when delegation.model is blank (children inherit): report what the child runs on.
-        role=unit.top_role, model=unit.creds["model"] or next(
-            (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
+        role=unit.top_role, model=shared_route_value(
+            [child_runtime_route(child) for child in child_agents], "model", unit.creds["model"]),
         runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,

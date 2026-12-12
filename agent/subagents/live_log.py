@@ -20,7 +20,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.subagents.status import shared_route_value
+
 logger = logging.getLogger(__name__)
+
+# Independent async units from the same call finish on different threads and share one manifest.
+_manifest_update_lock = threading.Lock()
 
 LIVE_RETENTION_DAYS = 7
 
@@ -291,22 +296,23 @@ def update_manifest_statuses(delegation_id: Optional[str],
     before the batch ran, e.g. ones their backend refused, while the rest still run)."""
     if not delegation_id:
         return
-    with _best_effort("manifest update"):
+    with _best_effort("manifest update"), _manifest_update_lock:
         mp = _manifest_path(delegation_id, home)
         manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
         by_index = {r.get("task_index"): r for r in results if isinstance(r, dict)}
-        for task in manifest.get("tasks", []):
+        tasks = manifest.get("tasks", [])
+        for task in tasks:
             r = by_index.get(task.get("index"))
             if r is not None:
                 task["status"] = r.get("status", task.get("status"))
                 if r.get("exit_reason"):
                     task["exit_reason"] = r["exit_reason"]
-                if r.get("model"):
-                    task["model"] = r["model"]
-        # The dispatch-time model is only the delegation.model override (None when children inherit the parent's).
-        if not manifest.get("model"):
-            manifest["model"] = next((t["model"] for t in manifest.get("tasks", []) if t.get("model")), None)
-        if completed:
+                for key in ("model", "provider"):
+                    if r.get(key):
+                        task[key] = r[key]
+        if completed and all(task.get("status") != "running" for task in tasks):
+            for key in ("model", "provider"):
+                manifest[key] = shared_route_value(tasks, key, manifest.get(key))
             manifest["completed"] = time.strftime(_TIME_FMT)
         _dump_json(mp, manifest)
 

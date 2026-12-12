@@ -65,12 +65,15 @@ def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
                          owner_transport=transport, owner_session_record={})
     progress = _build_child_progress_callback(0, "owned task",
         SimpleNamespace(tool_progress_callback=lambda *a, **kw: None), subagent_id="child")
+    child.model, child.provider = "fallback-model", "custom:backup"
     progress("tool.started", "read_file")
     progress("tool.completed", "read_file")
     try:
         snapshot = call("subagent.list")["result"]
         assert [s["subagent_id"] for s in snapshot["subagents"]] == ["child"]
         assert snapshot["subagents"][0]["last_tool"] == "read_file"
+        assert snapshot["subagents"][0]["model"] == "fallback-model"
+        assert snapshot["subagents"][0]["provider"] == "custom:backup"
         assert snapshot["delegations"] == []
         assert snapshot["subagents"][0]["tool_count"] == 1
         wire = json.dumps(snapshot)

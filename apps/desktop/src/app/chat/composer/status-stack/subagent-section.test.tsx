@@ -60,6 +60,38 @@ it('shows live work only from the composer session and keeps it hidden after col
   expect(screen.queryByText('Task 0')).toBeNull()
 })
 
+it('shows the current route of each live child alongside its activity', () => {
+  upsertSubagent('owner', { subagent_id: 'review', goal: 'Review plan', model: 'anthropic/claude-opus-5-5' })
+  upsertSubagent('owner', { subagent_id: 'check', goal: 'Check tests', model: 'gpt-5' })
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId="owner" />
+    </MemoryRouter>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: /2 Subagents/ }))
+  expect(screen.getByRole('button', { name: /Review plan.*Opus 5.5/ })).toBeTruthy()
+  act(() =>
+    upsertSubagent(
+      'owner',
+      {
+        subagent_id: 'review',
+        model: 'deepseek/deepseek-v4-flash',
+        provider: 'custom:review',
+        text: 'Reading plan'
+      },
+      false,
+      'subagent.progress'
+    )
+  )
+
+  expect(
+    screen.getByRole('button', { name: /Review plan.*DeepSeek V4 Flash.*custom:review.*Reading plan/ })
+  ).toBeTruthy()
+  expect(screen.getByRole('button', { name: /Check tests.*GPT-5/ })).toBeTruthy()
+  expect(screen.queryByText(/Opus 5.5/)).toBeNull()
+})
+
 it('collapses a single worker and its selected detail using the caret, preserving the steering draft', () => {
   upsertSubagent('owner', { subagent_id: 'child', goal: 'Single task' })
 

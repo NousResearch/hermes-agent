@@ -7,9 +7,11 @@ import enum
 import os
 import posixpath
 import threading
+import weakref
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.status import child_runtime_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -336,6 +338,7 @@ class _ChildProgressRelay:
         self.subagent_id, self.parent_id, self.depth, self.model, self.toolsets = (
             subagent_id, parent_id, depth, model, toolsets
         )
+        self.child_ref: weakref.ReferenceType | None = None
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
         self.tool_count = 0  # per-subagent running counter
@@ -352,6 +355,8 @@ class _ChildProgressRelay:
     def _identity_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {"task_index": self.task_index, "task_count": self.task_count, "goal": self.goal_label}
         kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model") if getattr(self, k) is not None})
+        if self.child_ref is not None:
+            kw.update(child_runtime_route(self.child_ref()))
         if self.toolsets is not None:
             kw["toolsets"] = list(self.toolsets)
         # child_session_id / delegation_id are filled into the shared ref once
@@ -458,7 +463,7 @@ def _build_child_progress_callback(
     task_index: int, goal: str, parent_agent, task_count: int = 1, *, subagent_id: Optional[str] = None,
     parent_id: Optional[str] = None, depth: Optional[int] = None, model: Optional[str] = None,
     toolsets: Optional[list[str]] = None, session_ref: Optional[dict[str, Any]] = None,
-) -> Optional[callable]:
+) -> Optional[_ChildProgressRelay]:
     """Relay for one child's events (see ``_ChildProgressRelay``), or None when the parent has neither a spinner nor a
     progress callback — the child then runs with no progress callback at all (zero behavior change)."""
     spinner = getattr(parent_agent, "_delegate_spinner", None)

@@ -10,6 +10,7 @@
 - ``prefix_gate``: holds sibling children until the prompt cache they share is warm.
 - ``worktree``: a git worktree per child.
 - ``registry``: live children, and the list, steer and stop actions on them.
+- ``status``: public roster rows and runtime route labels.
 - ``progress``: progress relay to the parent, failure text and the child's system prompt.
 - ``results``: summary budget, tool-trace summaries, stop hooks and cost rollup.
 - ``redaction``: redacted copies of child output.

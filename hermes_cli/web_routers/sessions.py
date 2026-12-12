@@ -851,7 +851,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from session_rules.turns import (
         is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
     )
-    from agent.history_commentary import project_history_commentary
+    from agent.history_commentary import project_history_commentary, project_verification_drafts
     from agent.prompt_builder import STEER_DISPLAY_KIND
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, untyped_failed_turn_display_kind
 
@@ -868,7 +868,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             return message
 
     projected_messages = []
-    for message in messages:
+    for message in project_verification_drafts(messages):
         message = _with_tool_call_labels(message)
         if coerce is not None:
             message = coerce(message)

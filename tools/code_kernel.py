@@ -161,6 +161,14 @@ _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
+_SUBPROCESS_PYTHONPATH = os.environ.pop("HERMES_KERNEL_SUBPROCESS_PYTHONPATH", "")
+# Python has already populated sys.path from the kernel's startup PYTHONPATH.
+# Drop Hermes's staging/runtime paths before cell code can spawn another Python
+# interpreter; those paths may contain incompatible native dependencies.
+if _SUBPROCESS_PYTHONPATH:
+    os.environ["PYTHONPATH"] = _SUBPROCESS_PYTHONPATH
+else:
+    os.environ.pop("PYTHONPATH", None)
 
 
 def _start_parent_process_watchdog():

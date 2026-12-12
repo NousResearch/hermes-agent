@@ -311,6 +311,42 @@ function runtimeOf(storedSessionId: string): null | string {
 
 type Anchor = ReturnType<typeof voiceSpokenLineAnchor>
 
+/** Voice asides sent per chat (by stored id) whose rows have not shown yet: the turn they joined and
+ *  how many asides it has with them. A live aside is a hidden steer: its row arrives once stored. */
+const pendingAsides = new Map<string, { asides: number; turnId: string }>()
+
+/** Where a line said now goes in chat `storedSessionId`, counting asides sent but not shown yet. */
+function anchorNow(runtimeId: null | string, storedSessionId: string, messages = chatMessages(runtimeId, storedSessionId).messages): Anchor {
+  const anchor = voiceSpokenLineAnchor(messages)
+  const pending = pendingAsides.get(storedSessionId)
+
+  return anchor && pending?.turnId === anchor.turnId && pending.asides > (anchor.asides ?? 0)
+    ? { asides: pending.asides, placement: 'work', turnId: anchor.turnId }
+    : anchor
+}
+
+/**
+ * The user's words were just sent into chat `storedSessionId`'s running turn as a voice aside: lines
+ * said from now on follow its row, though that row shows only once the backend stores it. Returns
+ * the undo for an aside the turn refused.
+ */
+export function noteVoiceAside(storedSessionId: null | string | undefined): () => void {
+  const anchor = storedSessionId ? anchorNow(runtimeOf(storedSessionId), storedSessionId) : null
+
+  if (!storedSessionId || !anchor) {
+    return () => undefined
+  }
+
+  const entry = { asides: (anchor.asides ?? 0) + 1, turnId: anchor.turnId }
+  pendingAsides.set(storedSessionId, entry)
+
+  return () => {
+    if (pendingAsides.get(storedSessionId) === entry) {
+      pendingAsides.set(storedSessionId, { ...entry, asides: entry.asides - 1 })
+    }
+  }
+}
+
 /** File `text` in the chat under its stored id as it is NOW: at `anchor` (where the chat stood when
  *  the line began) while that is still its newest turn, else at its newest prompt; false when it
  *  has no prompt (yet). */
@@ -322,7 +358,7 @@ function fileIn(
   anchor: Anchor = null
 ): boolean {
   const { chat, messages } = chatMessages(runtimeId, storedSessionId)
-  const now = voiceSpokenLineAnchor(messages)
+  const now = anchorNow(runtimeId, storedSessionId, messages)
   // A request made while the line was said (the voice's "Sure, on it." begins as the user's words
   // become a prompt row) is what the line belongs to.
   const slot = anchor && anchor.turnId === now?.turnId ? anchor : now
@@ -350,7 +386,7 @@ export function voiceSpokenLineRecorder(storedSessionId: null | string | undefin
   }
 
   const runtimeId = runtimeOf(storedSessionId)
-  const anchor = voiceSpokenLineAnchor(chatMessages(runtimeId, storedSessionId).messages)
+  const anchor = anchorNow(runtimeId, storedSessionId)
 
   return (text, speaker) => void fileIn(runtimeId, storedSessionId, text, speaker, anchor)
 }

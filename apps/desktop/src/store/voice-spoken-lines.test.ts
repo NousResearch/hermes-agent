@@ -10,6 +10,7 @@ import {
   $voiceSpokenLines,
   createDraftSpokenLines,
   migrateVoiceSpokenLines,
+  noteVoiceAside,
   recordVoiceSpokenLine,
   VOICE_SPOKEN_LINES_STORAGE_KEY,
   voiceSpokenLineAnchor,
@@ -340,6 +341,25 @@ describe('voice spoken lines are shown where they were said', () => {
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([
       expect.objectContaining({ asides: 1, placement: 'work', text: "Still on it, I'm checking the trails." })
     ])
+  })
+
+  it('a line said after an aside was sent follows that aside, before its row has shown', () => {
+    $sessionStates.set({ rt: chatState('asides', [prompt]) })
+
+    // A live aside is a hidden steer: its row arrives once the backend stores it.
+    const refused = noteVoiceAside('asides')
+    refused()
+    voiceSpokenLineRecorder('asides')?.('Okay.')
+    noteVoiceAside('asides')
+    voiceSpokenLineRecorder('asides')?.('Still on it, checking the trails.')
+
+    const lines = voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('asides', 's1'))
+
+    expect(lines).toEqual([
+      expect.objectContaining({ placement: 'work', text: 'Okay.' }),
+      expect.objectContaining({ asides: 1, placement: 'work', text: 'Still on it, checking the trails.' })
+    ])
+    expect(lines[0]).not.toHaveProperty('asides')
   })
 
   it("the voice's acknowledgement begun as the request became a prompt row belongs to that request", () => {

@@ -117,7 +117,9 @@ export function useComposerVoice({
   const { $messages } = useComposerScope()
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
-  const { beginSpokenLine, submitFromVoice } = useVoiceSpokenLineBinding(useSessionView().$transcriptStoredId)
+  const { beginSpokenLine, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
+    useSessionView().$transcriptStoredId
+  )
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -376,7 +378,7 @@ export function useComposerVoice({
     onInterrupt,
     // Words said while the turn runs join it as the user's own words, marked spoken: the backend frames
     // them for the model (it answers them briefly and keeps working).
-    onAside: onSteerHidden ? text => onSteerHidden(text, spokenAside('chained')) : undefined,
+    onAside: onSteerHidden ? text => sendSpokenAside(() => onSteerHidden(text, spokenAside('chained'))) : undefined,
     voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
@@ -495,7 +497,9 @@ export function useComposerVoice({
     mode: activeLiveMode ?? 'gpt-live',
     // The user's own words, marked said to a live voice: the backend frames them for the model
     // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
-    onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
+    onAside: onSteerHidden
+      ? text => sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')))
+      : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,

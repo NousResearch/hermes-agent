@@ -1,6 +1,6 @@
 import { paletteToggle } from '@/app/command-palette/contrib'
 import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, isOutsideChatRow, rowHoldingChat } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
   $narrowViewport,
@@ -57,21 +57,24 @@ function scheduleFocusAttempt(attempts: number): void {
 }
 
 /**
- * Below its wide breakpoint the redesign shows its tool panel as a sheet, but a terminal left in the
- * panel's column kept that column's width in the grid and crushed the chat to a sliver on a phone
- * (HADESK-665). There it docks under the chat instead, as classic's bottom terminal does; a wide
- * window gathers it back into the panel (prepareDeveloperToolPanel).
+ * Below its wide breakpoint the redesign shows its tool panel as a sheet, but a terminal left in a
+ * column beside the chat kept that column's width in the grid and crushed the chat to a sliver on a
+ * phone (HADESK-665). There it docks under the chat instead, as classic's bottom terminal does; a
+ * wide window gathers it back into the panel (prepareDeveloperToolPanel). A terminal already under
+ * the chat, or in a preset's own full-width band (Terminal deck, Quad), is left where the user's
+ * layout puts it.
  */
 function dockTerminalUnderChat(): void {
   const tree = $layoutTree.get()
 
-  if (!tree || !$portalShell.get() || !$narrowViewport.get()) {
+  if (!tree || !$portalShell.get() || !$narrowViewport.get() || isOutsideChatRow(tree, 'terminal')) {
     return
   }
 
   const chat = findGroupOfPane(tree, 'workspace')
+  const besideChat = rowHoldingChat(tree)?.children.find(child => allPaneIds(child).includes('workspace'))
 
-  if (chat && findGroupOfPane(tree, 'terminal')?.id !== chat.id) {
+  if (chat && findGroupOfPane(tree, 'terminal') && besideChat && !allPaneIds(besideChat).includes('terminal')) {
     moveTreePane('terminal', { groupId: chat.id, pos: 'bottom' })
   }
 }

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { $workspaceIsPage } from '@/app/routes'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
-import { allPaneIds, group, split } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -244,6 +244,41 @@ it('opens and closes the terminal under the chat from the View menu at phone wid
 
     fireEvent.click(terminalItem())
     expect(isPaneVisible('terminal')).toBe(false)
+  } finally {
+    $widthClass.set('wide')
+    $hiddenTreePanes.set(new Set())
+  }
+})
+
+// A preset that gives the terminal its own full-width band (Terminal deck, Quad) already keeps it
+// clear of the chat: opening it on a phone must not rewrite the chosen layout into a custom one.
+it('leaves a preset terminal band where it is when opened at phone width', () => {
+  const deck = split('column', [
+    split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID], { id: 'tools' })]),
+    group(['terminal', 'review'], { id: 'deck' })
+  ])
+
+  $widthClass.set('compact')
+  $layoutTree.set(deck)
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: en.keybinds.categories.view }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.terminal }))
+
+    expect(isPaneVisible('terminal')).toBe(true)
+    expect(allPaneIds($layoutTree.get()!)).toEqual(allPaneIds(deck))
+    expect(findGroupOfPane($layoutTree.get()!, 'terminal')?.id).toBe('deck')
   } finally {
     $widthClass.set('wide')
     $hiddenTreePanes.set(new Set())

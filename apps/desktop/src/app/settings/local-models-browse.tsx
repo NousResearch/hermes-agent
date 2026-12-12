@@ -314,6 +314,12 @@ export function LocalModelsBrowseSection(): ReactElement {
                                 <Cpu className="size-3 shrink-0" />
                                 <span className="truncate">{fitLabel}</span>
                               </Pill>
+
+                              {group.low_bit && (
+                                <Pill title={copy.browseLowBitTip} tone="warn">
+                                  {copy.browseLowBit}
+                                </Pill>
+                              )}
                             </div>
                           )}
                         </div>

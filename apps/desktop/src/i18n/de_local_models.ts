@@ -104,6 +104,9 @@ export const deLocalModels: TranslationOverride<Translations['settings']['localM
   browseGated: 'erfordert Hugging-Face-Anmeldung',
   browseNoGguf: 'Keine kompatiblen Modelldateien gefunden.',
   browseFitUnknown: 'Passform unbekannt',
+  browseLowBit: 'Unter 4 Bit',
+  browseLowBitTip:
+    'Unter 4 Bit pro Gewicht quantisiert. Passt in den Speicher, aber Antworten und Tool-Aufrufe können unzuverlässig sein. Der Hermes-Katalog bietet nie so kleine Builds an.',
   browseAlreadyDownloaded: 'Bereits heruntergeladen.',
   addedByYou: 'Von Ihnen hinzugefügt',
   browseDownloadStarted: '{name} wird heruntergeladen',

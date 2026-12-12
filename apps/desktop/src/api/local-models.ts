@@ -162,6 +162,8 @@ export interface HFFileGroup {
   paths: string[]
   total_bytes: number
   fit: 'fits-gpu' | 'needs-ram' | 'too-big' | 'unknown'
+  // Quantized below 4 bits per weight: fits or not, quality is too degraded for the catalog.
+  low_bit?: boolean
 }
 
 export function searchHFModels(

@@ -101,6 +101,9 @@ export const zhLocalModels: TranslationOverride<Translations['settings']['localM
   browseGated: '需要登录 Hugging Face',
   browseNoGguf: '未找到兼容的模型文件。',
   browseFitUnknown: '适配情况未知',
+  browseLowBit: '低于 4-bit',
+  browseLowBitTip:
+    '每个权重量化到 4 bit 以下。能放进内存，但回答和工具调用可能不可靠。Hermes 内置目录从不提供这么小的版本。',
   browseAlreadyDownloaded: '已下载。',
   addedByYou: '由你添加',
   browseDownloadStarted: '正在下载 {name}',

@@ -899,6 +899,33 @@ describe('Live voice while Hermes works', () => {
     expect(session.wrapUp).toHaveBeenCalledWith('d1', expect.stringContaining('Big Agnes'), 2)
   })
 
+  it('a long answer that asks the user to pick ends on its question, said word for word', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { hook, session, wait } = await delegating(turn)
+
+    await wait(5_000)
+    turn.reply = {
+      id: 'a1',
+      pending: false,
+      text: [
+        'Three good downtown Austin options for Saturday dinner are:',
+        '1. Hestia — contemporary American, live-fire cooking; a standout chef-driven pick.',
+        '2. La Condesa — upscale Mexican; lively, creative food in the heart of downtown.',
+        '3. Roaring Fork — wood-fired American; a warm, polished spot.',
+        'Which one would you like to choose?'
+      ].join('\n')
+    }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+
+    const said = session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
+    for (const name of ['Hestia', 'La Condesa', 'Roaring Fork']) {
+      expect(said).toContain(name)
+    }
+    expect(said.endsWith('the full answer is in the chat. Which one would you like to choose?')).toBe(true)
+    expect(session.wrapUp).not.toHaveBeenCalled()
+  })
+
   it('a clarify the turn blocks on is asked aloud once, and "the second one" answers it instead of starting a task', async () => {
     const prompt = {
       choices: ['Book the 7 pm table', 'Book the 8 pm table'],

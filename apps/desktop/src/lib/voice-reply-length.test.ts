@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
-import { capSpokenReply, LONG_REPLY_WORDS } from './voice-reply-length'
+import { capSpokenReply, cutReplyClosing, LONG_REPLY_WORDS } from './voice-reply-length'
 
 const sentence = (n: number) => `Sentence number ${n} has exactly seven words.`
+
+// A live Grok Voice reply (state.db) whose cut fell just before its question: the call then sat silent.
+const RESTAURANTS =
+  'Three good downtown Austin options for Saturday dinner are:\n\nHestia — contemporary American, live-fire cooking; a standout choice for an elevated, chef-driven experience.\n\nLa Condesa — upscale Mexican; lively, creative food in the heart of downtown, with dinner reservations available nightly.\n\nRoaring Fork — wood-fired American and Southwestern cuisine; a warm, polished spot known for bold flavors and an energetic atmosphere.\n\nWhich one would you like to choose?'
+
+const spoken = (raw: string) => {
+  const capped = capSpokenReply(raw)
+
+  return capped.cut ? `${capped.text} ${cutReplyClosing(capped, 'The full answer is in the chat.')}` : capped.text
+}
 
 describe('capSpokenReply', () => {
   it('reads a short answer whole', () => {
     const text = 'Lisbon is warmest at 24 degrees. Madrid is 12 and Rome is 22.'
 
-    expect(capSpokenReply(text)).toEqual({ cut: false, remainingItems: 0, text })
+    expect(capSpokenReply(text)).toEqual({ ask: '', cut: false, options: [], remainingItems: 0, text })
   })
 
   it('cuts a long answer at the sentence that reaches the budget, and the cut never moves as text streams in', () => {
@@ -33,9 +43,39 @@ describe('capSpokenReply', () => {
     const capped = capSpokenReply(list)
 
     expect(capped).toEqual({
+      ask: '',
       cut: true,
+      options: [],
       remainingItems: 3,
       text: `${list.split('\n')[0]}\n${list.split('\n')[1]}`
     })
+  })
+
+  it('a cut answer still ends on the question it asks the user, after the pointer to the chat', () => {
+    const said = spoken(RESTAURANTS)
+
+    expect(capSpokenReply(RESTAURANTS).cut).toBe(true)
+    for (const name of ['Hestia', 'La Condesa', 'Roaring Fork']) {
+      expect(said).toContain(name)
+    }
+    expect(said.endsWith('The full answer is in the chat. Which one would you like to choose?')).toBe(true)
+  })
+
+  it('options the user must pick from are each named, even the ones past the cut', () => {
+    const list = RESTAURANTS.replace(/\n\n(Hestia|La Condesa|Roaring Fork)/g, '\n1. **$1**')
+
+    expect(spoken(list)).toBe(
+      'Three good downtown Austin options for Saturday dinner are:\n' +
+        '1. **Hestia** — contemporary American, live-fire cooking; a standout choice for an elevated, chef-driven experience. ' +
+        'La Condesa, upscale Mexican. Roaring Fork, wood-fired American and Southwestern cuisine. ' +
+        'The full answer is in the chat. Which one would you like to choose?'
+    )
+  })
+
+  it('a long answer that asks nothing is cut as before', () => {
+    const long = Array.from({ length: 20 }, (_, i) => sentence(i + 1)).join(' ')
+
+    expect(capSpokenReply(long)).toMatchObject({ ask: '', options: [] })
+    expect(spoken(long)).toBe(`${capSpokenReply(long).text} The full answer is in the chat.`)
   })
 })

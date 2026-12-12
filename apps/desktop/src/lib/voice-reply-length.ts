@@ -3,12 +3,17 @@
  * item of a list; the intro of a table or code answer) and then that the rest is in the chat. The cut
  * is a sentence or line boundary in the raw reply that does not move as more text streams in, so a
  * streaming feed that already spoke part of it stays a prefix of what it speaks.
+ *
+ * What the dropped tail asks the user is never dropped: a voice that stops before "Which one would you
+ * like?" leaves the user waiting on a call that waits on them. Its last question is spoken after the
+ * pointer to the chat, and when it asks for a pick, each dropped option is named first.
  */
 
 /** Words of an ordinary reply spoken before the cut. */
 export const LONG_REPLY_WORDS = 60
 
 const LIST_ITEM_RE = /^[ \t]*(?:[-*•]|\d+[.)])[ \t]+\S.*$/gm
+const LIST_LINE_RE = /^[ \t]*(?:[-*•]|\d+[.)])[ \t]+\S/
 const TABLE_OR_CODE_RE = /^[ \t]*(?:\||```)/m
 // A sentence end followed by white space (not a list number's "1."), or a line break.
 const BOUNDARY_RE = /(?<!\d)[.!?…](?=\s)|\n/g
@@ -20,12 +25,77 @@ export interface CappedReply {
   cut: boolean
   /** List items (or table rows) after the cut. */
   remainingItems: number
+  /** The last sentence of the dropped tail that asks the user something ('' if none). Read it only
+   *  once the reply is whole: a later question replaces it as text streams in. */
+  ask: string
+  /** When that ask is a pick: each dropped option as its name and first clause. */
+  options: string[]
 }
 
 const wordCount = (text: string): number => text.split(/\s+/).filter(Boolean).length
 
+// A direct request for a decision that does not end in "?" ("Let me know which one you want.").
+const REQUEST_RE = /^(?:please\s+)?(?:let me know|tell me|confirm|choose|pick|select|decide|reply with)\b/i
+const CHOICE_RE = /\b(?:which|choose|pick|prefer|select)\b/i
+const MARKUP_RE = /\*\*|__|`|^[ \t]*(?:[-*•]|\d+[.)]|#+)[ \t]+/gm
+const LINK_RE = /\[([^\]]+)\]\([^)]*\)/g
+const SENTENCE_RE = /[^.!?…]+(?:[.!?…]+|$)/g
+const TABLE_ROW_RE = /^[ \t]*\|/
+const TABLE_RULE_RE = /^[ \t]*\|?[ \t:|-]+$/
+// "Name — what it is" / "Name: what it is".
+const NAMED_RE = /^(.+?)(?:\s[—–-]\s|:\s)(.+)$/
+const OPTION_CLAUSE_WORDS = 8
+
+const plain = (text: string): string => text.replace(LINK_RE, '$1').replace(MARKUP_RE, '').replace(/\s+/g, ' ').trim()
+
+const firstClause = (text: string, stop: RegExp): string =>
+  text.split(stop)[0].trim().split(' ').slice(0, OPTION_CLAUSE_WORDS).join(' ')
+
+function lastAsk(tail: string): string {
+  const sentences = tail.split('\n').flatMap(line => (plain(line).match(SENTENCE_RE) ?? []).map(s => s.trim()))
+
+  return sentences.reverse().find(s => s.endsWith('?') || REQUEST_RE.test(s)) ?? ''
+}
+
+/** One dropped option, short: "Hestia, contemporary American." (null: the line is not an option). */
+function optionDigest(line: string, isListItem: boolean): null | string {
+  if (TABLE_ROW_RE.test(line)) {
+    const cells = line.split('|').map(plain).filter(Boolean)
+
+    return cells.length > 1 ? `${cells[0]}, ${firstClause(cells[1], /[,;.(]/)}.` : null
+  }
+
+  const text = plain(line)
+  const named = NAMED_RE.exec(text)
+
+  if (named) {
+    return `${named[1]}, ${firstClause(named[2], /[,;.(]/)}.`
+  }
+
+  return isListItem && text ? `${firstClause(text, /[;.(]|\s[—–]\s/)}.` : null
+}
+
+function tailOptions(tail: string, ask: string): string[] {
+  const lines = tail.split('\n').filter(line => line.trim() && !plain(line).includes(ask))
+
+  // A table's header is the row just above its rule; neither is an option.
+  return lines
+    .filter((line, i) => !TABLE_RULE_RE.test(line) && !TABLE_RULE_RE.test(lines[i + 1] ?? ''))
+    .map(line => optionDigest(line, LIST_LINE_RE.test(line)))
+    .filter((digest): digest is string => digest !== null)
+}
+
 function cutAt(raw: string, end: number, remainingItems: number): CappedReply | null {
-  return raw.slice(end).trim() ? { cut: true, remainingItems, text: raw.slice(0, end).trimEnd() } : null
+  const tail = raw.slice(end)
+
+  if (!tail.trim()) {
+    return null
+  }
+
+  const ask = lastAsk(tail)
+  const options = ask && CHOICE_RE.test(ask) ? tailOptions(tail, ask) : []
+
+  return { ask, cut: true, options, remainingItems, text: raw.slice(0, end).trimEnd() }
 }
 
 /** The intro and the first item of a list, once anything follows that item. */
@@ -66,5 +136,13 @@ function wordCut(raw: string): CappedReply | null {
 }
 
 export function capSpokenReply(raw: string): CappedReply {
-  return listCut(raw) ?? blockCut(raw) ?? wordCut(raw) ?? { cut: false, remainingItems: 0, text: raw }
+  return (
+    listCut(raw) ?? blockCut(raw) ?? wordCut(raw) ?? { ask: '', cut: false, options: [], remainingItems: 0, text: raw }
+  )
+}
+
+/** What follows the spoken start of a cut reply: the options to pick from, the pointer to the chat,
+ *  then its question, so the voice ends on what the user must answer. */
+export function cutReplyClosing(capped: CappedReply, fullAnswerLine: string): string {
+  return [...capped.options, fullAnswerLine, capped.ask].filter(Boolean).join(' ')
 }

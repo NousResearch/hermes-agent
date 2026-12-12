@@ -8,13 +8,14 @@ import {
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport
+  type VoiceLiveTransport,
+  wrapUpLine
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
-import { capSpokenReply } from '@/lib/voice-reply-length'
+import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
@@ -725,7 +726,11 @@ export function useVoiceLiveConversation({
         return false
       }
 
-      if (capped.cut) {
+      if (capped.ask) {
+        // The reply asks the user something: said word for word and last, never left to a summary.
+        const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
+        session.speak(delegationId, cutReplyClosing(capped, pointer))
+      } else if (capped.cut) {
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }
 

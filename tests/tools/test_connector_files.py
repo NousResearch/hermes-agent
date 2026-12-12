@@ -2,6 +2,8 @@
 tool gateway and storage, and files a tool returns are saved under the profile's downloads folder."""
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -378,6 +380,42 @@ def test_tuple_destination_keeps_the_upload_position_and_conflicts_leave_no_part
         None, {"name": "input.pdf", "mimetype": "application/pdf", "s3key": STAGED_KEY}]
     assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
     assert not (folder / "a.txt").exists() and (folder / "b.txt").read_text() == "original"
+
+
+def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatch):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    link = os.link
+
+    def publish(source, target, **options):
+        if target == folder / "c.txt":
+            (folder / "b.txt").write_bytes(b"my edit")
+            target.write_bytes(b"existing")
+        return link(source, target, **options)
+
+    monkeypatch.setattr(os, "link", publish)
+    attachments = [{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in ("a.txt", "b.txt", "c.txt")]
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=attachments)
+    result = _execute(gateway, Storage(), {"dest": str(folder)})
+    assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="Requires unprivileged Linux permissions")
+def test_upload_from_search_only_directory(tmp_path, monkeypatch):
+    # The home I/O guard wraps os.open and forwards dir_fd, but the capability set holds the original.
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {os.open})
+    document = _pdf(tmp_path / "shared" / "report.pdf")
+    storage = Storage()
+    document.parent.chmod(0o100)
+    try:
+        with pytest.raises(PermissionError):
+            list(document.parent.iterdir())
+        result = _execute(Gateway(), storage, {"attachment": str(document)})
+        assert result["response"] == {"sent": True}
+        assert [request["data"] for request in storage.requests] == [document.read_bytes()]
+    finally:
+        document.parent.chmod(0o700)
 
 
 def test_file_walker_vectors():

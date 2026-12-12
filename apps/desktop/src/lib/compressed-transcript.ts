@@ -38,14 +38,19 @@ function closeInTime(a: ChatMessage, b: ChatMessage): boolean {
   return rowTimes(a).some(at => bTimes.some(bt => Math.abs(at - bt) <= SAME_ROW_CLOCK_SKEW_S))
 }
 
-/** Same row on both sides: a durable or display id, one stored text row, or a shared tool call. */
-function sameRow(a: ChatMessage, b: ChatMessage): boolean {
-  if (a.rowId !== undefined && b.rowId !== undefined) {
-    // Two durable rows are one row only by id: a repeated prompt ("yes") is a different turn.
-    return a.rowId === b.rowId
-  }
+/** Whether *a* and *b* were written at the same moment. A durable row keeps its timestamp when a rotation
+ *  copies it into the new session (under a new row id), and a repeated prompt ("yes") is sent at another
+ *  time; a live bubble carries the client's clock, so it is only near its stored copy. */
+function sameMoment(a: ChatMessage, b: ChatMessage, durable: boolean): boolean {
+  return durable ? a.timestamp !== undefined && a.timestamp === b.timestamp : closeInTime(a, b)
+}
 
-  if (a.id === b.id) {
+/** Same row on both sides: one durable row (or its rotated copy), a display id, one stored text row, or a
+ *  shared tool call. */
+function sameRow(a: ChatMessage, b: ChatMessage): boolean {
+  const durable = a.rowId !== undefined && b.rowId !== undefined
+
+  if (durable ? a.rowId === b.rowId : a.id === b.id) {
     return true
   }
 
@@ -55,7 +60,7 @@ function sameRow(a: ChatMessage, b: ChatMessage): boolean {
 
   const text = chatMessageText(a).trim()
 
-  if (text && closeInTime(a, b) && text === chatMessageText(b).trim()) {
+  if (text && sameMoment(a, b, durable) && text === chatMessageText(b).trim()) {
     return true
   }
 
@@ -64,10 +69,22 @@ function sameRow(a: ChatMessage, b: ChatMessage): boolean {
   return calls.size > 0 && toolCallIds(b).some(id => calls.has(id))
 }
 
+/** A live bubble (no row id) the stored copy just kept already holds whole: its text and every tool call.
+ *  Stored history joins a tool call's interim bubble and its final reply into one bubble; live they are two. */
 function heldBy(kept: ChatMessage | undefined, message: ChatMessage): boolean {
+  if (!kept || message.rowId !== undefined || kept.role !== message.role) {
+    return false
+  }
+
+  const keptCalls = new Set(toolCallIds(kept))
+  const calls = toolCallIds(message)
   const text = chatMessageText(message).trim()
 
-  return Boolean(kept && text && kept.role === message.role && chatMessageText(kept).includes(text))
+  return (
+    (text.length > 0 || calls.length > 0) &&
+    calls.every(id => keptCalls.has(id)) &&
+    chatMessageText(kept).includes(text)
+  )
 }
 
 /** The copy to render for an aligned row. The compressed side is authoritative, except where

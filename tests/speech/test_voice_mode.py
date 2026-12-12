@@ -644,7 +644,10 @@ class TestPlayAudioFile:
                 played.append((wf.getsampwidth(), wf.getnchannels(), vm._output_device()))
             return True
 
-        monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
+        home = tmp_path / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir()
+        (home / "config.yaml").write_text("voice:\n  output_device: USB Speaker\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.setattr(vm, "_play_wav_via_sounddevice", _sd_play)
         monkeypatch.setattr(vm, "_run_system_player",
                             lambda cmd: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
@@ -1522,7 +1525,10 @@ class TestDefaultInputSamplerate:
         """voice.input_device reaches each mic stream, opened (and its WAV written) at THAT
         device's native rate, never the fixed 16 kHz constant (some devices reject it)."""
         np = pytest.importorskip("numpy")
-        monkeypatch.setattr("speech.voice.mode._voice_config", lambda: {"input_device": "USB Mic"})
+        home = temp_voice_dir.parent / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("voice:\n  input_device: USB Mic\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
         mock_sd.query_devices.side_effect = lambda dev=None, kind=None: {
             "default_samplerate": 48000.0 if dev == "USB Mic" else 16000.0}
         written = {}

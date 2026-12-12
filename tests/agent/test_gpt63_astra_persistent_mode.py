@@ -324,6 +324,21 @@ class TestDualProtocolPersistentMode:
         )
         assert transport.normalize_response(fake_resp).tool_calls[0].name == "clock"
 
+        # Empty or whitespace-only experimental.persistent dict defaults deadline to "24h".
+        for empty_persistent in ({}, {"deadline": ""}, {"deadline": "   "}):
+            empty_kw = {
+                "reasoning": {
+                    "experimental": {"persistent": dict(empty_persistent)},
+                    "summary": "auto",
+                },
+            }
+            _sanitize_astra_request_kwargs(empty_kw, "gpt-6.3-astra-900k", "https://api.openai.com/v1")
+            assert empty_kw["reasoning"] == {
+                "experimental": {"persistent": {"deadline": "24h"}},
+                "summary": "auto",
+            }
+            assert {"type": "clock"} in empty_kw["tools"]
+
         # Codex OAuth GPT-6.3: experimental.persistent override is stripped and translated to effort="disabled".
         codex_exp = {
             "reasoning": {

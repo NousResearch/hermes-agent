@@ -50,11 +50,19 @@ function playOnSpeaker(text: string): Promise<boolean> {
   })
 }
 
+/** Like the real monitor: once stopped, it hears nothing more, so its capture is gone. */
 vi.mock('@/lib/voice-barge-in', () => ({
   monitorSpeechDuringPlayback: (handlers: BargeHandlers) => {
-    mocks.barge.push(handlers)
+    let stopped = false
 
-    return vi.fn()
+    mocks.barge.push({
+      onSpeech: duringPlayback => !stopped && handlers.onSpeech(duringPlayback),
+      onUtterance: audio => !stopped && handlers.onUtterance(audio)
+    })
+
+    return () => {
+      stopped = true
+    }
   }
 }))
 vi.mock('@/lib/voice-playback', () => ({
@@ -432,4 +440,29 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
     expect(mocks.heard).not.toContain(ANSWER)
   }, 15_000)
+})
+
+describe('chained Voice Chat with read-aloud off: the answer that lands while the user talks', () => {
+  it('leaves their capture open; the words go out as the next turn', async () => {
+    $autoSpeakReplies.set(false)
+    const { chat, followUps, heard, setBusy, submitted } = await researchTurn()
+
+    heard.push('Also check the battery range.')
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+    })
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
+      setBusy(false)
+    })
+    await act(async () => {
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+
+    await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 4_000 })
+    expect(submitted[1]).toBe('Also check the battery range.')
+    expect(mocks.started).toEqual([])
+    // Read-aloud off, the answer was shown, not owed: a plain next turn, not a chained follow-up
+    expect(followUps).toEqual([false, false])
+  })
 })

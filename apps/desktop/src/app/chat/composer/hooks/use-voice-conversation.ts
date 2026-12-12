@@ -871,7 +871,9 @@ export function useVoiceConversation({
         const answer = pendingResponse()
         const awaiting = awaitingSpokenResponseRef.current
 
-        if (!waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, trippedMidTurn })) {
+        const readsAloud = $autoSpeakReplies.get()
+
+        if (!waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, readsAloud, trippedMidTurn })) {
           return false
         }
 

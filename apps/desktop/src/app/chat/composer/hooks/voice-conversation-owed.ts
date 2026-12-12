@@ -22,14 +22,22 @@ interface UnheardAnswerCheck {
   busy: boolean
   /** The reply the loop would speak now. */
   answer: null | { pending: boolean }
+  /** "Read replies aloud" is on. Off, the answer is read on screen, so nothing is owed. */
+  readsAloud: boolean
   /** The barge capture tripped while the turn was still running. */
   trippedMidTurn: boolean
 }
 
 /** The capture started while the turn ran, the turn has ended since, and its finished answer was
  *  never spoken. */
-export function waitsForUnheardAnswer({ answer, awaiting, busy, trippedMidTurn }: UnheardAnswerCheck): boolean {
-  return trippedMidTurn && !busy && awaiting && answer !== null && !answer.pending
+export function waitsForUnheardAnswer({
+  answer,
+  awaiting,
+  busy,
+  readsAloud,
+  trippedMidTurn
+}: UnheardAnswerCheck): boolean {
+  return readsAloud && trippedMidTurn && !busy && awaiting && answer !== null && !answer.pending
 }
 
 /** Submit what the user said; flagged only when it follows an unheard answer. A follow-up leaves

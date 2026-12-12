@@ -14,7 +14,7 @@ import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
-import { $focusedWorkspaceCwd, $sessionStates } from './session-states'
+import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, loadedSessionRow } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 // State for the review pane: the working-tree changed-file list, the selected
@@ -411,6 +411,42 @@ export function focusedReviewOrigin(): { cwd: null | string; target: string } {
   const tileCwd = focused && focused !== $selectedStoredSessionId.get() ? $focusedWorkspaceCwd.get().trim() : ''
 
   return tileCwd ? { cwd: tileCwd, target: `tile:${focused}` } : { cwd: null, target: 'main' }
+}
+
+/** Open Review for a request: `requester` is the asking chat's composer target ('main' or
+ *  'tile:<id>', e.g. the agent's focus_pane call), or null when no chat asked (the tour, the tree
+ *  bringing the pane back), which means the focused chat. A pane pinned to a tile keeps its pin
+ *  unless that tile is the one asking, so another chat's agent never swaps the diff on screen. */
+export function openReviewFor(requester: null | string): void {
+  const pinnedCwd = $reviewScopeCwd.get()
+
+  if (pinnedCwd && requester !== $reviewScopeTarget.get()) {
+    openReview(pinnedCwd, $reviewScopeTarget.get())
+
+    return
+  }
+
+  const origin = requester ? reviewOriginForTarget(requester) : focusedReviewOrigin()
+
+  openReview(origin.cwd, origin.target)
+}
+
+/** A named chat's repo and composer: a tile with a known folder, else the main chat (the same
+ *  same-chat fallback as `focusedReviewOrigin`). */
+function reviewOriginForTarget(target: string): { cwd: null | string; target: string } {
+  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
+  const cwd = tile ? sessionWorkspaceCwd(tile) : ''
+
+  return cwd ? { cwd, target } : { cwd: null, target: 'main' }
+}
+
+/** A chat's workspace folder by stored id: its open tile's live runtime cwd, else its loaded row's.
+ *  '' when neither knows it yet. */
+function sessionWorkspaceCwd(storedSessionId: string): string {
+  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+  const live = runtimeId ? $sessionStates.get()[runtimeId]?.cwd : ''
+
+  return (live || loadedSessionRow(storedSessionId)?.cwd || '').trim()
 }
 
 /** ⌘G: toggle Review for the chat the user is working in. */

@@ -252,6 +252,7 @@ jobs:
           PERF_RUNS: ${{ needs.detect.outputs.runs }}
           BASE_SHA: ${{ needs.detect.outputs.base_sha }}
           HEAD_SHA: ${{ needs.detect.outputs.head_sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -259,8 +260,13 @@ jobs:
           set -euo pipefail
           OUT_DIR="${RUNNER_TEMP}/desktop-perf"
           PREV_DIR="${RUNNER_TEMP}/desktop-perf-prev"
-          mkdir -p "$OUT_DIR"
-
+          TOOLS_DIR="${RUNNER_TEMP}/desktop-perf-tools"
+          mkdir -p "$OUT_DIR" "$TOOLS_DIR/perf"
+          # Extract the comparator from the workflow's own revision so historical `workflow_dispatch`
+          # runs targeting commits before `compare.mjs` existed still produce reports.
+          git show "${WORKFLOW_SHA}:apps/desktop/scripts/utils.mjs" > "$TOOLS_DIR/utils.mjs"
+          git show "${WORKFLOW_SHA}:apps/desktop/scripts/perf/compare.mjs" > "$TOOLS_DIR/perf/compare.mjs"
+          COMPARE_SCRIPT="$TOOLS_DIR/perf/compare.mjs"
           run_suite() {
             local workdir="$1"
             local json_out="$2"
@@ -299,14 +305,13 @@ jobs:
             echo "::endgroup::"
 
             git worktree remove --force "$BASE_WT" || true
-            node apps/desktop/scripts/perf/compare.mjs \
+            node "$COMPARE_SCRIPT" \
               "$OUT_DIR/base.json" "$OUT_DIR/head.json" \
               --markdown \
               --base-label "${BASE_SHA:0:8}" \
               --head-label "${HEAD_SHA:0:8}" \
               --run-url "$RUN_URL" \
               --out "$OUT_DIR/report.md"
-
             cat "$OUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::group::Benchmark main (${HEAD_SHA:0:8})"
@@ -339,7 +344,7 @@ jobs:
             PREV_RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "Desktop perf" --branch main --event schedule --status success --limit 5 --json databaseId --jq '.[0].databaseId // empty' || true)
             if [ -n "$PREV_RUN" ] && gh run download "$PREV_RUN" -R "$GITHUB_REPOSITORY" -n desktop-perf-nightly -D "$PREV_DIR" 2>/dev/null && [ -s "$PREV_DIR/head.json" ]; then
               set +e
-              node apps/desktop/scripts/perf/compare.mjs \
+              node "$COMPARE_SCRIPT" \
                 "$PREV_DIR/head.json" "$OUT_DIR/head.json" \
                 --markdown \
                 --base-label "prev-nightly" \

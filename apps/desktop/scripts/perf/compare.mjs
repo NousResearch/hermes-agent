@@ -124,8 +124,12 @@ export function compareRuns(baseReport, headReport) {
       })
     }
 
-    regressed = regressed || scenarioRegressed
-    scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
+    if (rows.length > 0) {
+      regressed = regressed || scenarioRegressed
+      scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
+    } else {
+      unmatched.push(headEntry.name)
+    }
   }
 
   return { regressed, scenarios, unmatched }

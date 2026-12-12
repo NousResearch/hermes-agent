@@ -141,5 +141,14 @@ describe('desktop perf same-VM comparator', () => {
     )
 
     expect(nonFinite.scenarios[0].rows.map(r => r.metric)).toEqual(['c'])
+
+    const allInvalid = compareRuns(
+      { results: [{ metrics: { frame_p95_ms: 13.3 }, name: 'multitab' }] },
+      { results: [{ metrics: { frame_p95_ms: null }, name: 'multitab' }] }
+    )
+
+    expect(allInvalid.scenarios).toEqual([])
+    expect(allInvalid.unmatched).toEqual(['multitab'])
+    expect(renderMarkdownReport(allInvalid)).toContain('No Matching Scenarios')
   })
 })

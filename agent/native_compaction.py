@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
+from agent.model_metadata import strip_codex_context_variant_suffix
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
 from agent.reasoning_effort import is_astra_model
 
@@ -26,16 +27,15 @@ LOCAL_TRIGGER_SAFETY_MARGIN = 8_192
 DEFAULT_COMPACT_THRESHOLD = 200_000
 # Substring match so dated snapshots and variants (gpt-5.6-mini) stay eligible.
 _ELIGIBLE_MODEL_MARKER = "gpt-5.6"
-# Checkpoint replay is verified for these exact IDs, not every reasoning model or alias.
-_CODEX_OAUTH_CHECKPOINT_MODELS = {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"}
+_CODEX_OAUTH_CHECKPOINT_MODELS = frozenset({"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"})
 
 
 def is_native_compaction_model(
     model: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
 ) -> bool:
-    """Preserve gpt-5.6 eligibility; the supported GPT-6 IDs require official Codex OAuth."""
+    """The verified GPT-6 wire models and their picker aliases require official Codex OAuth."""
     return _ELIGIBLE_MODEL_MARKER in (model or "").lower() or (
-        (is_astra_model(model) or (model or "").strip().lower() in _CODEX_OAUTH_CHECKPOINT_MODELS)
+        (is_astra_model(model) or strip_codex_context_variant_suffix(model).lower() in _CODEX_OAUTH_CHECKPOINT_MODELS)
         and (provider or "").strip().lower() == "openai-codex"
         and is_official_codex_base_url(base_url or "")
     )

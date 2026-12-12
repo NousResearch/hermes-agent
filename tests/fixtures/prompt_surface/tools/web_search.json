@@ -3,6 +3,15 @@
   "name": "web_search",
   "parameters": {
     "properties": {
+      "depth": {
+        "description": "Search effort. Exa Paid supports quick and deep. The user sets the maximum depth.",
+        "enum": [
+          "quick",
+          "standard",
+          "deep"
+        ],
+        "type": "string"
+      },
       "limit": {
         "default": 5,
         "description": "Maximum number of results to return.",

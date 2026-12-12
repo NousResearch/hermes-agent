@@ -94,6 +94,15 @@ const ATTACH_REQUIRED = new Set([
 // (`session_key`) is the same CAS mutation on a sidebar row.
 const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
 
+// Session-less reads scoped to a profile. On a shared remote socket they name the dialed profile
+// like an unpinned session RPC: the silent-turn watchdog probes `session.active_list` with empty
+// params, and an unpinned probe lists the launch profile's sessions, reading a live turn as ended.
+const DIAL_PROFILE_READS = new Set(['session.active_list'])
+
+/** Whether an RPC without a `profile` names the profile a shared remote socket was dialed for. */
+const pinsDialProfile = (method: string, sid: unknown): boolean =>
+  typeof sid === 'string' || DIAL_PROFILE_READS.has(method)
+
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
 // on purpose: the submit path retries identityless on that exact refusal and records the send as
@@ -584,7 +593,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (profile !== 'default') {
         params = { ...params, profile }
       }
-    } else if (params.profile === undefined && typeof sid === 'string') {
+    } else if (params.profile === undefined && pinsDialProfile(method, sid)) {
       // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
       // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
       // miss in the launch store with `not_found`, so name the profile this socket was dialed for.

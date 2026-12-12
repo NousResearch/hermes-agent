@@ -21,6 +21,7 @@ Usage:
 Exit status:
     0 — no Windows footguns found (or all matches suppressed)
     1 — at least one unsuppressed match
+    2 — a scan target cannot be walked (e.g. a bare filesystem root)
 
 Encoding policy: READS pass encoding='utf-8-sig' (Windows tooling —
 PowerShell Set-Content/Out-File, some editors — BOM-prefixes files it
@@ -540,8 +541,34 @@ def should_scan_file(path: Path) -> bool:
     return False
 
 
+class FilesystemRootError(ValueError):
+    """A scan target was a bare filesystem anchor (``/``, ``C:\\``).
+
+    ``iter_files()`` walks directories with ``os.walk``, so an anchor means
+    walking an entire drive: minutes to hours of I/O, and never what the
+    caller meant by naming a path.
+    """
+
+
+def is_filesystem_root(path: Path) -> bool:
+    """True when ``path`` is a bare anchor naming no directory inside one.
+
+    Compares against the path's own anchor so it holds on POSIX (``/``) and
+    Windows (``C:\\``, ``\\\\server\\share``) alike. A drive-relative path such
+    as ``C:foo`` keeps its anchor but is not the anchor itself, so it is not
+    a root.
+    """
+    return bool(path.anchor) and path == Path(path.anchor)
+
+
 def iter_files(paths: Iterable[Path]) -> Iterable[Path]:
     for p in paths:
+        if is_filesystem_root(p):
+            raise FilesystemRootError(
+                f"{p} is a filesystem root, not a directory inside one — "
+                f"scanning it would walk the whole filesystem. "
+                f"Pass a file or a subdirectory instead."
+            )
         if p.is_file():
             if should_scan_file(p):
                 yield p
@@ -1040,7 +1067,11 @@ def main(argv: list[str]) -> int:
                     file=sys.stderr,
                 )
                 return 0
-        rc, output = _scan_and_format(roots, root=REPO_ROOT)
+        try:
+            rc, output = _scan_and_format(roots, root=REPO_ROOT)
+        except FilesystemRootError as exc:
+            print(f"✗ {exc}", file=sys.stderr)
+            return 2
 
     print(output, file=sys.stderr if rc != 0 else sys.stdout)
     return rc

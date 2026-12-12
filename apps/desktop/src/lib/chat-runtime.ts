@@ -5,7 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, type ChatMessagePart, chatMessageText, compactedOnly, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
@@ -467,6 +467,15 @@ function turnRowsMeta(
     : {}
 }
 
+/** What AssistantMessage's footer gates on: sealed interims drop the footer, and a reply made only
+ *  of compaction-archived rows drops Branch (there is no active row to branch through). */
+function footerGates(message: ChatMessage): { compactedOnly?: true; interim?: true } {
+  return {
+    ...(message.interim ? { interim: true as const } : {}),
+    ...(compactedOnly(message) ? { compactedOnly: true as const } : {})
+  }
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -532,9 +541,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       unstable_annotations: [],
       unstable_data: [],
       steps: [],
-      // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.interim ? { interim: true } : {}),
+        ...footerGates(message),
         ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),

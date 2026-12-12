@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest'
 
+import { TranscriptTooLargeError } from '@/api/sessions'
 import { messageRowIds } from '@/lib/chat-messages'
 import { toChatMessages } from '@/lib/chat-messages/hydration'
 
-import { branchThroughRowId, selectMessageBranch } from './branch-boundary'
+import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { selectBranchMessages } from './utils'
 
 test('branching from a folded assistant bubble keeps through its last durable row, not its first', () => {
@@ -75,4 +76,19 @@ test('a reply whose long turn the history page cut branches through its whole tu
   expect(branch.map(message => message.role)).toEqual(['user', 'assistant'])
   expect(branch[1].content).toContain('first answer')
   expect(branchThroughRowId(branch)).toBe(13)
+})
+
+test('an empty history-page branch says why: row gone, read over the cap, or read failed', () => {
+  const copy = {
+    branchHistoryMissing: 'missing',
+    branchHistoryTooLarge: 'too large',
+    branchHistoryUnreadable: 'unreadable',
+    branchNoText: 'no text'
+  }
+
+  expect(noBranchText(copy, undefined, null)).toBe('no text')
+  expect(noBranchText(copy, 42, null)).toBe('missing')
+  expect(noBranchText(copy, null, null)).toBe('missing')
+  expect(noBranchText(copy, 42, new TranscriptTooLargeError())).toBe('too large')
+  expect(noBranchText(copy, 42, new Error('offline'))).toBe('unreadable')
 })

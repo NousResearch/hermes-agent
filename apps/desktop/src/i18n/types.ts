@@ -4529,6 +4529,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionBusy: string
     branchStopCurrent: string
     branchNoText: string
+    branchHistoryMissing: string
+    branchHistoryTooLarge: string
+    branchHistoryUnreadable: string
     branchTitle: (n: number) => string
     branchFailed: string
     deleteFailed: string

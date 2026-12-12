@@ -1,3 +1,5 @@
+import { TranscriptTooLargeError } from '@/api/sessions'
+import type { Translations } from '@/i18n/types'
 import { type ChatMessage, messageRowIds } from '@/lib/chat-messages'
 
 import { type BranchMessage, selectBranchMessages, toBranchMessages } from './utils'
@@ -44,4 +46,30 @@ export function selectMessageBranch(
     historyRowId === null ? -1 : transcript.findIndex(message => messageRowIds(message).includes(historyRowId))
 
   return index < 0 ? [] : toBranchMessages(transcript.slice(0, index + 1))
+}
+
+type NothingToBranchCopy = Pick<
+  Translations['desktop'],
+  'branchHistoryMissing' | 'branchHistoryTooLarge' | 'branchHistoryUnreadable' | 'branchNoText'
+>
+
+/**
+ * Why a message-level branch found nothing, for its warning. A live bubble falls back to the
+ * loaded transcript, so only an empty bubble ends here. A history-page bubble needs the full
+ * transcript: the read hit the safe-load cap, failed, or holds no bubble showing the row.
+ */
+export function noBranchText(
+  copy: NothingToBranchCopy,
+  historyRowId: null | number | undefined,
+  transcriptReadError: unknown
+): string {
+  if (historyRowId === undefined) {
+    return copy.branchNoText
+  }
+
+  if (transcriptReadError instanceof TranscriptTooLargeError) {
+    return copy.branchHistoryTooLarge
+  }
+
+  return transcriptReadError ? copy.branchHistoryUnreadable : copy.branchHistoryMissing
 }

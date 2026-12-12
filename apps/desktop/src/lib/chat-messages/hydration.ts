@@ -479,6 +479,25 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
   return content
 }
 
+/** Each text part keeps the stored row it came from, and whether compaction archived that row. */
+function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId: number | undefined) {
+  if (rowId === undefined) {
+    return
+  }
+
+  const archived = Boolean(message.compacted) && !message.active
+
+  for (const part of parts) {
+    if (part.type === 'text') {
+      part.sourceRowId = rowId
+
+      if (archived) {
+        part.sourceRowArchived = true
+      }
+    }
+  }
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -759,13 +778,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       )
     }
 
-    if (rowId !== undefined) {
-      for (const part of parts) {
-        if (part.type === 'text') {
-          part.sourceRowId = rowId
-        }
-      }
-    }
+    stampSourceRow(parts, message, rowId)
 
     if (!parts.length && !extractedAttachmentRefs?.length) {
       if (message.role === 'assistant') {

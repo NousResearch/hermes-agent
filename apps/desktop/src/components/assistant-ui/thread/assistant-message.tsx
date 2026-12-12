@@ -273,6 +273,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // tool-heavy turn doesn't grow a copy/refresh bar per paragraph (see
   // ChatMessage.interim).
   const isInterim = useAuiState(s => s.message.metadata?.custom?.interim === true)
+  // A pre-compression reply shown from display history has no active row the authority can
+  // branch through, so it offers no Branch (it would only be refused).
+  const compacted = useAuiState(s => s.message.metadata?.custom?.compactedOnly === true)
 
   // Whole-turn wall-clock seconds (set once at completion — referentially
   // stable across the 30 Hz delta stream, so this adds no per-token renders).
@@ -361,7 +364,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
                 getFullResponseText={getFullResponseText}
                 getMessageText={getMessageText}
                 messageId={messageId}
-                onBranchInNewChat={onBranchInNewChat}
+                onBranchInNewChat={compacted ? undefined : onBranchInNewChat}
               />
             )}
           {/* Last thing in the turn — under the action bar, the way Cursor ends a

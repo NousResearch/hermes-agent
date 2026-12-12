@@ -11,6 +11,8 @@ from hermes_cli import kanban_db_dispatch as dispatch
         (0, ("unknown", None), None, "protocol_violation", False, False),
         (kb.KANBAN_RATE_LIMIT_EXIT_CODE, ("nonzero_exit", 1), None,
          "rate_limited", True, False),
+        (kb.KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE, ("nonzero_exit", 1), None,
+         "provider_unavailable", False, False),
         (kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE, ("unknown", None), None,
          "crashed", False, True),
         (3, ("unknown", None), None, "crashed", False, False),
@@ -31,11 +33,11 @@ def test_dead_worker_classification_accepts_managed_and_legacy_results(
     )
 
     assert result.event_kind == event
-    assert result.rate_limited is rate_limited
+    assert (result.kind == "rate_limited") is rate_limited
     assert result.terminal_provider is terminal_provider
     expected_code = receipt if receipt is not None else reaped[1] if reaped[1] is not None else logged
     assert result.event_payload["exit_code"] == expected_code
-    if rate_limited:
+    if event in {"rate_limited", "provider_unavailable"}:
         assert "worker_output" not in result.event_payload
     else:
         assert result.event_payload["worker_output"] == "worker detail"

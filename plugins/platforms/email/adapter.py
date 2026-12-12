@@ -470,6 +470,12 @@ class EmailAdapter(BasePlatformAdapter):
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
     # mail that arrived during the outage. Keyed by address (multiplex runs several accounts); same-process only.
     _seen_uids_snapshot: dict[str, set] = {}
+    # SMTP auth failures since the last successful SMTP login, per address. A 535 is ambiguous —
+    # a wrong password and a transient provider-side block look identical (Zoho answers 535 while
+    # throttling auth right after a failed IMAP burst) — so the first few are retryable and only a
+    # sustained run demotes the platform to fatal (see _probe_smtp, #161791).
+    _smtp_auth_streak: dict[str, int] = {}
+    _SMTP_AUTH_RETRY_LIMIT = 5
     # Accounts already warned about a missing authserv_id pin. Per address, not per first connect: an account whose
     # first connect fails is brought up by the reconnect watcher (is_reconnect=True) and must still warn once.
     _missing_pin_warned: set = set()
@@ -605,12 +611,25 @@ class EmailAdapter(BasePlatformAdapter):
             finally:
                 smtp.quit()
             logger.info("[Email] SMTP connection test passed.")
+            EmailAdapter._smtp_auth_streak.pop(self._address, None)
             return True
         except smtplib.SMTPAuthenticationError as e:
-            # Typed auth failure (535 & friends) can never self-heal, so drop out of the reconnect queue — unambiguous, unlike IMAP4.error.
+            # A typed 535 is not unambiguous about its cause: providers return it for a wrong
+            # password AND for transient auth throttling (Zoho does, right after a failed IMAP
+            # burst). IMAP already accepted these exact credentials on this connect, so one
+            # rejection is more likely transient than permanent — treating it as terminal evicted
+            # the platform from the reconnect queue silently and for days while the service still
+            # reported "active" (#161791). A sustained run of rejections is still terminal.
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + 1
+            EmailAdapter._smtp_auth_streak[self._address] = streak
+            retryable = streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            detail = (f"SMTP authentication failed for {self._address}: {e} "
+                      f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT}).")
+            if not retryable:
+                detail += (" Check EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, "
+                           "not the account password).")
             return self._fail("[Email] SMTP authentication failed: %s", e, "email_auth_error",
-                              f"SMTP authentication failed for {self._address}: {e}. Check EMAIL_PASSWORD (for Gmail/Outlook "
-                              "this must be an app password, not the account password).", retryable=False)
+                              detail, retryable=retryable)
         except Exception as e:
             return self._fail("[Email] SMTP connection failed: %s", e, "email_smtp_connect_error",
                               f"SMTP connection to {self._smtp_host} failed: {e}", retryable=True)

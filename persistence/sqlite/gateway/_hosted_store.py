@@ -2,16 +2,17 @@
 
 ``placement='profile'`` is the bound profile's ``state.db``: its writes go through the registered holder's ``_execute_write``, which always begins ``BEGIN IMMEDIATE``, with the hosted-room patience, and its reads through the holder's read path with the hosted-room lock wait. ``placement='shared'`` is the root ``shared-state.db`` of the install the bound store's folder belongs to; each write opens the file's connection (WAL, foreign keys, 10 s busy wait) under one lock per file per process and begins as main's transaction for the same verb begins: ``BEGIN IMMEDIATE`` when ``immediate``, else Python's implicit begin before the first data-changing statement; each read opens a connection that changes neither journal mode nor schema on a ready file. On a read-only store handle every write refuses with ``PermanentStoreError`` before any file is opened, and a shared read opens the file ``mode=ro``: a missing file is ``StoreUnavailable``, one whose steps are not current is refused, and neither is created or migrated.
 
-A ``HostedFiles`` carries the schema steps its verbs run when they open the file: each step is a ``(ready, initialize)`` pair, and before the transaction every step whose ``ready`` is false runs ``initialize`` in its own ``BEGIN IMMEDIATE``, as main's hosted-room connections do. A read on a file whose steps are current writes nothing.
+A ``HostedFiles`` carries the schema steps its verbs run when they open the file: each step is a ``(ready, initialize)`` pair, and before the transaction every step whose ``ready`` is false runs ``initialize`` in its own ``BEGIN IMMEDIATE``, as main's hosted-room connections do. A read on a file whose steps are current writes nothing. On the profile-placement path, read and write alike, a true ``ready`` answer is memoized while the file's (device, inode, mtime, size, SQLite schema cookie) are unchanged, so an active poll re-checks the schema only when the file actually changed; only the shared-placement paths evaluate on every open, as a fresh WAL-aware connection must see every committed change.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, ContextManager, TypeVar
 
 from persistence import PermanentStoreError, StoreContention
 from persistence.gateway.hosted_rooms import HostedPlacement
@@ -34,6 +35,64 @@ SchemaStep = tuple[Callable[[sqlite3.Connection, Path], bool], Callable[[sqlite3
 
 _file_locks: dict[str, threading.Lock] = {}
 _file_locks_guard = threading.Lock()
+
+# A read path's true ``ready`` answer, remembered per (predicate, file) while the file's shape is
+# unchanged. Only True is cached, and only when no write moved the file across the evaluation; a
+# recreated (new inode), rewritten or truncated file misses and re-checks. The file's SQLite schema
+# cookie (header offset 40) is part of the shape: DDL that lands in the file — a migration or a
+# schema-regressing downgrade — changes it even when size and mtime cannot be distinguished.
+# Bounded FIFO.
+_READY_CACHE_CEILING = 256
+_SCHEMA_COOKIE_OFFSET = 40
+_ready_cache: dict[tuple[Callable[[sqlite3.Connection, Path], bool], str], tuple[int, int, int, int, int | None]] = {}
+_ready_cache_guard = threading.Lock()
+
+
+def _file_shape(path: Path) -> tuple[int, int, int, int, int | None] | None:
+    """The file's ``(st_dev, st_ino, st_mtime_ns, st_size, schema-cookie)``, or None while ``path``
+    cannot be opened or stat'ed (then nothing is cached). The cookie is the 4-byte schema counter in
+    the SQLite header, big-endian; None for a file too short to have one."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        cookie_bytes = os.pread(fd, 4, _SCHEMA_COOKIE_OFFSET)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    cookie = int.from_bytes(cookie_bytes, "big") if len(cookie_bytes) == 4 else None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, cookie
+
+
+def _step_current(
+    ready: Callable[[sqlite3.Connection, Path], bool], path: Path,
+    open_conn: Callable[[], ContextManager[sqlite3.Connection]],
+) -> bool:
+    """``ready(conn, path)`` on a connection from ``open_conn()``, served from the readiness cache while
+    the file's shape matches: on a hit no connection is opened and the predicate never runs. Guards the
+    profile-placement path only — a shared-placement reader evaluates per open, because a fresh WAL-aware
+    connection sees un-checkpointed schema changes a file's shape cannot reveal. The cached answer is a
+    statement about the committed (checkpointed) file: a schema change parked in a ``-wal`` another
+    process holds open is seen when that file lands (checkpoint/close bumps the shape)."""
+    key = (ready, str(path))
+    shape = _file_shape(path)
+    if shape is not None:
+        with _ready_cache_guard:
+            if _ready_cache.get(key) == shape:
+                return True
+    with open_conn() as conn:
+        before = _file_shape(path)
+        current = ready(conn, path)
+        after = _file_shape(path)
+    if current and shape is not None and before == shape == after:
+        with _ready_cache_guard:
+            _ready_cache[key] = shape
+            while len(_ready_cache) > _READY_CACHE_CEILING:
+                del _ready_cache[next(iter(_ready_cache))]
+    return current
 
 
 def shared_state_path(profile_dir: Path) -> Path:
@@ -132,12 +191,13 @@ class HostedFiles:
             raise PermanentStoreError(f"hosted-room write refused: the store handle for {self._store.store_path} is read-only")
 
     def _prepare_profile(self) -> None:
-        """Run each step that is not current on the profile's ``state.db``, each in its own holder write."""
+        """Run each step that is not current on the profile's ``state.db``, each in its own holder write.
+        A step's true readiness answer is served from the cache while the file's shape is unchanged, so a
+        cache hit opens no read connection and re-parses no schema."""
         holder = self._store.holder()
         for ready, initialize in self._steps:
-            with holder._read_ctx_with_timeout(HOSTED_PATIENCE_S) as conn:
-                current = ready(conn, holder.db_path)
-            if not current:
+            if not _step_current(ready, holder.db_path,
+                                 lambda: holder._read_ctx_with_timeout(HOSTED_PATIENCE_S)):
                 holder._execute_write(lambda conn: initialize(conn, holder.db_path), patience_s=HOSTED_PATIENCE_S)
 
     def _hosted_write(self, placement: HostedPlacement, fn: Callable[[sqlite3.Connection], T], *, immediate: bool) -> T:

@@ -1040,7 +1040,8 @@ async def local_models_download_browsed(body: BrowsedDownloadBody):
     job = _job("model-download", f"{model_id} (from {body.repo})", model_id=model_id)
 
     plan = [(_hf_url(body.repo, urllib.parse.quote(path)),
-             bootstrap.models_dir() / path.rsplit("/", 1)[-1], 0) for path in paths]
+             bootstrap.models_dir() / Path(path.rsplit("/", 1)[-1]).with_suffix(".gguf").name, 0)
+            for path in paths]
 
     def _fetch():
         _run_download_plan(job, plan, model_id)
@@ -1056,7 +1057,8 @@ async def local_models_sideload(body: SideloadBody):
     src = Path(body.path)
     if not src.is_file() or src.suffix.lower() != ".gguf":
         raise HTTPException(status_code=422, detail="Pick a .gguf model file")
-    dest = bootstrap.models_dir() / src.name
+    # The managed library and llama.cpp's split loader expect the lowercase suffix.
+    dest = bootstrap.models_dir() / src.with_suffix(".gguf").name
     if dest.exists():
         return {"ok": True, "model_id": dest.stem, "already_present": True}
     dest.parent.mkdir(parents=True, exist_ok=True)

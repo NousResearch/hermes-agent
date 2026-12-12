@@ -438,6 +438,13 @@ function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissio
   return typeof id === 'string' && id ? { submissionId: id } : {}
 }
 
+// `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
+  return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
+    ? { voiceAside: true }
+    : {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
@@ -941,6 +948,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),
+      ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

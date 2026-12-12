@@ -1547,25 +1547,34 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.pending).toBe(false)
   })
 
-  it('a voice aside the finishing turn ran as its own follow-up turn does not hide the answer before it', () => {
-    // Rig e-bike run (state.db 825-827): "How far along are you?" reached the turn as it was
-    // finishing; the gateway ran it as a follow-up turn whose user row is those words.
-    const messages = [
-      user('u1', 'Research the five best reviewed commuter e-bikes under two thousand dollars and pick one.'),
-      assistant('a1', 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'),
-      user('u2', 'How far along are you?'),
-      assistant('a2', 'The research is complete: I picked the Aventon Level 4 REC.')
+  it('asides a finishing voice turn ran as one follow-up turn do not hide the answer before it', () => {
+    // Rig e-bike run (state.db 825-827): two asides reached the turn as it was finishing; the gateway
+    // ran them joined (one per line) as one follow-up turn, its row flagged display_metadata.voice_aside.
+    const stored: SessionMessage[] = [
+      { content: 'Research commuter e-bikes under two thousand dollars and pick one.', role: 'user' },
+      { content: 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.', role: 'assistant' },
+      {
+        content: 'How far along are you?\nAnd does it fold?',
+        // Not in the typed TimelineDisplayMetadata union: hydration reads it off the raw object.
+        display_metadata: { voice_aside: true } as unknown as SessionMessage['display_metadata'],
+        role: 'user'
+      },
+      { content: 'The research is complete: I picked the Aventon Level 4 REC. It does not fold.', role: 'assistant' }
     ]
 
-    const asides = new Set(['How far along are you?'])
-    const speech = collectUnspokenTurnSpeech(messages, null, message => asides.has(chatMessageText(message)))
+    const messages = toChatMessages(stored)
+    const speech = collectUnspokenTurnSpeech(messages, null, message => message.voiceAside === true)
 
     expect(speech?.text).toBe(
       'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.\n\n' +
-        'The research is complete: I picked the Aventon Level 4 REC.'
+        'The research is complete: I picked the Aventon Level 4 REC. It does not fold.'
     )
-    // A real new prompt still bounds the turn.
-    expect(collectUnspokenTurnSpeech(messages.slice(0, 2).concat(user('u3', 'And one under $1,000?')), null)).toBeNull()
+    // An unflagged row with the same words is a new prompt and still bounds the turn.
+    const typed = toChatMessages(stored.map(({ display_metadata: _, ...row }) => row))
+
+    expect(collectUnspokenTurnSpeech(typed, null, message => message.voiceAside === true)?.text).toBe(
+      'The research is complete: I picked the Aventon Level 4 REC. It does not fold.'
+    )
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {

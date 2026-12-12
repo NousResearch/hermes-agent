@@ -260,27 +260,37 @@ def test_words_said_during_a_voice_turn_stay_the_users_words_in_the_transcript(t
 
     rows = [m for m in result["messages"] if m.get("role") == "user" and m.get("display_kind") == "steer"]
     assert [steer_display_text({"content": row["content"]}) for row in rows] == [words]
+    assert [row.get("display_metadata") for row in rows] == [{"voice_aside": True}]
     sent = [m["content"] for m in main.main_requests()[1]["messages"] if m["role"] == "user"][-1]
     assert words in sent and "out loud" in sent
 
 
-def test_an_aside_the_voice_turn_ended_before_taking_is_answered_aloud(tmp_path, monkeypatch):
-    """An aside landing as the voice turn finishes is handed back as its own turn; that turn is the
-    user speaking too, so its reply is the spoken kind, and a typed turn after it is not."""
+def test_asides_a_voice_turn_ended_before_taking_run_as_one_flagged_spoken_turn(tmp_path, monkeypatch):
+    """Two asides land as the voice turn finishes: they come back joined as one turn, which is
+    spoken (its request carries the voice note) and whose row is flagged ``voice_aside`` so the
+    Desktop keeps speaking the turn it continues: the joined text matches neither aside, so no
+    client-side word match can find it. A different next turn is neither."""
     from agent.turn_finalizer import _settle_leftover_steer
-    from agent.voice_turn_route import voice_turn_note
+    from agent.voice_turn_route import VOICE_TURN_NOTE, voice_turn_note
 
-    monkeypatch.setenv("HERMES_HOME", str(write_hermes_home(tmp_path / ".hermes", "http://127.0.0.1:9")))
-    agent = AIAgent(
-        model="fake-model", provider="custom", base_url="http://127.0.0.1:9", api_key="sk-fake-e2e",
-        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"])
-    words = "What have you found so far?"
-    for next_turn, spoken in (("a typed question", False), (words, True)):
-        agent._spoken_reply_pending = True
-        assert voice_turn_note(agent)  # the voice turn starts
-        agent.steer(words)
-        result: dict = {}
-        _settle_leftover_steer(agent, result)
-        assert result["pending_steer"] == words
-        agent._persist_user_message_override = next_turn  # the next turn's user row
-        assert bool(voice_turn_note(agent)) is spoken
+    asides = ("How far along are you?", "And does it fold?")
+    with FakeLLMServer([Text("typed"), Text("Nearly done. It does not fold.")]) as main:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+        history = None
+        for next_turn in ("a typed question", None):
+            agent._spoken_reply_pending = True
+            assert voice_turn_note(agent)  # the voice turn runs (its run is not what is under test)
+            for aside in asides:
+                agent.steer(aside)
+            result: dict = {}
+            _settle_leftover_steer(agent, result)
+            assert result["pending_steer"] == "\n".join(asides)
+            history = agent.run_conversation(next_turn or result["pending_steer"], conversation_history=history)["messages"]
+
+    rows = [m for m in history if m.get("role") == "user"]
+    assert [(m["content"], (m.get("display_metadata") or {}).get("voice_aside")) for m in rows] == [
+        ("a typed question", None), ("\n".join(asides), True)]
+    sent = [[m for m in body["messages"] if m["role"] == "user"][-1]["content"] for body in main.main_requests()]
+    assert [VOICE_TURN_NOTE in str(content) for content in sent] == [False, True]

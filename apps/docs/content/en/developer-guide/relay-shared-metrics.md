@@ -468,7 +468,7 @@ offline (no network call, no subprocess):
   URL itself stays local.
 - `compression_prepare_ahead` (`on`/`off`): whether the agent's config turns on
   `compression.prepare_ahead` (prepared compaction), read with the same truthiness
-  the agent uses (absent or false reads `off`), from the agent's own `config.yaml` like the other
+  the agent uses (absent reads `on`, the default; false reads `off`), from the agent's own `config.yaml` like the other
   snapshot fields (a managed-scope overlay is not read). Snapshots counted before this field
   existed carry no value for it and still package.
 - Group chats, four size buckets (`0` … `gte_251`): `group_chat_count_bucket` (group chats that exist,

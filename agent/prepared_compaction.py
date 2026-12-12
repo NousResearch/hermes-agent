@@ -1,4 +1,4 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, default off).
+"""Prepared compaction (``compression.prepare_ahead``, default on).
 
 When the provider-reported prompt size comes within ``PREPARE_BAND_RATIO`` of
 the compaction trigger, the turn loop (before a tool batch runs, and at turn

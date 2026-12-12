@@ -44,8 +44,9 @@ ends at 1.0.2.
    - **Routines are written once.** Each conversion lives in `hermes_upgrade/routines/`, with one
      variant per span of releases over which Hermes's implementation is unchanged.
    - **A step is one pass over one datum.** Hermes does not run its conversions as independent
-     units: one config load runs every pending rung on one working document and saves once; one
-     open of a store runs base DDL, repairs, ladder rungs, deferred DDL and index work in an order
+     units: one config load runs every pending rung in order (through 1.0.0 a rung that changes
+     the document saves it and the next rung re-reads that save; from 1.0.1 the load saves
+     once at the end); one open of a store runs base DDL, repairs, ladder rungs, deferred DDL and index work in an order
      that differs between releases. A step therefore reproduces one such pass (the config pass,
      the open of `state.db`, the open of one board store, the load of `cron/jobs.json`, ...): it
      runs the routine variants valid at TO, in TO's order, on one staged document or connection,

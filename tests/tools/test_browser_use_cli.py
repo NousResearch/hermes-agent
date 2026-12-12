@@ -813,7 +813,7 @@ class TestBrowserExecSandboxBoundary:
 
     def test_local_backend_allows_browser_harness(self, tmp_path, monkeypatch):
         monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: {"env_type": "local"})
-        cli = _fake_cli(tmp_path, 'cat > /dev/null\\necho ok\\n')
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho ok\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
         result = json.loads(bu_cli.browser_exec("print(1)"))
         assert result["success"] is True

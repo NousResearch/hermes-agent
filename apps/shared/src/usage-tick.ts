@@ -9,6 +9,7 @@ export interface TickUsage {
   avg_latency_s?: number
   avg_tps?: number
   cache_hit_pct?: number
+  cache_warm_until?: number
   calls: number
   completion: number
   compressions?: number
@@ -133,6 +134,12 @@ export function usageFromTick<Nested = Usage>(
     derived.plan_gauge = payload.plan_gauge
   }
 
+  const warmUntil = num(payload.prompt_cache_warm_until)
+
+  if (warmUntil !== undefined) {
+    derived.cache_warm_until = warmUntil
+  }
+
   if (Object.keys(derived).length === 0) {
     return undefined
   }
@@ -140,16 +147,55 @@ export function usageFromTick<Nested = Usage>(
   return payload.model ? { ...derived, model: payload.model } : derived
 }
 
-/** Merge a usage payload into the stored one: a partial tick keeps the fields it omits, but the plan gauge follows the latest complete payload. Both builders (`gateway/session_usage.py::tui_usage`, `tui_gateway/server.py::_get_usage`) always send `calls` and send `plan_gauge` only on a window plan, so a complete payload without it means the session is off the plan (or the allowance reset) and the old gauge goes. */
-export function mergeUsage<P extends object, N extends { calls?: number; plan_gauge?: unknown }>(
-  previous: P,
-  next: N | null | undefined
-): P & Partial<N> {
+/** Merge a usage payload into the stored one: a partial tick keeps the fields it omits, but the plan gauge and the prompt cache's end follow the latest complete payload. Both builders (`gateway/session_usage.py::tui_usage`, `tui_gateway/server.py::_get_usage`) always send `calls` and send `plan_gauge` only on a window plan and `cache_warm_until` only while the cache window is known, so a complete payload without one means it no longer applies and the old value goes. */
+export function mergeUsage<
+  P extends object,
+  N extends { cache_warm_until?: unknown; calls?: number; plan_gauge?: unknown }
+>(previous: P, next: N | null | undefined): P & Partial<N> {
   const merged = { ...previous, ...next }
 
-  if (next?.calls !== undefined && next.plan_gauge == null) {
-    delete (merged as { plan_gauge?: unknown }).plan_gauge
+  if (next?.calls !== undefined) {
+    for (const key of ['plan_gauge', 'cache_warm_until'] as const) {
+      if (next[key] == null) {
+        delete (merged as Record<string, unknown>)[key]
+      }
+    }
   }
 
   return merged
+}
+
+/** Whether the prompt cache is live at `nowMs`: true before `cache_warm_until`, false at or after it
+ * (0 included: the next message rewrites the prefix), undefined while the window is unknown. */
+export function promptCacheLive(warmUntil: null | number | undefined, nowMs: number): boolean | undefined {
+  return typeof warmUntil === 'number' && Number.isFinite(warmUntil) ? nowMs < warmUntil * 1000 : undefined
+}
+
+/** How long a live prompt cache has left, for the status bars: whole minutes (`4m`, `1h 5m`), `<1m` in the
+ *  last minute, so a bar re-renders once a minute. Same rule as `agent/prompt_cache_clock.py::prompt_cache_time_left`. */
+export function promptCacheTimeLeft(warmUntil: number, nowMs: number): string {
+  const remaining = Math.floor(warmUntil - nowMs / 1000)
+
+  if (remaining < 60) {
+    return '<1m'
+  }
+
+  const minutes = Math.floor(remaining / 60) % 60
+  const hours = Math.floor(remaining / 3600)
+
+  return hours ? (minutes ? `${hours}h ${minutes}m` : `${hours}h`) : `${minutes}m`
+}
+
+/** When `promptCacheTimeLeft` next changes (ms epoch): as each whole minute left runs out, the last one at
+ *  the deadline. A bar that does not tick schedules one re-render there. */
+export function promptCacheNextChangeMs(warmUntil: number, nowMs: number): number {
+  return (warmUntil - 60 * Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 60)) * 1000
+}
+
+/** The widest label `promptCacheTimeLeft` can show from `nowMs` to the deadline: the countdown is not
+ *  monotonic in width (`1m` → `<1m`, `2h` → `1h 59m`), so a bar that reserves space up front reserves this. */
+export function promptCacheWidestTimeLeft(warmUntil: number, nowMs: number): string {
+  const hours = Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 3600)
+
+  return hours ? `${hours}h 59m` : '<1m'
 }

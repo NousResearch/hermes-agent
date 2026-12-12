@@ -1,0 +1,233 @@
+import { type RefObject, useEffect, useRef, useState } from 'react'
+
+/** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
+ *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
+const COLLAPSE_HYSTERESIS_PX = 24
+
+/** Midpoint between one and two wrapped lines of content, measured inside vertical padding. */
+const WRAP_LINE_FACTOR = 1.5
+/** Sub-pixel / DPI rounding headroom above the editor's CSS min-height floor. */
+const MIN_HEIGHT_HEADROOM_PX = 2
+
+/** Scroll height above which the editor holds wrapped lines rather than a single-row floor. */
+function wrapThresholdPx(style: CSSStyleDeclaration, lineHeight: number): number {
+  const paddingY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+  const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  const minHeight = parseFloat(style.minHeight) || 0
+  const minScrollHeight =
+    style.boxSizing === 'content-box' ? minHeight + paddingY : Math.max(0, minHeight - borderY)
+
+  return Math.max(
+    paddingY + lineHeight * WRAP_LINE_FACTOR,
+    minScrollHeight > 0 ? minScrollHeight + MIN_HEIGHT_HEADROOM_PX : 0
+  )
+}
+
+/** The editor's track width with any classic scrollbar added back: a long paste that overflows the
+ *  capped editor shows a scrollbar and narrows `clientWidth` on the same frame it starts to wrap,
+ *  but the track itself did not narrow, so latching that width would keep the row from collapsing. */
+function trackWidth(editor: HTMLElement, style: CSSStyleDeclaration): number {
+  const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)
+  const scrollbar = Math.max(0, editor.offsetWidth - editor.clientWidth - borderX)
+
+  return editor.clientWidth + scrollbar
+}
+
+/** The editor's single-line width for a string, measured with its own type styles. */
+function unwrappedWidth(editor: HTMLElement, text: string): number {
+  if (!text) {
+    return 0
+  }
+
+  const style = getComputedStyle(editor)
+  const probe = document.createElement('span')
+
+  probe.textContent = text
+  probe.style.position = 'absolute'
+  probe.style.visibility = 'hidden'
+  probe.style.whiteSpace = 'pre'
+  probe.style.pointerEvents = 'none'
+  probe.style.fontFamily = style.fontFamily
+  probe.style.fontSize = style.fontSize
+  probe.style.fontStyle = style.fontStyle
+  probe.style.fontWeight = style.fontWeight
+  probe.style.letterSpacing = style.letterSpacing
+  probe.style.lineHeight = style.lineHeight
+
+  document.body.appendChild(probe)
+
+  const width = probe.getBoundingClientRect().width
+
+  probe.remove()
+
+  return width
+}
+
+/**
+ * Whether the composer has left its single 50px row.
+ *
+ * The 1-row layout gives the editor a narrow track; expanding it to full width can make the SAME
+ * text fit on one line, so an observer-driven collapse would immediately re-wrap and oscillate.
+ * The fix is to remember the 1-row width before expanding and only collapse when the draft is
+ * empty or its unwrapped single-line width fits inside that latched width (minus hysteresis).
+ * Attachments force the grown layout because their strip sits above the action row.
+ */
+export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | null>, attachmentCount: number): boolean {
+  const [grown, setGrown] = useState(false)
+  // The measurement callback outlives a render; the ref is the current mode, written only here
+  // (never mirrored from state in an effect).
+  const grownRef = useRef(false)
+  // Width of the editor while the row is still in its 1-row track.
+  const singleRowWidthRef = useRef(0)
+  // Exact single-line prefix already proven wider than `latched - COLLAPSE_HYSTERESIS_PX` for the
+  // current latched width. Appending characters onto that prefix can never make it narrower, so
+  // forward typing skips `getComputedStyle` + `document.body` probe layout completely.
+  const tooWidePrefixRef = useRef<null | string>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (grown-row latch)
+  useEffect(() => {
+    const editor = editorRef.current
+
+    if (!editor) {
+      return
+    }
+
+    let lastText: null | string = null
+    let lastScrollHeight = -1
+    let lastClientWidth = -1
+
+    const resetSnapshot = () => {
+      lastText = null
+      lastScrollHeight = -1
+      lastClientWidth = -1
+    }
+
+    const applyGrown = (next: boolean) => {
+      if (grownRef.current === next) {
+        return
+      }
+
+      grownRef.current = next
+      tooWidePrefixRef.current = null
+      resetSnapshot()
+      setGrown(next)
+    }
+
+    const measureGrown = (text: string, fromResize: boolean) => {
+      if (!text.trim()) {
+        applyGrown(false)
+
+        return
+      }
+
+      // Multi-line drafts always stay grown: no layout or probe needed.
+      if (text.includes('\n')) {
+        lastText = text
+
+        return
+      }
+
+      const latched = singleRowWidthRef.current
+
+      if (latched <= 0) {
+        return
+      }
+
+      if (fromResize) {
+        tooWidePrefixRef.current = null
+      } else if (
+        text === lastText ||
+        (tooWidePrefixRef.current !== null && text.startsWith(tooWidePrefixRef.current))
+      ) {
+        lastText = text
+
+        return
+      }
+
+      lastText = text
+
+      const measured = unwrappedWidth(editor, text)
+
+      if (measured <= latched - COLLAPSE_HYSTERESIS_PX) {
+        applyGrown(false)
+      } else {
+        tooWidePrefixRef.current = text
+      }
+    }
+
+    const measureSingleRow = (text: string, fromResize: boolean) => {
+      // Single-row mode: coalesce duplicate MutationObserver + input callbacks for the same edit.
+      const currentClientWidth = editor.clientWidth
+      const currentScrollHeight = editor.scrollHeight
+
+      if (
+        !fromResize &&
+        text === lastText &&
+        currentScrollHeight === lastScrollHeight &&
+        currentClientWidth === lastClientWidth
+      ) {
+        return
+      }
+
+      lastText = text
+      lastScrollHeight = currentScrollHeight
+      lastClientWidth = currentClientWidth
+
+      const style = getComputedStyle(editor)
+      const width = trackWidth(editor, style)
+
+      if (width > 0 && width !== singleRowWidthRef.current) {
+        singleRowWidthRef.current = width
+        tooWidePrefixRef.current = null
+      }
+
+      if (!text.trim()) {
+        return
+      }
+
+      const lineHeight = parseFloat(style.lineHeight) || 0
+
+      if (lineHeight > 0 && currentScrollHeight > wrapThresholdPx(style, lineHeight)) {
+        applyGrown(true)
+      }
+    }
+
+    const measure = (fromResize = false) => {
+      if (attachmentCount > 0) {
+        applyGrown(true)
+
+        return
+      }
+
+      const text = editor.textContent ?? ''
+
+      if (grownRef.current) {
+        measureGrown(text, fromResize)
+      } else {
+        measureSingleRow(text, fromResize)
+      }
+    }
+
+    const onInputOrMutation = () => measure(false)
+    const onResize = () => measure(true)
+
+    measure(true)
+
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
+    // Programmatic draft writes (a queued edit, a restored draft, clearing) do not always emit an
+    // input event; watch the text nodes so the row still collapses.
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(onInputOrMutation)
+
+    observer?.observe(editor)
+    mutations?.observe(editor, { characterData: true, childList: true, subtree: true })
+    editor.addEventListener('input', onInputOrMutation)
+
+    return () => {
+      observer?.disconnect()
+      mutations?.disconnect()
+      editor.removeEventListener('input', onInputOrMutation)
+    }
+  }, [attachmentCount, editorRef])
+
+  return grown
+}

@@ -1,6 +1,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 // PL_PLURAL: (count, one, few, many) — polskie formy liczby mnogiej
 // count może być number lub string (część etykiet en.ts przekazuje stringi)
@@ -12,6 +13,7 @@ const PL_PLURAL = (count: number | string, one: string, few: string, many: strin
 }
 
 export const plOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy.pl,
   sessionImport: {
     title: 'Kontynuuj z innej aplikacji',
     subtitle: 'Przenieś rozmowę do Hermes i wróć do miejsca, w którym skończono.',
@@ -1196,7 +1198,7 @@ export const plOverrides = {
       cloudOrgPickerTitle: 'Wybierz organizację',
       cloudOrgSelect: 'Wybierz',
       cloudOrgChange: 'Zmień organizację',
-      cloudOrgRole: role => `Rola: ${role}`,
+      cloudOrgRole: (role: string) => `Rola: ${role}`,
       cloudLoadingAgents: 'Wczytywanie Twoich agentów…',
       cloudNoAgents: {
         before: 'Nie znaleziono agentów na tym koncie. Utwórz nowego w ',
@@ -1218,9 +1220,9 @@ export const plOverrides = {
       cloudSignedOutMessage: 'Wyczyszczono sesję Hermes Cloud.',
       cloudConnectedTitle: 'Połączono',
       cloudConnectedPill: 'Połączono',
-      cloudConnectedTo: name => `Połączono z ${name}.`,
+      cloudConnectedTo: (name: string) => `Połączono z ${name}.`,
       cloudAgentProvisioning: 'Aprowizowanie…',
-      cloudStatusLabel: status => `Status: ${status}`,
+      cloudStatusLabel: (status: string) => `Status: ${status}`,
       remoteUrlTitle: 'Zdalny adres URL',
       remoteUrlDesc: 'Bazowy adres URL zaplecza zdalnego pulpitu. Obsługiwane są prefiksy ścieżek, np. /hermes.',
       probing: 'Sprawdzanie, jak ta brama się uwierzytelnia…',
@@ -1342,7 +1344,7 @@ export const plOverrides = {
       remove: 'Usuń',
       test: 'Testuj połączenie',
       catalogLoading: 'Wczytywanie katalogu MCP...',
-      catalogInstallFailed: name => `Nie udało się zainstalować ${name}`,
+      catalogInstallFailed: (name: string) => `Nie udało się zainstalować ${name}`,
       catalogEnvRequired: 'Uzupełnij wymagane wartości przed instalacją.',
       capabilitySummary: (tools, prompts, resources) =>
         `Włączone: ${[`${tools} ${tools === 1 ? 'narzędzie' : tools < 5 ? 'narzędzia' : 'narzędzi'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt' : prompts < 5 ? 'prompty' : 'promptów'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'zasób' : resources < 5 ? 'zasoby' : 'zasobów'}`] : [])].join(', ')}`,

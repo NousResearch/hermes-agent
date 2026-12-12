@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,7 @@ import { sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
 
+import { mkdirUnderHome } from './profileHome.js'
 import { pythonHelperPath } from './pythonHelpers.js'
 
 export interface ImageAttachment { path: string; mime: string }
@@ -122,7 +123,7 @@ export async function stageImagePath(raw: string, gw: GatewayClient, destination
   }
 
   const directory = join(destination.profileHome, 'cache', 'images')
-  await mkdir(directory, { recursive: true, mode: 0o700 })
+  mkdirUnderHome(directory, destination.profileHome, 0o700)
   const path = join(directory, `${randomUUID()}${ext}`)
   const file = await open(path, 'wx', 0o600)
 

@@ -74,7 +74,7 @@ def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_
     _clear_pending(sid)
     with contextlib.suppress(Exception):
         _announce_cancelled_gateway_approvals(session, "interrupt", session_id=sid)
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
 
 
@@ -123,11 +123,13 @@ def _(rid, params: dict) -> dict:
                 logger.debug("session.interrupt wake resume failed", exc_info=True)
 
 
-def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str) -> dict:
+def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str,
+                      voice: str | None = None) -> dict:
     """``agent.<verb>(text)``; on acceptance record it on the live turn (mid-turn resume rebuilds the bubble)
-    and purge queued self-copies so post-turn drain cannot re-fire the old prompt."""
+    and purge queued self-copies so post-turn drain cannot re-fire the old prompt. ``voice``: the client
+    heard it said aloud (``params.voice_aside``, agent/voice_turn_route.py)."""
     try:
-        accepted = getattr(session["agent"], verb)(text)
+        accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
     except Exception as exc:
         return _err(rid, 5000, f"{verb} failed: {exc}")
     if accepted:
@@ -142,6 +144,27 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
     return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text})
 
 
+def _queue_correction(rid, session: dict, text: str) -> dict:
+    """Durably queue a correction that cannot reach the live agent yet.
+
+    ``session.steer`` and ``session.redirect`` bypass ``prompt.submit`` on
+    their queue fallback. Write the accept-time row with the envelope, just
+    like a regular busy submit, so a cold resume or a restart keeps it.
+    ``running`` is re-checked under the lock (as ``_handle_busy_submit``
+    does): a turn that ended since the caller's check has no drain left to
+    run the envelope or re-place its row, so nothing is queued and the reply
+    is ``rejected``, which clients send as a normal next prompt.
+    """
+    with session["history_lock"]:
+        if not session.get("running"):
+            return _ok(rid, {"status": "rejected", "text": text})
+        envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
+        if envelope is not None:
+            _persist_queued_user_row(session, envelope, display_kind=None)
+        session["last_active"] = time.time()
+    return _ok(rid, {"status": "queued", "text": text})
+
+
 def _correction_method(name: str, verb: str, accepted_status: str, supported, unsupported: str):
     """steer/redirect RPC: ``params.text`` (4002, checked before the session) into a live session;
     ``supported(agent)`` gates 4010."""
@@ -149,6 +172,8 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
     def _(rid, params: dict) -> dict:
         if not (text := (params.get("text") or "").strip()):
             return _err(rid, 4002, "text is required")
+        from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
+        voice = voice_aside_mode(params.get("voice_aside"))
         session, err = _sess_nowait(params, rid)
         if err:
             return err
@@ -157,25 +182,21 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         # Redirect during the turn-build window (running=True, agent None): queue for the next turn instead of
         # a misleading 4010 the client swallows into a lost follow-up.
         if verb == "redirect" and agent is None and session.get("running"):
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         # Compression in flight: queue instead of steering/redirecting. A correction that
         # reaches the provider mid-compression aborts the compression (explicit_interrupt)
         # — the follow-up kills the turn that would answer it (#61042). Queued here, it
         # drains when compression finishes (the Discord-gateway contract; mirrors the
         # interrupt→queue demotion in gateway/run_busy.py for the channel busy path).
         if _session_compression_in_flight(session):
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         if not supported(agent):
             return _err(rid, 4010, unsupported)
         # An idle agent accepts steer() but only the next turn drains it, spliced after an old tool
         # row (#64578). 'rejected' makes the client queue it as a normal next prompt.
         if verb == "steer" and not session.get("running"):
             return _ok(rid, {"status": "rejected", "text": text})
-        return _apply_correction(rid, session, verb, text, accepted_status)
+        return _apply_correction(rid, session, verb, text, accepted_status, voice)
 
 
 # Inject text into the next tool result without interrupting (AIAgent.steer(): no new user turn, no role

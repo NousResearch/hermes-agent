@@ -4,6 +4,7 @@ import { type ReactElement, type ReactNode, useState } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { LogView } from '@/components/ui/log-view'
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw } from '@/lib/icons'
@@ -34,7 +35,11 @@ export interface UpdateStatusView {
   line: string
   tone: UpdateStatusTone
   error?: string
+  /** `error` is raw check output (a traceback, say), not notice prose: show it as a log. */
+  errorIsLog?: boolean
   updateAvailable: boolean
+  readyToRestart: boolean
+  prestaging: boolean
   applying: boolean
   supported: boolean
 }
@@ -48,6 +53,8 @@ function retirementStatus(
   // Suffixed-identity build: nothing to download or migrate — just the notice.
   return {
     applying,
+    prestaging: false,
+    readyToRestart: false,
     supported,
     updateAvailable: false,
     tone: 'error',
@@ -121,16 +128,31 @@ function ordinaryUpdateStatus({
   const updateAvailable = behind > 0 || Boolean(status?.updateAvailable)
   const supported = status?.supported !== false
   const applying = apply.applying || apply.stage === 'restart'
+  const readyToRestart = updateAvailable && !applying && target === 'client' && Boolean(status?.preparedVersion)
+
+  const prestaging =
+    updateAvailable && !applying && !readyToRestart && target === 'client' && status?.prestageStatus === 'staging'
 
   if (!supported) {
-    return { applying, line: status?.message ?? u.unsupportedMessage, supported, tone: 'unsupported', updateAvailable }
+    return {
+      applying,
+      line: status?.message ?? u.unsupportedMessage,
+      prestaging: false,
+      readyToRestart: false,
+      supported,
+      tone: 'unsupported',
+      updateAvailable
+    }
   }
 
   if (status?.error) {
     return {
       applying,
       error: [status.message, status.error].filter(l => !!l).join('\n'),
+      errorIsLog: true,
       line: u.cantReach,
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'error',
       updateAvailable
@@ -138,13 +160,21 @@ function ordinaryUpdateStatus({
   }
 
   if (applying) {
-    return { applying, line: u.installing, supported, tone: 'available', updateAvailable }
+    return { applying, line: u.installing, prestaging: false, readyToRestart: false, supported, tone: 'available', updateAvailable }
   }
 
   if (updateAvailable) {
+    const line = readyToRestart
+      ? u.updateStagedReady
+      : prestaging
+        ? u.updatePreparingBackground
+        : availableLine(status, behind, u, rollback)
+
     return {
       applying,
-      line: availableLine(status, behind, u, rollback),
+      line,
+      prestaging,
+      readyToRestart,
       supported,
       tone: 'available',
       updateAvailable
@@ -155,13 +185,68 @@ function ordinaryUpdateStatus({
     return {
       applying,
       line: currentLine(status, target, u, latestRelease, held),
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'idle',
       updateAvailable
     }
   }
 
-  return { applying, line: checking ? u.checking : u.tapCheck, supported, tone: 'idle', updateAvailable }
+  return {
+    applying,
+    line: checking ? u.checking : u.tapCheck,
+    prestaging: false,
+    readyToRestart: false,
+    supported,
+    tone: 'idle',
+    updateAvailable
+  }
+}
+
+function channelDisplayLabel(channel: string, u: Translations['updates']): string {
+  return Object.entries(u.channels).find(([name]: [string, string]): boolean => name === channel)?.[1] ?? channel
+}
+
+function backendTrackLabel(
+  status: DesktopUpdateStatus,
+  u: Translations['updates'],
+  includeVersion: boolean
+): string | null {
+  const channel = status.channel?.trim()
+  const branch = status.branch?.trim()
+  const rawVersion = includeVersion ? status.sourceVersion?.trim().replace(/^v/, '') : ''
+  const version = rawVersion ? `v${rawVersion}` : null
+
+  if (channel) {
+    const label = channelDisplayLabel(channel, u)
+
+    if (version) {
+      return `${label} ${version}`
+    }
+
+    return branch && branch !== channel ? `${label}, ${branch}` : label
+  }
+
+  if (branch) {
+    return branch
+  }
+
+  return version
+}
+
+function backendCurrentLine(status: DesktopUpdateStatus, u: Translations['updates']): string {
+  if (status.aheadOfRelease === true) {
+    const track = backendTrackLabel(status, u, true)
+
+    if (track) {
+      return u.latestBodyBackendAhead(track)
+    }
+  }
+
+  const track = backendTrackLabel(status, u, status.aheadOfRelease === false)
+
+  return track ? u.latestBodyBackendTrack(track) : u.latestBodyBackend
 }
 
 /** The line for an install with nothing to apply: a held release, the pinned stable release, or "latest". */
@@ -177,7 +262,7 @@ function currentLine(
   }
 
   if (target === 'backend') {
-    return u.latestBodyBackend
+    return backendCurrentLine(status, u)
   }
 
   // Stable pins to a release; name it. A checkout ahead of it (forward-only) is newer
@@ -243,50 +328,60 @@ export function VersionHero({
         )}
         <p className="mt-1 text-xs text-muted-foreground">
           {version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable}
-          {version?.channel
-            ? ` · ${Object.entries(u.channels).find(([name]: [string, string]): boolean => name === version.channel)?.[1] ?? version.channel}`
-            : ''}
+          {version?.channel ? ` · ${channelDisplayLabel(version.channel, u)}` : ''}
         </p>
       </div>
-      {(version?.bundleSwapPending || version?.bundleOutOfSync) && (
-        <div className="mx-auto w-full max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div className="min-w-0">
-              <p className="font-medium">{version.bundleSwapPending ? u.bundleSwapPending : u.bundleOutOfSync}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {version.bundleSwapPending ? u.bundleSwapPendingDesc : u.bundleOutOfSyncDesc}
-              </p>
-              {version.bundleSwapPending ? (
-                <Button
-                  className="mt-2"
-                  onClick={() => void window.hermesDesktop?.relaunchApp?.()}
-                  size="sm"
-                  variant="textStrong"
-                >
-                  <RefreshCw className="size-3" />
-                  {u.bundleSwapPendingAction}
-                </Button>
-              ) : (
-                <Button asChild className="mt-2" size="sm" variant="textStrong">
-                  <a
-                    href={INSTALLER_URL}
-                    onClick={event => {
-                      event.preventDefault()
-                      void window.hermesDesktop?.openExternal?.(INSTALLER_URL)
-                    }}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    <ExternalLink className="size-3" />
-                    {u.bundleOutOfSyncAction}
-                  </a>
-                </Button>
-              )}
-            </div>
-          </div>
+      <VersionBundleNotice version={version} />
+    </div>
+  )
+}
+
+/** The installed-bundle warning (swap pending / out of sync) with its relaunch or reinstall action. */
+export function VersionBundleNotice({ version }: { version: DesktopVersionInfo | null }): ReactElement | null {
+  const { t } = useI18n()
+  const u = t.updates
+
+  if (!version?.bundleSwapPending && !version?.bundleOutOfSync) {
+    return null
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-2xl rounded-xl border border-ds-warning/40 bg-ds-warning/10 px-4 py-3 text-left text-sm">
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
+        <div className="min-w-0">
+          <p className="font-medium">{version.bundleSwapPending ? u.bundleSwapPending : u.bundleOutOfSync}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {version.bundleSwapPending ? u.bundleSwapPendingDesc : u.bundleOutOfSyncDesc}
+          </p>
+          {version.bundleSwapPending ? (
+            <Button
+              className="mt-2"
+              onClick={() => void window.hermesDesktop?.relaunchApp?.()}
+              size="sm"
+              variant="textStrong"
+            >
+              <RefreshCw className="size-3" />
+              {u.bundleSwapPendingAction}
+            </Button>
+          ) : (
+            <Button asChild className="mt-2" size="sm" variant="textStrong">
+              <a
+                href={INSTALLER_URL}
+                onClick={event => {
+                  event.preventDefault()
+                  void window.hermesDesktop?.openExternal?.(INSTALLER_URL)
+                }}
+                rel="noreferrer"
+                target="_blank"
+              >
+                <ExternalLink className="size-3" />
+                {u.bundleOutOfSyncAction}
+              </a>
+            </Button>
+          )}
         </div>
-      )}
+      </div>
     </div>
   )
 }
@@ -309,7 +404,7 @@ function UpdateActions({ target, u, view }: UpdateActionsProps): ReactElement | 
   return (
     <>
       <Button onClick={() => startActiveUpdate(target)} size="sm">
-        {u.updateNow}
+        {view.readyToRestart ? u.restartToUpdate : u.updateNow}
       </Button>
       <Button onClick={() => openUpdateOverlayFor(target)} size="sm" variant="textStrong">
         {u.seeWhatsNew}
@@ -343,13 +438,9 @@ export function UpdateStatusCard({
   return <UpdateStatusCardBody showReleaseNotes={showReleaseNotes} target={target} />
 }
 
-function UpdateStatusCardBody({
-  showReleaseNotes,
-  target
-}: {
-  showReleaseNotes: boolean
-  target: UpdateTarget
-}): ReactElement {
+/** One target's derived update state plus a forced re-check, shared by the status card and the
+ *  redesign's About rows (856:6778). */
+export function useUpdateStatusView(target: UpdateTarget) {
   const { t } = useI18n()
   const u = t.updates
   const isBackend = target === 'backend'
@@ -375,6 +466,27 @@ function UpdateStatusCardBody({
     setJustChecked(Boolean(next))
   }
 
+  return {
+    checking,
+    handleCheck,
+    justChecked,
+    lastChecked: u.lastChecked(relativeTime(status?.fetchedAt, u)),
+    status,
+    view
+  }
+}
+
+function UpdateStatusCardBody({
+  showReleaseNotes,
+  target
+}: {
+  showReleaseNotes: boolean
+  target: UpdateTarget
+}): ReactElement {
+  const { t } = useI18n()
+  const u = t.updates
+  const { checking, handleCheck, justChecked, status, view } = useUpdateStatusView(target)
+
   return (
     <div
       className={cn(
@@ -388,11 +500,17 @@ function UpdateStatusCardBody({
         {view.tone === 'available' ? (
           <Codicon className="mt-0.5 size-4 shrink-0 text-primary" name="cloud-download" size="1rem" />
         ) : view.tone === 'error' || view.tone === 'unsupported' ? null : (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ds-success" />
         )}
         <div className="min-w-0">
           <p className="font-medium">{view.line}</p>
-          {view.error && <p className="mt-1 text-xs text-muted-foreground">{view.error}</p>}
+          {/* A check error can be a long traceback: it scrolls in place and can be copied. */}
+          {view.error &&
+            (view.errorIsLog ? (
+              <LogView className="mt-1 max-h-40">{view.error}</LogView>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">{view.error}</p>
+            ))}
           {view.tone !== 'unsupported' && (
             <p className="mt-1 text-xs text-muted-foreground">
               {u.lastChecked(relativeTime(status?.fetchedAt, u))}

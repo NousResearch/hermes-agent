@@ -2,6 +2,7 @@ import { applyDocumentLocale, LOCALE_ENDONYMS } from "@hermes/shared/i18n";
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
 import type { Locale, Translations } from "./types";
 import { en } from "./en";
+import { pl } from "./pl";
 import { zh } from "./zh";
 import { zhHant } from "./zh-hant";
 import { ja } from "./ja";
@@ -21,6 +22,7 @@ import { ar } from "./ar";
 
 const TRANSLATIONS: Record<Locale, Translations> = {
   en,
+  pl,
   zh,
   "zh-hant": zhHant,
   ja,

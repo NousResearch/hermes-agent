@@ -27,8 +27,7 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     # Bust the goal-module DB cache so it re-resolves HERMES_HOME.
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     yield home
     goals._DB_CACHE.clear()
@@ -227,7 +226,7 @@ def _exhaust_budget(session_key: str, goal_text: str = "finish the benchmark"):
     mgr = GoalManager(session_key)
     mgr.set(goal_text, max_turns=1)
     with patch(
-        "hermes_cli.goals.judge_goal",
+        "hermes_cli.goals.manager.judge_goal",
         return_value=("continue", "needs more steps", False, None, False),
     ):
         decision = mgr.evaluate_after_turn("worked a bit")
@@ -538,7 +537,7 @@ def _write_moa_config(home, text):
 def test_goal_draft_uses_session_profile_without_blocking_rpc_reader(
     server, session, monkeypatch, tmp_path, method,
 ):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_constants import get_hermes_home
 
     sid, key, record = session
@@ -561,7 +560,7 @@ def test_goal_draft_uses_session_profile_without_blocking_rpc_reader(
             replied.set()
         return True
 
-    monkeypatch.setattr(goals, "draft_contract", draft)
+    monkeypatch.setattr("hermes_cli.goals.draft_contract", draft)
     transport = types.SimpleNamespace(write=write)
     params = {"session_id": sid, "name": "goal", "arg": "draft profile objective"}
     if method == "slash.exec":

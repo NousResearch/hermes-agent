@@ -1,0 +1,22 @@
+name: approved-send
+title: "Approved Send"
+repo: https://github.com/futuredescriber/hermes-approved-send
+sha: "9281f45c99bc338cf23d599a89b2dfce5eda6e24"
+subdir: approved_send
+description: "Owner-approved outbound messaging for agents: the model drafts an iMessage/SMS or email, a Telegram card in the owner's private chat shows the recipient, service and exact body (visible by default; opt-in spoiler shielding per draft or via APPROVED_SEND_SHIELD_BODY) with Send / Cancel, and nothing is transmitted until the owner taps Send; one-use grants, durable sent / not_sent / unknown receipts, never a retry on unknown, read-only status lookup. Disclosure — tools work only in the private Telegram chat of APPROVED_SEND_OWNER_TELEGRAM_ID and never in cron runs; reads Hermes' per-message session context via get_session_env to enforce that; reads APPROVED_SEND_* settings and secrets via agent.secret_scope.get_secret; posts and edits cards through the gateway's existing Telegram bot and registers a Telegram callback handler scoped to ^apsd: via register_platform_handler; writes a SQLite store 0600 under the active profile's hermes_constants.get_hermes_home()/approved-send (0700) that keeps message bodies only until the verdict and digests after it; the outbox transport (default) appends approved messages, bodies included, to outbox.jsonl (0600) in the same directory, the command transport spawns only the configured absolute executable with no shell and an environment limited to PATH, HOME, LANG and the APPROVED_SEND_COMMAND_ENV allowlist, and the smtp transport connects only to the configured SMTP host with APPROVED_SEND_SMTP_PASSWORD (never logged; cleartext login under APPROVED_SEND_SMTP_SECURITY=none is refused); no other network calls, no telemetry, no self-update."
+maintainer: futuredescriber
+tier: community
+category: automation
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/futuredescriber/hermes-approved-send#readme
+version: "0.1.1"
+platforms: []
+capabilities:
+  provides_tools:
+    - approved_send_message
+    - approved_send_email
+    - approved_send_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - APPROVED_SEND_OWNER_TELEGRAM_ID

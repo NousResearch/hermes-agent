@@ -8,7 +8,6 @@ it, so catalog probes and runtime resolution must be able to read its own key po
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -22,6 +21,21 @@ def default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:
     return env_url.rstrip("/") if env_url else default
 
 
+def resolve_provider_base_url(provider_id: str, api_key: str, default: str, env_url: str, *, bundled_only: bool = False) -> str:
+    from hermes_cli.auth import _credential_profile
+    from providers import bundled_profile
+
+    profile = _credential_profile(provider_id) if not bundled_only else None
+    bundled = bundled_profile(provider_id)
+    for candidate in (profile, bundled if bundled is not profile else None):
+        if candidate is None:
+            continue
+        result = candidate.runtime_base_url(api_key=api_key, default=default, env_url=env_url)
+        if result is not None:
+            return result
+    return default_api_key_base_url(api_key, default, env_url)
+
+
 def provider_env_base_url(pconfig: Any) -> str:
     if pconfig.id == "actual":
         from hermes_cli.config import read_raw_config
@@ -32,7 +46,13 @@ def provider_env_base_url(pconfig: Any) -> str:
             configured_url = str(model.get("base_url") or "").strip()
             if configured_url:
                 return configured_url
-    return os.getenv(pconfig.base_url_env_var, "").strip() if pconfig.base_url_env_var else ""
+    if not pconfig.base_url_env_var:
+        return ""
+    # Same read as the provider's key (_resolve_api_key_provider_secret): a URL kept only in the
+    # profile's .env or secret scope never reaches os.environ, so os.getenv paired the right key
+    # with the registry default endpoint (#18757).
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    return (get_env_value_prefer_dotenv(pconfig.base_url_env_var) or "").strip()
 
 
 def resolve_declared_api_key_provider(provider_id: str) -> dict[str, Any]:

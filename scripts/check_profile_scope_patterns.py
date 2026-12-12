@@ -14,7 +14,7 @@ environ IS the profile). The reviewer reads each finding against its ``scope_hin
 
 Usage:
     python scripts/check_profile_scope_patterns.py [--base origin/main] [--head HEAD]
-    python scripts/check_profile_scope_patterns.py --files tools/bot_relay.py ...   # whole files
+    python scripts/check_profile_scope_patterns.py --files bots/relay.py ...   # whole files
     python scripts/check_profile_scope_patterns.py --base origin/main --json out.json
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from hermes_agent.compat.paths import original_path
 from scripts.code_health import gitio
 PATTERNS = ROOT / "scripts" / "ci" / "profile_scope_patterns.json"
 SUFFIXES = (".py", ".ts", ".tsx")
-SKIP_PREFIXES = ("tests/", "website/", "skills/", "optional-skills/", "evals/", "scripts/", ".worktrees/")
+SKIP_PREFIXES = ("tests/", "apps/docs/", "skills/", "optional-skills/", "evals/", "scripts/", ".worktrees/")
 
 
 @dataclass(frozen=True)

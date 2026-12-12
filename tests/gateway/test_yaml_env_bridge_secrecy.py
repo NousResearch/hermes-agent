@@ -39,7 +39,7 @@ def _write(home, text):
 
 def test_no_bridged_value_reaches_an_agent_subprocess(tmp_path, monkeypatch):
     from gateway.config import load_gateway_config
-    from tools.environments.local import _sanitize_subprocess_env, hermes_subprocess_env
+    from terminal_backends.local import _sanitize_subprocess_env, hermes_subprocess_env
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -71,7 +71,7 @@ def test_bridge_still_refreshes_a_changed_yaml_value(tmp_path, monkeypatch):
 
 def test_only_a_same_profile_restart_child_keeps_the_markers(tmp_path, monkeypatch):
     from gateway.config import load_gateway_config
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -122,7 +122,7 @@ def test_a_gateway_restarted_from_an_agent_shell_applies_the_tightened_yaml(tmp_
     """The agent's shell runs ``hermes gateway restart``: the bridged allowlists it inherited are the
     bridge's, so the new gateway must re-derive them from config.yaml, not keep them as operator-set."""
     from gateway.config import load_gateway_config
-    from tools.environments.local import (
+    from terminal_backends.local import (
         _sanitize_subprocess_env, hermes_subprocess_env, served_profile_child_env)
 
     home = tmp_path / "home"
@@ -146,7 +146,7 @@ def test_a_gateway_restarted_from_an_agent_shell_applies_the_tightened_yaml(tmp_
 
 
 def test_an_operator_set_value_survives_the_marker_scrub(monkeypatch):
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.local import hermes_subprocess_env
 
     monkeypatch.setenv("DISCORD_ALLOWED_ROLES", "77")
     monkeypatch.setenv(bridged_env_marker("DISCORD_ALLOWED_ROLES"), bridged_env_digest("55"))

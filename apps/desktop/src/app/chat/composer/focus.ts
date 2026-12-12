@@ -97,6 +97,42 @@ interface SubmitDetail {
 
 let activeTarget: ComposerTarget = 'main'
 
+/** What `'active'` is resolved for. A claim (below) answers only the features
+ *  it covers; every other one keeps going to the chat it took the key from. */
+export type ComposerFeature =
+  | 'approval'
+  | 'attachImages'
+  | 'caret'
+  | 'dictation'
+  | 'draft'
+  | 'escape'
+  | 'focus'
+  | 'hud'
+  | 'insert'
+  | 'insertRefs'
+  | 'modelMenu'
+  | 'screenshot'
+  | 'submit'
+  | 'voice'
+
+interface SurfaceClaim {
+  covers: (feature: ComposerFeature) => boolean
+  /** The chat that held the key before the claim: uncovered features resolve from here. */
+  fallback: ComposerTarget
+  surface: HTMLElement
+}
+
+/** Surfaces outside every ChatView that hold the routing key while the user
+ *  works in them (a plugin's group room). Keyed by target; a claim is live
+ *  while its element is mounted and on screen. */
+const claims = new Map<ComposerTarget, SurfaceClaim>()
+
+const liveClaim = (target: ComposerTarget): SurfaceClaim | null => {
+  const claim = claims.get(target)
+
+  return claim?.surface.isConnected && !isElementInHiddenPane(claim.surface) ? claim : null
+}
+
 /**
  * The chat surface currently on screen (`data-composer-target` hung off each
  * ChatView). Inactive tabs stay mounted with `data-pane-hidden`, so this uses
@@ -154,27 +190,39 @@ const targetIsReachable = (target: ComposerTarget): boolean => {
  * whenever the claim is off-screen or gone, and keep the cache honest so Esc /
  * voice / soft `/` agree with the keyboard path.
  */
-const resolveActive = (): ComposerTarget => {
+const chatTargetFrom = (start: ComposerTarget): ComposerTarget => {
   const owner = $floatingComposerOwner.get()?.target
 
-  if (owner && (activeTarget !== 'edit' || !targetIsReachable('edit'))) {
-    activeTarget = owner
-
+  if (owner && (start !== 'edit' || !targetIsReachable('edit'))) {
     return owner
   }
 
-  if (targetIsReachable(activeTarget)) {
+  return targetIsReachable(start) ? start : (visibleChatTarget() ?? 'main')
+}
+
+const resolveActive = (feature: ComposerFeature): ComposerTarget => {
+  const claim = claims.get(activeTarget)
+
+  if (!claim) {
+    activeTarget = chatTargetFrom(activeTarget)
+
     return activeTarget
   }
 
-  const visible = visibleChatTarget() ?? 'main'
+  // A surface the user clicked or focused outside every chat (a group room) holds the key over the
+  // floating composer's last chat for what it answers, or that chat's Escape stops a turn the user
+  // is not looking at. Anything it does not answer goes on to that chat instead of nowhere.
+  if (liveClaim(activeTarget) && claim.covers(feature)) {
+    return activeTarget
+  }
 
-  activeTarget = visible
+  claim.fallback = chatTargetFrom(claim.fallback)
 
-  return visible
+  return claim.fallback
 }
 
-const resolve = (target: ComposerTarget | 'active') => (target === 'active' ? resolveActive() : target)
+const resolve = (target: ComposerTarget | 'active', feature: ComposerFeature) =>
+  target === 'active' ? resolveActive(feature) : target
 
 const dispatch = <T>(name: string, detail: T) => {
   if (typeof window === 'undefined') {
@@ -259,12 +307,39 @@ export const releaseActiveComposer = (target: ComposerTarget) => {
   activeTarget = visibleChatTarget() ?? 'main'
 }
 
+/** Claim the routing key for a surface that is not a ChatView (a plugin's group
+ *  room), the way a composer's focus marks it: while `surface` stays mounted
+ *  and on screen, `'active'` resolves to `target` for every feature `covers`
+ *  accepts (asked at each lookup, so it can follow the surface's state). The
+ *  rest resolve to the chat that held the key before. Returns the release; it
+ *  hands the key back only if the claim is still this one. */
+export const claimActiveComposer = (
+  target: ComposerTarget,
+  surface: HTMLElement,
+  covers: (feature: ComposerFeature) => boolean
+): (() => void) => {
+  const claim = { covers, fallback: claims.get(activeTarget)?.fallback ?? activeTarget, surface }
+
+  claims.set(target, claim)
+  activeTarget = target
+
+  return () => {
+    if (claims.get(target) === claim) {
+      claims.delete(target)
+
+      if (activeTarget === target) {
+        activeTarget = claim.fallback
+      }
+    }
+  }
+}
+
 /** The composer that last held focus — the target `'active'` resolves to.
  *  Used by broadcast listeners (voice, Esc-to-stop) to act on exactly one.
  *  Heals a stale claim the same way {@link requestComposerFocus} does, so Esc
  *  and type-to-focus never disagree after a tab switch left the bus pointing at
  *  a keep-alive-mounted background composer. */
-export const getActiveComposer = (): ComposerTarget => resolveActive()
+export const getActiveComposer = (feature: ComposerFeature): ComposerTarget => resolveActive(feature)
 
 /** Type-to-focus characters typed while no composer subscribed for their
  *  target, bound to the session the pending draft handoff names. */
@@ -300,7 +375,7 @@ export const requestComposerFocus = (
   target: ComposerTarget | 'active' = 'active',
   { typeChar }: { typeChar?: string } = {}
 ) => {
-  const detail: FocusDetail = { target: resolve(target), typeChar }
+  const detail: FocusDetail = { target: resolve(target, 'focus'), typeChar }
   const owner = $floatingComposerOwner.get()
 
   // A first character must land before subsequent native input events, not
@@ -343,7 +418,7 @@ export const requestComposerInsert = (
     return
   }
 
-  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target), text: trimmed })
+  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
 }
 
 /** Acked insert for the plugin SDK (`host.composer.insertText`).
@@ -366,7 +441,7 @@ export const requestComposerInsertAcked = (
   }
 
   const token = ++insertToken
-  const resolvedTarget = resolve(target)
+  const resolvedTarget = resolve(target, 'insert')
 
   return new Promise<boolean>(resolve => {
     pending.set(token, resolve)
@@ -428,7 +503,7 @@ export const requestComposerAttachImages = (
   { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
 ) => {
   if (blobs.length) {
-    dispatch<AttachImagesDetail>(ATTACH_IMAGES_EVENT, { blobs, target: resolve(target) })
+    dispatch<AttachImagesDetail>(ATTACH_IMAGES_EVENT, { blobs, target: resolve(target, 'attachImages') })
   }
 }
 
@@ -442,7 +517,7 @@ export const requestComposerInsertRefs = (
   { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
 ) => {
   if (refs.length) {
-    dispatch<InsertRefsDetail>(INSERT_REFS_EVENT, { refs, target: resolve(target) })
+    dispatch<InsertRefsDetail>(INSERT_REFS_EVENT, { refs, target: resolve(target, 'insertRefs') })
   }
 }
 
@@ -665,7 +740,7 @@ export const requestComposerSubmit = (
     return false
   }
 
-  const resolvedTarget = resolve(target)
+  const resolvedTarget = resolve(target, 'submit')
 
   const surfaceId = requestedSurfaceId === undefined ? getVisibleComposerSurfaceId(resolvedTarget) : requestedSurfaceId
 
@@ -719,7 +794,7 @@ export const onComposerSubmitRequest = (handler: (detail: SubmitDetail) => void)
  *  reaches the composer that owns voice. Defaults to the active
  *  composer so N tiles don't all flip together. */
 export const requestVoiceToggle = (target: ComposerTarget | 'active' = 'active') =>
-  dispatch<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, { target: resolve(target) })
+  dispatch<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, { target: resolve(target, 'voice') })
 
 export const onComposerVoiceToggleRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(VOICE_TOGGLE_EVENT, ({ target }) => handler(target))
@@ -727,7 +802,7 @@ export const onComposerVoiceToggleRequest = (handler: (target: ComposerTarget) =
 /** Start or stop dictation on one composer. Like voice conversation, the
  * rebindable action targets only the active visible composer. */
 export const requestComposerDictation = (target: ComposerTarget | 'active' = 'active') =>
-  dispatch<{ target: ComposerTarget }>(DICTATION_EVENT, { target: resolve(target) })
+  dispatch<{ target: ComposerTarget }>(DICTATION_EVENT, { target: resolve(target, 'dictation') })
 
 export const onComposerDictationRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(DICTATION_EVENT, ({ target }) => handler(target))
@@ -761,7 +836,7 @@ export const requestModelMenuToggle = (): boolean => {
   }
 
   dispatch<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: composerTargetInHoveredZone() ?? resolveActive()
+    target: composerTargetInHoveredZone() ?? resolveActive('modelMenu')
   })
 
   return true
@@ -769,6 +844,9 @@ export const requestModelMenuToggle = (): boolean => {
 
 export const onComposerModelMenuRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(MODEL_MENU_EVENT, ({ target }) => handler(target))
+
+// Bumped whenever a composer gives the keyboard away, so focus retries queued before it stand down.
+let focusYields = 0
 
 /**
  * Focus a composer input across React commit + browser focus restore.
@@ -782,6 +860,8 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   if (!el) {
     return
   }
+
+  const yieldsSeen = focusYields
 
   // Skip when already focused: focus() runs the full focusing steps (forcing
   // layout) even on the active element, and during a session switch the DOM is
@@ -828,11 +908,12 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const retry = () => {
-    // Newer native-control or tab navigation wins over queued retries. A fresh
-    // explicit composer request still gets the synchronous focus call below.
+    // Newer native-control or tab navigation, or a composer that gave the
+    // keyboard away since, wins over queued retries. A fresh explicit composer
+    // request still gets the synchronous focus call below.
     const active = document.activeElement
 
-    if (active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
+    if (focusYields !== yieldsSeen || active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
       return
     }
 
@@ -844,6 +925,13 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.setTimeout(retry, 0)
 }
 
+/** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
+ *  an earlier {@link focusComposerInput} must not hand it back. */
+export const yieldComposerFocus = (el: HTMLElement | null) => {
+  focusYields += 1
+  el?.blur()
+}
+
 /** Drop focus from the main composer input (status-stack chrome, sidebar, etc.).
  *  Skips inactive tabs — they stay mounted, so an unscoped lookup can land on a
  *  background composer and leave the visible one focused. */
@@ -851,6 +939,6 @@ export const blurComposerInput = () => {
   const el = queryVisible(`[data-slot="${RICH_INPUT_SLOT}"]`)
 
   if (el && document.activeElement === el) {
-    el.blur()
+    yieldComposerFocus(el)
   }
 }

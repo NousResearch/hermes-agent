@@ -71,7 +71,7 @@ class TestResolveAccessTokenEnvOverrideWins:
         # a token cached by a previous test.
         monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
 
-        def _fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+        def _fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
             seen_portal_urls.append(portal_base_url)
             return {
                 "access_token": "new-access",

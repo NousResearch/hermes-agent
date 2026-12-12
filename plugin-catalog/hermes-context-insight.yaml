@@ -1,0 +1,27 @@
+# Community catalog entry — hermes-context-insight
+#
+# Owner-submitted: the PR author (`beeeeeeef`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex). No self-updating code: the desktop half ships as static
+# `desktop/plugin.js` and never fetches, downloads, or replaces itself.
+name: hermes-context-insight
+version: "0.1.2"
+repo: https://github.com/beeeeeeef/hermes-context-insight
+sha: "d47a5294cb809b76a64f3b46aa090dbaa6d0bfb2"
+title: Context Insight
+description: Four cards on what the context window is made of — cumulative input/output with cache traffic, live occupancy against the model limit, a labelled per-category breakdown, and elapsed time. Read-only, no backend, no network.
+maintainer: beeeeeef
+tier: community
+category: desktop
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/beeeeeeef/hermes-context-insight#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/beeeeeeef/hermes-context-insight/d47a5294cb809b76a64f3b46aa090dbaa6d0bfb2/screenshots/panel-light.png
+  - https://raw.githubusercontent.com/beeeeeeef/hermes-context-insight/d47a5294cb809b76a64f3b46aa090dbaa6d0bfb2/screenshots/cumulative-light.png
+  - https://raw.githubusercontent.com/beeeeeeef/hermes-context-insight/d47a5294cb809b76a64f3b46aa090dbaa6d0bfb2/screenshots/window-light.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -8,17 +8,25 @@ the IQ4_XS build needs ~87 GiB; read on demand, it holds ~60 GiB. On a DGX Spark
 took 27.2 GiB of resident memory under ``auto`` and 0.4 GiB under ``--lazy-mode on``, at the same
 decode speed and within 2% of the prefill speed, so Hermes passes ``on`` wherever it prices the
 table as left on disk. AMD/Intel integrated GPUs keep the engine's default (reading on demand
-halved their prefill, llama.cpp #28160) and pay for the table.
+halved their prefill, llama.cpp #28160) and pay for the table. The CPU engine reads it on demand on
+those machines too: on a desktop with Intel graphics it held 24.0 GiB of a model with a 10.7 GiB
+table, with and without the flag, so the table is priced as loaded only where a GPU engine runs.
 """
 
 from __future__ import annotations
 
 import struct
+from pathlib import Path
 
-from hermes_cli.local_runtime import presets
+import pytest
+
+import hermes_cli.local_runtime.hardware as hw
+from hermes_cli.local_runtime import binaries, presets
+from hermes_cli.local_runtime.binaries import Engine
 from hermes_cli.local_runtime.catalog import AssetFile, QuantVariant
 from hermes_cli.local_runtime.estimator import HardwareBudget, as_loaded, profile_from_gguf
 from hermes_cli.local_runtime.gguf import read_gguf_header
+from hermes_platform.host import gpu_adapters
 
 GIB = 1 << 30
 OVER_4_GIB = (4 * GIB) // 4 + 256   # f32 elements: 4 GiB + 1 KiB
@@ -136,3 +144,52 @@ def test_the_preset_reads_the_table_on_demand_wherever_it_prices_it_that_way(tmp
     window = min(lazy.window, eager.window)
     assert (presets.resident_footprint(gguf, _unified(lazy_reads=False), window)
             - presets.resident_footprint(gguf, _unified(lazy_reads=True), window)) == OVER_4_GIB * 4
+
+
+def _table_bytes_priced(monkeypatch, tmp_path, gpu: str, *, installed: str | None, planned: str | None) -> int:
+    """How much of a 4 GiB on-demand table the probe's budget prices as loaded, on a 64 GiB machine
+    without an NVIDIA GPU. ``gpu`` is its GPU class, ``installed`` the engine on disk (None before
+    setup) and ``planned`` the one setup installs (None: no build resolves)."""
+    def resolve(*_, **__):
+        if planned is None:
+            raise binaries.BinaryResolutionError("no build for this machine")
+        return planned
+
+    monkeypatch.setattr(hw, "_nvidia_vram", lambda: None)
+    monkeypatch.setattr(hw, "_device_pool_view", lambda: None)
+    monkeypatch.setattr(hw, "_ram_bytes", lambda: (64 * GIB, 48 * GIB))
+    monkeypatch.setattr(hw, "_accelerator_device", lambda **_: None)
+    monkeypatch.setattr(hw, "gpu_class", lambda: gpu)
+    monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", lambda: ())
+    engine = None if installed is None else Engine(installed, "b12969", Path("llama-server"))
+    monkeypatch.setattr(hw, "_configured_engine", lambda: engine)
+    monkeypatch.setattr(binaries, "resolve_backend", resolve)
+    gguf = tmp_path / "flash.gguf"
+    _write_gguf(gguf, _arch("qwen4exp"), [("per_layer_token_embd.weight", OVER_4_GIB),
+                                          ("blk.0.attn_q.weight", 16 << 20)])
+    profile = profile_from_gguf(read_gguf_header(gguf))
+
+    return as_loaded(profile, hw.probe_budget(planning=True)).weights_bytes - (64 << 20)
+
+
+@pytest.mark.parametrize(("gpu", "installed", "planned"), [
+    ("intel", "cpu", "cpu"),    # local_runtime.backend: cpu beside Intel graphics
+    ("amd", None, "cpu"),       # the same choice before the engine is installed
+    ("none", "cpu", "cpu"),     # no such GPU at all
+], ids=["intel-graphics", "amd-graphics-before-setup", "no-gpu"])
+def test_the_cpu_engine_leaves_the_table_on_disk_whatever_gpu_the_machine_has(
+        monkeypatch, tmp_path, gpu, installed, planned):
+    assert _table_bytes_priced(monkeypatch, tmp_path, gpu, installed=installed, planned=planned) == 0
+
+
+@pytest.mark.parametrize(("gpu", "installed", "planned"), [
+    ("intel", "vulkan", "vulkan"),
+    ("amd", "hip", "hip"),
+    ("intel", None, "vulkan"),  # before setup, which installs the GPU engine
+    ("amd", "metal", "metal"),  # an Intel Mac
+    ("intel", None, None),      # no engine to ask: the engine's own default stays priced
+], ids=["intel-vulkan", "amd-hip", "intel-before-setup", "intel-mac", "engine-unresolved"])
+def test_every_other_engine_beside_amd_or_intel_graphics_still_pays_for_the_table(
+        monkeypatch, tmp_path, gpu, installed, planned):
+    assert (_table_bytes_priced(monkeypatch, tmp_path, gpu, installed=installed, planned=planned)
+            == OVER_4_GIB * 4)

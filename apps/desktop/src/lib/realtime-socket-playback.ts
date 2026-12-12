@@ -1,0 +1,154 @@
+import { bytesFromBase64, resampleLinear } from './live-pcm'
+
+const OUTPUT_SAMPLE_RATE = 24_000
+
+/** An assistant audio item as scheduled for playback: each chunk's start (play-context seconds) and length. */
+interface ScheduledItem {
+  id: string
+  contentIndex: number
+  chunks: Array<{ at: number; duration: number }>
+}
+
+/** Where a barge-in cuts one assistant item's stored audio (`conversation.item.truncate`). */
+export interface HeardCut {
+  audio_end_ms: number
+  content_index: number
+  item_id: string
+}
+
+/** Milliseconds of `item` heard by `now`: gaps between chunks (an underrun) are not audio. */
+function heardMs(item: ScheduledItem, now: number): number {
+  const seconds = item.chunks.reduce((sum, chunk) => sum + Math.min(Math.max(0, now - chunk.at), chunk.duration), 0)
+
+  return Math.round(seconds * 1_000)
+}
+
+function itemEnd(item: ScheduledItem): number {
+  const last = item.chunks.at(-1)
+
+  return last ? last.at + last.duration : 0
+}
+
+/**
+ * 24 kHz PCM16 playback of the assistant's audio, gapless back to back, with the accounting a barge-in
+ * needs: which items are still scheduled and how much of each the user actually heard.
+ */
+export class RealtimePlayback {
+  private context: null | AudioContext = null
+  private playHead = 0
+  private readonly playing = new Set<AudioBufferSourceNode>()
+  /** Assistant audio items still scheduled, in play order (several when replies queue back to back). */
+  private scheduled: ScheduledItem[] = []
+  private readonly onSpeakingChange: (speaking: boolean) => void
+
+  constructor(onSpeakingChange: (speaking: boolean) => void) {
+    this.onSpeakingChange = onSpeakingChange
+  }
+
+  /** Queue one base64 PCM16 chunk of `itemId` after whatever is already scheduled. */
+  play(b64: string, itemId: string, contentIndex: number): void {
+    if (!b64 || typeof AudioContext === 'undefined') {
+      return
+    }
+
+    this.context ??= new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE })
+    const context = this.context
+    const bytes = bytesFromBase64(b64)
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
+    const floats = new Float32Array(pcm.length)
+
+    for (let i = 0; i < pcm.length; i += 1) {
+      floats[i] = pcm[i] / 32_768
+    }
+
+    const samples = resampleLinear(floats, OUTPUT_SAMPLE_RATE, context.sampleRate)
+    const buffer = context.createBuffer(1, samples.length, context.sampleRate)
+    buffer.getChannelData(0).set(samples)
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(context.destination)
+    const startAt = Math.max(context.currentTime + 0.02, this.playHead)
+    this.playHead = startAt + buffer.duration
+    this.schedule(itemId, contentIndex, startAt, buffer.duration, context.currentTime)
+    this.playing.add(source)
+
+    if (this.playing.size === 1) {
+      this.onSpeakingChange(true)
+    }
+
+    source.onended = () => {
+      this.playing.delete(source)
+
+      if (this.playing.size === 0) {
+        this.onSpeakingChange(false)
+      }
+    }
+
+    source.start(startAt)
+  }
+
+  private schedule(itemId: string, contentIndex: number, at: number, duration: number, now: number): void {
+    if (!itemId) {
+      return
+    }
+
+    // Items already heard in full need no truncation, except the one this chunk continues after an
+    // underrun: its heard prefix still counts toward where a barge-in cuts it.
+    const tail = this.scheduled.at(-1)
+    this.scheduled = this.scheduled.filter(item => itemEnd(item) > now || (item === tail && item.id === itemId))
+    const last = this.scheduled.at(-1)
+
+    if (last?.id === itemId) {
+      last.chunks.push({ at, duration })
+    } else {
+      this.scheduled.push({ chunks: [{ at, duration }], contentIndex, id: itemId })
+    }
+  }
+
+  /** Each interrupted item cut at what was actually heard (zero for a queued item not yet started),
+   *  so the model's context holds only what the user heard. Forgets the schedule. */
+  cutAtHeard(): HeardCut[] {
+    const items = this.scheduled
+    const context = this.context
+    this.scheduled = []
+
+    if (!context || this.playing.size === 0) {
+      return []
+    }
+
+    const now = context.currentTime
+
+    return items
+      .filter(item => now < itemEnd(item))
+      .map(item => ({ audio_end_ms: heardMs(item, now), content_index: item.contentIndex, item_id: item.id }))
+  }
+
+  /** Stop everything queued locally (the user started talking, or the call ended). */
+  flush(): void {
+    const wasPlaying = this.playing.size > 0
+
+    for (const source of this.playing) {
+      source.onended = null
+
+      try {
+        source.stop()
+      } catch {
+        // already stopped
+      }
+    }
+
+    this.playing.clear()
+    this.playHead = 0
+    this.scheduled = []
+
+    if (wasPlaying) {
+      this.onSpeakingChange(false)
+    }
+  }
+
+  close(): void {
+    this.flush()
+    void this.context?.close().catch(() => undefined)
+    this.context = null
+  }
+}

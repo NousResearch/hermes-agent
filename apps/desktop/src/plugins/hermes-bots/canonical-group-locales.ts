@@ -2,6 +2,12 @@ import { GROUP_REASON_LOCALES, type GroupReasonMessages } from './group-reason-l
 
 export interface CanonicalGroupMessages extends GroupReasonMessages {
   members: string
+  memberAdded?: string
+  memberRemoved?: string
+  stopShort: string
+  deleteGroupChat: string
+  moreActions: string
+  noPurpose: string
   roomStopped: string
   roomDisbanded: string
   authorityLost: string
@@ -159,7 +165,7 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   peerStartWithoutConfirm: string
 }
 
-export const CANONICAL_GROUP_LOCALES = {
+export const CANONICAL_GROUP_LOCALES: Record<'en' | 'ja' | 'zh' | 'zh-hant' | 'ar' | 'ru' | 'fr' | 'de' | 'es' | 'pl', CanonicalGroupMessages> = {
   en: {
     ...GROUP_REASON_LOCALES["en"],
     roomStopped: 'Stop requested',
@@ -172,6 +178,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'the bot didn’t answer in time',
     memberUnavailable: 'Member unavailable',
     members: 'Members',
+    stopShort: 'Stop',
     openGroup: 'Open group chat',
     loadingGroup: 'Loading group…',
     loadingGroups: 'Loading group chats…',
@@ -220,6 +227,9 @@ export const CANONICAL_GROUP_LOCALES = {
     cancelReply: 'Cancel reply',
     composerPlaceholder: 'Message the group — @mention to assign',
     groupDetails: 'Group details',
+    deleteGroupChat: 'Delete group chat…',
+    moreActions: 'More actions',
+    noPurpose: 'Add a purpose or shared notes',
     stopGroup: 'Stop the group',
     pendingApproval: '{name} is asking for approval. You decide.',
     pendingRetry: '{name}’s turn has not finished. Retry it?',
@@ -330,6 +340,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'ボットが時間内に応答しませんでした',
     memberUnavailable: 'メンバーは利用できません',
     members: 'メンバー',
+    stopShort: '停止',
     openGroup: 'グループチャットを開く',
     loadingGroup: 'グループを読み込み中…',
     loadingGroups: 'グループチャットを読み込み中…',
@@ -379,6 +390,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'グループにメッセージ — @メンションで担当を指名',
     groupDetails: 'グループの詳細',
     stopGroup: 'グループを停止',
+    deleteGroupChat: 'グループチャットを削除…',
+    moreActions: 'その他の操作',
+    noPurpose: '目的や共有メモを追加',
     pendingApproval: '{name} が承認を求めています。判断してください。',
     pendingRetry: '{name} のターンはまだ完了していません。再試行しますか？',
     pendingDiscard: '{name} のターンを破棄しますか？すでに行われた作業は元に戻りません。',
@@ -488,6 +502,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: '机器人未及时响应',
     memberUnavailable: '成员不可用',
     members: '成员',
+    stopShort: '停止',
     openGroup: '打开群聊',
     loadingGroup: '正在加载群组…',
     loadingGroups: '正在加载群聊…',
@@ -537,6 +552,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '发消息给群组 — @提及以指派',
     groupDetails: '群组详情',
     stopGroup: '停止群组',
+    deleteGroupChat: '删除群聊…',
+    moreActions: '更多操作',
+    noPurpose: '添加目的或共享备注',
     pendingApproval: '{name} 正在请求批准，由你决定。',
     pendingRetry: '{name} 的回合尚未完成。要重试吗？',
     pendingDiscard: '丢弃 {name} 的回合？已经完成的工作不会被撤销。',
@@ -646,6 +664,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: '機器人未及時回應',
     memberUnavailable: '成員無法使用',
     members: '成員',
+    stopShort: '停止',
     openGroup: '開啟群組聊天',
     loadingGroup: '正在載入群組…',
     loadingGroups: '正在載入群組聊天…',
@@ -695,6 +714,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '傳訊息給群組 — @提及以指派',
     groupDetails: '群組詳細資料',
     stopGroup: '停止群組',
+    deleteGroupChat: '刪除群組聊天…',
+    moreActions: '更多操作',
+    noPurpose: '新增目的或共用備註',
     pendingApproval: '{name} 正在請求核准，由你決定。',
     pendingRetry: '{name} 的回合尚未完成。要重試嗎？',
     pendingDiscard: '捨棄 {name} 的回合？已完成的工作不會被復原。',
@@ -804,6 +826,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'لم يستجب البوت في الوقت المناسب',
     memberUnavailable: 'العضو غير متاح',
     members: 'الأعضاء',
+    stopShort: 'إيقاف',
     openGroup: 'فتح محادثة المجموعة',
     loadingGroup: 'جارٍ تحميل المجموعة…',
     loadingGroups: 'جارٍ تحميل محادثات المجموعات…',
@@ -853,6 +876,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'راسل المجموعة — اذكر @بوتًا لتكليفه',
     groupDetails: 'تفاصيل المجموعة',
     stopGroup: 'إيقاف المجموعة',
+    deleteGroupChat: 'حذف محادثة المجموعة…',
+    moreActions: 'المزيد من الإجراءات',
+    noPurpose: 'أضف هدفًا أو ملاحظات مشتركة',
     pendingApproval: '{name} يطلب موافقة. القرار لك.',
     pendingRetry: 'لم ينتهِ دور {name} بعد. هل تعيد المحاولة؟',
     pendingDiscard: 'هل تريد تجاهل دور {name}؟ لن يتم التراجع عن العمل الذي أُنجز بالفعل.',
@@ -962,6 +988,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'бот не ответил вовремя',
     memberUnavailable: 'Участник недоступен',
     members: 'Участники',
+    stopShort: 'Остановить',
     openGroup: 'Открыть групповой чат',
     loadingGroup: 'Загрузка группы…',
     loadingGroups: 'Загрузка групповых чатов…',
@@ -1014,6 +1041,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Сообщение группе — @упомяните, чтобы поручить',
     groupDetails: 'Сведения о группе',
     stopGroup: 'Остановить группу',
+    deleteGroupChat: 'Удалить групповой чат…',
+    moreActions: 'Другие действия',
+    noPurpose: 'Добавить цель или общие заметки',
     pendingApproval: '{name} просит одобрения. Решать вам.',
     pendingRetry: 'Ход {name} ещё не завершён. Повторить?',
     pendingDiscard: 'Отбросить ход {name}? Уже выполненная работа не будет отменена.',
@@ -1123,6 +1153,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'le bot n’a pas répondu à temps',
     memberUnavailable: 'Membre indisponible',
     members: 'Membres',
+    stopShort: 'Arrêter',
     openGroup: 'Ouvrir la discussion de groupe',
     loadingGroup: 'Chargement du groupe…',
     loadingGroups: 'Chargement des discussions de groupe…',
@@ -1174,6 +1205,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Message au groupe — @mentionnez pour assigner',
     groupDetails: 'Détails du groupe',
     stopGroup: 'Arrêter le groupe',
+    deleteGroupChat: 'Supprimer la discussion de groupe…',
+    moreActions: 'Plus d’actions',
+    noPurpose: 'Ajouter un objectif ou des notes partagées',
     pendingApproval: '{name} demande une approbation. À vous de décider.',
     pendingRetry: 'Le tour de {name} n’est pas terminé. Réessayer ?',
     pendingDiscard: 'Abandonner le tour de {name} ? Le travail déjà effectué ne sera pas annulé.',
@@ -1283,6 +1317,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'der Bot hat nicht rechtzeitig geantwortet',
     memberUnavailable: 'Mitglied nicht verfügbar',
     members: 'Mitglieder',
+    stopShort: 'Stopp',
     openGroup: 'Gruppenchat öffnen',
     loadingGroup: 'Gruppe wird geladen…',
     loadingGroups: 'Gruppenchats werden geladen…',
@@ -1335,6 +1370,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Nachricht an die Gruppe — @erwähnen, um zuzuweisen',
     groupDetails: 'Gruppendetails',
     stopGroup: 'Gruppe stoppen',
+    deleteGroupChat: 'Gruppenchat löschen…',
+    moreActions: 'Weitere Aktionen',
+    noPurpose: 'Zweck oder gemeinsame Notizen hinzufügen',
     pendingApproval: '{name} bittet um Freigabe. Du entscheidest.',
     pendingRetry: 'Der Turn von {name} ist noch nicht abgeschlossen. Erneut versuchen?',
     pendingDiscard: 'Den Turn von {name} verwerfen? Bereits ausgeführte Arbeit wird nicht rückgängig gemacht.',
@@ -1444,6 +1482,7 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'el bot no respondió a tiempo',
     memberUnavailable: 'Miembro no disponible',
     members: 'Miembros',
+    stopShort: 'Detener',
     openGroup: 'Abrir chat de grupo',
     loadingGroup: 'Cargando grupo…',
     loadingGroups: 'Cargando chats de grupo…',
@@ -1495,6 +1534,9 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Mensaje al grupo — @menciona para asignar',
     groupDetails: 'Detalles del grupo',
     stopGroup: 'Detener el grupo',
+    deleteGroupChat: 'Eliminar chat de grupo…',
+    moreActions: 'Más acciones',
+    noPurpose: 'Añadir un propósito o notas compartidas',
     pendingApproval: '{name} pide aprobación. Tú decides.',
     pendingRetry: 'El turno de {name} no ha terminado. ¿Reintentar?',
     pendingDiscard: '¿Descartar el turno de {name}? El trabajo ya realizado no se deshará.',
@@ -1605,6 +1647,9 @@ export const CANONICAL_GROUP_LOCALES = {
     turnNoAnswer: 'bot nie odpowiedział w czasie',
     memberUnavailable: 'Członek niedostępny',
     members: 'Członkowie',
+    memberAdded: 'Do czatu grupowego dołączył: {name}',
+    memberRemoved: 'Z czatu grupowego usunięto: {name}',
+    stopShort: 'Zatrzymaj',
     openGroup: 'Otwórz czat grupowy',
     loadingGroup: 'Wczytywanie grupy…',
     loadingGroups: 'Wczytywanie grup bramy…',
@@ -1653,6 +1698,9 @@ export const CANONICAL_GROUP_LOCALES = {
     cancelReply: 'Anuluj odpowiedź',
     composerPlaceholder: 'Napisz do grupy - @wzmianka, by przydzielić',
     groupDetails: 'Szczegóły grupy',
+    deleteGroupChat: 'Usuń czat grupowy…',
+    moreActions: 'Więcej działań',
+    noPurpose: 'Dodaj cel lub wspólne notatki',
     stopGroup: 'Zatrzymaj grupę',
     pendingApproval: '{name} prosi o zatwierdzenie. Ty decydujesz.',
     pendingRetry: 'Wiadomość {name} nie zakończyła się. Ponowić?',
@@ -1750,4 +1798,4 @@ export const CANONICAL_GROUP_LOCALES = {
     peerJoinConnect: '{name} nie dołączył: połącz się z komputerem, na którym działa, potem wybierz Ponów.',
     peerStartWithout: 'Rozpocznij nowy czat bez {name}',
     peerStartWithoutConfirm: 'Nowy czat zaczyna się z pozostałymi botami. Oryginalny kończy się dopiero, gdy wszyscy dołączą i każdy oryginalny członek potwierdzi Zatrzymaj i cofnięcie dostępu. Jeśli któryś krok nie uda się, oba czaty zostają. Wczesniejsze wiadomości nie są kopiowane. Użycie tej akcji ponownie po utworzeniu tworzy kolejny czat.',}
-} satisfies Record<string, CanonicalGroupMessages>
+}

@@ -259,7 +259,51 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
         value = js_str(entry.get(field)).strip()
         if kind == "cloud" and value:
             clean[field] = value
+    clean.update(_cloud_machine_fields(entry))
     return None
+
+
+def _cloud_machine_fields(entry: dict) -> dict:
+    """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair. Only
+    stored rows reach this: a client's save never carries these (``gateway_connections.SERVER_FIELDS``)."""
+    account = js_str(entry.get("cloudAccountId")).strip()
+    machine = js_str(entry.get("cloudMachineId")).strip()
+    if not account or not machine:
+        return {}
+    auto = {"autoDiscovered": True} if entry.get("autoDiscovered") is True else {}
+    return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
+
+
+def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
+    """``normalizeDisconnectedCloudMachines``: ``(accountId, machineId)`` pairs the user explicitly
+    disconnected so auto-discovery skips them until reconnected or signed out."""
+    if not isinstance(raw, list):
+        return []
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_account, raw_machine = item.get("accountId"), item.get("machineId")
+        if not isinstance(raw_account, str) or not isinstance(raw_machine, str):
+            continue
+        account_id, machine_id = raw_account.strip(), raw_machine.strip()
+        if not account_id or not machine_id or (account_id, machine_id) in seen:
+            continue
+        seen.add((account_id, machine_id))
+        out.append({"accountId": account_id, "machineId": machine_id})
+    return out
+
+
+_SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def normalize_ssh_owner_tokens(value: Any) -> Optional[dict]:
+    """``normalizeSshOwnerTokens``: per-owner reuse-token envelopes keyed by SSH ownership id (#142454)."""
+    if not isinstance(value, dict):
+        return None
+    kept = {k: v for k, v in value.items() if isinstance(k, str) and _SSH_OWNERSHIP_ID_RE.match(k) and v is not None}
+    return kept or None
 
 
 def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
@@ -269,6 +313,9 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     clean.update(_ssh_fields(ssh))
     if "token" in entry:
         clean["token"] = entry["token"]
+    owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
+    if owner_tokens:
+        clean["ownerTokens"] = owner_tokens
     return None
 
 
@@ -358,6 +405,9 @@ def normalize_registry(raw: Any) -> dict:
     }
     if norm.quarantined:
         out["quarantined"] = norm.quarantined
+    disconnected = normalize_disconnected_cloud_machines(parsed.get("disconnectedCloudMachines"))
+    if disconnected:
+        out["disconnectedCloudMachines"] = disconnected
     return out
 
 
@@ -473,23 +523,40 @@ def connection_dial_fields_changed(before: dict, after: dict) -> bool:
     return before.get("token") != after.get("token") or before.get("headers") != after.get("headers")
 
 
+def _keep_owner_tokens(entry: dict, stored: dict) -> dict:
+    """Edit payloads never carry the per-owner reuse tokens, so an ssh edit keeps the stored set."""
+    if entry.get("kind") == "ssh" and stored.get("kind") == "ssh" and "ownerTokens" not in entry \
+            and stored.get("ownerTokens"):
+        return {**entry, "ownerTokens": stored["ownerTokens"]}
+    return entry
+
+
 def upsert_connection(registry: dict, entry: dict) -> dict:
     ids = [c["id"] for c in registry["connections"]]
-    connections = ([entry if c["id"] == entry["id"] else c for c in registry["connections"]]
+    connections = ([_keep_owner_tokens(entry, c) if c["id"] == entry["id"] else c for c in registry["connections"]]
                    if entry["id"] in ids else [*registry["connections"], entry])
     return {**registry, "connections": connections}
 
 
-def remove_connection(registry: dict, cid: str) -> dict:
+def remove_connection(registry: dict, cid: str, *, suppress_cloud: bool = True) -> dict:
     target = next((c for c in registry["connections"] if c["id"] == cid), None)
     if target is None:
         return registry
     if target["kind"] == "local":
         raise ConnectionStoreError("The local connection cannot be removed.")
     primary = LOCAL_CONNECTION_ID if registry["primary"] == cid else registry["primary"]
-    return {**registry, "primary": primary,
-            "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
-            "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    out = {**registry, "primary": primary,
+           "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
+           "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    if suppress_cloud:
+        link = _cloud_machine_fields(target)
+        if link:
+            prior = [*(registry.get("disconnectedCloudMachines") or ()), {
+                "accountId": link["cloudAccountId"],
+                "machineId": link["cloudMachineId"],
+            }]
+            out["disconnectedCloudMachines"] = normalize_disconnected_cloud_machines(prior)
+    return out
 
 
 def _require(registry: dict, cid: str) -> None:

@@ -197,6 +197,19 @@ class TestInboundMedia:
         adapter.handle_message.assert_awaited_once()
         return adapter.handle_message.await_args.args[0]
 
+    @pytest.mark.parametrize("msg_type, fields", [
+        ("location", {"title": "Cafe @file:notes.txt", "address": "see @diff"}),
+        ("sticker", {"keywords": ["@file:notes.txt", "@git:3"]}),
+    ])
+    def test_location_and_sticker_text_carry_no_live_reference(self, adapter, msg_type, fields):
+        """A place's title/address and a sticker's keywords are not the sender's words."""
+        from agent.context_references import parse_context_references
+
+        asyncio.run(adapter._handle_message_event(self._event(msg_type, **fields)))
+        text = self._captured_event(adapter).text
+        assert "notes.txt" in text
+        assert parse_context_references(text) == []
+
     def test_image_message_uses_photo_type_and_image_mime(self, adapter):
         with patch.object(
             _line,

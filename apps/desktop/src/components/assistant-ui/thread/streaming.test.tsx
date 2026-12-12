@@ -9,14 +9,17 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
 import { $reasoningCollapsedByDefault, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
 import { MESSAGE_PARTS_COMPONENTS } from './message-parts'
+import { __resetReasoningDisclosureMemoryForTests } from './reasoning-disclosure-memory'
 
 import { Thread } from '.'
 
@@ -405,6 +408,20 @@ function renderSettlingReasoning() {
   return { container, settle: () => act(() => setRunning?.(false)) }
 }
 
+function SettledMessageHarness({ message }: { message: ThreadMessage }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: [message],
+    isRunning: false,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread />
+    </AssistantRuntimeProvider>
+  )
+}
+
 function GroupedReasoningHarness() {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages: [assistantMultiReasoningMessage([' First thought.', ' Second thought.'])],
@@ -436,11 +453,14 @@ function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageI
 describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
+    // A block watched running in an earlier case keeps its live preview open on remount.
+    __resetReasoningDisclosureMemoryForTests()
     $reasoningCollapsedByDefault.set(false)
     setShowReasoningFromConfig(undefined)
     $activeSessionId.set(null)
     $onboardingSession.set(null)
     $onboardingPhase.set('idle')
+    $shellChoice.set(null)
   })
 
   it.each([true, false])('honors reasoning visibility %j for grouped and standalone parts', async enabled => {
@@ -487,13 +507,13 @@ describe('assistant-ui streaming renderer', () => {
 
     const { container } = render(<StreamingHarness onControls={registerControls} />)
 
-    expect(screen.getByRole('status', { name: 'Hermes is loading a response' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeTruthy()
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk')
     })
     expect(container.textContent).not.toContain('second chunk')
-    expect(screen.queryByRole('status', { name: 'Hermes is loading a response' })).toBeNull()
+    expect(screen.queryByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeNull()
 
     // Producer-gated, not wall-clock-gated: the old test slept 80ms and
     // assumed a 500ms timer could not fire before the assertion. On a loaded
@@ -704,7 +724,8 @@ describe('assistant-ui streaming renderer', () => {
     expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toContain('const answer = 42')
   })
 
-  it('keeps streaming reasoning collapsed in the onboarding chat', () => {
+  it.each([false, true])('scopes onboarding reasoning collapse to classic mode (redesign: %j)', redesign => {
+    $shellChoice.set(redesign)
     $activeSessionId.set('onboarding-chat')
     $onboardingSession.set({
       connectionId: null,
@@ -720,8 +741,8 @@ describe('assistant-ui streaming renderer', () => {
       within(container)
         .getByRole('button', { name: /thinking/i })
         .getAttribute('aria-expanded')
-    ).toBe('false')
-    expect(container.querySelector('[data-slot="aui_reasoning-text"]')).toBeNull()
+    ).toBe(String(redesign))
+    expect(Boolean(container.querySelector('[data-slot="aui_reasoning-text"]'))).toBe(redesign)
   })
 
   it('renders reasoning text without a leading token space', () => {
@@ -735,6 +756,52 @@ describe('assistant-ui streaming renderer', () => {
       'The user is asking what this file is.'
     )
   })
+
+  // Some providers send the `<think>` wrapper inside their reasoning channel.
+  it.each(['<think>Let me check the files.</think>', '<think>\nLet me check the files.'])(
+    'expands reasoning wrapped in think tags (%j) to its text',
+    text => {
+      const { container } = render(<SettledMessageHarness message={assistantReasoningMessage(text)} />)
+
+      fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+      expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toBe('Let me check the files.')
+    }
+  )
+
+  it('keeps every block when one part carries several wrapped thoughts', () => {
+    const { container } = render(
+      <SettledMessageHarness message={assistantReasoningMessage('<think>First.</think>\n<think>Second.</think>')} />
+    )
+
+    fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+    const body = container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent ?? ''
+    expect(body).toContain('First.')
+    expect(body).toContain('Second.')
+    expect(body).not.toContain('think>')
+  })
+
+  it('keeps a reasoning tag the model names mid-sentence', () => {
+    const { container } = render(
+      <SettledMessageHarness message={assistantReasoningMessage('I should search for `<think>` in the parser.')} />
+    )
+
+    fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+    expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toBe(
+      'I should search for <think> in the parser.'
+    )
+  })
+
+  it.each(['\u200b', '<think>\n\n</think>', '\u200b<think></think>\ufeff'])(
+    'draws no Thought row for reasoning with nothing readable (%j)',
+    text => {
+      const { container } = render(<SettledMessageHarness message={assistantReasoningMessage(text)} />)
+
+      expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).toBeNull()
+    }
+  )
 
   it('groups consecutive reasoning parts under one thinking disclosure', () => {
     const { container } = render(<GroupedReasoningHarness />)
@@ -758,7 +825,8 @@ describe('assistant-ui streaming renderer', () => {
 
     expect(disclosures[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosures[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).not.toContain('Complete first thought.')
+    // Closed, the earlier block keeps only its one-line snippet, never its body.
+    expect(disclosures[0].querySelector('[data-slot="aui_thinking-body"]')).toBeNull()
     expect(container.textContent).toContain('Interim answer.')
   })
 

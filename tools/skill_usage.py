@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
+from agent.skill_utils import is_excluded_skill_path, is_external_skill_path, iter_skill_index_files
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -713,18 +713,18 @@ def _match_skill_dir(skill_mds: Iterable[Path], skill_name: str) -> Optional[Pat
 
 def _find_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir by frontmatter ``name`` (flat or nested)."""
-    from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
     return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p)),
                             skill_name) if base.exists() else None
 
 
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
-    """Skill dir under configured external dirs by frontmatter name."""
+    """Skill dir under configured external dirs by frontmatter name; walks them like discovery does
+    (directory symlinks included), so a skill discovery loads is never missed here (#165114)."""
     from agent.skill_utils import get_all_skills_dirs
     return next((found for base in get_all_skills_dirs()[1:] if base.exists()
-                 if (found := _match_skill_dir((p for p in base.rglob("SKILL.md") if not is_excluded_skill_path(p)),
-                                               skill_name)) is not None), None)
+                 if (found := _match_skill_dir(iter_skill_index_files(base, "SKILL.md"), skill_name)) is not None),
+                None)
 
 
 # --- Reporting — for the curator CLI / slash command ---
@@ -755,9 +755,8 @@ def _external_skill_names() -> set:
     for base in get_all_skills_dirs()[1:]:
         if not base.exists():
             continue
-        for skill_md in base.rglob("SKILL.md"):
-            if not is_excluded_skill_path(skill_md):
-                names.add(read_skill_name(skill_md, fallback=skill_md.parent.name))
+        for skill_md in iter_skill_index_files(base, "SKILL.md"):
+            names.add(read_skill_name(skill_md, fallback=skill_md.parent.name))
     return names
 
 

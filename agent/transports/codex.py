@@ -390,9 +390,9 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         is_codex_backend = params.get("is_codex_backend") is True
         # OpenAI's own origins have a known per-model ladder; a profile declaration speaks for
         # endpoints the transport cannot know (a custom relay, a catalog-driven router), never
-        # for a ``custom:`` entry that merely points at api.openai.com.
+        # for a ``custom:`` entry that merely points at api.openai.com or its residency hosts.
         declared = None
-        if not (is_codex_backend or _is_openai_api_origin(base_url)):
+        if not (is_codex_backend or _is_public_openai_responses_origin(base_url)):
             declared = _profile_declared_efforts(params.get("provider"), model, base_url)
         supported = declared if declared is not None else _codex_efforts_for_route(
             model, base_url, is_codex_backend=is_codex_backend)
@@ -497,39 +497,75 @@ def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: froz
     return dict(policy) if isinstance(policy, dict) else {}
 
 
-def _sanitize_astra_request_kwargs(kwargs: dict[str, Any], model: Any, base_url: Any) -> None:
+def _strip_experimental_persistent(reasoning: dict[str, Any]) -> None:
+    """Remove ``experimental.persistent`` (and an empty ``experimental`` dict) from ``reasoning``."""
+    experimental = reasoning.get("experimental")
+    if isinstance(experimental, dict):
+        experimental.pop("persistent", None)
+        if not experimental:
+            reasoning.pop("experimental", None)
+
+
+def _activate_public_persistent_kwargs(
+    kwargs: dict[str, Any], reasoning: dict[str, Any], wire_aliases: Optional[dict[str, str]],
+) -> None:
+    """Ensure public Responses API persistent shape: no fixed effort/context, deadline 24h, aliased + hosted clock."""
+    reasoning.pop("effort", None)
+    reasoning.pop("context", None)
+    experimental = dict(reasoning["experimental"]) if isinstance(reasoning.get("experimental"), dict) else {}
+    if not isinstance(experimental.get("persistent"), dict):
+        experimental["persistent"] = {"deadline": _PERSISTENT_DEADLINE}
+    reasoning["experimental"] = experimental
+    aliases = wire_aliases if wire_aliases is not None else {}
+    kwargs["tools"] = _attach_persistent_clock_tool(kwargs.get("tools"), aliases, "responses_api")
+    kwargs.setdefault("tool_choice", "auto")
+    kwargs.setdefault("parallel_tool_calls", True)
+
+
+def _sanitize_astra_reasoning(
+    kwargs: dict[str, Any], reasoning: dict[str, Any], model: Any, base_url: Any,
+    wire_aliases: Optional[dict[str, str]] = None,
+) -> None:
+    """Enforce Astra/GPT-6.2/GPT-6.3 reasoning wire shape after overrides."""
+    requested = str(reasoning.get("effort") or "").strip().lower()
+    is_gpt63 = is_gpt63_astra_model(model)
+    is_codex = is_official_codex_base_url(str(base_url or ""))
+    is_public_openai = _is_public_openai_responses_origin(base_url)
+    has_persistent = _is_persistent_reasoning_payload(reasoning)
+    if has_persistent and is_gpt63 and is_public_openai:
+        _activate_public_persistent_kwargs(kwargs, reasoning, wire_aliases)
+        return
+    if has_persistent:
+        _strip_experimental_persistent(reasoning)
+        if is_gpt63 and is_codex:
+            reasoning.pop("context", None)
+            reasoning["effort"] = "disabled"
+            return
+    if requested in {"disabled", "persistent"} and is_gpt63 and is_codex:
+        reasoning.pop("context", None)
+        reasoning["effort"] = "disabled"
+    elif requested == "persistent" and is_gpt63 and is_public_openai:
+        _activate_public_persistent_kwargs(kwargs, reasoning, wire_aliases)
+    else:
+        reasoning["effort"] = clamp_effort(requested, CODEX_ASTRA_EFFORTS) if requested else "low"
+
+
+def _sanitize_astra_request_kwargs(
+    kwargs: dict[str, Any], model: Any, base_url: Any,
+    wire_aliases: Optional[dict[str, str]] = None,
+) -> None:
     """Astra/GPT-6.2/GPT-6.3 official-API contract, applied AFTER overrides so they can't put a
     rejected field back on the wire: fixed ``reasoning.effort`` is ``low..max`` only
     (``none``/``minimal`` 400), Persistent mode preserves its per-protocol wire shape
-    (``experimental.persistent`` without ``effort`` plus hosted ``clock`` on public Responses API;
-    ``effort: "disabled"`` on Codex OAuth for GPT-6.3 Astra), sampling and logprob knobs are
-    rejected, and the legacy cache-retention knob is dropped here; the SDK-unsupported top-level
-    ``prompt_cache_options`` is already stripped on every route by ``build_kwargs``)."""
+    (``experimental.persistent`` without ``effort``/``context`` plus hosted ``clock`` on public
+    Responses API; ``effort: "disabled"`` on Codex OAuth for GPT-6.3 Astra), sampling and logprob
+    knobs are rejected, and the legacy cache-retention knob is dropped here; the SDK-unsupported
+    top-level ``prompt_cache_options`` is already stripped on every route by ``build_kwargs``)."""
     if not _is_official_openai_responses_route(model, base_url):
         return
     reasoning = kwargs.get("reasoning")
     if isinstance(reasoning, dict):
-        requested = str(reasoning.get("effort") or "").strip().lower()
-        is_gpt63 = is_gpt63_astra_model(model)
-        is_codex = is_official_codex_base_url(str(base_url or ""))
-        is_public_openai = _is_public_openai_responses_origin(base_url)
-        if _is_persistent_reasoning_payload(reasoning):
-            # Public Responses API persistent reasoning is mutually exclusive with fixed reasoning.effort.
-            reasoning.pop("effort", None)
-            if is_gpt63 and is_public_openai:
-                kwargs["tools"] = _ensure_clock_tool(kwargs.get("tools"))
-                kwargs.setdefault("tool_choice", "auto")
-                kwargs.setdefault("parallel_tool_calls", True)
-        elif requested in {"disabled", "persistent"} and is_gpt63 and is_codex:
-            reasoning["effort"] = "disabled"
-        elif requested == "persistent" and is_gpt63 and is_public_openai:
-            reasoning.pop("effort", None)
-            reasoning["experimental"] = {"persistent": {"deadline": _PERSISTENT_DEADLINE}}
-            kwargs["tools"] = _ensure_clock_tool(kwargs.get("tools"))
-            kwargs.setdefault("tool_choice", "auto")
-            kwargs.setdefault("parallel_tool_calls", True)
-        else:
-            reasoning["effort"] = clamp_effort(requested, CODEX_ASTRA_EFFORTS) if requested else "low"
+        _sanitize_astra_reasoning(kwargs, reasoning, model, base_url, wire_aliases)
     for key in ("temperature", "top_p", "top_logprobs", "logprobs", "prompt_cache_retention"):
         kwargs.pop(key, None)
     include = kwargs.get("include")
@@ -976,7 +1012,9 @@ class ResponsesApiTransport(ProviderTransport):
                     "(use request_overrides={'extra_body': ...} for wire-only fields)."
                 )
 
-        _sanitize_astra_request_kwargs(kwargs, model, params.get("base_url"))
+        _sanitize_astra_request_kwargs(
+            kwargs, model, params.get("base_url"), wire_aliases=self._last_wire_aliases,
+        )
 
         _bound_prompt_cache_key_field(kwargs)
 

@@ -621,9 +621,9 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
     app_server_efforts = route_supported_efforts(
         getattr(agent, "provider", None), model, "codex_app_server", getattr(agent, "base_url", None),
     )
-    if requested == "persistent" and "persistent" in app_server_efforts:
+    if _enabled and requested == "persistent" and "persistent" in app_server_efforts:
         return "persistent"
-    if effort == "max" and requested == "ultra" and "ultra" in app_server_efforts:
+    if _enabled and effort == "max" and requested == "ultra" and "ultra" in app_server_efforts:
         return "ultra"
     return effort
 

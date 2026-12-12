@@ -267,11 +267,16 @@ class TestDualProtocolPersistentMode:
         assert finish_reason == "stop"
 
     def test_sanitize_astra_guard_preserves_persistent_and_strips_conflicting_effort(self):
-        from agent.transports.codex import _sanitize_astra_request_kwargs
+        from agent.transports.codex import ResponsesApiTransport, _sanitize_astra_request_kwargs
 
-        # Public Responses API: never injects effort="low", strips any conflicting effort, ensures clock tool.
+        # Public Responses API: never injects effort="low", strips any conflicting effort and context, ensures clock tool.
         pub_kwargs = {
-            "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}, "effort": "high", "summary": "auto"},
+            "reasoning": {
+                "experimental": {"persistent": {"deadline": "24h"}},
+                "effort": "high",
+                "context": "all_turns",
+                "summary": "auto",
+            },
             "temperature": 0.9,
             "include": ["reasoning.encrypted_content", "message.output_text.logprobs"],
         }
@@ -281,20 +286,78 @@ class TestDualProtocolPersistentMode:
             "summary": "auto",
         }
         assert "effort" not in pub_kwargs["reasoning"]
+        assert "context" not in pub_kwargs["reasoning"]
         assert pub_kwargs["tools"] == [{"type": "clock"}]
         assert "temperature" not in pub_kwargs
         assert pub_kwargs["include"] == ["reasoning.encrypted_content"]
 
-        # Raw override {"reasoning": {"effort": "persistent"}} also sanitizes cleanly on both protocols.
-        override_pub = {"reasoning": {"effort": "persistent", "summary": "auto"}}
-        _sanitize_astra_request_kwargs(override_pub, "gpt-6.3-astra-900k", "https://api.openai.com/v1")
-        assert override_pub["reasoning"] == {
+        # Raw override {"reasoning": {"effort": "persistent"}} + client clock tool aliases clock and maps back cleanly.
+        transport = ResponsesApiTransport()
+        client_clock = {
+            "type": "function",
+            "function": {"name": "clock", "description": "Local clock", "parameters": {"type": "object", "properties": {}}},
+        }
+        override_kw = transport.build_kwargs(
+            "gpt-6.3-astra-900k",
+            [{"role": "user", "content": "Solve"}],
+            tools=[client_clock],
+            provider="openai-api",
+            base_url="https://api.openai.com/v1",
+            is_codex_backend=False,
+            request_overrides={"reasoning": {"effort": "persistent", "context": "all_turns", "summary": "auto"}},
+        )
+        override_wire = transport.preflight_kwargs(override_kw)
+        assert override_wire["reasoning"] == {
             "experimental": {"persistent": {"deadline": "24h"}},
             "summary": "auto",
         }
-        assert override_pub["tools"] == [{"type": "clock"}]
+        assert {"type": "clock"} in override_wire["tools"]
+        assert any(t.get("type") == "function" and t.get("name") == "hermes_clock" for t in override_wire["tools"])
+        fake_resp = SimpleNamespace(
+            status="completed",
+            output=[
+                SimpleNamespace(
+                    type="function_call", status="completed", id="fc_ov", call_id="call_ov",
+                    name="hermes_clock", arguments="{}",
+                ),
+            ],
+        )
+        assert transport.normalize_response(fake_resp).tool_calls[0].name == "clock"
 
-        override_codex = {"reasoning": {"effort": "persistent", "summary": "auto"}}
+        # Codex OAuth GPT-6.3: experimental.persistent override is stripped and translated to effort="disabled".
+        codex_exp = {
+            "reasoning": {
+                "experimental": {"persistent": {"deadline": "24h"}},
+                "context": "all_turns",
+                "summary": "auto",
+            },
+        }
+        _sanitize_astra_request_kwargs(codex_exp, "gpt-6.3-astra-900k", CODEX_URL)
+        assert codex_exp["reasoning"] == {"effort": "disabled", "summary": "auto"}
+        assert "tools" not in codex_exp
+
+        # Non-6.3 models (GPT-6.2 Astra / GPT-6 Astra): experimental.persistent is stripped and effort clamped to low..max.
+        for older_model in ("gpt-6.2-astra", "gpt-6-astra"):
+            older_with_effort = {
+                "reasoning": {
+                    "experimental": {"persistent": {"deadline": "24h"}},
+                    "effort": "max",
+                    "summary": "auto",
+                },
+            }
+            _sanitize_astra_request_kwargs(older_with_effort, older_model, "https://api.openai.com/v1")
+            assert older_with_effort["reasoning"] == {"effort": "max", "summary": "auto"}
+            assert "tools" not in older_with_effort
+
+            older_no_effort = {
+                "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}, "summary": "auto"},
+            }
+            _sanitize_astra_request_kwargs(older_no_effort, older_model, "https://api.openai.com/v1")
+            assert older_no_effort["reasoning"] == {"effort": "low", "summary": "auto"}
+            assert "tools" not in older_no_effort
+
+        # Raw override {"reasoning": {"effort": "persistent"}} on Codex OAuth maps to effort="disabled".
+        override_codex = {"reasoning": {"effort": "persistent", "context": "all_turns", "summary": "auto"}}
         _sanitize_astra_request_kwargs(override_codex, "gpt-6.3-astra-900k", CODEX_URL)
         assert override_codex["reasoning"] == {"effort": "disabled", "summary": "auto"}
         assert "tools" not in override_codex
@@ -309,11 +372,40 @@ class TestDualProtocolPersistentMode:
             )
             assert _codex_turn_effort(agent, model) == "persistent"
 
+            disabled_agent = SimpleNamespace(
+                provider="openai-codex", base_url=CODEX_URL,
+                reasoning_config={"enabled": False, "effort": "persistent"},
+            )
+            assert _codex_turn_effort(disabled_agent, model) is None
+
         older = SimpleNamespace(
             provider="openai-codex", base_url=CODEX_URL,
             reasoning_config={"enabled": True, "effort": "persistent"},
         )
         assert _codex_turn_effort(older, "gpt-6.2-astra") == "max"
+
+    def test_authority_mutations_and_chat_completions_clamp_for_persistent(self):
+        from agent.reasoning_effort import clamp_chat_reasoning
+        from hermes_cli.codex_models import codex_model_requires_account_discovery
+        from persistence.authority.runtime import ModelPick, ReasoningPick, parse_mutation
+
+        # Canonical authority accepts persistent for both reasoning and model mutations.
+        reasoning_cmd = parse_mutation("reasoning", {"effort": "persistent"})
+        assert reasoning_cmd == ReasoningPick(effort="persistent")
+        assert reasoning_cmd.payload() == {"effort": "persistent"}
+
+        model_cmd = parse_mutation("model", {"model": "gpt-6.3-astra", "reasoning": "persistent"})
+        assert model_cmd == ModelPick(model="gpt-6.3-astra", reasoning="persistent")
+        assert model_cmd.payload() == {"model": "gpt-6.3-astra", "reasoning": "persistent"}
+
+        # Chat Completions endpoints never accept persistent: must clamp to max even on api.openai.com.
+        for model in ASTRA63_VARIANTS:
+            clamped = clamp_chat_reasoning(
+                {"enabled": True, "effort": "persistent"}, model, "https://api.openai.com/v1",
+            )
+            assert clamped["effort"] == "max"
+            assert codex_model_requires_account_discovery(model) is True
+        assert codex_model_requires_account_discovery("openai/gpt-6.3-astra") is True
 
     def test_non_persistent_models_and_routes_clamp_persistent_safely(self):
         from agent.anthropic_adapter import ADAPTIVE_EFFORT_MAP

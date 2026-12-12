@@ -94,8 +94,6 @@ interface VoiceLiveConversationOptions {
 
 /** How many recent utterances' owners are remembered (claims for one arrive within seconds). */
 const UTTERANCES_KEPT = 8
-/** How many recent texts handed to the voice are kept to tell its own words from them. */
-const SHOWN_TEXTS_KEPT = 12
 
 /** Our own machine reasons a live call can end with, each with i18n copy. */
 const LIVE_ENDED_COPY: Record<string, 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit'> = {
@@ -247,32 +245,13 @@ export function useVoiceLiveConversation({
     null
   )
 
-  // What the voice was handed to say that the chat already shows (Hermes' answer, a card's
-  // question): its own lines that repeat it stay out of the captions. Newest last, bounded.
-  const shownRef = useRef<string[]>([])
+  // The voice's own words as chat captions; what it reads for Hermes the transport marks `relayed`.
   const [spokenLines] = useState(
     () =>
       new LiveVoiceCaptions({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
-        isSpeaking: () => speakingRef.current,
-        shown: () => {
-          const reply = latest.current.pendingResponse()?.text
-
-          return reply ? [...shownRef.current, reply] : shownRef.current
-        }
+        isSpeaking: () => speakingRef.current
       })
-  )
-
-  /** Hand the voice text the chat already shows, to say for Hermes. */
-  // What the voice said before it is handed this text is its own line (an "On it."), never one
-  // run-on line with the answer it reads next, which the echo check would drop whole.
-  const sayShown = useCallback(
-    (session: VoiceLiveTransport, delegationId: null | string, text: string) => {
-      spokenLines.handOff()
-      shownRef.current = [...shownRef.current, text].slice(-SHOWN_TEXTS_KEPT)
-      session.speak(delegationId, text)
-    },
-    [spokenLines]
   )
 
   const cancelFinishedNote = useCallback(() => {
@@ -467,7 +446,6 @@ export function useVoiceLiveConversation({
 
     userUtteranceRef.current = ''
     spokenLines.flush()
-    shownRef.current = []
     cancelFinishedNote()
     const session = sessionRef.current
     sessionRef.current = null
@@ -594,12 +572,12 @@ export function useVoiceLiveConversation({
       // transcript once the utterance settles.
       onTranscript: fragment => {
         if (fragment.speaker !== 'user') {
-          spokenLines.voiceSaid(fragment.text)
+          spokenLines.voiceSaid(fragment)
 
           return
         }
 
-        spokenLines.userSaid(fragment.text)
+        spokenLines.userSaid(fragment)
         floor.userHeard(Date.now())
         resultFlowingRef.current = false
         sendFinishedNote()
@@ -644,6 +622,7 @@ export function useVoiceLiveConversation({
           }
         }, UTTERANCE_SETTLE_MS)
       },
+      onTranscriptCut: (item, heard) => spokenLines.voiceCut(item, heard),
       onClosed: (reason, usageSeconds) => {
         if (sessionRef.current !== session) {
           return
@@ -917,7 +896,7 @@ export function useVoiceLiveConversation({
 
       if (prompt && prompt.key !== askedPromptRef.current && floorRef.current.free(now)) {
         askedPromptRef.current = prompt.key
-        sayShown(session, delegationId, prompts?.speech(prompt) ?? prompt.question)
+        session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
       if (!hasReply && !prompt && ledger.empty && floorRef.current.progressDue(now, lastProgressAtRef.current)) {
@@ -948,7 +927,7 @@ export function useVoiceLiveConversation({
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
-        sayShown(session, delegationId, unsaid.join(' '))
+        session.speak(delegationId, unsaid.join(' '))
         ledger.mark(unsaid)
         resultFlowingRef.current = true
         corrections.resultHandedOff()
@@ -962,10 +941,8 @@ export function useVoiceLiveConversation({
       if (capped.ask) {
         // The reply asks the user something: said word for word and last, never left to a summary.
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
-        sayShown(session, delegationId, cutReplyClosing(capped, pointer))
+        session.speak(delegationId, cutReplyClosing(capped, pointer))
       } else if (capped.cut) {
-        spokenLines.handOff()
-        shownRef.current = [...shownRef.current, response.text].slice(-SHOWN_TEXTS_KEPT)
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }
 
@@ -1031,10 +1008,8 @@ export function useVoiceLiveConversation({
     corrections,
     ledger,
     refreshStatus,
-    sayShown,
     scheduleFinishedNote,
     setDelegation,
-    spokenLines,
     status
   ])
 

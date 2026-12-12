@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Voice Chat's spoken lines are display-only captions: kept per voice turn in renderer storage,
-// bounded, back after a reload, and never mistaken for the answer the chat already shows.
+// bounded, back after a reload, and shown where they were said.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -9,8 +9,6 @@ import { $sessionStates } from './session-states'
 import {
   $voiceSpokenLines,
   createDraftSpokenLines,
-  createLiveSpokenLineBuffer,
-  echoesShownText,
   migrateVoiceSpokenLines,
   recordVoiceSpokenLine,
   VOICE_SPOKEN_LINES_STORAGE_KEY,
@@ -37,7 +35,15 @@ function anotherWindowRecords(key: string, text: string) {
   )
 }
 
-function chatState(storedSessionId: string, messages: Array<{ id: string; role: 'assistant' | 'user'; submissionId?: string; text: string }>) {
+interface StateMessage {
+  id: string
+  role: 'assistant' | 'user'
+  submissionId?: string
+  text: string
+  voiceAside?: true
+}
+
+function chatState(storedSessionId: string, messages: StateMessage[]) {
   return {
     ...createClientSessionState(storedSessionId),
     messages: messages.map(({ text, ...message }) => ({ ...message, parts: [{ text, type: 'text' as const }] }))
@@ -309,47 +315,44 @@ describe('voice spoken lines are kept per chat', () => {
   })
 })
 
-describe('a live voice line that repeats what the chat shows', () => {
-  const answer = 'Rome is the warmest today at 24 degrees. Lisbon is close behind at 22.'
+describe('voice spoken lines are shown where they were said', () => {
+  const prompt = { id: 'user-s1', role: 'user' as const, text: 'Plan a hike this weekend' }
 
-  it('is the answer it was handed (whole, a part, reworded slightly), not its own words', () => {
-    expect(echoesShownText('Rome is the warmest today at 24 degrees.', [answer])).toBe(true)
-    expect(echoesShownText('Rome is the warmest today, at 24 degrees, and Lisbon is close behind.', [answer])).toBe(true)
-    expect(echoesShownText('On it, I will compare them now.', [answer])).toBe(false)
-    expect(echoesShownText('Okay, cancelled.', [answer])).toBe(false)
-    expect(echoesShownText('On it.', [answer])).toBe(false)
+  it('a line held back while the answer arrived still shows before that answer', () => {
+    $sessionStates.set({ rt: chatState('chat', [prompt]) })
+
+    // "You said: How far along are you?" begins while the turn works; it is filed a moment later.
+    const show = voiceSpokenLineRecorder('chat')
+    $sessionStates.set({ rt: chatState('chat', [prompt, { id: 'a1', role: 'assistant', text: 'Saturday is better.' }]) })
+    show?.('How far along are you?', 'user')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([
+      expect.objectContaining({ placement: 'work', speaker: 'user', text: 'How far along are you?' })
+    ])
   })
 
-  it('compares CJK text by character', () => {
-    expect(echoesShownText('ローマが一番暖かいです', ['今日はローマが一番暖かいです。'])).toBe(true)
-    expect(echoesShownText('少々お待ちください', ['今日はローマが一番暖かいです。'])).toBe(false)
+  it('a line said after a mid-task question shows after that question, not above it', () => {
+    const aside = { id: 'user-live-9', role: 'user' as const, text: 'How far along are you?', voiceAside: true as const }
+    $sessionStates.set({ rt: chatState('chat', [prompt, aside]) })
+
+    voiceSpokenLineRecorder('chat')?.("Still on it, I'm checking the trails.")
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([
+      expect.objectContaining({ asides: 1, placement: 'work', text: "Still on it, I'm checking the trails." })
+    ])
   })
-})
 
-describe('live spoken line buffer', () => {
-  it('joins deltas into one line once the voice has been quiet, and hands it on early when asked', () => {
-    vi.useFakeTimers()
-    const lines: string[] = []
-    let speaking = true
-    let chat = 'first'
-    const buffer = createLiveSpokenLineBuffer({
-      begin: () => chat,
-      isSpeaking: () => speaking,
-      onLine: (line, owner) => lines.push(`${owner}: ${line}`)
-    })
+  it("the voice's acknowledgement begun as the request became a prompt row belongs to that request", () => {
+    const answered = [prompt, { id: 'a1', role: 'assistant' as const, text: 'Saturday is better.' }]
+    $sessionStates.set({ rt: chatState('chat', answered) })
 
-    buffer.push('On it, ')
-    chat = 'second'
-    buffer.push("I'll compare them.")
-    vi.advanceTimersByTime(2_000)
-    expect(lines).toEqual([])
+    const show = voiceSpokenLineRecorder('chat')
+    $sessionStates.set({ rt: chatState('chat', [...answered, { id: 'user-s2', role: 'user', text: 'Book a table tonight' }]) })
+    show?.("Sure, I'll find one.")
 
-    speaking = false
-    vi.advanceTimersByTime(1_300)
-    expect(lines).toEqual(["first: On it, I'll compare them."])
-
-    buffer.push('Still checking.')
-    buffer.flush()
-    expect(lines).toEqual(["first: On it, I'll compare them.", 'second: Still checking.'])
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([])
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's2'))).toEqual([
+      expect.objectContaining({ placement: 'work', text: "Sure, I'll find one." })
+    ])
   })
 })

@@ -283,3 +283,30 @@ describe('GPT-Live delegating at a pause mid-request', () => {
     vi.useRealTimers()
   })
 })
+
+describe('GPT-Live speech read out for Hermes', () => {
+  it('is marked relayed from the hand-off until the user speaks or the voice is asked for its own line', async () => {
+    const onTranscript = vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>()
+    const { session, userSays, voiceSays } = await connected({ onTranscript })
+    const spoken = () =>
+      onTranscript.mock.calls.flatMap(([fragment]) =>
+        fragment.speaker === 'assistant' ? [[fragment.text, Boolean(fragment.relayed)]] : []
+      )
+
+    voiceSays('On it.')
+    session.speak('d1', REPLY)
+    voiceSays('Three good options downtown: La Condesa, Roaring Fork and Perry’s.')
+    userSays('thanks')
+    voiceSays('Happy to help!')
+    session.speak('d2', REPLY)
+    session.progress('d2', NOTE)
+    voiceSays('Still on it.')
+
+    expect(spoken()).toEqual([
+      ['On it.', false],
+      ['Three good options downtown: La Condesa, Roaring Fork and Perry’s.', true],
+      ['Happy to help!', false],
+      ['Still on it.', false]
+    ])
+  })
+})

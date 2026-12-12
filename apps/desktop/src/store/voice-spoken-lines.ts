@@ -10,6 +10,11 @@
  * transcript reads `$voiceSpokenLines`. The agent's history, its prompt cache and the turn it is
  * running never see them.
  *
+ * Placement: a line is filed where the chat stood when it BEGAN to be said (`voiceSpokenLineRecorder`),
+ * so a line held back a moment (a "You said" waiting for the voice's reply) still lands before an
+ * answer that arrived meanwhile, and one said after a mid-task question (a voice-aside row) lands
+ * under that question, never above it (`asides`).
+ *
  * Scope: one entry per voice turn of one stored session (`voiceTurnKey`: the chat's stored id plus
  * the prompt's submission id, which survives the live → stored re-key and a reload; a branch
  * copies its parent's prompts with their submission ids, so the chat id is what keeps a branch's
@@ -31,6 +36,9 @@ export const VOICE_SPOKEN_LINES_STORAGE_KEY = 'hermes.desktop.voice-spoken-lines
 export type VoiceSpokenLinePlacement = 'after' | 'work'
 
 export interface VoiceSpokenLine {
+  /** How many of the turn's voice-aside rows (`ChatMessage.voiceAside`) showed when the line began:
+   *  it is shown after that many of them (absent: right under the turn's prompt). */
+  asides?: number
   at: number
   placement: VoiceSpokenLinePlacement
   /** `user`: words the user said to a live voice that it answered itself (no Hermes turn and so
@@ -147,6 +155,12 @@ export function voiceTurnKey(storedSessionId: string, turnId: string): string {
   return `${storedSessionId}::${turnId}`
 }
 
+/** Where in its turn a line is shown: before or after the answer, after how many voice asides. */
+export interface VoiceSpokenLineSlot {
+  asides?: number
+  placement: VoiceSpokenLinePlacement
+}
+
 /** The spoken lines of one turn, oldest first (a shared empty list when there are none). */
 export function voiceSpokenLinesFor(turns: VoiceSpokenTurns, turnId: string): readonly VoiceSpokenLine[] {
   return turns[turnId]?.lines ?? EMPTY_LINES
@@ -168,7 +182,7 @@ function withoutOldest(turns: Record<string, VoiceSpokenTurn>): Record<string, V
 export function recordVoiceSpokenLine(
   turnId: string,
   text: string,
-  placement: VoiceSpokenLinePlacement,
+  slot: VoiceSpokenLinePlacement | VoiceSpokenLineSlot,
   { at = Date.now(), speaker }: { at?: number; speaker?: 'user' } = {}
 ): void {
   const clean = text.replace(/\s+/g, ' ').trim().slice(0, MAX_LINE_CHARS)
@@ -177,8 +191,16 @@ export function recordVoiceSpokenLine(
     return
   }
 
+  const { asides, placement } = typeof slot === 'string' ? { asides: 0, placement: slot } : slot
   const turns = hasWindow ? readTurns() : $voiceSpokenLines.get()
-  const line: VoiceSpokenLine = { at, placement, ...(speaker ? { speaker } : {}), text: clean }
+
+  const line: VoiceSpokenLine = {
+    ...(asides ? { asides } : {}),
+    at,
+    placement,
+    ...(speaker ? { speaker } : {}),
+    text: clean
+  }
   const lines = [...voiceSpokenLinesFor(turns, turnId), line].slice(-MAX_LINES_PER_TURN)
   const next = withoutOldest({ ...turns, [turnId]: { at, lines } })
 
@@ -227,30 +249,39 @@ interface AnchorMessage {
   voiceAside?: true
 }
 
+const isPrompt = (message: AnchorMessage) => !message.voiceAside
+const isUserRow = (message: AnchorMessage) => message.role === 'user' && !message.hidden
+
 /**
- * The turn a line said now belongs to: the newest visible prompt, and whether that turn already
- * shows its finished answer (then the line was said after it; commentary while it works and a
- * reply still streaming do not count). Null before the chat has a prompt.
+ * Where a line said now goes: the turn of the newest visible prompt, after the voice-aside rows the
+ * user said into it since (a mid-task "how far along are you?"), and whether the newest of those
+ * rows already shows its finished answer (then the line was said after it; commentary while it
+ * works and a reply still streaming do not count). Null before the chat has a prompt.
  */
-export function voiceSpokenLineAnchor(
-  messages: readonly AnchorMessage[],
-  isPrompt: (message: AnchorMessage) => boolean = () => true
-): null | { placement: VoiceSpokenLinePlacement; turnId: string } {
-  const index = messages.findLastIndex(message => message.role === 'user' && !message.hidden && isPrompt(message))
+export function voiceSpokenLineAnchor(messages: readonly AnchorMessage[]): null | ({ turnId: string } & VoiceSpokenLineSlot) {
+  const index = messages.findLastIndex(message => isUserRow(message) && isPrompt(message))
   const prompt = messages[index]
 
   if (!prompt) {
     return null
   }
 
-  const answered = messages
-    .slice(index + 1)
+  const later = messages.slice(index + 1)
+  const asides = later.filter(message => isUserRow(message) && message.voiceAside).length
+  const newest = later.findLastIndex(isUserRow)
+
+  const answered = later
+    .slice(newest + 1)
     .some(
       message =>
         message.role === 'assistant' && !message.hidden && !message.interim && !message.pending && /\S/.test(message.text)
     )
 
-  return { placement: answered ? 'after' : 'work', turnId: voiceTurnId(prompt.id, prompt.submissionId) }
+  return {
+    ...(asides ? { asides } : {}),
+    placement: answered ? 'after' : 'work',
+    turnId: voiceTurnId(prompt.id, prompt.submissionId)
+  }
 }
 
 function chatMessages(runtimeId: null | string, storedSessionId: string) {
@@ -272,34 +303,46 @@ function chatMessages(runtimeId: null | string, storedSessionId: string) {
   }
 }
 
-const isPrompt = (message: AnchorMessage) => !message.voiceAside
-
 /** The runtime that holds chat `storedSessionId` now: it keeps its identity through a compression
  *  rotation, which gives the chat a new stored id mid-line. */
 function runtimeOf(storedSessionId: string): null | string {
   return Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
 }
 
-/** File `text` under the chat's newest prompt, under the chat's stored id as it is NOW; false when
- *  it has no prompt (yet). */
-function fileIn(runtimeId: null | string, storedSessionId: string, text: string, speaker: 'user' | undefined): boolean {
-  const { chat, messages } = chatMessages(runtimeId, storedSessionId)
-  const anchor = voiceSpokenLineAnchor(messages, isPrompt)
+type Anchor = ReturnType<typeof voiceSpokenLineAnchor>
 
-  if (!anchor) {
+/** File `text` in the chat under its stored id as it is NOW: at `anchor` (where the chat stood when
+ *  the line began) while that is still its newest turn, else at its newest prompt; false when it
+ *  has no prompt (yet). */
+function fileIn(
+  runtimeId: null | string,
+  storedSessionId: string,
+  text: string,
+  speaker: 'user' | undefined,
+  anchor: Anchor = null
+): boolean {
+  const { chat, messages } = chatMessages(runtimeId, storedSessionId)
+  const now = voiceSpokenLineAnchor(messages)
+  // A request made while the line was said (the voice's "Sure, on it." begins as the user's words
+  // become a prompt row) is what the line belongs to.
+  const slot = anchor && anchor.turnId === now?.turnId ? anchor : now
+
+  if (!slot) {
     return false
   }
 
-  recordVoiceSpokenLine(voiceTurnKey(chat, anchor.turnId), text, anchor.placement, { speaker })
+  recordVoiceSpokenLine(voiceTurnKey(chat, slot.turnId), text, slot, { speaker })
 
   return true
 }
 
 /**
- * Where a line the voice starts saying now will be shown: in chat `storedSessionId` (the chat on
- * screen when it began), under that chat's newest prompt once the line is over. Switching chats
- * mid-line cannot move it into the other chat, and a compression rotation mid-line follows the
- * chat to its new stored id. Null in a fresh draft (`createDraftSpokenLines` binds those).
+ * Where a line the voice (or the user) starts saying now will be shown: in chat `storedSessionId`
+ * (the chat on screen when it began), where that chat stood at that moment (its newest prompt and
+ * aside, before or after the answer), filed once the line is over. Switching chats mid-line cannot
+ * move it into the other chat, an answer arriving mid-line cannot put it below that answer, and a
+ * compression rotation mid-line follows the chat to its new stored id. Null in a fresh draft
+ * (`createDraftSpokenLines` binds those).
  */
 export function voiceSpokenLineRecorder(storedSessionId: null | string | undefined): null | VoiceSpokenLineSink {
   if (!storedSessionId) {
@@ -307,8 +350,9 @@ export function voiceSpokenLineRecorder(storedSessionId: null | string | undefin
   }
 
   const runtimeId = runtimeOf(storedSessionId)
+  const anchor = voiceSpokenLineAnchor(chatMessages(runtimeId, storedSessionId).messages)
 
-  return (text, speaker) => void fileIn(runtimeId, storedSessionId, text, speaker)
+  return (text, speaker) => void fileIn(runtimeId, storedSessionId, text, speaker, anchor)
 }
 
 /** How long an adopted draft line waits for its new chat's prompt row to arrive. */
@@ -383,124 +427,6 @@ export function createDraftSpokenLines(): DraftSpokenLines {
           held.push({ draft: mine, speaker, text })
         }
       }
-    }
-  }
-}
-
-// CJK scripts write no spaces between words: each character is its own token there.
-const TOKEN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}]+/gu
-
-function tokens(text: string): string[] {
-  return text.normalize('NFKC').toLowerCase().match(TOKEN_RE) ?? []
-}
-
-function pairs(words: readonly string[]): string[] {
-  return words.slice(1).map((word, index) => `${words[index]} ${word}`)
-}
-
-/** Share of a line's word pairs found in shown text above which the line repeats it. */
-const ECHO_SHARE = 0.5
-
-/**
- * Whether a live engine's spoken line is (mostly) text the chat already shows: Hermes' answer it
- * was handed to say, or a card's question. Such a line stays out of the captions, so an answer
- * the voice read out is never drawn twice.
- */
-export function echoesShownText(line: string, shown: readonly string[]): boolean {
-  const words = tokens(line)
-
-  if (!words.length) {
-    return true
-  }
-
-  const shownWords = shown.map(tokens)
-
-  if (words.length < 3) {
-    const phrase = ` ${words.join(' ')} `
-
-    return shownWords.some(other => ` ${other.join(' ')} `.includes(phrase))
-  }
-
-  const shownPairs = new Set(shownWords.flatMap(pairs))
-  const linePairs = pairs(words)
-
-  return linePairs.filter(pair => shownPairs.has(pair)).length / linePairs.length >= ECHO_SHARE
-}
-
-interface LiveSpokenLineBufferOptions<Context> {
-  /** A line starts: capture where it belongs now (the chat on screen), not when it ends. */
-  begin: () => Context
-  /** The voice is still producing audio: its line is not over yet. */
-  isSpeaking: () => boolean
-  onLine: (text: string, context: Context) => void
-  /** Quiet after the last transcript delta before the line counts as said. */
-  settleMs?: number
-}
-
-export interface LiveSpokenLineBuffer {
-  /** A transcript delta of the voice's own speech. */
-  push: (delta: string) => void
-  /** The line is over (the user spoke, the voice was handed Hermes' answer, the call ended): hand
-   *  it on now, so the next words start a line of their own. */
-  flush: () => void
-  dispose: () => void
-}
-
-/** Joins a live engine's transcript deltas into whole spoken lines. */
-export function createLiveSpokenLineBuffer<Context>({
-  begin,
-  isSpeaking,
-  onLine,
-  settleMs = 1_200
-}: LiveSpokenLineBufferOptions<Context>): LiveSpokenLineBuffer {
-  let text = ''
-  let context: Context | undefined
-  let timer: null | ReturnType<typeof setTimeout> = null
-
-  const clear = () => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
-  }
-
-  const flush = () => {
-    clear()
-    const line = text.replace(/\s+/g, ' ').trim()
-    const owner = context
-    text = ''
-    context = undefined
-
-    if (line) {
-      onLine(line, owner as Context)
-    }
-  }
-
-  const settle = () => {
-    timer = null
-
-    if (isSpeaking()) {
-      timer = setTimeout(settle, settleMs)
-    } else {
-      flush()
-    }
-  }
-
-  return {
-    dispose: () => {
-      clear()
-      text = ''
-      context = undefined
-    },
-    flush,
-    push: delta => {
-      if (!text) {
-        context = begin()
-      }
-
-      text += delta
-      clear()
-      timer = setTimeout(settle, settleMs)
     }
   }
 }

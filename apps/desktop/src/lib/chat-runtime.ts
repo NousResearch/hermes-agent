@@ -475,9 +475,14 @@ function footerGates(message: ChatMessage): { branchRowSessions?: string[]; inte
   return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
 }
 
-// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it).
-function submissionMeta(message: ChatMessage): { submissionId?: string } {
-  return message.submissionId ? { submissionId: message.submissionId } : {}
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
+// and whether the row is words said to Voice Chat while a turn worked (captions said after it
+// follow it).
+function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAside?: true } {
+  return {
+    ...(message.submissionId ? { submissionId: message.submissionId } : {}),
+    ...(message.voiceAside ? { voiceAside: true as const } : {})
+  }
 }
 
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {

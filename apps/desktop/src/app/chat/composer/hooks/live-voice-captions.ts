@@ -1,174 +1,278 @@
 /**
  * The captions a live voice call adds to the chat (store/voice-spoken-lines.ts): the voice's own
- * words, never Hermes' answer it is handed to read, and the user's words it answered itself.
+ * words, never what it was handed to read, and the user's words it answered itself.
  *
- * - Each line is bound to the chat on screen when it starts (`begin`), and filed when it ends.
- * - Hermes' answer: from the first hand-off (`handOff`) until the user speaks again, the voice is
- *   reading text the chat already shows. A hand-off closes the voice's line in progress (its "On
- *   it."), later hand-offs of the same answer do not (each would cut the reading into words), and
- *   a line read then is dropped when it mostly repeats what was handed over (`echoesShownText`).
+ * - One row per thing said: a voice line runs until the voice goes quiet (or the vendor starts a
+ *   new reply item), a user line is one utterance (the transport's number, else its item). The
+ *   other speaker talking meanwhile cuts neither (the call is full duplex).
+ * - Who is speaking for whom decides, never the wording: a line the transport marks `relayed`
+ *   (Hermes' answer, a card's question, a long answer's close: all in the chat already) is never
+ *   filed, however the voice rephrased it. Handed something mid-sentence, the voice finishes its
+ *   own sentence first.
+ * - A backchannel ("Uh-huh", "Sounds great!" while the user is still talking) is not a line: a
+ *   voice line that began inside an utterance the user then went on talking in is dropped.
+ * - A reply the user cut off keeps only the words they heard (`voiceCut`).
+ * - Each line is bound to the chat on screen, and to where that chat stood, when it starts
+ *   (`begin`), and filed once over, in the order the lines were said.
  * - Small talk: what the user says waits, with the voice's replies to it, until the voice has
  *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
  *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
  *   (`delegated`: a request said in two breaths is one prompt row) are dropped; the rest become
- *   "You said" lines, each before the voice's reply to it, which is shown even when it restates
- *   the answer ("That's done: the tests pass."), since it answers a new question.
+ *   "You said" lines, each before the voice's reply to it.
  */
-import {
-  createLiveSpokenLineBuffer,
-  echoesShownText,
-  type LiveSpokenLineBuffer,
-  type VoiceSpokenLineSink
-} from '@/store/voice-spoken-lines'
+import type { LiveTranscriptFragment } from '@/lib/voice-live'
+import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 interface LiveVoiceCaptionsOptions {
   /** Where a line starting now will be shown (the chat on screen), or null. */
   begin: () => null | VoiceSpokenLineSink
   /** The voice is still producing audio. */
   isSpeaking: () => boolean
-  /** Text the chat already shows that the voice may read out (Hermes' answer, a card's question). */
-  shown: () => readonly string[]
 }
 
-interface QueuedLine {
-  /** The user's words, the voice's reply to them, or another line of the voice's own. */
-  kind: 'heard' | 'reply' | 'said'
+interface Line {
+  /** The user's words, or the voice's. */
+  kind: 'heard' | 'said'
+  /** A voice line that began inside a user utterance the user then went on talking in. */
+  backchannel?: boolean
+  /** The vendor item (voice) or the utterance (user) the line is. */
+  key?: number | string
+  /** The user utterance still open when a voice line began. */
+  overlaps?: number | string
+  /** The voice is reading what it was handed: never filed. */
+  relayed: boolean
   show: null | VoiceSpokenLineSink
+  /** When the line began, on the call's clock (`LiveTranscriptFragment.startMs`). */
+  startMs: number
   text: string
 }
 
-interface SaidContext {
-  /** The line answers user words still waiting in the queue. */
-  answersUser: boolean
-  /** `delegated` calls when it began: a request taken mid-line makes it an acknowledgement. */
-  delegations: number
-  show: null | VoiceSpokenLineSink
-}
+type TimerName = 'heardTimer' | 'releaseTimer' | 'saidTimer'
 
 /** After the voice replied to the user's words: time for a delegation to land behind its reply. */
 const REPLY_GRACE_MS = 1_500
 /** The user's words with no reply yet: how long after they stopped they wait for one. */
 const UNANSWERED_HOLD_MS = 15_000
+/** Quiet after the voice's last words (with no audio playing) before its line is over. */
+const SAID_SETTLE_MS = 1_200
+/** Quiet after the user's last words before their utterance is over (GPT-Live closes one at 1.5 s). */
+const HEARD_SETTLE_MS = 1_600
+
+const WORD_RE = /[\p{L}\p{N}]/u
+const SENTENCE_END_RE = /[.!?。！？]["'”’)\]]*(?:\s|$)/u
+const ENDS_SENTENCE_RE = /[.!?。！？]["'”’)\]]*\s*$/u
+
+/** Where `text`'s first sentence ends (the index after it), or -1. */
+function sentenceEnd(text: string): number {
+  const match = SENTENCE_END_RE.exec(text)
+
+  return match ? match.index + match[0].length : -1
+}
 
 export class LiveVoiceCaptions {
-  private delegations = 0
-  private readonly heard: LiveSpokenLineBuffer
-  private queue: QueuedLine[] = []
+  private heard: Line | null = null
+  private heardTimer: null | ReturnType<typeof setTimeout> = null
+  private queue: Line[] = []
   private releaseTimer: null | ReturnType<typeof setTimeout> = null
-  private relaying = false
-  private readonly said: LiveSpokenLineBuffer
+  private said: Line | null = null
+  private saidTimer: null | ReturnType<typeof setTimeout> = null
+  /** Utterances counted here, for a transport that numbers none. */
+  private utterances = 0
 
-  constructor(private readonly options: LiveVoiceCaptionsOptions) {
-    this.heard = createLiveSpokenLineBuffer({
-      begin: options.begin,
-      isSpeaking: () => false,
-      onLine: (text, show) => {
-        this.queue.push({ kind: 'heard', show, text })
-        this.holdQueue(UNANSWERED_HOLD_MS)
-      }
-    })
-    this.said = createLiveSpokenLineBuffer<SaidContext>({
-      begin: () => {
-        this.heard.flush()
+  constructor(private readonly options: LiveVoiceCaptionsOptions) {}
 
-        return {
-          answersUser: !this.relaying && this.waitingForUser(),
-          delegations: this.delegations,
-          show: options.begin()
-        }
-      },
-      isSpeaking: options.isSpeaking,
-      onLine: (text, { answersUser, delegations, show }) => {
-        const reply = answersUser && delegations === this.delegations
-
-        this.queue.push({ kind: reply ? 'reply' : 'said', show, text })
-
-        if (!this.waitingForUser()) {
-          this.release()
-        } else if (reply) {
-          this.holdQueue(REPLY_GRACE_MS)
-        }
-      }
-    })
-  }
-
-  /** A transcript delta of the user. */
-  userSaid(delta: string): void {
-    if (!delta.trim()) {
+  /** A transcript fragment of the user. */
+  userSaid(fragment: LiveTranscriptFragment): void {
+    if (!fragment.text.trim()) {
       return
     }
 
-    this.said.flush()
-    this.relaying = false
-    this.heard.push(delta)
-    this.holdQueue(UNANSWERED_HOLD_MS)
+    const key = fragment.utterance ?? fragment.item ?? this.heard?.key ?? ++this.utterances
+
+    if (this.heard && this.heard.key !== key) {
+      this.closeHeard()
+    }
+
+    // The user went on talking over what the voice began saying inside this utterance.
+    if (WORD_RE.test(fragment.text)) {
+      for (const line of [this.said, ...this.queue]) {
+        if (line?.kind === 'said' && line.overlaps === key && fragment.startMs > line.startMs) {
+          line.backchannel = true
+        }
+      }
+    }
+
+    this.heard ??= { key, kind: 'heard', relayed: false, show: this.options.begin(), startMs: fragment.startMs, text: '' }
+    this.heard.text += fragment.text
+    this.restart('heardTimer', () => this.closeHeard(), HEARD_SETTLE_MS)
+    this.clearTimer('releaseTimer')
   }
 
-  /** A transcript delta of the voice. */
-  voiceSaid(delta: string): void {
-    this.said.push(delta)
+  /** A transcript fragment of the voice. */
+  voiceSaid(fragment: LiveTranscriptFragment): void {
+    let { text } = fragment
+    const relayed = Boolean(fragment.relayed)
+
+    if (!text) {
+      return
+    }
+
+    if (this.said?.key !== undefined && fragment.item && fragment.item !== this.said.key) {
+      this.closeSaid()
+    }
+
+    // Handed something to read while saying its own words: it finishes its own sentence first.
+    if (this.said && relayed && !this.said.relayed) {
+      const end = ENDS_SENTENCE_RE.test(this.said.text) ? 0 : sentenceEnd(text)
+
+      if (end < 0) {
+        this.appendSaid(text)
+
+        return
+      }
+
+      this.appendSaid(text.slice(0, end))
+      text = text.slice(end)
+      this.closeSaid()
+    }
+
+    this.said ??= {
+      key: fragment.item,
+      kind: 'said',
+      ...(this.heard ? { overlaps: this.heard.key } : {}),
+      relayed,
+      show: this.options.begin(),
+      startMs: fragment.startMs,
+      text: ''
+    }
+    this.appendSaid(text)
   }
 
-  /** The voice is handed text the chat shows, to read out. */
-  handOff(): void {
-    if (!this.relaying) {
-      this.said.flush()
-      this.relaying = true
+  /** The user cut the voice off: of item `item`'s words, only `heard` were played. */
+  voiceCut(item: string, heard: string): void {
+    for (const line of [this.said, ...this.queue]) {
+      if (line?.kind === 'said' && line.key === item) {
+        line.text = heard
+      }
     }
   }
 
   /** A Hermes turn took what the user just said: it has its own prompt row. */
   delegated(): void {
-    this.delegations += 1
-    this.heard.flush()
-    this.queue = this.queue.flatMap(line =>
-      line.kind === 'heard' ? [] : [{ ...line, kind: line.kind === 'reply' ? ('said' as const) : line.kind }]
-    )
+    this.heard = null
+    this.clearTimer('heardTimer')
+    this.queue = this.queue.filter(line => line.kind !== 'heard')
     this.release()
   }
 
   /** The call ended: file what is in progress. */
   flush(): void {
-    this.said.flush()
-    this.heard.flush()
+    this.closeSaid()
+    this.closeHeard()
     this.release()
   }
 
   dispose(): void {
-    this.said.dispose()
-    this.heard.dispose()
-    this.clearReleaseTimer()
+    this.clearTimer('heardTimer')
+    this.clearTimer('saidTimer')
+    this.clearTimer('releaseTimer')
+    this.heard = null
+    this.said = null
     this.queue = []
   }
 
-  private waitingForUser(): boolean {
-    return this.queue.some(line => line.kind === 'heard')
+  private appendSaid(text: string) {
+    this.said!.text += text
+    this.restart('saidTimer', () => this.settleSaid(), SAID_SETTLE_MS)
   }
 
-  private holdQueue(ms: number) {
-    this.clearReleaseTimer()
-    this.releaseTimer = setTimeout(() => this.release(), ms)
+  private settleSaid() {
+    if (this.options.isSpeaking()) {
+      this.restart('saidTimer', () => this.settleSaid(), SAID_SETTLE_MS)
+    } else {
+      this.closeSaid()
+    }
   }
 
-  /** File every queued line in order: the user's words as "You said", the voice's lines after. */
+  private closeSaid() {
+    this.clearTimer('saidTimer')
+    const line = this.said
+    this.said = null
+
+    if (line) {
+      this.queue.push(line)
+      this.settleQueue()
+    }
+  }
+
+  private closeHeard() {
+    this.clearTimer('heardTimer')
+    const line = this.heard
+    this.heard = null
+
+    if (line) {
+      this.queue.push(line)
+      this.settleQueue()
+    }
+  }
+
+  /** Release now, or hold while the user's words wait for the voice's reply (or a delegation). */
+  private settleQueue() {
+    const heard = this.queue.filter(line => line.kind === 'heard')
+
+    if (this.heard) {
+      return
+    }
+
+    if (!heard.length) {
+      this.release()
+
+      return
+    }
+
+    const replied = this.queue.some(line => line.kind === 'said' && heard.some(words => words.startMs <= line.startMs))
+    this.restart('releaseTimer', () => this.release(), replied ? REPLY_GRACE_MS : UNANSWERED_HOLD_MS)
+  }
+
+  /** File every queued line in the order it was said: the user's words as "You said". */
   private release() {
-    const lines = this.queue
-    this.queue = []
-    this.clearReleaseTimer()
+    if (this.heard) {
+      return
+    }
 
-    for (const { kind, show, text } of lines) {
+    const lines = this.queue.sort((a, b) => a.startMs - b.startMs)
+    this.queue = []
+    this.clearTimer('releaseTimer')
+
+    for (const { backchannel, kind, relayed, show, text } of lines) {
+      const clean = text.replace(/\s+/g, ' ').trim()
+
+      if (relayed || backchannel || !WORD_RE.test(clean)) {
+        continue
+      }
+
       if (kind === 'heard') {
-        show?.(text, 'user')
-      } else if (kind === 'reply' || !echoesShownText(text, this.options.shown())) {
-        show?.(text)
+        show?.(clean, 'user')
+      } else {
+        show?.(clean)
       }
     }
   }
 
-  private clearReleaseTimer() {
-    if (this.releaseTimer !== null) {
-      clearTimeout(this.releaseTimer)
-      this.releaseTimer = null
+  private restart(name: TimerName, run: () => void, ms: number) {
+    this.clearTimer(name)
+    this[name] = setTimeout(() => {
+      this[name] = null
+      run()
+    }, ms)
+  }
+
+  private clearTimer(name: TimerName) {
+    const timer = this[name]
+
+    if (timer !== null) {
+      clearTimeout(timer)
+      this[name] = null
     }
   }
 }

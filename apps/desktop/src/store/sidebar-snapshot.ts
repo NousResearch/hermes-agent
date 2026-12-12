@@ -406,8 +406,8 @@ function writeIndex(entries: SnapshotIndexEntry[]): void {
 
 /** Record `key` as freshly written, evicting the oldest scopes (and deleting
  *  their keys) past the cap. A corrupt index is replaced, not trusted. */
-function touchIndex(key: string, at: number): void {
-  const entries = readIndex().filter(entry => entry.key !== key)
+function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] = readIndex()): void {
+  const entries = baseEntries.filter(entry => entry.key !== key)
   entries.push({ key, at })
 
   if (entries.length > SIDEBAR_SNAPSHOT_MAX_SCOPES) {
@@ -423,6 +423,48 @@ function touchIndex(key: string, at: number): void {
     }
   }
   writeIndex(entries)
+}
+
+/** Evict oldest cached scopes one at a time when a write hits quota, stopping
+ *  immediately if deletion itself fails (e.g. read-only storage). */
+function writeWithQuotaRecovery(scopeKey: string, encoded: string, savedAt: number): boolean {
+  if (writeKey(scopeKey, encoded)) {
+    touchIndex(scopeKey, savedAt)
+
+    return true
+  }
+
+  const remaining = readIndex().sort((a, b) => a.at - b.at)
+  let indexDirty = false
+
+  for (let i = 0; i < remaining.length; ) {
+    const candidate = remaining[i]
+
+    if (!candidate || candidate.key === scopeKey) {
+      i += 1
+      continue
+    }
+
+    if (!writeKey(candidate.key, null)) {
+      break
+    }
+
+    remaining.splice(i, 1)
+    lastSavedRowsByScope.delete(candidate.key)
+    indexDirty = true
+
+    if (writeKey(scopeKey, encoded)) {
+      touchIndex(scopeKey, savedAt, remaining)
+
+      return true
+    }
+  }
+
+  if (indexDirty) {
+    writeIndex(remaining)
+  }
+
+  return false
 }
 
 function removeFromIndex(key: string): void {
@@ -473,8 +515,7 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   const encoded = `{"v":${SIDEBAR_SNAPSHOT_VERSION},"savedAt":${savedAt},"rows":${rowsJson}}`
 
   try {
-    if (writeKey(scopeKey, encoded)) {
-      touchIndex(scopeKey, savedAt)
+    if (writeWithQuotaRecovery(scopeKey, encoded, savedAt)) {
       lastSavedRowsByScope.set(scopeKey, rowsJson)
     }
   } catch {

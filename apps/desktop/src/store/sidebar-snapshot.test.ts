@@ -515,4 +515,49 @@ describe('sidebar snapshot write deduplication', () => {
       window.localStorage.setItem = originalSetItem
     }
   })
+
+  it('evicts the oldest cached scope and retries when saving a new scope hits storage quota', () => {
+    const scopes = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES + 1 }, (_, i) =>
+      sidebarSnapshotScopeKey('local', `p-${i}`)
+    )
+    const nowSpy = vi.spyOn(Date, 'now')
+    const originalSetItem = window.localStorage.setItem
+    const originalRemoveItem = window.localStorage.removeItem
+
+    try {
+      // Fill storage up to the cap with 8 scopes.
+      for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+        nowSpy.mockReturnValue(1_000 + i * 100)
+        saveSidebarSnapshot(scopes[i]!, [row(`r-${i}`)])
+      }
+
+      // Simulate full storage: writing the 9th scope throws until at least one older scope is evicted.
+      let freed = false
+
+      window.localStorage.removeItem = function mockedRemoveItem(key: string) {
+        if (key === scopes[0]) {
+          freed = true
+        }
+
+        return originalRemoveItem.call(this, key)
+      }
+      window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+        if (key === scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES] && !freed) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError')
+        }
+
+        return originalSetItem.call(this, key, value)
+      }
+
+      nowSpy.mockReturnValue(9_000)
+      saveSidebarSnapshot(scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES]!, [row('r-new')])
+
+      expect(readKey(scopes[0]!)).toBeNull()
+      expect(readSidebarSnapshot(scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES]!)?.map(session => session.id)).toEqual(['r-new'])
+    } finally {
+      nowSpy.mockRestore()
+      window.localStorage.setItem = originalSetItem
+      window.localStorage.removeItem = originalRemoveItem
+    }
+  })
 })

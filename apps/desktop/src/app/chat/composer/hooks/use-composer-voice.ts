@@ -13,6 +13,7 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
+import { spokenAside } from '@/lib/voice-aside'
 import {
   engineKeyRoute,
   isLiveEngineMode,
@@ -312,9 +313,9 @@ export function useComposerVoice({
     // the same seam as the Stop button — so the interjection becomes the next
     // turn instead of waiting behind a reply the user already rejected.
     onInterrupt,
-    // Words said while the turn runs join it as the user's own words (the backend frames them for the
-    // model: it answers them briefly and keeps working).
-    onAside: onSteerHidden,
+    // Words said while the turn runs join it as the user's own words, marked spoken: the backend frames
+    // them for the model (it answers them briefly and keeps working).
+    onAside: onSteerHidden ? text => onSteerHidden(text, spokenAside('chained')) : undefined,
     voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off

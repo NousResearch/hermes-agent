@@ -789,17 +789,21 @@ def _stage_turn_user_message(
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:
         user_msg["platform_message_id"] = persist_user_platform_id
-    from agent.voice_turn_route import claim_spoken_aside
-    if claim_spoken_aside(agent, expected_persist_content):
-        _mark_spoken_aside_turn(agent, user_msg, expected_persist_content)
+    from agent.voice_turn_route import take_voice_aside
+    if mode := take_voice_aside(agent, expected_persist_content):
+        _mark_spoken_aside_turn(agent, user_msg, expected_persist_content, mode)
     return user_msg, pending_cli_message
 
 
-def _mark_spoken_aside_turn(agent: Any, user_msg: dict[str, Any], durable_content: Any) -> None:
-    """This turn runs the asides a voice turn ended before taking: its reply is spoken like that
-    turn's, and its row carries ``VOICE_ASIDE_DISPLAY_METADATA_KEY`` so the client keeps speaking the
-    voice turn it continues. A row the surface already wrote at submit (``_row_id``) is flagged in place."""
-    agent._spoken_reply_pending = True
+def _mark_spoken_aside_turn(agent: Any, user_msg: dict[str, Any], durable_content: Any, mode: str) -> None:
+    """This turn is words said aloud to a voice chat (its surface said so, or it is the asides a voice
+    turn ended before taking): ``voice_turn_note`` frames it for *mode*, a chained one's reply is spoken,
+    and its row carries ``VOICE_ASIDE_DISPLAY_METADATA_KEY`` so the client keeps speaking the voice turn
+    it continues. A row the surface already wrote at submit (``_row_id``) is flagged in place."""
+    from agent.voice_turn_route import VOICE_ASIDE_MODES
+    agent._voice_aside_turn = mode
+    if VOICE_ASIDE_MODES[mode].spoken_reply:
+        agent._spoken_reply_pending = True
     metadata = user_msg.get("display_metadata")
     user_msg["display_metadata"] = {
         **(metadata if isinstance(metadata, dict) else {}), VOICE_ASIDE_DISPLAY_METADATA_KEY: True}

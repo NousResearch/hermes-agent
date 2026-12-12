@@ -29,7 +29,7 @@ from agent.skill_utils import (
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
-from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, VOICE_ASIDE_DISPLAY_METADATA_KEY
+from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -582,19 +582,13 @@ def format_steer_marker(steer_text: str) -> str:
 STEER_DISPLAY_KIND = "steer"
 
 
-def steer_user_row(steer_text: str, note: str = "") -> dict[str, Any]:
+def steer_user_row(steer_text: str) -> dict[str, Any]:
     """The standalone ``role:user`` row a mid-turn /steer is delivered as (after the newest tool
     result). Its own row — never smeared onto the already-persisted tool row, which append-only
     persistence would leave divergent from the live request — and typed so the alternation repair
-    never merges the next real prompt into it and history renderers can label it. A ``note`` (the
-    spoken turn's ``VOICE_ASIDE_NOTE``) rides the model's copy only: ``content`` stays the user's
-    words, the bubble every transcript surface renders, and the row is flagged a voice aside."""
-    row = {"role": "user", "content": format_steer_marker(steer_text).lstrip(),
-           "display_kind": STEER_DISPLAY_KIND}
-    if isinstance(note, str) and note:  # a stand-in agent's attribute may be anything
-        row["api_content"] = format_steer_marker(f"{note}\n{steer_text}").lstrip()
-        row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
-    return row
+    never merges the next real prompt into it and history renderers can label it."""
+    return {"role": "user", "content": format_steer_marker(steer_text).lstrip(),
+            "display_kind": STEER_DISPLAY_KIND}
 
 
 STEER_CHANNEL_NOTE = (

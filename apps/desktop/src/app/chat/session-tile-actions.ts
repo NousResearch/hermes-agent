@@ -19,6 +19,7 @@ import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
@@ -419,7 +420,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   // result: no optimistic bubble, no user turn. The main composer has the same
   // primitive in use-prompt-actions.
   const injectHiddenPrompt = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -431,7 +432,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         const { result } = await withSessionNotFoundResume(
           sessionId,
           storedIdRef.current,
-          liveId => requestSessionGateway<{ status?: string }>('session.steer', { session_id: liveId, text }),
+          liveId =>
+            requestSessionGateway<{ status?: string }>('session.steer', {
+              session_id: liveId,
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
+            }),
           {
             requestGateway: requestSessionGateway,
             onRecovered: bindRecoveredRuntime

@@ -15,14 +15,17 @@ from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 from tools.registry import registry
 
-# A tool whose run is when the user speaks over the turn (``_ASIDE_AGENT.steer``), the way a Desktop
-# voice chat's aside lands while a tool works. Registered at module level like the built-in tools.
+# A tool whose run is when the user speaks (or types) over the turn: each ``_ASIDE_STEERS`` entry is
+# one ``steer(text, voice=...)`` the way a client's session.steer lands while a tool works.
+# Registered at module level like the built-in tools.
 _ASIDE_TOOL = "voice_aside_probe"
 _ASIDE_AGENT: list = []
+_ASIDE_STEERS: list = []
 
 
 def _aside_tool(args, **_kwargs):
-    _ASIDE_AGENT[0].steer("Actually, swap Paris for Rome.")
+    for text, voice in _ASIDE_STEERS:
+        _ASIDE_AGENT[0].steer(text, **({"voice": voice} if voice else {}))
     return "forecast: Lisbon 15, Madrid 12, Paris 11"
 
 
@@ -240,38 +243,64 @@ def test_live_voice_delegation_takes_only_the_voice_reasoning(tmp_path, monkeypa
         assert agent.reasoning_config == {"enabled": True, "effort": "high"}
 
 
-def test_words_said_during_a_voice_turn_stay_the_users_words_in_the_transcript(tmp_path, monkeypatch):
-    """Desktop rig: \"Actually, swap Paris for Rome.\" said while a voice turn worked showed as a user
-    bubble of the internal note (\"[The user just said this out loud ...]\"). The aside reaches the
-    turn as the user's words: the model's copy frames it as said aloud, the stored row (every
-    transcript surface's bubble) keeps only what was said."""
-    from session_rules.turns import steer_display_text
-
-    words = "Actually, swap Paris for Rome."
+def _steered_turn(tmp_path, monkeypatch, steers, *, spoken_turn=True):
+    """One turn whose tool run takes *steers*; returns (stored steer rows, the user text the model got)."""
+    words = "Which of Lisbon, Madrid and Paris is warmest this weekend?"
     with FakeLLMServer([ToolCall(_ASIDE_TOOL), Text("Rome it is. Lisbon is warmest.")]) as main:
         home = write_hermes_home(tmp_path / ".hermes", main.base_url)
         monkeypatch.setenv("HERMES_HOME", str(home))
         agent = AIAgent(
             model="fake-model", provider="custom", base_url=main.base_url, api_key="sk-fake-e2e",
             quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[_ASIDE_TOOL])
-        _ASIDE_AGENT[:] = [agent]
-        agent._spoken_reply_pending = True
-        result = agent.run_conversation("Which of Lisbon, Madrid and Paris is warmest this weekend?")
-
+        _ASIDE_AGENT[:], _ASIDE_STEERS[:] = [agent], steers
+        agent._spoken_reply_pending = spoken_turn
+        result = agent.run_conversation(words)
     rows = [m for m in result["messages"] if m.get("role") == "user" and m.get("display_kind") == "steer"]
+    sent = [m["content"] for m in main.main_requests()[1]["messages"] if m["role"] == "user"][-1]
+    return rows, str(sent)
+
+
+@pytest.mark.parametrize("mode", ["chained", "live"])
+def test_a_spoken_steer_is_the_users_words_framed_for_its_mode(tmp_path, monkeypatch, mode):
+    """Desktop rig: "Actually, swap Paris for Rome." said while a voice turn worked showed as a bubble
+    of the internal note. The client marks it spoken (``voice_aside.mode``): the stored row keeps only
+    the words and is flagged, the model's copy carries that mode's note."""
+    from agent.voice_turn_route import VOICE_ASIDE_MODES
+    from session_rules.turns import steer_display_text
+
+    words = "Actually, swap Paris for Rome."
+    rows, sent = _steered_turn(tmp_path, monkeypatch, [(words, mode)], spoken_turn=mode == "chained")
+
     assert [steer_display_text({"content": row["content"]}) for row in rows] == [words]
     assert [row.get("display_metadata") for row in rows] == [{"voice_aside": True}]
-    sent = [m["content"] for m in main.main_requests()[1]["messages"] if m["role"] == "user"][-1]
-    assert words in sent and "out loud" in sent
+    others = [m.note for name, m in VOICE_ASIDE_MODES.items() if name != mode]
+    assert words in sent and VOICE_ASIDE_MODES[mode].note in sent and not any(n in sent for n in others)
 
 
-def test_asides_a_voice_turn_ended_before_taking_run_as_one_flagged_spoken_turn(tmp_path, monkeypatch):
-    """Two asides land as the voice turn finishes: they come back joined as one turn, which is
-    spoken (its request carries the voice note) and whose row is flagged ``voice_aside`` so the
-    Desktop keeps speaking the turn it continues: the joined text matches neither aside, so no
-    client-side word match can find it. A different next turn is neither."""
+def test_a_typed_steer_during_a_spoken_turn_is_typed(tmp_path, monkeypatch):
+    """Provenance is the submitter's, never the turn's: a /steer typed while a spoken turn runs gets no
+    spoken framing and no voice-aside flag. Typed and spoken words that land together are framed
+    per part, and the joined row is not claimed as spoken."""
+    from agent.voice_turn_route import VOICE_ASIDE_NOTE
+
+    typed = "Use Celsius."
+    rows, sent = _steered_turn(tmp_path, monkeypatch, [(typed, None)])
+    assert [row.get("display_metadata") for row in rows] == [None] and "api_content" not in rows[0]
+    assert VOICE_ASIDE_NOTE not in sent
+
+    rows, sent = _steered_turn(tmp_path, monkeypatch, [(typed, None), ("Swap Paris for Rome.", "chained")])
+    assert [row.get("display_metadata") for row in rows] == [None]
+    assert sent.count(VOICE_ASIDE_NOTE) == 1
+    assert sent.index(typed) < sent.index(VOICE_ASIDE_NOTE) < sent.index("Swap Paris for Rome.")
+
+
+@pytest.mark.parametrize(("voices", "spoken"), [(("chained", "chained"), True), ((None, "chained"), False)])
+def test_asides_a_voice_turn_ended_before_taking_come_back_as_one_turn(tmp_path, monkeypatch, voices, spoken):
+    """Two steers land as the voice turn finishes: they come back joined as one turn. It is a spoken
+    turn, flagged ``voice_aside`` (the Desktop keeps speaking the turn it continues), only when every
+    part was said aloud; a typed part makes the joined turn typed. A different next turn is neither."""
     from agent.turn_finalizer import _settle_leftover_steer
-    from agent.voice_turn_route import VOICE_TURN_NOTE, voice_turn_note
+    from agent.voice_turn_route import VOICE_ASIDE_NOTE, VOICE_TURN_NOTE
 
     asides = ("How far along are you?", "And does it fold?")
     with FakeLLMServer([Text("typed"), Text("Nearly done. It does not fold.")]) as main:
@@ -280,10 +309,8 @@ def test_asides_a_voice_turn_ended_before_taking_run_as_one_flagged_spoken_turn(
         agent = _agent(home, main.base_url)
         history = None
         for next_turn in ("a typed question", None):
-            agent._spoken_reply_pending = True
-            assert voice_turn_note(agent)  # the voice turn runs (its run is not what is under test)
-            for aside in asides:
-                agent.steer(aside)
+            for aside, voice in zip(asides, voices):
+                agent.steer(aside, **({"voice": voice} if voice else {}))
             result: dict = {}
             _settle_leftover_steer(agent, result)
             assert result["pending_steer"] == "\n".join(asides)
@@ -291,6 +318,27 @@ def test_asides_a_voice_turn_ended_before_taking_run_as_one_flagged_spoken_turn(
 
     rows = [m for m in history if m.get("role") == "user"]
     assert [(m["content"], (m.get("display_metadata") or {}).get("voice_aside")) for m in rows] == [
-        ("a typed question", None), ("\n".join(asides), True)]
-    sent = [[m for m in body["messages"] if m["role"] == "user"][-1]["content"] for body in main.main_requests()]
-    assert [VOICE_TURN_NOTE in str(content) for content in sent] == [False, True]
+        ("a typed question", None), ("\n".join(asides), True if spoken else None)]
+    sent = [str([m for m in body["messages"] if m["role"] == "user"][-1]["content"]) for body in main.main_requests()]
+    assert [(VOICE_TURN_NOTE in c, VOICE_ASIDE_NOTE in c) for c in sent] == [(False, False), (spoken, spoken)]
+
+
+def test_a_follow_up_the_client_submits_as_spoken_is_a_voice_aside_turn(tmp_path, monkeypatch):
+    """Chained Voice Chat sends words heard as a turn finished, its answer unheard, as ``prompt.submit``
+    with ``voice_aside`` (``agent._voice_aside_pending``): the row is the words, flagged, and the model
+    gets the chained note (Hermes may still owe the unheard answer). The next turn is plain."""
+    from agent.voice_turn_route import VOICE_ASIDE_NOTE
+
+    with FakeLLMServer([Text("Rome replaces Paris."), Text("typed reply")]) as main:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+        agent._voice_aside_pending = "chained"
+        first = agent.run_conversation("Actually, swap Paris for Rome.")["messages"]
+        history = agent.run_conversation("typed", conversation_history=first)["messages"]
+
+    rows = [m for m in history if m.get("role") == "user"]
+    assert [(m["content"], (m.get("display_metadata") or {}).get("voice_aside")) for m in rows] == [
+        ("Actually, swap Paris for Rome.", True), ("typed", None)]
+    sent = [str([m for m in body["messages"] if m["role"] == "user"][-1]["content"]) for body in main.main_requests()]
+    assert [VOICE_ASIDE_NOTE in c for c in sent] == [True, False]

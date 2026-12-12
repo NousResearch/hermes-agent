@@ -72,6 +72,11 @@ def is_repetition_dominated(text: str) -> bool:
 
 def _window_count_dominated(text: str, n: int) -> bool:
     """True when one 60-char window recurs often enough to cover half of ``text``."""
+    return _dominant_window(text, n) is not None
+
+
+def _dominant_window(text: str, n: int) -> str | None:
+    """Return the first 60-char window recurring often enough to cover half of ``text``, if any."""
     window = _REPEAT_WINDOW
     needed = max(_MIN_REPEAT_COUNT, math.ceil(n * _DOMINANCE_RATIO / window))
     counts: dict[str, int] = {}
@@ -79,9 +84,20 @@ def _window_count_dominated(text: str, n: int) -> bool:
         key = text[i : i + window]
         c = counts.get(key, 0) + 1
         if c >= needed:
-            return True
+            return key
         counts[key] = c
-    return False
+    return None
+
+
+def _segments_between_window(text: str, window: str) -> list[str]:
+    """Slice ``text`` between consecutive non-overlapping occurrences of ``window``."""
+    step = len(window)
+    starts: list[int] = []
+    pos = text.find(window)
+    while pos >= 0:
+        starts.append(pos)
+        pos = text.find(window, pos + step)
+    return [text[starts[i] : starts[i + 1]] for i in range(len(starts) - 1)]
 
 
 def _periodic_run_dominated(text: str, n: int) -> bool:
@@ -143,15 +159,31 @@ def is_runaway_repetition(text: str) -> bool:
 
     An interrupt checkpoint DROPS the partial when this fires, so a legitimately repetitive but
     correct reply (distinct batch rows) must not qualify: repeated windows have to dominate AND,
-    when the text has line structure, at most half of its non-empty lines may be distinct.
+    when the text has line structure, at most half of its non-empty lines may be distinct. For
+    single-line or few-line outputs sharing a long prefix (such as compact JSON arrays), distinct
+    slices between occurrences of the dominant window likewise clear the check.
     """
-    if not is_repetition_dominated(text):
+    if not isinstance(text, str):
         return False
+    n = len(text)
+    if n < MIN_FRAGMENT_LENGTH:
+        return False
+
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line]
-    if len(lines) < _MIN_REPEAT_COUNT:
-        return True  # no line structure to judge by: a dominated single-line loop
-    return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
+    if len(lines) >= _MIN_REPEAT_COUNT:
+        return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO and is_repetition_dominated(text)
+
+    if _line_repetition_dominated(text, n) or _periodic_run_dominated(text, n):
+        return True
+
+    window = _dominant_window(text, n)
+    if window is None:
+        return False
+    segments = _segments_between_window(text, window)
+    if len(segments) < _MIN_REPEAT_COUNT:
+        return True
+    return len(set(segments)) <= len(segments) * _RUNAWAY_DISTINCT_LINE_RATIO
 
 
 def _line_repetition_dominated(text: str, n: int) -> bool:

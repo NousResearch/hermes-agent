@@ -1,14 +1,7 @@
 import { useEffect, useState } from 'react'
 
 /** The seven things the Overview status line can say about the current chat's agent (Figma M6). */
-export type OverviewStatus =
-  | 'background'
-  | 'needs-you'
-  | 'offline'
-  | 'ready'
-  | 'still-working'
-  | 'thinking'
-  | 'working'
+export type OverviewStatus = 'background' | 'needs-you' | 'offline' | 'ready' | 'still-working' | 'thinking' | 'working'
 
 /** Sentence-case labels, in the order the design names the states. */
 export const OVERVIEW_STATUS_LABELS: Record<OverviewStatus, string> = {

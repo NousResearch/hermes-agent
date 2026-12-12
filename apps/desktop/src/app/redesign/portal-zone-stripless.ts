@@ -27,7 +27,8 @@ export function isConversationPane(paneId: string): boolean {
  *  chat's place, so in Simple mode its zone carries the chat column's right-sidebar toggle. */
 export function isPageTabPane(paneId: string): boolean {
   return (
-    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) || (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
+    paneId.startsWith(`${ROUTE_TILE_PREFIX}:`) ||
+    (paneId.startsWith('plugin-workspace:') && !isConversationPane(paneId))
   )
 }
 

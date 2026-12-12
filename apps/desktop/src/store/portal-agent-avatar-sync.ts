@@ -13,6 +13,7 @@ import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gatewa
 
 import {
   $portalAgentAvatars,
+  $portalAgentPhotos,
   formatOrbShape,
   isSafeAvatarDataUrl,
   parseOrbShape,
@@ -36,7 +37,8 @@ export interface PortalAgentAppearancePatch {
   inverted?: boolean
 }
 
-interface ProfilesListRow {
+export interface ProfilesListRow {
+  display_name?: string
   has_avatar?: boolean
   name?: string
   ui_meta?: Record<string, unknown>
@@ -63,6 +65,22 @@ interface ProfilesConfigureResult {
 const CAS_ATTEMPTS = 3
 /** Monotonic write fence per agent key so an older in-flight read never clobbers a newer local edit. */
 const appearanceWriteEpoch = new Map<string, number>()
+const activeWrites = new Map<string, number>()
+
+/** Take the edit fence before asking for a whole roster, not when its answer arrives. */
+export function captureAvatarRead(owner: PortalAgentOwner) {
+  const key = portalAgentAvatarKey(ownerProfile(owner), ownerConnection(owner))
+  const epoch = appearanceWriteEpoch.get(key)
+  const idle = !activeWrites.has(key)
+  const avatar = $portalAgentAvatars.get()[key]
+  const photo = $portalAgentPhotos.get()[key]
+  return () =>
+    idle &&
+    epoch === appearanceWriteEpoch.get(key) &&
+    avatar === $portalAgentAvatars.get()[key] &&
+    photo === $portalAgentPhotos.get()[key]
+}
+
 /** The roster backfill draws the classic SVG face at 160x160; uploads are 256. */
 function isBackfilledAvatarPng(dataUrl: null | string | undefined): boolean {
   if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
@@ -143,8 +161,7 @@ function withoutDataUrlFields(meta: Record<string, unknown>): Record<string, unk
  * over a default orb, and a photo already cached locally is never replaced.
  */
 async function fetchServerAvatarPhoto(
-  owner: PortalAgentOwner,
-  profile: string,
+  readAsset: () => Promise<ProfilesGetAssetResult>,
   row: ProfilesListRow,
   meta: Record<string, unknown>,
   localImage: null | string
@@ -168,10 +185,7 @@ async function fetchServerAvatarPhoto(
   }
 
   try {
-    const asset = await requestOnOwner<ProfilesGetAssetResult>(owner, 'profiles.get_asset', {
-      asset: 'avatar',
-      name: profile
-    })
+    const asset = await readAsset()
 
     if (asset?.found && isSafeAvatarDataUrl(asset.data) && !isBackfilledAvatarPng(asset.data)) {
       return asset.data
@@ -196,10 +210,26 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
     return
   }
 
-  if (!row || (appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
-    return
+  const isCurrent = () => (appearanceWriteEpoch.get(key) ?? 0) === startEpoch
+  if (row && isCurrent()) {
+    await mirrorProfileAvatar(
+      owner,
+      row,
+      () => requestOnOwner<ProfilesGetAssetResult>(owner, 'profiles.get_asset', { asset: 'avatar', name: profile }),
+      isCurrent
+    )
   }
+}
 
+/** The roster already has the row. Read its asset on the same socket, never by dialing the profile. */
+export async function mirrorProfileAvatar(
+  owner: PortalAgentOwner,
+  row: ProfilesListRow,
+  readAsset: () => Promise<ProfilesGetAssetResult>,
+  isCurrent: () => boolean
+): Promise<void> {
+  const profile = ownerProfile(owner)
+  const connectionId = ownerConnection(owner)
   const meta = serverBotMeta(row)
   const local = resolvePortalAgentAvatar(
     profile,
@@ -214,10 +244,6 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
   if ('color' in meta) {
     const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
     patch.color = nextColor
-
-    if (!connectionId || connectionId === 'local') {
-      setProfileColor(profile, nextColor)
-    }
   }
 
   const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
@@ -227,14 +253,18 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
     patch.inverted = orb.inverted
   }
 
-  const nextPhoto = await fetchServerAvatarPhoto(owner, profile, row, meta, local.image)
+  const nextPhoto = await fetchServerAvatarPhoto(readAsset, row, meta, local.image)
 
   if (nextPhoto !== undefined) {
     patch.image = nextPhoto
   }
 
-  if ((appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
+  if (!isCurrent()) {
     return
+  }
+
+  if ('color' in patch && (!connectionId || connectionId === 'local')) {
+    setProfileColor(profile, patch.color ?? null)
   }
 
   if (patch.index !== undefined || patch.inverted !== undefined || patch.image !== undefined || 'color' in patch) {
@@ -436,9 +466,9 @@ export async function persistPortalAgentAppearance(
   const avatarsBefore = $portalAgentAvatars.get()
   const colorsBefore = $profileColors.get()
 
-  const flags = applyLocalAppearance(profile, connectionId, patch)
-
+  activeWrites.set(key, (activeWrites.get(key) ?? 0) + 1)
   try {
+    const flags = applyLocalAppearance(profile, connectionId, patch)
     let row: null | ProfilesListRow
 
     try {
@@ -490,6 +520,12 @@ export async function persistPortalAgentAppearance(
       $profileColors.set(colorsBefore)
       throw error
     }
+  } finally {
+    const remaining = (activeWrites.get(key) ?? 1) - 1
+    if (remaining) {
+      activeWrites.set(key, remaining)
+    } else {
+      activeWrites.delete(key)
+    }
   }
-
 }

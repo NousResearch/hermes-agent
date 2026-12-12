@@ -8,10 +8,11 @@ from hermes_cli import curses_ui
 
 
 class Screen:
-    def __init__(self, keys, heights):
+    def __init__(self, keys, heights, width):
         self.keys = iter(keys)
         self.heights = iter(heights)
         self.height = 24
+        self.width = width
         self.frames = []
 
     def clear(self):
@@ -19,7 +20,7 @@ class Screen:
 
     def getmaxyx(self):
         self.height = next(self.heights, self.height)
-        return self.height, 100
+        return self.height, self.width
 
     def addnstr(self, y, x, text, n, attr):
         assert 0 <= y < self.height, f"off-screen write at row {y}"
@@ -34,8 +35,8 @@ class Screen:
 
 @pytest.fixture
 def run_menu(monkeypatch):
-    def run(keys, heights, *, description=None, selected=0):
-        screen = Screen(keys, heights)
+    def run(keys, heights, *, description=None, selected=0, items=None, width=100, headings=None):
+        screen = Screen(keys, heights, width)
         curses = SimpleNamespace(
             error=type("CursesError", (Exception,), {}),
             A_BOLD=1, A_DIM=2, A_NORMAL=0,
@@ -48,8 +49,8 @@ def run_menu(monkeypatch):
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(curses_ui, "flush_stdin", lambda: None)
         result = curses_ui.curses_radiolist(
-            "Select default model:", [f"model-{i:02}" for i in range(20)],
-            selected=selected, description=description, searchable=True,
+            "Select default model:", items if items is not None else [f"model-{i:02}" for i in range(20)],
+            selected=selected, description=description, searchable=True, headings=headings,
         )
         return result, screen.frames
     return run
@@ -99,3 +100,17 @@ def test_short_description_layout_is_unchanged(run_menu, description):
     start = 3 + (2 if description else 0)
     assert "model-00" in frames[0][start]
     assert not any("more description lines" in row for row in frames[0].values())
+
+
+@pytest.mark.parametrize(("item", "expected"), [
+    ("Provider details", "Provi…"),
+    ([("Local", None), (" inference", "dim")], "Local…"),
+    ("界界界A", "界界 …"),
+])
+@pytest.mark.parametrize("headings", [None, {0: "Providers"}])
+def test_radio_rows_mark_horizontal_overflow(run_menu, item, expected, headings):
+    result, frames = run_menu([10], [24], items=[item, "Models"], width=14, headings=headings)
+
+    assert result == 0
+    choices = [row for row in frames[0].values() if "(●)" in row or "(○)" in row]
+    assert [row.split(") ", 1)[1] for row in choices] == [expected, "Models"]

@@ -463,6 +463,159 @@ PASSES = {
     ),
 }
 
+NOTICES = {
+    'credentials-profile-settings': (
+        'A01', 'seed-profile-env', '0.20.1', '0.22.5', '(a)',
+        'Profile settings were not copied. Verify the starting version and the profile\u2019s original '
+        'settings.',
+    ),
+    'credentials-grant-era': (
+        'A08', 'pool-open', '0.21.1', '0.21.1', '(a)',
+        'Two sign-ins were preserved. Verify which account each profile should use.',
+    ),
+    'credentials-mcp-proof': (
+        'A19', 'capture-client-evidence-open', '1.0.1', '1.0.2', '(a)',
+        'A saved MCP sign-in could not be verified. Reconnect that server before use.',
+    ),
+    'credentials-adapter-grants': (
+        'A26', 'left-core', '0.23.6', '1.0.2', '(a)',
+        'Integration sign-in data was preserved. Check access with the replacement plugin.',
+    ),
+    'credentials-whatsapp-session': (
+        'A28', 'auth-open', '0.20.1', '1.0.2', '(a)',
+        'WhatsApp session files were retained. Check the linked device in the client.',
+    ),
+    'credentials-copilot-cache': (
+        'A29', 'auth-open', '0.22.6', '1.0.2', '(a)',
+        'The old Copilot cache is not used. Sign in again if prompted.',
+    ),
+    'home-layout-desktop-secret': (
+        'D03', 'desktop-lift', '0.20.6', '1.0.2', '(a)',
+        'Desktop could not transfer a saved secret. Unlock the system store and enter it again.',
+    ),
+    'home-layout-relay-selector': (
+        'H09', 'relay-exporters', '0.21.4', '1.0.2', '(a)',
+        'The Relay exporter file may not be selected. Set HERMES_NEMO_RELAY_PLUGINS_TOML to the intended '
+        'file.',
+    ),
+    'home-layout-meet-pointer': (
+        'H29', 'left-core', '0.23.6', '1.0.2', '(a)',
+        'The old meeting cannot be resumed from its saved pointer. Start a new meeting if needed.',
+    ),
+    'home-layout-desktop-drafts': (
+        'D06', 'desktop-lift', '0.20.2', '1.0.2', '(a)',
+        'Some Desktop drafts could not be recovered. Check saved conversations.',
+    ),
+    'cron-drift-alert': (
+        'J06', 'jobs-load', '0.20.1', '1.0.2', '(a)',
+        'A retired schedule warning is still recorded. Review the job\u2019s settings.',
+    ),
+    'cron-routing-snapshot': (
+        'J07', 'jobs-load', '0.21.4', '1.0.2', '(a)',
+        'A scheduled job now follows current defaults. Pin its model and provider if required.',
+    ),
+    'cron-claimed-delivery': (
+        'J09', 'mail-drain', '0.21.4', '1.0.2', '(a)',
+        'Delivery is uncertain. Check the destination before sending again.',
+    ),
+    'cron-missing-outcome': (
+        'J16', 'mail-drain', '1.0.0', '1.0.2', '(a)',
+        'A delivery result is missing. Check the destination and run history; no resend was attempted.',
+    ),
+    'state-backfills-rejected-import': (
+        'S04', 'resume-import', '0.22.3', '1.0.2', '(a)',
+        'Some conversations remain in the original profile. Review them there.',
+    ),
+    'state-backfills-worker-edge': (
+        'S06', 'owner-boot', '0.23.6', '1.0.2', '(a)',
+        'Worker history remains separate. Check the conversation and its subscription.',
+    ),
+    'state-fts-retired-tokenizer': (
+        'F05', 'state-open', '0.20.1', '0.23.0', '(a)',
+        'The retired search index was not rebuilt. Current search does not use it.',
+    ),
+    'other-stores-matrix-keys': (
+        'O09', 'auth-open', '0.20.1', '1.0.2', '(a)',
+        'Old Matrix encryption keys cannot be imported here. Back up the original store and verify the '
+        'device.',
+    ),
+    'other-stores-holographic-shards': (
+        'O10', 'holographic-open', '0.20.1', '0.21.6', '(a)',
+        'Holographic data was kept. Verify the store with its matching provider.',
+    ),
+    'other-stores-honcho-pin': (
+        'O12', 'left-core', '0.20.1', '0.21.5', '(a)',
+        'Review the old Honcho peer selection with the installed provider.',
+    ),
+    'other-stores-hindsight-mode': (
+        'O15', 'left-core', '0.20.1', '0.21.4', '(a)',
+        'Review the old Hindsight configuration and mode in the replacement provider.',
+    ),
+    'other-stores-plugin-version': (
+        'O16', 'plugin-receipts', '0.20.1', '1.0.2', '(a)',
+        'A plugin store needs its own migration. Follow that plugin\u2019s upgrade instructions.',
+    ),
+    'config-connections': (
+        'C45', 'config-migration', '0.21.4', '1.0.2', '(b)',
+        'A plugin tool list could not be checked. Review Connections for that platform.',
+    ),
+    'config-browser-paths': (
+        'C52', 'config-migration', '0.22.6', '1.0.2', '(b)',
+        'Browser settings were not fully transferred. Check the browser profile and executable before '
+        'use.',
+    ),
+    'config-split-use': (
+        'C55', 'config-migration', '0.22.6', '1.0.2', '(b)',
+        'Use of a former built-in integration could not be verified. Check its plugin settings.',
+    ),
+    'credentials-plugin-grant': (
+        'A09', 'pool-open', '0.23.6', '1.0.2', '(b)',
+        'A plugin sign-in could not be reconciled. Check both profiles before refreshing.',
+    ),
+    'credentials-welcome-owner': (
+        'H13', 'welcome-guest', '0.22.0', '0.22.4', '(b)',
+        'Earlier guest eligibility could not be confirmed. Check the original Desktop account.',
+    ),
+    'home-layout-cloud-skills': (
+        'H07', 'skill-sync', '0.20.1', '0.21.5', '(b)',
+        'Cloud skill choices could not be recovered. Check installed skills against the original account.',
+    ),
+    'home-layout-intro-owner': (
+        'H15', 'returning-user', '0.21.6', '0.21.7', '(b)',
+        'The earlier setup introduction could not be assigned to a profile.',
+    ),
+    'cron-historical-slot': (
+        'J11', 'jobs-scan', '0.20.1', '0.22.5', '(b)',
+        'A previous schedule adjustment could not be reconstructed. Check the next run and time zone.',
+    ),
+    'gateway-routing-scope': (
+        'G04', 'route-load', '0.20.1', '1.0.2', '(b)',
+        'Routing history has conflicting locations. Check the original gateway profile before resuming.',
+    ),
+    'gateway-lane-identity': (
+        'G09', 'owner-boot', '0.22.6', '1.0.2', '(b)',
+        'A messaging handoff was preserved. Check the original platform plugin before using that '
+        'conversation.',
+    ),
+    'state-backfills-worker-prefix': (
+        'S01', 'worker-retag', '0.20.1', '0.22.2', '(b)',
+        'Some worker conversations could not be distinguished from chats. Check the original board '
+        'workspace.',
+    ),
+    'other-stores-retaindb-replay': (
+        'O11', 'retain-open', '0.20.1', '0.23.5', '(b)',
+        'Pending RetainDB messages were not sent. Check the provider queue before retrying.',
+    ),
+    'other-stores-honcho-history': (
+        'O13', 'left-core', '0.20.1', '0.21.0', '(b)',
+        'Old Honcho conversation history was not uploaded. Check the original workspace.',
+    ),
+    'other-stores-honcho-memory': (
+        'O14', 'left-core', '0.20.1', '0.21.5', '(b)',
+        'Local memory was not uploaded to Honcho. Check the original peer before transferring anything.',
+    ),
+}
+
 _HOME_ENSURE_0_20_1 = (
     Slot('home-create-skeleton', None, '0.20.0'),
 )

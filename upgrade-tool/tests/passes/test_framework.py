@@ -130,7 +130,8 @@ def test_stop_and_settings(context):
     assert calls == [("first", 1), ("stamp", 0)]
     assert db.execute("pragma foreign_keys").fetchone() == (1,)
     assert db.execute("select name from events").fetchall() == [("first",)]
-    context.owe.assert_called_once_with("damaged", "S07: bad cursor")
+    # The caught errors are the release's normal path: the stop is the only report.
+    assert context.owe.call_args_list == [call("damaged", "S07: bad cursor")]
 
 
 @pytest.mark.parametrize(("write", "count"), [(True, 4), (False, 1)])
@@ -173,4 +174,28 @@ def test_incomplete_or_unplanned():
             {"t": {"toy": SLOTS}, "u": {"toy": (SLOTS[1], SLOTS[0], SLOTS[2])}}, SPEC, {}, [stage, stamp]
         )
     with pytest.raises(UpgradeError, match="uncovered"):
-        build([stage, stamp], replace(BINDING, groups={})).complete_steps("t")
+        build([stage, stamp], replace(BINDING, groups={}))
+
+
+@pytest.mark.parametrize("missing", ["groups", "settings"])
+def test_carried_variant_requires_complete_target_binding(missing):
+    groups = {target: GROUPS["t"] for target in ("t", "u")}
+    settings = {target: Settings(False, "toy:1") for target in ("t", "u")}
+    (groups if missing == "groups" else settings).pop("u")
+    binding = replace(BINDING, groups=groups, settings=settings)
+    with pytest.raises(UpgradeError, match=r"toy: .* at u"):
+        Registry({target: {"toy": SLOTS} for target in ("t", "u")}, SPEC, {"toy": binding}, variants(Mock()))
+
+
+def test_per_target_holds_publish_only_with_complete_pass():
+    hold = Hold("x", lambda home: None)
+    other = Slot("missing", None, "u")
+    binding = replace(BINDING, groups={"t": GROUPS["t"], "v": GROUPS["t"]})
+    built = Registry(
+        {"t": {"toy": SLOTS}, "u": {"toy": (*SLOTS, other)}, "v": {"toy": SLOTS}},
+        SPEC, {"toy": binding}, variants(Mock()), {"toy": {"t": (hold,), "u": (hold,)}},
+    )
+    assert built.holds("t") == (hold,)
+    assert built.holds("u") == built.holds("v") == built.complete_steps("u") == ()
+    assert built.steps("t") == built.complete_steps("t")
+    assert len(built.complete_steps("v")) == 1

@@ -7,7 +7,8 @@ from sqlite3 import Connection
 from types import MappingProxyType
 from typing import Literal, Never
 
-from hermes_upgrade.engine.api import Hold, HomeView, Scope, Step, StepContext, UpgradeError
+from hermes_upgrade.engine.api import Hold, HomeView, Notice, Scope, Step, StepContext, UpgradeError
+from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.machine import Machine
 
@@ -34,10 +35,11 @@ class Pass:
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    """Evidence key (relative path or path#member) and its owning overlay view."""
+    """Overlay key and owning view; optionally check a separately dated component."""
 
     home: HomeView
     key: str
+    evidence_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +109,10 @@ class PassState[E]:
     ctx: StepContext
     machine: Machine = field(default_factory=Machine.current)
     _bar: _Bar | None = None
+    invocation: object = None
     _damage: set[str] = field(default_factory=set, init=False)
+    _slot: str | None = field(default=None, init=False)
+    _caught: dict[str, set[str]] = field(default_factory=dict, init=False)
 
     @property
     def held(self) -> bool:
@@ -130,8 +135,9 @@ class PassState[E]:
             yield
         except StopMember, RollbackGroup:
             raise
-        except error:
-            return
+        except error as failure:
+            if self._slot is not None:
+                self._caught.setdefault(self._slot, set()).add(type(failure).__name__)
 
     @property
     def weight(self) -> int:
@@ -220,11 +226,17 @@ class Binding[W, E]:
     settings: Mapping[str, Settings] = field(default_factory=dict)
     admit: _Predicate[W, E] | None = None
     progress_key: Callable[[W], object] | None = None
+    evidence_key: str | None = None  # replaces the fixed plan datum for level checks
+    invocation: Callable[[StepContext, Member, Machine], object] | None = None
+    save: Callable[[W, PassState[E], bool], None] | None = None
 
     def __post_init__(self) -> None:
         if not callable(self.open_work) or any(
             x is not None and not callable(x)
-            for x in (self.members, self.writes, self.verify, self.weights, self.progress_key, self.admit)
+            for x in (
+                self.members, self.writes, self.verify, self.weights, self.progress_key,
+                self.admit, self.invocation, self.save,
+            )
         ):
             raise ValueError("invalid binding callback")
 
@@ -247,7 +259,7 @@ class Binding[W, E]:
                 raise UpgradeError(f"{spec.id}: invalid group {g} at {target}")
             end = names.index(g.last, start) + 1
             if g.settings and target not in self.settings:
-                raise UpgradeError("group override requires connection defaults")
+                raise UpgradeError(f"{spec.id}: group override requires connection defaults at {target}")
             result.append((g, actions[start:end]))
             start = end
         if start != len(names):
@@ -256,34 +268,54 @@ class Binding[W, E]:
 
     def step(self, target: str, spec: Pass, actions: tuple[_Bound[W, E], ...]) -> Step:
         if self.members is None and spec.datum_kind != "fixed":
-            raise UpgradeError(f"{spec.id}: supply members for {spec.datum}")
+            raise UpgradeError(f"{spec.id}: supply members for {spec.datum} at {target}")
         groups = self._partition(target, spec, actions)
+        defaults = self.settings.get(target)
+        if self.settings and (not isinstance(defaults, Settings) or not defaults.source):
+            raise UpgradeError(f"{spec.id}: missing or invalid connection settings at {target}")
+
+        if self.evidence_key is not None and (spec.datum_kind != "fixed" or self.members is not None):
+            raise UpgradeError(f"{spec.id}: set evidence_key on each enumerated member")
+        fixed_key = self.evidence_key or spec.datum
 
         def blocked(ctx: StepContext, m: Member) -> bool:
-            return m.home.id in ctx.held or ctx.evidence.later_than(m.home.id, m.key, target)
+            if m.home.id in ctx.held:
+                return True
+            # Evidence has no path-admissibility method; Detection additionally exposes
+            # its preflight findings. Do not equate 'later supported level' with refusal.
+            file_key = m.home.id, m.key.partition("#")[0]
+            if m.evidence_key is not None and (
+                file_key in getattr(ctx.evidence, "below_floor", ())
+                or file_key in getattr(ctx.evidence, "too_new", ())
+            ):
+                return True
+            return ctx.evidence.later_than(m.home.id, m.evidence_key or m.key, target)
 
         def candidates(ctx: StepContext) -> Iterator[Member]:
             if ctx.home.id in ctx.held or (
-                spec.datum_kind == "fixed" and ctx.evidence.later_than(ctx.home.id, spec.datum, target)
+                spec.datum_kind == "fixed" and ctx.evidence.later_than(ctx.home.id, fixed_key, target)
             ):
                 return
-            members = self.members(ctx) if self.members else (Member(ctx.home, spec.datum),)
+            members = (
+                self.members(ctx) if self.members else (Member(ctx.home, spec.datum, self.evidence_key),)
+            )
             for m in members:
                 if not blocked(ctx, m):
                     yield m
 
-        defaults = self.settings.get(target)
+        def new_invocation(ctx: StepContext, m: Member, machine: Machine) -> object:
+            return self.invocation(ctx, m, machine) if self.invocation else None
 
-        def probe(ctx: StepContext, m: Member, machine: Machine) -> tuple[str, ...]:
+        def probe(ctx: StepContext, m: Member, machine: Machine, invocation: object) -> tuple[str, ...]:
             with self.open_work(ctx, m, False, machine) as (work, extra):
-                state = PassState(target, m.home, m.key, extra, ctx, machine)
+                state = PassState(target, m.home, m.key, extra, ctx, machine, invocation=invocation)
                 if self.admit and not self.admit(work, state):
                     return ()
                 return tuple(a.name for a in actions if a.pending(work, state))
 
         def needed(ctx: StepContext) -> bool:
             machine = self.machine or Machine.current()
-            return any(probe(ctx, m, machine) for m in candidates(ctx))
+            return any(probe(ctx, m, machine, new_invocation(ctx, m, machine)) for m in candidates(ctx))
 
         def token(work: W) -> object:
             if self.progress_key:
@@ -305,8 +337,12 @@ class Binding[W, E]:
                     with sqlitex.transaction(work) if atomic else nullcontext():
                         for a in group:
                             bar.weight = weights.get(a.name, 0)
-                            if not (a.variant.publishes and state.held):
-                                a.run(work, state)
+                            if a.name not in state._caught and not (a.variant.publishes and state.held):
+                                state._slot = a.name
+                                try:
+                                    a.run(work, state)
+                                finally:
+                                    state._slot = None
                             if bar.weight:
                                 bar.update(state.ctx, 1, 1)
                                 bar.offset += bar.weight
@@ -324,34 +360,62 @@ class Binding[W, E]:
             pending: tuple[str, ...],
             weights: Mapping[str, int],
             bar: _Bar,
+            invocation: object,
         ) -> None:
+            caught: dict[str, set[str]] = {}
+            left = settle_rounds(ctx, m, machine, pending, weights, bar, invocation, caught)
+            if left:
+                # An error the release catches is its normal path and is not reported; only the
+                # work it then leaves undone is.
+                detail = ", ".join(f"{slot} ({'/'.join(sorted(caught[slot]))})" for slot in left)
+                ctx.owe("damaged", f"{spec.id}: Left unconverted, as the release leaves it: {detail}")
+
+        def settle_rounds(
+            ctx: StepContext,
+            m: Member,
+            machine: Machine,
+            pending: tuple[str, ...],
+            weights: Mapping[str, int],
+            bar: _Bar,
+            invocation: object,
+            caught: dict[str, set[str]],
+        ) -> tuple[str, ...]:
+            """Run to the fixed point; return the caught slots that are still pending at the end."""
             start = bar.offset
             for attempt in range(4):
                 # Reuse the same interval on reopens. _Bar.sent never retreats.
                 bar.offset = start
                 with self.open_work(ctx, m, True, machine) as (work, extra):
-                    state = PassState(target, m.home, m.key, extra, ctx, machine, bar)
+                    state = PassState(target, m.home, m.key, extra, ctx, machine, bar, invocation)
+                    state._caught = caught
                     before = token(work)
+                    stopped = False
                     try:
                         run_groups(work, state, weights, bar)
                     except StopMember:
-                        return
-                    changed = before != token(work)
-                if state.held:
-                    return
-                remaining = probe(ctx, m, machine)
+                        stopped = True
+                    if self.save:
+                        self.save(work, state, stopped)
+                    changed = not stopped and before != token(work)
+                if stopped or state.held:
+                    return ()
+                unsettled = probe(ctx, m, machine, invocation)
+                remaining = tuple(name for name in unsettled if name not in caught)
                 if not remaining:
-                    return
-                if attempt == 3 or (not changed and remaining == pending):
+                    return tuple(name for name in unsettled if name in caught)
+                still_pending = tuple(name for name in pending if name not in caught)
+                if attempt == 3 or (not changed and remaining == still_pending):
                     state.hold(spec.id, "Unsettled slots: " + ", ".join(remaining))
-                    return
+                    return ()
                 pending = remaining
+            return ()
 
         def apply(ctx: StepContext) -> None:
             machine = self.machine or Machine.current()
             jobs = []
             for m in tuple(candidates(ctx)):
-                pending = probe(ctx, m, machine)
+                invocation = new_invocation(ctx, m, machine)
+                pending = probe(ctx, m, machine, invocation)
                 if not pending:
                     continue
                 if self.writes and any(blocked(ctx, out) for out in self.writes(ctx, m)):
@@ -360,11 +424,11 @@ class Binding[W, E]:
                 weights = dict(self.weights(ctx, m)) if self.weights else {}
                 if weights.keys() - {a.name for a in actions} or any(v < 0 for v in weights.values()):
                     raise UpgradeError(f"{spec.id}: invalid progress weights")
-                jobs.append((m, pending, weights))
-            bar = _Bar(sum(sum(w.values()) for _, _, w in jobs))
-            for m, pending, weights in jobs:
+                jobs.append((m, pending, weights, invocation))
+            bar = _Bar(sum(sum(w.values()) for _, _, w, _ in jobs))
+            for m, pending, weights, invocation in jobs:
                 end = bar.offset + sum(weights.values())
-                settle(ctx, m, machine, pending, weights, bar)
+                settle(ctx, m, machine, pending, weights, bar, invocation)
                 bar.offset = end
 
         return Step(
@@ -374,8 +438,35 @@ class Binding[W, E]:
             needed,
             apply,
             self.verify,
-            spec.datum if spec.datum_kind == "fixed" else None,
+            fixed_key if spec.datum_kind == "fixed" else None,
         )
+
+
+type NoticeRow = tuple[str, str, str, str, str, str]  # audit, pass, first, last, kind, text
+
+
+@dataclass(frozen=True, slots=True)
+class NoticePredicate:
+    """Select a home or enumerate canonical member keys; the catalogue owns the wording."""
+
+    applies: Callable[[HomeView], bool] | None = None
+    entries: Callable[[StepContext], Iterable[str]] | None = None
+
+    def __post_init__(self) -> None:
+        callbacks = tuple(cb for cb in (self.applies, self.entries) if cb is not None)
+        if len(callbacks) != 1 or not callable(callbacks[0]):
+            raise ValueError("notice requires exactly one callable: applies or entries")
+
+    def bind(self, id: str, scope: Scope, kind: str, text: str) -> Notice:
+        select = self.entries
+        if select is None:
+            return Notice(id, scope, kind, text, applies=self.applies)
+
+        def entries(ctx: StepContext) -> Iterator[tuple[str, str]]:
+            for _ in dict.fromkeys(select(ctx)):
+                yield kind, text
+
+        return Notice(id, scope, kind, text, entries=entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +487,9 @@ class Registry:
         bindings: Mapping[str, Binding],
         variants: Iterable[Variant],
         holds: Mapping[str, tuple[Hold, ...] | Mapping[str, tuple[Hold, ...]]] | None = None,
+        *,
+        notice_rows: Mapping[str, NoticeRow] | None = None,
+        notice_predicates: Mapping[str, NoticePredicate] | None = None,
     ) -> None:
         if any(not isinstance(b, Binding) or n not in passes for n, b in bindings.items()):
             raise UpgradeError("invalid binding")
@@ -404,19 +498,23 @@ class Registry:
         )
         self.passes = MappingProxyType(dict(passes))
         self.bindings = MappingProxyType(dict(bindings))
-        self._holds = MappingProxyType(dict(holds or {}))
-        for name, guards in self._holds.items():
+        self._notice_rows = dict(notice_rows or {})
+        self._notice_predicates = dict(notice_predicates or {})
+        self._holds = {}
+        for name, guards in (holds or {}).items():
             # A tuple holds at every target; a mapping gives each target's holds.
-            groups = tuple(guards.values()) if isinstance(guards, dict) else (guards,)
+            by_target = isinstance(guards, Mapping)
+            buckets = tuple(guards.values()) if by_target else (guards,)
             if (
                 name not in bindings
-                or (isinstance(guards, dict) and not set(guards) <= set(self.plans))
+                or (by_target and not set(guards) <= set(self.plans))
                 or not all(
-                    isinstance(g, tuple) and all(isinstance(h, Hold) and callable(h.applies) for h in g)
-                    for g in groups
+                    isinstance(hs, tuple) and all(isinstance(h, Hold) and callable(h.applies) for h in hs)
+                    for hs in buckets
                 )
             ):
                 raise UpgradeError(f"{name}: invalid holds")
+            self._holds[name] = dict(guards) if by_target else guards
         registered: dict[tuple[str, str], Variant] = {}
         known: dict[tuple[str, str], set[str | None]] = {}
         for plan in self.plans.values():
@@ -444,6 +542,14 @@ class Registry:
                         if missing:
                             raise UpgradeError(f"{target}: {s.name} requires later slots {sorted(missing)}")
                     seen.add(key)
+        self._steps = {
+            target: {
+                name: self._step(target, name)
+                for name, slots in plan.items()
+                if name in self.bindings and all(self._lookup(slot) is not None for slot in slots)
+            }
+            for target, plan in self.plans.items()
+        }
 
     def _lookup(self, slot: Slot) -> _Bound | None:
         v = self.variants.get((slot.routine, slot.since))
@@ -468,29 +574,60 @@ class Registry:
 
     def steps(self, target: str) -> tuple[Step, ...]:
         """Strict: fail eagerly on incomplete bound passes (useful for isolated tests)."""
-        return tuple(self._step(target, n) for n in self.plans[target] if n in self.bindings)
+        for name, slots in self.plans[target].items():
+            if name in self.bindings and name not in self._steps[target]:
+                for slot in slots:
+                    self.resolve(target, slot)
+        return self.complete_steps(target)
 
     def complete_steps(self, target: str) -> tuple[Step, ...]:
-        return tuple(self._step(target, n) for n in self._coverage(target).implemented_passes)
+        return tuple(self._steps[target].values())
 
     def holds(self, target: str) -> tuple[Hold, ...]:
         found: list[Hold] = []
-        for name in self._coverage(target).implemented_passes:
+        for name in self._steps[target]:
             declared = self._holds.get(name, ())
             found.extend(declared.get(target, ()) if isinstance(declared, dict) else declared)
         return tuple(found)
 
+    def _notices_at(self, target: str) -> Iterator[tuple[str, NoticeRow]]:
+        if not self._notice_rows:
+            return
+        position = index_of(target)
+        for id, row in self._notice_rows.items():
+            _, _, first, last, _, _ = row
+            if index_of(first) <= position <= index_of(last):
+                yield id, row
+
+    def notices(self, target: str) -> tuple[Notice, ...]:
+        found = []
+        ready = self._steps[target]
+        for id, (_, name, _, _, kind, text) in self._notices_at(target):
+            predicate = self._notice_predicates.get(id)
+            if predicate is None:
+                continue
+            # A notice can outlive its sequence (PASSES.md §4).
+            if name in ready or (name not in self.plans[target] and any(
+                name in steps for steps in self._steps.values()
+            )):
+                found.append(predicate.bind(id, self.passes[name].scope, kind, text))
+        return tuple(found)
+
+    def notice_coverage(self, target: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        present, missing = [], []
+        for id, _ in self._notices_at(target):
+            (present if id in self._notice_predicates else missing).append(id)
+        return tuple(present), tuple(missing)
+
     def _coverage(self, target: str) -> Coverage:
         ready, absent, found, missing = [], [], [], []
         for name, slots in self.plans[target].items():
-            complete = name in self.bindings
             for slot in slots:
                 if self._lookup(slot) is None:
                     missing.append(slot)
-                    complete = False
                 else:
                     found.append(slot)
-            (ready if complete else absent).append(name)
+            (ready if name in self._steps[target] else absent).append(name)
         return Coverage(tuple(ready), tuple(absent), tuple(found), tuple(missing))
 
     def coverage(self) -> dict[str, Coverage]:

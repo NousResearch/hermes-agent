@@ -101,7 +101,8 @@ def _source(rows: list[Datum]) -> str:
         bound = datum.level or BASE
         # A projection inside a pre-change store is already compatible with
         # that store. Only rewind it independently if the store outran it.
-        store = datum.path.partition("#")[0].removesuffix(":delivery_obligations")
+        store = datum.path.partition("#")[0]
+        store = store.removesuffix(":delivery_obligations").removesuffix(":hosted_rooms")
         parent = levels.get(store)
         if parent and index_of(bound) < index_of(parent) < index_of(datum.next_change):
             bound = parent

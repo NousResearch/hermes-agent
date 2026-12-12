@@ -32,7 +32,7 @@ Use underscores for hyphens and dots in module names. The layout is always:
 
 ```
 src/hermes_upgrade/
-  passes/state_open.py                     BINDING, VARIANTS, optional HOLDS
+  passes/state_open.py                     BINDING, VARIANTS, optional HOLDS and NOTICES
   passes/state_open_memory.py              Memory, State, shared pass-local helpers
   routines/messages_uid_backfill/
     __init__.py                            VARIANTS in data order, optional __all__
@@ -50,14 +50,32 @@ helpers in `passes/<pass_id>_memory.py`, not in a sibling routine's private impl
 Importing a module must not read an installation or sample the machine.
 
 Missing modules are unimplemented; errors in present modules propagate. Registration checks
-ownership, types, callables and exact phases, but cannot detect a registered no-op. Only
-behavioural tests and review certify a pass. `Registry.steps(target)`
+ownership, types, callables and exact phases, but cannot detect a registered no-op. As soon as
+all slots of a bound pass are registered at a target, registration validates the binding there,
+including each later target that carries an earlier variant. An invalid binding fails the build
+with the pass and target, before detection or execution. Only behavioural tests and review
+certify the pass. `Registry.steps(target)`
 is strict for bound passes. `Registry.complete_steps(target)` (module-level `registry.steps`)
 and `Registry.holds(target)` publish only whole passes. `coverage()` counts available slots
 even for incomplete passes. Registration is not evidence that a target works: test every
 newly complete target. `registry.migration(source, target)` builds the executable passes with
-holds; full migration assembly must also preserve markers and notices and include
-`holds=registry.holds(target)`. Check this integration before relying on a home guard.
+holds and notices. Migration packages use `holds(target)` and `notices(target)` alongside
+`steps(target)` and `markers(target)`.
+
+### Notices
+
+If `catalogue/PASSES.md` §4 assigns a notice to your pass, export a mapping from its ID to
+`NoticePredicate(applies=check_home)` or `NoticePredicate(entries=check_members)` from
+`passes.api`. Supply exactly one callable. `applies(home: HomeView) -> bool` selects a home.
+`entries(ctx: StepContext) -> Iterable[str]` yields canonical member keys, once per physical finding;
+keys are used only to deduplicate within the current notice/home, never printed. The framework uses
+engine `Notice.entries` for the member form and attaches the exact catalogue kind and text; do not
+supply an engine `Notice`, message, or kind. The scope comes from the pass. Callbacks see a read-only
+view of the data after steps (or current data when evaluated separately). Test persisted unresolved
+evidence directly, not whether `apply` ran: the callback runs even if the member or whole step was
+skipped. A notice in its data-order span is wired when its pass is complete at the target, or when
+the target has no sequence and the pass is complete elsewhere. Coverage reports predicates present
+or missing for every in-span ID, separately from executable step coverage.
 
 ## 3. Implement a variant
 
@@ -95,7 +113,13 @@ VARIANTS = (Variant(uid.ROUTINE, uid.SINCE, uid.pending, run=uid.run, publishes=
 In the variant module define `ROUTINE`, `SINCE`, `pending(db: Connection, state: State) -> bool`
 and `run(db: Connection, state: State) -> None` (substitute the actual work type). `State`
 is `PassState[Memory]`. `state.extra` is fresh per member open; probes and writes do not share
-it. Use it for the original version, a collision flag or a single scan instant, not globals.
+it. Use it for the original version or a collision flag. For one scan instant or other state
+that the release keeps through a whole invocation, add
+`Binding(..., invocation=make_invocation)` with `make_invocation(ctx, member, machine) -> object`.
+The factory is read-only. Each `needed` member probe gets a separate value; `apply` creates one
+value per member before its initial probe and shares it as `state.invocation` with that probe,
+all writable rounds and their post-round probes. For example, return `machine.now()` once from
+this factory for a tagged single scan instant. With no factory `state.invocation` is `None`.
 
 - `pending` is cheap and read-only. Missing structures are inputs, not exceptions. Answer for
   the data before any slot runs. Never rely on another predicate executing first.
@@ -132,7 +156,14 @@ shows the state-open layout. Omit optional callbacks you do not need.
    spelling. Required for trees and families; fixed data default to `ctx.home` and the plan key.
    Use `HomeView` only. Detection owns levels: the framework vetoes held homes and later primary
    data even with secondary writes, and checks each member. Do not duplicate detection with
-   column fingerprints. `Binding.admit(work, state)` may enforce a supported ladder (25–33)
+   column fingerprints. For a fixed component pass with no `members` callback, set
+   `Binding(..., evidence_key="state.db:delivery_obligations")`. For an enumerated placement,
+   yield `Member(home, path, evidence_key=f"{path}:hosted_rooms")` for independent authority DDL.
+   Use `path#<room-id>` for independently dated projections, not for authority DDL. Keep the
+   physical path in `Member.key`; a later supported session level does not block a component, and
+   an absent component supplies no level. A detected below-floor or too-new physical file still
+   blocks the component. Omit `evidence_key` for the existing path-level rule.
+   `Binding.admit(work, state)` may enforce a supported ladder (25–33)
    from the same probe, not heuristic identity. A SQLite file at `state.db` without a version
    row takes the release's fresh branch, even with other tables; rebuilds preserve only the
    columns the release copies. The engine retains the original until `finalize`.
@@ -146,13 +177,22 @@ shows the state-open layout. Omit optional callbacks you do not need.
    with `home.info(..., follow_symlinks=False)`; test a sidecar-only change and a read budget.
    Represent absence explicitly; state-open uses a private empty in-memory reader. Do not stage
    or consume generators on probes. With `write=True`, yield one staged object to all slots;
-   save only on successful exit. The engine owns `home.store(key)` and its reader: do not close
+   save only on successful exit. To distinguish an ordinary round from `state.stop`, use
+   `Binding(..., save=save_round)` with `save_round(work, state, stopped: bool) -> None` and put
+   the conditional publication there, not in the opener's teardown. The framework unwinds the
+   active group and catches `StopMember`, calls `save_round` while the work is still open, then
+   exits `open_work` normally; a stop does not reopen. For an unexpected error it skips the
+   callback and exits `open_work` with the error. Without this callback the legacy context-exit
+   behaviour is unchanged: a handled stop looks like a normal exit to `open_work`.
+   The engine owns `home.store(key)` and its reader: do not close
    them, open original paths or manipulate live sidecars. `verify(ctx)` is an optional postcheck.
 4. For SQLite declare `groups={target: (Group(first, last, mode, source), ...)}`. Inclusive
    spans of `routine[/phase]` must partition every complete sequence exactly in order. Cite
    `tag:path:line` at each boundary. `atomic` uses one `BEGIN IMMEDIATE` and commits on success;
    `autocommit` imposes no outer transaction. Declare `settings={target: Settings(True, source)}`
-   for foreign keys ON. `Group(..., settings=Settings(False, source))` overrides outside
+   for foreign keys ON. If `settings` is nonempty it must cover every complete target; omit it
+   entirely to leave the connection defaults unchanged. `Group(..., settings=Settings(False, source))`
+   requires target defaults, overrides outside
    the transaction and restores afterwards (usage rebuild). Mirror the tagged writer's
    individual DDL commits and UID chunk commits; never wrap the whole schema in one transaction.
    The engine, not SQLite, provides installation atomicity. State-open commits through `fts-stamp-layout/initial`
@@ -208,11 +248,20 @@ Read each `Damaged input (ID)` line. Choose the documented scope:
   debt, rolls back the active group and skips *all* later slots for this member. Earlier
   commits remain; other members, passes and homes proceed. Trace the exception to the outer
   writer: if it escapes the open, stop; if caught and logged there, continue. Catch the exact
-  class around the same statements. For benign suppression use
+  class around the same statements. For a caught-and-ended conversion use
   `with state.suppressed(sqlite3.OperationalError, source="v0.23.1:hermes_state_schema.py:958-960"):`
-  around just that optional repair. Never use a bare except or hide unrelated failures.
+  around just that release boundary. The rest of the action and later slots continue normally.
+  The framework records the slot as ended for this member invocation and does not retry it on
+  fixed-point reopens. A caught error is the release's normal path and is not reported by
+  itself: only when such a slot is still pending at the end of the member's run (the release
+  left that work undone too) the framework emits one `damaged` entry per member, giving the
+  pass, slot names and exception classes only. A member that was stopped or held reports its
+  own entry instead. This is not a hold; publishers are not implicitly vetoed. If the release retries inside the same start, reproduce those retries
+  within the action. Never use a bare except or hide unrelated failures.
 - **Home**: export `HOLDS: tuple[Hold, ...] = (Hold("Q01", _unrecoverable),)` where the read-only
-  predicate takes a `HomeView` and returns a reason or `None`. The engine evaluates before steps,
+  predicate takes a `HomeView` and returns a reason or `None`. To vary by target, export
+  `HOLDS = {target: (Hold("Q01", predicate), ...)}`; omitted targets have no guards. Only
+  complete passes publish guards. The engine evaluates before steps,
   aborts for root or withholds a profile (`ctx.held`). Do not discover a whole-home veto halfway
   through writes. Missing live inputs instead use the notices in `PASSES.md` §4.
 

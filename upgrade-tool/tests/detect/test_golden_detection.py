@@ -37,6 +37,8 @@ LADDERS = {
     "state.db": ("state-open", CORE),
     "shared-state.db": ("room-open", "0.21.0 0.21.4 0.22.1 0.22.6 0.22.7 0.23.1 1.0.1"),
     LEDGER: ("delivery-ledger", "0.20.6"),
+    "state.db:hosted_rooms": ("room-open", "0.21.0 0.22.7 0.23.1"),
+    "shared-state.db:hosted_rooms": ("room-open", "0.21.0 0.21.4 0.22.7 0.23.1"),
     "room": ("room-replay", "0.21.0 0.22.1 0.23.1"),
     "kanban.db": ("board-open", "0.20.1 0.21.1 0.21.4 1.0.0"),
     "cron/executions.db": ("executions-open", "0.20.6 0.21.1 0.21.2 0.21.4 0.21.6 0.22.6"),
@@ -136,6 +138,8 @@ def members(raw):
         if "delivery_obligations" in tables:
             ddl = [r for r in entry["sqlite_master"] if r["tbl_name"] == "delivery_obligations"]
             yield (home, LEDGER), (ddl, tables["delivery_obligations"])
+        if "hosted_rooms" in tables:
+            yield (home, path + ":hosted_rooms"), entry
         for row in tables.get("hosted_room_policy_transcript_state", {}).get("rows", []):
             yield (home, path + "#" + row["room_id"]), row
 
@@ -186,7 +190,7 @@ def history(lineage):
         truth = {}
         for key, entry in members(raw):
             home, path = key
-            full = ("profiles/fixture/" if home != "root" else "") + path
+            full = ("profiles/fixture/" if home != "root" else "") + path.removesuffix(":hosted_rooms")
             # Backup names are masked for comparisons, not for individual membership.
             if key not in prior or full in delta or (("#" in path or path == LEDGER) and entry != prior[key]):
                 last[key] = release

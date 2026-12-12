@@ -2,7 +2,7 @@
 
 import argparse
 
-from hermes_upgrade.passes.registry import coverage, deviations
+from hermes_upgrade.passes.registry import coverage, deviations, notice_coverage
 
 
 def main() -> None:
@@ -13,10 +13,11 @@ def main() -> None:
             print(f"{name}@{since} {d.id}: {d.what}; {d.why} ({d.catalogue_ref})")
         return
     for target, report in coverage().items():
+        present, missing = notice_coverage(target)
         print(
             f"{target}: passes {len(report.implemented_passes)} implemented, "
             f"{len(report.missing_passes)} missing; slots {len(report.implemented_slots)} implemented, "
-            f"{len(report.missing_slots)} missing"
+            f"{len(report.missing_slots)} missing; notices {len(present)} present, {len(missing)} missing"
         )
 
 

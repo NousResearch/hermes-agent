@@ -256,12 +256,24 @@ class Schema:
             level = release
         return dated(level, ladder) if level else Shape()
 
+    @staticmethod
+    def authority_changes(path: str) -> dict[str, str]:
+        changes = dict(AUTHORITY)
+        if path == SHARED:
+            changes["0.21.4"] = "hosted_room_legacy_imports.source"
+        return changes
+
     def hosted(self, path: str) -> Iterator[tuple[str, Shape]]:
         if path == STATE and "delivery_obligations" in self.sql:
             # Gateway sweeps are independent of core state migrations. A
             # current session schema says nothing about a dormant ledger.
             level = "0.20.6" if self.has("delivery_obligations.adapter_profile") else BASE
             yield "state.db:delivery_obligations", dated(level, (BASE, "0.20.6"))
+        if self.has("hosted_rooms.room_id"):
+            changes = self.authority_changes(path)
+            levels = [release for release, fields in changes.items() if self.has(fields)]
+            if levels:
+                yield f"{path}:hosted_rooms", dated(max(levels, key=index_of), sorted(changes, key=index_of))
         policy = "hosted_room_policy_transcript_state"
         if self.has(f"{policy}.room_id {policy}.schema_version"):
             for room, raw in self.db.execute(f"SELECT room_id,schema_version FROM {policy}"):
@@ -282,11 +294,11 @@ class Schema:
             return core
         if not self.has("hosted_rooms.room_id"):
             return core
-        changes = dict(AUTHORITY)
+        # Retain the legacy physical-path evidence for existing bindings. The
+        # authority-only row above excludes both core and independently opened children.
+        changes = self.authority_changes(path)
         if "hosted_room_policy_transcript_state" in self.sql:
             changes.update(POLICY)
-        if path == SHARED:
-            changes["0.21.4"] = "hosted_room_legacy_imports.source"
         levels = [r for r, fields in changes.items() if self.has(fields)]
         # gateway.md rooms-work-authority-v3: pending tables survive the
         # cutover. Check the installed body, not the absence of pending.

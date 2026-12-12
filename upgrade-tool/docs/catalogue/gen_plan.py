@@ -55,6 +55,32 @@ def spans(text: str, targets: list[str]) -> dict[str, dict[str, list[str]]]:
     return blocks
 
 
+def notices(text: str, targets: list[str], passes: set[str]) -> list[str]:
+    section = text.split('\n## 4. Notices\n', 1)[1].split('\n## ', 1)[0]
+    lines = ['NOTICES = {']
+    seen = set()
+    for line in section.splitlines():
+        if not line.startswith('| `'):
+            continue
+        id, audit, owner, span, _, message, kind = (cell.strip() for cell in line[1:-1].split('|'))
+        id, owner = id.strip('`'), owner.strip('`')
+        first, _, last = span.partition('..')
+        last = last or first
+        if (not re.fullmatch(ID, id) or id in seen or owner not in passes or not audit or not message
+                or kind not in ('(a)', '(b)') or targets.index(first) > targets.index(last)):
+            raise ValueError(f'invalid notice: {line}')
+        seen.add(id)
+        lines.extend([f'    {id!r}: (', f'        {audit!r}, {owner!r}, {first!r}, {last!r}, {kind!r},'])
+        # Split only between words, preserving every space in the literal.
+        chunks = wrap(message, width=96, drop_whitespace=False, break_on_hyphens=False)
+        lines.extend(f'        {chunk!a}' for chunk in chunks[:-1])
+        lines.append(f'        {chunks[-1]!a},')
+        lines.append('    ),')
+    if not seen:
+        raise ValueError('no notices in PASSES.md section 4')
+    return [*lines, '}', '']
+
+
 def generate() -> str:
     text = (HERE / 'PASSES.md').read_text(encoding='utf-8')
     cells = membership()
@@ -81,7 +107,7 @@ def generate() -> str:
         for chunk in wrap(datum, width=92, drop_whitespace=False, break_on_hyphens=False):
             lines.append(f'        {chunk!r}')
         lines.append('    ),')
-    lines.extend(['}', ''])
+    lines.extend(['}', '', *notices(text, list(cells), set(blocks))])
     # Share immutable sequences across targets. Name them by pass and first use for stable diffs.
     sequences: dict[Slots, str] = {}
     plans = ['PLANS = {']

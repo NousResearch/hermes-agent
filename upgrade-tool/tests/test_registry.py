@@ -12,13 +12,14 @@ from hermes_upgrade.engine.api import Marker, Step, UpgradeError
 
 def test_only_complete_steps() -> None:
     from hermes_upgrade.passes import plan
-    from hermes_upgrade.passes.registry import coverage
+    from hermes_upgrade.passes.registry import coverage, notices
 
     reports = coverage()
     assert tuple(reports) == RELEASES[1:]
     for migration in migrations.MIGRATIONS:
         report = reports[migration.target]
         planned = plan.PLANS[migration.target]
+        assert tuple(n.id for n in migration.notices) == tuple(n.id for n in notices(migration.target))
         assert tuple(step.id for step in migration.steps) == report.implemented_passes
         assert set(report.implemented_passes + report.missing_passes) == set(planned)
         assert set(report.implemented_slots + report.missing_slots) == {

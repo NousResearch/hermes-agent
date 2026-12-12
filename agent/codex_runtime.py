@@ -615,10 +615,15 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
         "base_url": getattr(agent, "base_url", None), "is_codex_backend": route.is_codex_backend,
         "is_xai_responses": route.is_xai_responses,
     })
-    # ``ultra`` is codex's harness mode, not an inference level: keep it where the route accepts it
-    # instead of the ``max`` the Responses clamp maps it to.
-    if effort == "max" and reasoning_config.get("effort") == "ultra" and "ultra" in route_supported_efforts(
-            getattr(agent, "provider", None), model, "codex_app_server"):
+    # ``ultra`` and ``persistent`` are codex harness modes, not fixed inference levels: pass them
+    # verbatim to ``codex app-server`` where the route accepts them instead of the Responses wire map.
+    requested = str(reasoning_config.get("effort") or "").strip().lower()
+    app_server_efforts = route_supported_efforts(
+        getattr(agent, "provider", None), model, "codex_app_server", getattr(agent, "base_url", None),
+    )
+    if requested == "persistent" and "persistent" in app_server_efforts:
+        return "persistent"
+    if effort == "max" and requested == "ultra" and "ultra" in app_server_efforts:
         return "ultra"
     return effort
 

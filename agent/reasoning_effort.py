@@ -21,9 +21,10 @@ from typing import Any, Optional, Sequence
 _KIMI_K3_SLUG_RE = re.compile(r"(?:^|[^a-z0-9])k3(?:[^a-z0-9]|$)")
 
 # Canonical low→high ordering for nearest-level clamping. Includes "none" so an explicit
-# disable can be clamped when a provider publishes it as a level. ``ultra`` is Hermes-internal
-# (the Codex product tier): no wire accepts it, every declared set stops at ``max``.
-EFFORT_LADDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+# disable can be clamped when a provider publishes it as a level. ``ultra`` (the Codex product
+# tier) and ``persistent`` (long-running GPT-6.3 Astra mode) are Hermes-internal: no standard
+# fixed-effort wire set accepts them verbatim, so every declared fixed-effort set stops at ``max``.
+EFFORT_LADDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 #: Widest OpenAI-compatible wire vocabulary (OpenRouter, Nous Portal).
 OPENAI_COMPAT_WIRE_EFFORTS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -37,6 +38,7 @@ CODEX_LEGACY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh
 CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
 GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
+GPT63_ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.3-astra"})
 #: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
 GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
@@ -145,10 +147,56 @@ def is_gpt62_model(model: Optional[str]) -> bool:
     return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT62_MODEL_IDS
 
 
+def is_gpt63_astra_model(model: Optional[str]) -> bool:
+    """``gpt-6.3-astra`` or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT63_ASTRA_MODEL_IDS
+
+
+def model_supports_persistent_reasoning(model: Optional[str]) -> bool:
+    """Whether ``model`` supports OpenAI/Codex Persistent reasoning mode."""
+    return is_gpt63_astra_model(model)
+
+
+_PUBLIC_OPENAI_RESPONSES_HOSTS: frozenset[str] = frozenset({
+    "api.openai.com", "us.api.openai.com", "eu.api.openai.com",
+})
+
+
+def route_supports_persistent_reasoning(
+    provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> bool:
+    """Whether ``(provider, model, api_mode, base_url)`` accepts Persistent reasoning mode
+    (GPT-6.3 Astra on official OpenAI Responses API or Codex OAuth / app-server routes)."""
+    if not model_supports_persistent_reasoning(model):
+        return False
+    mode = (api_mode or "").strip().lower()
+    if mode and mode not in {"codex_responses", "codex_app_server"}:
+        return False
+    from agent.codex_headers import is_official_codex_base_url
+    from utils import base_url_hostname
+
+    prov = (provider or "").strip().lower()
+    url = str(base_url or "").strip()
+    host = base_url_hostname(url).lower() if url else ""
+    if prov == "openai-codex":
+        return not url or is_official_codex_base_url(url)
+    if prov in {"openai", "openai-api"}:
+        return not url or host in _PUBLIC_OPENAI_RESPONSES_HOSTS
+    if not prov or prov == "custom":
+        return bool(url) and (is_official_codex_base_url(url) or host in _PUBLIC_OPENAI_RESPONSES_HOSTS)
+    return False
+
+
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or is_gpt62_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
+    if (
+        is_astra_model(model)
+        or is_gpt62_model(model)
+        or is_gpt63_astra_model(model)
+        or bare.startswith(NO_DISABLE_TIER_PREFIXES)
+    ):
         return CODEX_ASTRA_EFFORTS
     return (
         CODEX_GPT56_EFFORTS
@@ -343,8 +391,18 @@ def route_supported_efforts(
     there."""
     if (provider or "").strip().lower() == "openai-codex":
         supported = codex_supported_efforts(model)
-        return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
-    return explicit_route_efforts(provider, model, base_url) or OPENAI_COMPAT_WIRE_EFFORTS
+        extras: tuple[str, ...] = ()
+        if api_mode == "codex_app_server" and "max" in supported:
+            extras += ("ultra",)
+        if route_supports_persistent_reasoning(provider, model, api_mode, base_url):
+            extras += ("persistent",)
+        return (*supported, *extras) if extras else supported
+    explicit = explicit_route_efforts(provider, model, base_url)
+    if explicit:
+        return explicit
+    if route_supports_persistent_reasoning(provider, model, api_mode, base_url):
+        return (*codex_supported_efforts(model), "persistent")
+    return OPENAI_COMPAT_WIRE_EFFORTS
 
 
 def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:

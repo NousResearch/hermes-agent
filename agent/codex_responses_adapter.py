@@ -204,7 +204,7 @@ _MAX_RESPONSES_ITEM_ID_LENGTH = 64
 # reported via the ``*_call`` output items below; preflight passes them through.
 _RESPONSES_BUILTIN_TOOL_TYPES = {
     "web_search", "web_search_preview", "file_search", "code_interpreter", "image_generation", "computer_use_preview",
-    "local_shell",
+    "local_shell", "clock",
 }
 
 # Server-side ``*_call`` output items. xAI leaves these ``in_progress`` even when the
@@ -212,7 +212,7 @@ _RESPONSES_BUILTIN_TOOL_TYPES = {
 # server-search turn burns 3 fruitless continuation retries).
 _SERVER_SIDE_TOOL_CALL_TYPES = {
     "web_search_call", "file_search_call", "code_interpreter_call",
-    "image_generation_call", "computer_call", "local_shell_call", "mcp_call",
+    "image_generation_call", "computer_call", "local_shell_call", "mcp_call", "clock_call",
 }
 
 

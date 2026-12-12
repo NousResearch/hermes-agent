@@ -1,0 +1,43 @@
+name: officesdk
+title: OfficeSDK
+repo: https://github.com/officesdk/officesdk-plugin
+sha: 60fd7c73bec23d98196dfa32f689821463b7335d
+subdir: catalog/hermes
+version: "1.0.6"
+description: >-
+  Create, edit, and save Word, Excel, and PowerPoint files beside a Hermes Desktop conversation. On first use, OfficeSDK downloads its native document engine from the OfficeSDK Core GitHub release and editor resources from npm. It verifies the pinned packages and starts a local Node.js service that runs the engine on your Mac. The service listens on loopback and stores its local access credential in the Hermes profile. To link saved files to chat cards, the plugin reads messages and tool results from the active Hermes conversation. File names and selected document content used in AI edits can be sent to your configured model provider.
+maintainer: OfficeSDK
+tier: community
+category: desktop
+platforms: [macos]
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/officesdk/officesdk-plugin/blob/60fd7c73bec23d98196dfa32f689821463b7335d/catalog/hermes/README.md
+screenshots:
+  - https://raw.githubusercontent.com/officesdk/officesdk-plugin/60fd7c73bec23d98196dfa32f689821463b7335d/catalog/hermes/docs/presentation-editor.png
+known_issues:
+  - "Requires an Apple silicon Mac and Node.js 22.19 or later. First use needs access to GitHub Releases and npm for OfficeSDK Core 0.3.0-rc.1. The background editor service may continue running between conversations. Its credentials, cached resources and recovery state are stored under the Hermes profile's officesdk-data directory."
+capabilities:
+  provides_tools:
+    - document_create
+    - document_edit
+    - document_finish_meeting_table
+    - document_finish_project_table
+    - document_finish_proposal_table
+    - document_read
+    - document_save
+    - office_open
+    - presentation_create
+    - presentation_edit
+    - presentation_plan
+    - presentation_read
+    - presentation_save
+    - presentation_suggest_styles
+    - presentation_undo
+    - selection_rewrite
+    - spreadsheet_create
+    - spreadsheet_edit
+    - spreadsheet_read
+    - spreadsheet_save
+  provides_hooks: [pre_llm_call, post_tool_call, transform_llm_output]
+  provides_middleware: [llm_request]
+  requires_env: []

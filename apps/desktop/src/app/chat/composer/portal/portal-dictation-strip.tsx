@@ -131,6 +131,17 @@ export function PortalDictationStrip({ activity, cancel, onStop, onStopAndSend }
           <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
           <span className="portal-dictation-processing-label">{c.transcribing}</span>
         </span>
+      ) : activity.partial ? (
+        /* Live dictation text (stt.streaming): the tail stays visible as the words
+           arrive, so the person reads along instead of waiting for the stop key. */
+        <span
+          aria-live="polite"
+          className="portal-dictation-lane portal-dictation-partial"
+          data-slot="portal-dictation-partial"
+          title={activity.partial}
+        >
+          <span className="portal-dictation-partial-text">{activity.partial}</span>
+        </span>
       ) : (
         <DictationWaveform levelStore={activity.levelStore} />
       )}

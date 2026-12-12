@@ -1443,6 +1443,23 @@
   white-space: nowrap;
 }
 
+/* Live dictation text in the middle lane. Right-anchored so the newest words stay in
+   view as the line grows; the leading (older) part is clipped by the lane. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-partial {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 6px;
+  overflow: hidden;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-partial-text {
+  white-space: nowrap;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+}
+
 :root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar {
   flex: 0 0 auto;
   width: 3px;

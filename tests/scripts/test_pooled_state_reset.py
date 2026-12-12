@@ -273,3 +273,24 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         assert setup.get_env_value is real and gateway.get_env_value is real
     finally:
         setup.get_env_value = gateway.get_env_value = real
+
+
+def test_cross_file_teardown_forgets_a_previous_files_process_sessions():
+    """A previous file's killed or hand-injected sessions must not reach the next file's dock."""
+    import time
+
+    from hermes_cli.cli_process_dock import process_rows
+    from terminal_backends.process_registry import ProcessSession, process_registry
+
+    now = time.time()
+    done = ProcessSession(id="proc_prev_done", command="sleep 30", task_id="t", session_key="",
+                          cwd="/tmp", started_at=now, exited=True, exited_at=now)
+    alive = ProcessSession(id="proc_prev_fake", command="watcher.sh", task_id="t", session_key="",
+                           cwd="/tmp", started_at=now)
+    process_registry._finished[done.id] = done
+    process_registry._running[alive.id] = alive
+    assert {r["id"] for r in process_rows(now)} >= {done.id, alive.id}
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    assert process_rows(now) == []

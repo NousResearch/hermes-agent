@@ -216,8 +216,8 @@ _PRIVATE_RECORD_KEYS = frozenset({
 })
 
 def list_active_subagents() -> list[dict[str, Any]]:
-    """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
-    started_at, tool_count, status, ...}); safe from any thread."""
+    """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model, provider,
+    reasoning_effort, started_at, tool_count, status, ...}); safe from any thread."""
     with _active_subagents_lock:
         return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
 
@@ -295,6 +295,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "parent_id": r.get("parent_id"),
             "goal": r.get("goal"),
             "model": r.get("model"),
+            "provider": r.get("provider"),
+            "reasoning_effort": r.get("reasoning_effort"),
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),

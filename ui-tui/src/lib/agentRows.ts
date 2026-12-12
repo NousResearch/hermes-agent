@@ -18,8 +18,15 @@ export interface AgentRow {
   key: string
   name: string
   resultReady: boolean
+  /** `claude-haiku-5-5 · low` — what a live subagent runs on; '' when the event named no model. */
+  route: string
   status: string
 }
+
+/** Compact `model · effort` label for a live subagent (vendor prefix dropped). The provider is left to
+ * the `/agents` detail pane — the dock row has no room for it. */
+export const agentRouteLabel = (item: Pick<SubagentProgress, 'model' | 'reasoningEffort'>): string =>
+  item.model ? [item.model.split('/').pop(), item.reasoningEffort].filter(Boolean).join(' · ') : ''
 
 export interface AgentRows {
   done: number
@@ -128,6 +135,7 @@ export const buildAgentRows = (
       key: `live:${s.id}`,
       name: '',
       resultReady: false,
+      route: agentRouteLabel(s),
       status: s.status
     }
 
@@ -156,6 +164,7 @@ export const buildAgentRows = (
       key: `async:${d.delegation_id}`,
       name: d.role ?? t('libText.agentRows.agent'),
       resultReady,
+      route: '',
       status
     }
 

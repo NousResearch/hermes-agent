@@ -279,9 +279,14 @@ You can configure a different model for subagents via `config.yaml` — useful f
 delegation:
   model: "google/gemini-flash-2.0"    # Cheaper model for subagents
   provider: "openrouter"              # Optional: route subagents to a different provider
+  reasoning_effort: "low"             # Optional: default for subagents; "light" is an alias for "low"
 ```
 
 If omitted, subagents use the same model as the parent.
+
+`delegation.reasoning_effort` sets the default child reasoning level independently of `agent.reasoning_effort`. Leave it unset to inherit the parent's level. An explicit per-task value takes precedence when policy allows it. Hermes rejects unknown levels and levels the selected route is known not to support, rather than silently changing an explicit request.
+
+If an existing `delegation.reasoning_effort` has a typo, correct it or unset it: `delegate_task` now refuses affected children rather than falling back to the parent's effort.
 
 In Desktop, set the same keys under **Settings → Model → Subagents** (see [Desktop](../desktop.md#subagent-models-and-limits)). The page edits the agent chosen under **Applies to**, affects subagents launched after you click **Apply**, and never changes the main model or a child that is already running.
 
@@ -300,7 +305,40 @@ delegation:
 
 Resolution order: `delegation.base_url` (direct endpoint) takes precedence unless `delegation.provider` is a native-SDK provider (`bedrock`, `vertex`, `google`, `google-genai`), then `delegation.provider` (full credential bundle resolved via the runtime provider system), and when neither is set children inherit the parent's provider and credentials; `delegation.model` applies in all cases, and when it is empty children inherit the parent's model, except that a `delegation.provider` with its own default model supplies that one. Setting `delegation.provider` alongside `delegation.base_url` keeps the explicit endpoint but carries that provider's request overrides into the child. An explicit `delegation.request_overrides` dict is honored on every branch and merges over those runtime-derived values (see [Configuration](#configuration) below).
 
-Note that the pin is global: with the default strategy `delegate_task` has no per-task model parameter, so every child in a batch runs on the configured delegation model. For quality-sensitive subtasks that need a stronger model, either leave `delegation.model` unset for that session, use a delegation strategy plugin (below), or hand the task to the [kanban board](kanban.md#per-task-model-override), which does support a per-task model override.
+The `delegation.*` pin is the starting route for every child on the default backend. Whether a task can override it depends on the policy below.
+
+### Per-task model routing
+
+Set `delegation.task_model_override` in `config.yaml` to control who can change a task's model, provider or reasoning level:
+
+| Mode | Behavior |
+|---|---|
+| `on_request` (default) | Prefer the configured route. The agent is instructed to override it only when you or an active workflow asks for a different route or asks the agent to choose one. |
+| `agent` | Still prefer the configured route, but let the agent pick a different model, provider or reasoning level when the task benefits from it, even without a specific routing request. |
+| `locked` | Hide the override fields and reject tasks that submit overrides, even when requested by the user or workflow. Tasks without overrides still use their normal route. |
+
+Existing `true` and `false` values still work as `on_request` and `locked` respectively. An unrecognized mode locks overrides. Start a new session after changing the mode so the model gets the matching tool description. `on_request` is model guidance, not a runtime authorization check: the tool receives the chosen fields, not proof of who requested them. Use `locked` when you need enforcement.
+
+To pin new `delegate_task` children to a single configured route, use the `default` backend with `locked`, set `delegation.model`, `delegation.provider` and (optionally) `delegation.reasoning_effort`, and omit the fallback chain or set `delegation.fallback_providers: []`. This policy does not disable named routes from a strategy plugin or change the route of a child already running.
+
+Tell the agent which model, provider or reasoning level a subagent should use and it sets them on that task:
+
+> "Use Haiku 5.5 with light reasoning for the subagents."
+> "Run the review subagent on gpt-6-luna via openai-codex, minimal reasoning."
+
+When overrides are allowed, `delegate_task` takes three optional fields. Omitted fields fall back to the task's existing route:
+
+| Field | Accepts |
+|---|---|
+| `model` | Anything `/model` accepts: an exact id (`claude-haiku-5-5`), `vendor/model`, a family alias, or a loose name like `haiku 5.5` when exactly one catalog model matches it |
+| `provider` | A configured provider (`anthropic`, `openrouter`, `nous`, `openai-codex`, a `providers:` entry, ...). Omit it to stay on the current provider, or to let `/model` find a signed-in provider that serves the model |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. `light` means `low`, `extra high` means `xhigh`, `off` means `none` |
+
+Resolution uses the `/model` engine against the task's route (the `delegation.*` pin, else the parent's), with that provider's own credentials. For a task-supplied model, a speculative `/model` match is not enough: the resolved model must be recognized by the provider's model data or declared in the provider configuration. When the route publishes reasoning capabilities, Hermes checks the requested level against them before constructing the child. Neither a catalog listing nor a local capability check guarantees that an account can run the request: authentication, account entitlement, limits, and availability can still cause a provider error. A refusal affects that task only. For routes that run as another Hermes profile, that profile's configuration decides the model.
+
+What each subagent runs on is shown wherever subagents are listed: the live dock above the composer (`claude-haiku-5-5 · low`), the Ctrl+T monitor and `/agents` (`claude-haiku-5-5 · anthropic · low`), the TUI agents overlay, and the completion block the agent receives (`model=…` per task). Each result entry carries `route` with the requested values and the actual `provider`, `model` and `reasoning_effort`.
+
+For a fixed menu of models the agent picks from on its own, use a delegation strategy plugin (below). The [kanban board](kanban.md#per-task-model-override) also has a per-task model override.
 
 ### Delegation strategies (`delegation.backend`)
 

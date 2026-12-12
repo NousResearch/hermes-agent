@@ -1278,10 +1278,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backends": {},
         "model": "",  # e.g. "google/gemini-3-flash-preview" (empty = inherit parent)
         "provider": "",  # e.g. "openrouter" (empty = inherit parent provider + credentials)
-        # Fallback chain for delegated children (same entry format as the top-level list).
-        # For an unpinned child, null = inherit the parent chain; [] = disable fallback.
-        # A child pinned by provider, endpoint, or model gets no fallback unless this
-        # setting declares one explicitly.
+        "task_model_override": "on_request",  # on_request | agent | locked (legacy: true | false)
+        # Fallback chain for delegated children (same entry format as the top-level list). For an unpinned child,
+        # null = inherit the parent chain; [] = disable fallback. A child pinned by provider, endpoint, or model
+        # gets no fallback unless this setting declares one explicitly.
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (empty = the parent's key, or the named provider's own)

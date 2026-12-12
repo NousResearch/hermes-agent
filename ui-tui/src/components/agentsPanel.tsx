@@ -126,8 +126,12 @@ export function AgentsPanelView({
           <Box flexDirection="column" key={row.key}>
             <Text wrap="truncate-end">
               <Text color={statusGlyph(row.status, t).color}>{statusGlyph(row.status, t).glyph} </Text>
-              <Text color={t.color.text}>{compactPreview(row.goal, Math.max(8, cols - 18))}</Text>
-              <Text color={t.color.muted}> {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}</Text>
+              <Text color={t.color.text}>
+                {compactPreview(row.goal, Math.max(8, cols - 18 - (row.route ? stringWidth(row.route) + 3 : 0)))}
+              </Text>
+              <Text color={t.color.muted}>
+                {row.route ? ` · ${row.route}` : ''} {row.elapsedSeconds == null ? '' : fmtDuration(row.elapsedSeconds)}
+              </Text>
             </Text>
             <Text color={t.color.muted} wrap="truncate-end">{`  ↳ ${compactPreview(row.detail, cols - 4)}`}</Text>
           </Box>

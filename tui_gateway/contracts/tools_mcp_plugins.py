@@ -163,16 +163,24 @@ class SkillsAction(WireEnum):
     install = "install"
     browse = "browse"
     inspect = "inspect"
+    enable = "enable"
+    disable = "disable"
 
 
 class SkillsManageParams(ProfileParams):
     """``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size``
-    apply to ``browse``."""
+    apply to ``browse``. ``name`` is the skill ``enable`` / ``disable`` act on (``query`` is accepted
+    as the same field). ``list`` answers the cached category → names; ``details`` swaps that for live
+    rows with descriptions and enabled state, and ``include_disabled`` adds the disabled skills to
+    either shape."""
 
     action: SkillsAction = SkillsAction.list
     query: str | None = None
+    name: str | None = None
     page: int | None = None
     page_size: int | None = None
+    details: bool = False
+    include_disabled: bool = False
 
 
 class SkillHubHit(Result):
@@ -201,11 +209,24 @@ class SkillInspectInfo(OpenModel):
     skill_md_preview: str | None = None
 
 
+class SkillRow(OpenModel):
+    """One installed skill, the ``GET /api/skills`` row minus its dashboard-only fields."""
+
+    name: str
+    description: str = ""
+    category: str | None = None
+    enabled: bool = True
+
+
 class SkillsManageResult(Result):
-    """Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``;
-    ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``."""
+    """Shape follows the action: ``list`` → ``skills`` (category → names), or ``rows`` with
+    ``details``; ``search`` → ``results``; ``install`` → ``installed`` + ``name``;
+    ``enable``/``disable`` → ``name`` + ``enabled``; ``browse`` → ``items`` + paging;
+    ``inspect`` → ``info``."""
 
     skills: dict[str, list[str]] | None = None
+    rows: list[SkillRow] | None = None
+    enabled: bool | None = None
     results: list[SkillHubHit] | None = None
     installed: bool | None = None
     name: str | None = None

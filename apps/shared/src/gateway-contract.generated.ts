@@ -4252,18 +4252,23 @@ export interface ReloadMcpResult {
 }
 export type ReloadMcpStatus = 'confirm_required' | 'reloaded'
 export type ReloadMcpSession = 'applied' | 'unchanged' | 'busy'
-/** ``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size`` apply to ``browse``. */
+/** ``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size`` apply to ``browse``. ``name`` is the skill ``enable`` / ``disable`` act on (``query`` is accepted as the same field). ``list`` answers the cached category → names; ``details`` swaps that for live rows with descriptions and enabled state, and ``include_disabled`` adds the disabled skills to either shape. */
 export interface SkillsManageParams {
   profile?: string | null
   action?: SkillsAction
   query?: string | null
+  name?: string | null
   page?: number | null
   page_size?: number | null
+  details?: boolean
+  include_disabled?: boolean
 }
-export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect' | 'enable' | 'disable'
+/** Shape follows the action: ``list`` → ``skills`` (category → names), or ``rows`` with ``details``; ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``enable``/``disable`` → ``name`` + ``enabled``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
+  rows?: SkillRow[] | null
+  enabled?: boolean | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
@@ -4272,6 +4277,14 @@ export interface SkillsManageResult {
   total_pages?: number | null
   total?: number | null
   info?: SkillInspectInfo | null
+}
+/** One installed skill, the ``GET /api/skills`` row minus its dashboard-only fields. */
+export interface SkillRow {
+  name: string
+  description?: string
+  category?: string | null
+  enabled?: boolean
+  [key: string]: unknown
 }
 export interface SkillHubHit {
   name: string

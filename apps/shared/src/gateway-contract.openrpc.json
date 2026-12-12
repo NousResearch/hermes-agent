@@ -43415,20 +43415,59 @@
         "title": "SkillInspectInfo",
         "type": "object"
       },
+      "SkillRow": {
+        "additionalProperties": true,
+        "description": "One installed skill, the ``GET /api/skills`` row minus its dashboard-only fields.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Category"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SkillRow",
+        "type": "object"
+      },
       "SkillsAction": {
         "enum": [
           "list",
           "search",
           "install",
           "browse",
-          "inspect"
+          "inspect",
+          "enable",
+          "disable"
         ],
         "title": "SkillsAction",
         "type": "string"
       },
       "SkillsManageParams": {
         "additionalProperties": false,
-        "description": "``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size``\napply to ``browse``.",
+        "description": "``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size``\napply to ``browse``. ``name`` is the skill ``enable`` / ``disable`` act on (``query`` is accepted\nas the same field). ``list`` answers the cached category \u2192 names; ``details`` swaps that for live\nrows with descriptions and enabled state, and ``include_disabled`` adds the disabled skills to\neither shape.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -43458,6 +43497,18 @@
             "default": null,
             "title": "Query"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
           "page": {
             "anyOf": [
               {
@@ -43481,6 +43532,16 @@
             ],
             "default": null,
             "title": "Page Size"
+          },
+          "details": {
+            "default": false,
+            "title": "Details",
+            "type": "boolean"
+          },
+          "include_disabled": {
+            "default": false,
+            "title": "Include Disabled",
+            "type": "boolean"
           }
         },
         "title": "SkillsManageParams",
@@ -43488,7 +43549,7 @@
       },
       "SkillsManageResult": {
         "additionalProperties": false,
-        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names); ``search`` \u2192 ``results``;\n``install`` \u2192 ``installed`` + ``name``; ``browse`` \u2192 ``items`` + paging; ``inspect`` \u2192 ``info``.",
+        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names), or ``rows`` with\n``details``; ``search`` \u2192 ``results``; ``install`` \u2192 ``installed`` + ``name``;\n``enable``/``disable`` \u2192 ``name`` + ``enabled``; ``browse`` \u2192 ``items`` + paging;\n``inspect`` \u2192 ``info``.",
         "properties": {
           "skills": {
             "anyOf": [
@@ -43507,6 +43568,33 @@
             ],
             "default": null,
             "title": "Skills"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SkillRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rows"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enabled"
           },
           "results": {
             "anyOf": [

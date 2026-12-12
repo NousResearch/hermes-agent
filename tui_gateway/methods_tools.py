@@ -1405,9 +1405,69 @@ def _skills_browse(rid, params, query):
     return _ok(rid, browse(page=pg, page_size=int(params.get("page_size", 20))))
 
 
+def _skills_list(rid, params, query):
+    """``list``: the profile's skills.
+
+    The default answer is the memoized category → names the startup banner already pays for (the
+    banner cache is the cheap path and ``save_disabled_skills`` keeps it honest). ``details`` answers
+    live rows with descriptions and enabled state — the ``GET /api/skills`` parity the dashboard has
+    — and ``include_disabled`` adds the disabled skills to either shape."""
+    details = is_truthy_value(params.get("details"))
+    include_disabled = is_truthy_value(params.get("include_disabled"))
+    if not details and not include_disabled:
+        return _ok(rid, {"skills": _tools_mod("hermes_cli.banner").get_available_skills()})
+    from hermes_cli.config import load_config
+    from hermes_cli.skills_config import get_disabled_skills
+    from tools.skills_tool import find_all_skills, sort_skills
+
+    disabled = get_disabled_skills(load_config() or {})
+    skills = sort_skills(find_all_skills(skip_disabled=True))
+    if not include_disabled:
+        skills = [s for s in skills if s["name"] not in disabled]
+    if details:
+        return _ok(rid, {"rows": [
+            {"name": s["name"], "description": s["description"], "category": s["category"],
+             "enabled": s["name"] not in disabled} for s in skills]})
+    grouped: dict[str, list[str]] = {}
+    for s in skills:
+        grouped.setdefault(s["category"] or "general", []).append(s["name"])
+    return _ok(rid, {"skills": grouped})
+
+
+def _skills_set_enabled(rid, params, query, enabled: bool):
+    """``enable`` / ``disable``: rewrite ``skills.disabled`` for the profile this RPC is scoped to.
+
+    That is the same set ``PUT /api/skills/toggle`` and ``hermes skills`` write, through
+    ``save_disabled_skills`` (which also drops the banner's memoized list). Essential skills cannot
+    be disabled from any surface, so asking for it is an error rather than a silent no-op."""
+    from hermes_cli.config import load_config
+    from hermes_cli.skills_config import get_disabled_skills, save_disabled_skills
+    from tools.skills_tool import find_all_skills
+
+    name = _str_arg(params, "name") or query
+    if not name:
+        return _err(rid, 4063, "name required")
+    from agent.skill_utils import ESSENTIAL_SKILLS
+    if not enabled and name in ESSENTIAL_SKILLS:
+        return _err(rid, 4066, f"'{name}' is an essential skill and cannot be disabled")
+    if name not in {s["name"] for s in find_all_skills(skip_disabled=True)}:
+        return _err(rid, 4065, f"skill '{name}' not found")
+    config = load_config() or {}
+    disabled = get_disabled_skills(config)
+    if enabled:
+        disabled.discard(name)
+    else:
+        disabled.add(name)
+    save_disabled_skills(config, disabled)
+    # Answer the state that landed: an essential name is dropped inside save_disabled_skills.
+    return _ok(rid, {"name": name, "enabled": name not in get_disabled_skills(load_config() or {})})
+
+
 _SKILLS_ACTIONS = {
-    "list": lambda rid, params, query: _ok(rid, {"skills": _tools_mod("hermes_cli.banner").get_available_skills()}),
+    "list": _skills_list,
     "search": _skills_search, "install": _skills_install, "browse": _skills_browse,
+    "enable": lambda rid, params, query: _skills_set_enabled(rid, params, query, True),
+    "disable": lambda rid, params, query: _skills_set_enabled(rid, params, query, False),
     "inspect": lambda rid, params, query: _ok(
         rid, {"info": _tools_mod("hermes_cli.skills_hub").inspect_skill(query) or {}})}
 
@@ -1423,7 +1483,8 @@ def _run_action(rid, params: dict, table: dict, label: str, *extra) -> dict:
 
 @_scoped_rpc("skills.manage")
 def _(rid, params: dict) -> dict:
-    """list/install use the scoped profile's skills dir; search/browse/inspect hit the shared hub."""
+    """list/enable/disable/install use the scoped profile's skills dir and config;
+    search/browse/inspect hit the shared hub."""
     return _run_action(rid, params, _SKILLS_ACTIONS, "skills", params.get("query", ""))
 
 

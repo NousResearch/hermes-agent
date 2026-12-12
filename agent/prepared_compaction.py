@@ -34,8 +34,8 @@ that compaction or a session boundary supersedes is cancelled: its summary
 stream is closed instead of being billed to completion for nothing.
 
 State is per compressor. A completed summary outlives its agent: when the chat
-closes (the agent is released or evicted, the session ends or is rebound to
-another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
+closes (the agent is released or evicted, the session ends, the user switches
+to another chat, or the compressor is rebound to another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
 ``model_config``), and the next agent of that session loads it once, deleting the
 row, as a ready candidate under the same splice rules (fit checks run against
 the transcript it is restored into). A running pass is cancelled at close. /new
@@ -686,6 +686,15 @@ def release_for_agent(agent: Any) -> None:
     prepared = getattr(compressor, "prepared_compaction", None)
     if prepared is not None:
         prepared.save(compressor, "agent released", "agent_released")
+
+
+def save_for_agent(agent: Any) -> None:
+    """A chat switch (/resume, /branch) on *agent*, before it rebinds: save the completed summary of the chat it
+    leaves on that session's row, for when the user comes back."""
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if prepared is not None:
+        prepared.save(compressor, "chat switched", "chat_closed")
 
 
 def forget_saved(store: Any, session_id: Optional[str]) -> None:

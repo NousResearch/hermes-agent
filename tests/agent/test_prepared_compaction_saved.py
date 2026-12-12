@@ -1,6 +1,7 @@
 """A completed prepared summary survives its chat closing (``compression.prepare_ahead``).
 
-Closing the agent saves the summary on the session row; the next agent of that session splices it at its
+Closing the agent, or switching it to another chat, saves the summary on the session row; the next agent of
+that session (or the same agent switched back) splices it at its
 first automatic compaction, with no new summary call and none of the closed agent's per-call summary state
 (its summary model, its aux failure), and the row is consumed. /new deletes it, and a transcript that no
 longer matches refuses it.
@@ -8,6 +9,7 @@ longer matches refuses it.
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -51,14 +53,28 @@ def _record_into(events):
     return patch.object(pc, "_record", side_effect=lambda event, **d: events.append((event, d.get("reason"), d.get("origin"))))
 
 
-def test_a_closed_chat_s_summary_is_spliced_by_the_next_agent_of_the_session(tmp_path):
+@pytest.mark.parametrize("leave", ["close", "switch"])
+def test_a_closed_chat_s_summary_is_spliced_by_the_next_agent_of_the_session(tmp_path, leave):
+    from hermes_cli.cli_session_switch import _sync_agent_to_session
+
     db = storage_handle(tmp_path)
     seed_session(db, "S-SAVED", "test")
+    seed_session(db, "S-OTHER", "test")
     msgs, events = _messages(30)[1:], []
     with _record_into(events):
-        _close_with_ready_summary(db, msgs).close()
+        first = _close_with_ready_summary(db, msgs)
+        if leave == "close":
+            first.close()
+        else:  # classic CLI /resume onto another chat, on the same agent
+            cli = SimpleNamespace(agent=first, conversation_history=[])
+            _sync_agent_to_session(cli, "S-OTHER", parent_session_id="S-SAVED", reason="resume")
         assert _saved(db) is not None
-        second, calls = _agent(db, "S-SAVED"), []
+        if leave == "close":
+            second = _agent(db, "S-SAVED")
+        else:  # ... and /resume back to the original
+            _sync_agent_to_session(cli, "S-SAVED", parent_session_id="S-OTHER", reason="resume")
+            second = first
+        calls = []
         _stub_summaries(second, calls)
         second.context_compressor.summary_model = "new/aux"
         compressed, _ = second._compress_context(_grow(msgs, 6), "sys", approx_tokens=21_000, task_id="S-SAVED")

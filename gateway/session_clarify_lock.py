@@ -29,7 +29,8 @@ async def clarify_lock(connection, ref, params):
         # The same rule the closing response frame for this request id goes through.
         return may_settle(authority, actor, session_id, events)
     try:
-        remaining = lock_answer(request_id, question_id, answer, session_ok=entitled)
+        remaining = lock_answer(request_id, question_id, answer, session_ok=entitled,
+                                transport=connection.transport)
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
     if remaining is None:

@@ -99,15 +99,24 @@ RESTART_WAIT_WS_METHODS = frozenset({
     "ping", "runtime.describe", "session.resume", "session.detach", "session.events.since",
     "session.info", "session.list", "prompt.submit", "prompt.receipt", "session.interrupt",
     "approval.pending", "approval.received", "approval.respond", "clarify.respond", "clarify.lock",
+    "client.capabilities", "clarify.batch.lock", "clarify.batch.respond",
     # The folded handshake a reconnecting interactive client opens with: it reads replay and applies
     # the connection's capabilities, what ``session.events.since`` above may already do in the wait.
     "client.hello",
 })
 
 
-def ws_method_refused_while_draining(runner, method) -> bool:
+def ws_method_refused_while_draining(runner, method, params=None) -> bool:
     """True when an interactive WebSocket verb must be refused because *runner* is draining."""
-    return bool(getattr(runner, "_draining", False)) and method not in RESTART_WAIT_WS_METHODS
+    if not getattr(runner, "_draining", False):
+        return False
+    if method not in RESTART_WAIT_WS_METHODS:
+        return True
+    # Both handshake forms share the capabilities seam. Neither may start onboarding
+    # or alter the sticky device routing while the owner is draining.
+    declarations = (params or {}).get("capabilities") if method == "client.hello" else (
+        params if method == "client.capabilities" else None)
+    return isinstance(declarations, dict) and ("desktop_local" in declarations or "device" in declarations)
 
 _DRAIN_REQUEST_FILENAME = ".drain_request.json"
 # Drain-gated lifecycle actions complete in minutes; an hour bounds the wedge a leaked

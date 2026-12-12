@@ -37,6 +37,7 @@ async def hello(connection, ref, params):
     """Answer the folded handshake: capabilities, skin etag, every watermark's replay, open requests."""
     from tui_gateway.connection_capabilities import ClientCapabilitiesRefused, apply_client_capabilities
     from tui_gateway.contracts.canonical_hello import MAX_HELLO_SESSIONS
+    from tui_gateway.ws_legacy_fallback import legacy_fallback_allowed
 
     raw_caps = params.get("capabilities")
     if raw_caps is not None and not isinstance(raw_caps, dict):
@@ -44,11 +45,17 @@ async def hello(connection, ref, params):
     watermarks = _validated_map(params.get("watermarks"), "watermarks", MAX_HELLO_SESSIONS)
     epochs = _validated_map(params.get("session_epochs"), "session_epochs", MAX_HELLO_SESSIONS)
     profiles = _validated_map(params.get("session_profiles"), "session_profiles", MAX_HELLO_SESSIONS)
+    canonical = legacy_fallback_allowed(connection.actor, "client.capabilities")
+    # Keep connection-local attribution and per-session replay for narrower grants, but never use
+    # the fold to perform the privileged declarations the separate capability RPC would refuse.
+    if not canonical and raw_caps and any(key in raw_caps for key in (
+            "desktop_local", "device", "canonical_clarify_projection_v1")):
+        raise AuthorityRefusal("permission_denied", field="capabilities")
     try:
-        capabilities = apply_client_capabilities(connection.transport, raw_caps or {})
+        capabilities = apply_client_capabilities(connection.transport, raw_caps or {}, canonical=canonical)
     except ClientCapabilitiesRefused as exc:
         # Refused before anything else in the declaration took effect, as ``client.capabilities`` does.
-        raise AuthorityRefusal("invalid_params", field="capabilities.client", detail=exc.problem) from exc
+        raise AuthorityRefusal("invalid_params", field=f"capabilities.{exc.field}", detail=exc.problem) from exc
     replay, open_requests, seen = [], [], set()
     # Insertion order of ``watermarks`` is the client's own cursor order; nothing here re-sorts it.
     for session_id, last_seen in watermarks.items():
@@ -101,29 +108,14 @@ async def _session_replay(connection, session_id, last_seen, epoch, profile=None
         if target is not connection:
             from gateway.session_authorities import async_owner_scope
             async with async_owner_scope(target.authority):
-                await _adopt_before_restore(target, ref)
                 result = await target.events_since(ref, call)
         else:
-            await _adopt_before_restore(target, ref)
             result = await target.events_since(ref, call)
     except AuthorityRefusal as exc:
         return {**_EMPTY_WINDOW, "session_id": session_id, "error": exc.reason}, []
     waiting = result.get("open_requests") or []
     window = {key: value for key, value in result.items() if key != "open_requests"}
     return {"session_id": session_id, **window, "open_requests": None, "error": None}, waiting
-
-
-async def _adopt_before_restore(connection, ref):
-    """What ``AuthorityConnection.dispatch`` does before a per-session read of a session recovery never
-    restored (its compression catch-up commits in a worker, so the handler's restore only reads):
-    the fold reads many sessions in one request, so each gets the same step."""
-    authority = getattr(connection, "authority", None)
-    if (authority is None or getattr(authority, "retiring", False)
-            or ref.profile_id != getattr(authority, "profile_id", None)
-            or ref.session_id in getattr(authority, "sessions", {ref.session_id: None})):
-        return
-    from gateway.session_local_adoption import adopt_before_restore
-    await adopt_before_restore(authority, ref.session_id)
 
 
 def _skin_etag(connection) -> str:

@@ -22,6 +22,7 @@ import {
 } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { secondaryTileReconnect } from '@/store/gateway'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
@@ -87,6 +88,27 @@ function boundTileRuntimeId(
     runtimeIdByStoredSessionIdRef.current.get(storedSessionId) ??
     $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
   )
+}
+
+function tileResumeSetup(
+  storedSessionId: string,
+  options: Parameters<SessionTileDelegate['resumeTile']>[1],
+  runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
+  sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
+) {
+  // The tile can still own its runtime after the primary drops its lookup.
+  // Reconnect invalidates both bindings.
+  const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+  const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
+  const resumeRequestBaselineMessages = cached?.messages ?? []
+  const refreshTranscript = options?.refreshTranscript === true
+  const authoritativeSnapshot = options?.authoritativeSnapshot === true
+  const tileOwner = sessionTileOwnerRoute(storedSessionId)
+  // Live replay frames can repopulate the cache before the pane effect.
+  // A registered reconnect still owes its own socket a rebind.
+  const rebind = tileOwner && !authoritativeSnapshot ? secondaryTileReconnect(tileOwner, storedSessionId) : undefined
+
+  return { authoritativeSnapshot, cached, existing, rebind, refreshTranscript, resumeRequestBaselineMessages }
 }
 
 /** REST read scope for a tile's resolved owner (connection-scoped owners read their target profile). */
@@ -542,14 +564,9 @@ export function useSessionTileDelegate({
         )
       },
       resumeTile: async (storedSessionId, options) => {
-        // A retained tile can still own its runtime after the primary view drops
-        // its reverse lookup. Reconnect invalidates both bindings.
-        const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
-
-        const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
-        const resumeRequestBaselineMessages = cached?.messages ?? []
-        const refreshTranscript = options?.refreshTranscript === true
-        const authoritativeSnapshot = options?.authoritativeSnapshot === true
+        const setup = tileResumeSetup(storedSessionId, options, runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef)
+        const { cached, existing, rebind, refreshTranscript, resumeRequestBaselineMessages } = setup
+        let { authoritativeSnapshot } = setup
 
         // Warm path: reuse a live binding — but only when it still carries a
         // transcript (or is mid-turn, where messages legitimately stream in).
@@ -562,7 +579,7 @@ export function useSessionTileDelegate({
         // warm snapshot is whatever the tile last painted, and cron bot-chat
         // deliveries that landed while the panel's WS was down never arrive
         // as realtime events (#96183).
-        if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot) {
+        if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot && !rebind) {
           publishSessionState(existing, cached)
 
           return existing
@@ -574,14 +591,13 @@ export function useSessionTileDelegate({
         // launch-profile DB and fork the conversation into the wrong profile —
         // the same cross-profile bleed the recovery resumes had (#67603).
         const owner = await ownerForStoredSession(storedSessionId)
-
         const restScope = tileRestScope(owner)
 
         const prefetchPromise = authoritativeSnapshot
           ? Promise.resolve(null)
           : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
 
-        if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
+        if (!rebind && !authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
           const prefetch = await prefetchPromise
 
           // A long turn can push every rendered row off the newest page; read
@@ -620,8 +636,15 @@ export function useSessionTileDelegate({
         // REST read routes no live session at all.
         const outcome = await resumeWithStoredTranscriptFallback(
           storedSessionId,
-          () => {
+          async () => {
             assertSessionOwnerResolved(owner, { method: 'session.resume', sessionId: storedSessionId })
+
+            if (rebind) {
+              const result = await rebind.resume()
+              authoritativeSnapshot = result.authoritativeSnapshot
+
+              return result.resumed
+            }
 
             return singleFlightSessionResume(
               storedSessionId,
@@ -649,7 +672,7 @@ export function useSessionTileDelegate({
           }
         )
 
-        const prefetch = await prefetchPromise
+        const prefetch = authoritativeSnapshot ? null : await prefetchPromise
 
         if (outcome.mode === 'read-only') {
           const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
@@ -691,6 +714,7 @@ export function useSessionTileDelegate({
           restScope
         )
 
+        rebind?.assertCurrent()
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
 
         // Another resume/rebind won while this request was in flight. Do not

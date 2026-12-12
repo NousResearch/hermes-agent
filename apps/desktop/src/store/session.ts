@@ -1676,11 +1676,10 @@ export const requestSessionResume = (
   sessionId: string,
   ownerRoute?: SessionOwnerRoute,
   options?: { authoritativeSnapshot?: boolean }
-) => {
+): boolean => {
   const id = sessionId.trim()
-
   if (!id) {
-    return
+    return false
   }
 
   // A chat on its way out must never be re-selected. The push path
@@ -1690,7 +1689,7 @@ export const requestSessionResume = (
   // not found" for a chat the user deliberately removed. Filtering at the
   // producer means no consumer has to re-derive "is this id doomed".
   if (isSessionRemovalPending(id)) {
-    return
+    return false
   }
 
   if (ownerRoute) {
@@ -1703,6 +1702,7 @@ export const requestSessionResume = (
     sequence: ++sessionResumeRequestSequence,
     sessionId: id
   })
+  return true
 }
 
 export const setResumeExhaustedSessionId = (next: Updater<string | null>) => updateAtom($resumeExhaustedSessionId, next)

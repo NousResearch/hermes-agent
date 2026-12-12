@@ -138,15 +138,16 @@ _WS_STALLED_DRAIN_WAIT_S = 1.0
 # Bounded under the Desktop's 30 s request deadline; a start still running then is refused
 # retryably (``runtime_draining``).
 _WS_PROFILE_START_WAIT_S = 20.0
-# A viewer's answer to an open server→client request (its response frame, a batch clarify's
-# ``clarify.lock``) settles in memory and never queues: the serial lane may be running the very handler
-# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``).
-_WS_ANSWER_METHODS = frozenset({"clarify.lock"})
 
 
-def _answers_open_request(req: Any) -> bool:
+def _answers_open_request(req: Any, *, native: bool) -> bool:
+    # These handlers settle live requests only. The serial lane may be running the handler
+    # that waits for the answer (e.g. a plugin's ctx.ask_choice under slash.exec).
+    from gateway.session_clarify_batch import LIVE_BATCH_HANDLERS
     from tui_gateway.server_requests import is_response_frame
-    return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
+    return isinstance(req, dict) and (
+        is_response_frame(req) or req.get("method") == "clarify.lock"
+        or (native and req.get("method") in LIVE_BATCH_HANDLERS))
 
 # Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
 # a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
@@ -715,7 +716,7 @@ class _WSDispatchLanes:
 
     async def queue_request(self, req: Any) -> None:
         """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
-        if _answers_open_request(req):
+        if _answers_open_request(req, native=self.authority_connection is not None):
             await self.dispatch_one(req)
             return
         method = req.get("method") if isinstance(req, dict) else None

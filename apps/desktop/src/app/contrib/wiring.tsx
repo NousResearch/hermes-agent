@@ -636,6 +636,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const { handleGatewayEvent, handleServerRequest } = useMessageStream({
     activeGatewayProfile,
     activeSessionIdRef,
+    canResumeReplayGap: id => currentView === 'chat' && getRoutedStoredSessionId() === id && !creatingSessionRef.current,
     hydrateFromStoredSession,
     queryClient,
     refreshHermesConfig,

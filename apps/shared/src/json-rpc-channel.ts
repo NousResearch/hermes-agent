@@ -1,13 +1,6 @@
-import type {
-  CanonicalClientIdentity,
-  ClientCapabilitiesResult
-} from './gateway-contract.generated.js'
+import type { CanonicalClientIdentity, ClientCapabilitiesResult } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
-import {
-  decideLivenessForceClose,
-  LIVENESS_REPROBE_DELAY_MS,
-  probeGatewayLiveness
-} from './gateway-liveness-policy.js'
+import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS, probeGatewayLiveness } from './gateway-liveness-policy.js'
 import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
 
 export type GatewayRequestId = number | string
@@ -191,6 +184,8 @@ export interface JsonRpcRequestChannelOptions {
    * A self-declared label for attribution only. A host that names none (the default) sends nothing.
    */
   clientIdentity?: () => CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null>
+  /** Select canonical clarification batches only after the backend offers them on this connection. */
+  canonicalClarifyProjection?: () => boolean
   /**
    * Read after each generation's capabilities answer, and again on `redeclareDevice()`: the user's
    * own computer this client lets a backend on ANOTHER machine act on (`client.capabilities`
@@ -230,9 +225,19 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  deferOpenRequests: boolean
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
+}
+
+function frameArrival(): { received: Promise<void>; resolve: () => void } {
+  let resolve = () => {}
+  const received = new Promise<void>(done => {
+    resolve = done
+  })
+
+  return { received, resolve }
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
@@ -303,6 +308,10 @@ export class JsonRpcRequestChannel {
   private backendCountsDeclines = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
+  private projectionSelected = false
+  private usedUnnegotiatedProjection = false
+  private firstFrame: { received: Promise<void>; resolve: () => void } | null = null
+
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
@@ -351,6 +360,7 @@ export class JsonRpcRequestChannel {
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
       clientIdentity: options.clientIdentity ?? (() => null),
+      canonicalClarifyProjection: options.canonicalClarifyProjection ?? (() => false),
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
       desktopLocal: options.desktopLocal ?? (() => false),
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
@@ -374,6 +384,10 @@ export class JsonRpcRequestChannel {
     return this.options.requestTimeoutMs
   }
 
+  get canonicalClarifyProjection(): boolean {
+    return this.projectionSelected
+  }
+
   /** Whether the bound generation's canonical owner admits `clarify_batch` on `prompt.submit`. */
   get clarifyBatch(): boolean {
     return this.backendClarifyBatch
@@ -393,11 +407,6 @@ export class JsonRpcRequestChannel {
   /** Whether the bound generation's backend supports cursor-paged `projects.tree` / `projects.project_sessions`. */
   get projectSessionsPaging(): boolean {
     return this.backendProjectSessionsPaging
-  }
-
-  /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
-  waitForCapabilities(): Promise<void> {
-    return this.capabilitiesReady ?? Promise.resolve()
   }
 
   get connected(): boolean {
@@ -420,6 +429,10 @@ export class JsonRpcRequestChannel {
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
     this.backendClarifyBatch = false
+    this.projectionSelected = false
+    this.usedUnnegotiatedProjection = false
+    this.firstFrame?.resolve()
+    this.firstFrame = this.options.canonicalClarifyProjection() ? frameArrival() : null
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
@@ -436,11 +449,66 @@ export class JsonRpcRequestChannel {
     }
   }
 
+  /** Wait for capability negotiation, including a supported representation selection. A recovery
+   * caller may bound the wait by its own request budget and abandon a replaced connection. */
+  async waitForCapabilities(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+    if (timeoutMs === undefined && !signal) {
+      return this.capabilitiesReady ?? Promise.resolve()
+    }
+
+    const transport = this.transport
+    // Native Desktop can issue a request at transport-open, before protocol-ready. A peer that
+    // actually talks without a ready frame stays in the legacy representation until the next dial.
+    const ready = this.firstFrame
+      ? this.firstFrame.received.then(() => {
+          if (this.transport === transport && !this.capabilitiesReady) {
+            this.usedUnnegotiatedProjection = true
+          }
+
+          return this.transport === transport ? this.capabilitiesReady : undefined
+        })
+      : (this.capabilitiesReady ?? Promise.resolve())
+
+    signal?.throwIfAborted()
+    await new Promise<void>((resolve, reject) => {
+      const timer =
+        timeoutMs !== undefined && timeoutMs > 0
+          ? setTimeout(() => finish(new Error('Capability negotiation timed out')), timeoutMs)
+          : undefined
+      const abort = () => finish(new DOMException('Aborted', 'AbortError'))
+      const finish = (error?: Error) => {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+        }
+        signal?.removeEventListener('abort', abort)
+
+        if (error) {
+          reject(error)
+        } else {
+          resolve()
+        }
+      }
+
+      signal?.addEventListener('abort', abort, { once: true })
+      void ready.then(
+        () => finish(),
+        error => finish(error)
+      )
+    })
+
+    if (this.transport !== transport) {
+      throw new Error('Capability connection changed')
+    }
+  }
+
   /** Drop the transport and fail every in-flight call with `error`. */
   detach(error: Error): void {
     this.stopHeartbeat()
     this.transport = null
+    this.firstFrame?.resolve()
+    this.firstFrame = null
     // Nothing is known about the next backend until its own `client.capabilities` answer.
+    this.projectionSelected = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
@@ -461,7 +529,8 @@ export class JsonRpcRequestChannel {
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal,
-    notConnectedError: () => Error = () => new Error('gateway not connected')
+    notConnectedError: () => Error = () => new Error('gateway not connected'),
+    deferOpenRequests = false
   ): Promise<T> {
     const transport = this.transport
 
@@ -485,6 +554,7 @@ export class JsonRpcRequestChannel {
       }
 
       const pending: PendingCall = {
+        deferOpenRequests,
         resolve: value => {
           detachAbort()
           resolve(value as T)
@@ -682,7 +752,9 @@ export class JsonRpcRequestChannel {
 
     const call = this.pending.get(id)
 
-    if (!call) { return }
+    if (!call) {
+      return
+    }
     this.recordLiveness()
     this.clearPending(id)
 
@@ -698,7 +770,9 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    if (!call.deferOpenRequests) {
+      this.deliverOpenRequests(frame.result)
+    }
     call.resolve(frame.result)
   }
 
@@ -722,6 +796,8 @@ export class JsonRpcRequestChannel {
     if (!frame || typeof frame !== 'object') {
       return null
     }
+
+    this.firstFrame?.resolve()
 
     if (this.options.heartbeatLiveness === 'any-inbound') {
       this.recordLiveness()
@@ -769,6 +845,10 @@ export class JsonRpcRequestChannel {
     const transport = this.transport
     const hello = this.options.helloHandshake
 
+    if (this.options.canonicalClarifyProjection() && this.capabilitiesReady) {
+      return
+    }
+
     if (!hello || ready.payload?.resumed_handshake !== true) {
       this.capabilitiesReady = this.probeCapabilities(transport)
       this.announceClient(transport)
@@ -776,11 +856,59 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    this.capabilitiesReady = this.request<HelloHandshakeResult | null>('client.hello', hello.params(), hello.timeoutMs)
+    const params = hello.params()
+    const selectsProjection = this.options.canonicalClarifyProjection()
+
+    this.capabilitiesReady = this.request<HelloHandshakeResult | null>(
+      'client.hello',
+      params,
+      hello.timeoutMs,
+      undefined,
+      undefined,
+      selectsProjection
+    )
       .then(
-        result => {
+        async result => {
+          if (this.transport !== transport) {
+            return
+          }
+
+          this.adoptCapabilities(result?.capabilities_result)
+
+          if (selectsProjection) {
+            await this.selectClarifyProjection(transport, result?.capabilities_result)
+
+            if (this.transport !== transport) {
+              return
+            }
+
+            if (this.projectionSelected && Object.keys(params.watermarks ?? {}).length > 0) {
+              // Before selection the fold has neither the canonical registry nor its watermark,
+              // even if no raw clarification handle was visible. Re-read on the selected socket
+              // and never deliver pre-selection handles.
+              try {
+                result = await this.request<HelloHandshakeResult | null>(
+                  'client.hello',
+                  params,
+                  hello.timeoutMs,
+                  undefined,
+                  undefined,
+                  true
+                )
+              } catch {
+                if (this.transport === transport) {
+                  hello.onUnsupported()
+                }
+
+                return
+              }
+            }
+            if (this.transport === transport) {
+              this.deliverOpenRequests(result)
+            }
+          }
+
           if (this.transport === transport) {
-            this.adoptCapabilities(result?.capabilities_result)
             hello.onResult(result ?? {})
           }
         },
@@ -813,9 +941,33 @@ export class JsonRpcRequestChannel {
       .then(result => {
         if (this.transport === transport) {
           this.adoptCapabilities(result)
+
+          return this.selectClarifyProjection(transport, result)
         }
       })
       .catch(() => undefined)
+  }
+
+  private async selectClarifyProjection(
+    transport: JsonRpcTransport | null,
+    result?: Partial<ClientCapabilitiesResult> | null
+  ): Promise<void> {
+    if (
+      !transport ||
+      result?.canonical_clarify_projection_v1 !== true ||
+      this.usedUnnegotiatedProjection ||
+      !this.options.canonicalClarifyProjection()
+    ) {
+      return
+    }
+
+    const selected = await this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', {
+      canonical_clarify_projection_v1: true
+    }).catch(() => null)
+
+    if (this.transport === transport && selected?.canonical_clarify_projection_v1 === true) {
+      this.projectionSelected = true
+    }
   }
 
   /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */
@@ -887,7 +1039,9 @@ export class JsonRpcRequestChannel {
 
     this.announcedTo = transport
     void Promise.resolve(this.options.clientIdentity())
-      .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
+      .then(client =>
+        client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined
+      )
       .catch(() => undefined)
   }
 

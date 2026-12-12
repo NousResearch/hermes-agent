@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 import sqlite3
 import uuid
 
@@ -18,7 +19,24 @@ from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 
+if TYPE_CHECKING:
+    from tui_gateway.contracts.registry import MethodContract
+
 logger = logging.getLogger(__name__)
+
+
+async def _dispatch_live_batch(connection, handler, contract: 'MethodContract | None', ref, params, original_params,
+                               rid, method):
+    from tui_gateway.contracts.registry import check_params_accepted, check_result, unknown_method_message
+
+    if contract is None:
+        return {'jsonrpc': '2.0', 'id': rid, 'error': {
+            'code': -32601, 'message': unknown_method_message(method), 'data': {'reason': 'unknown_method'}}}
+    # The socket reader handles answers inline. Never enter owner-scope preparation or restore here.
+    result = await handler(connection, ref, params)
+    check_params_accepted(contract, original_params)
+    check_result(contract, result)
+    return {'jsonrpc': '2.0', 'id': rid, 'result': result}
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
@@ -338,8 +356,9 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
-        from gateway.session_clarify_lock import clarify_lock
-        handlers['clarify.lock'] = partial(clarify_lock, self)
+        from gateway.session_clarify_batch import LIVE_BATCH_HANDLERS, batch_capabilities
+        handlers['client.capabilities'] = partial(batch_capabilities, self)
+        handlers.update({name: partial(handler, self) for name, handler in LIVE_BATCH_HANDLERS.items()})
         from gateway.session_connections import handlers as connection_handlers
         handlers.update(connection_handlers(self))
         from gateway.session_handoff import handlers as handoff_handlers
@@ -357,6 +376,7 @@ class AuthorityConnection:
         return handlers
 
     async def dispatch(self, request):
+        from gateway.session_clarify_batch import LIVE_BATCH_HANDLERS
         from gateway.session_server_requests import is_response_frame
         if is_response_frame(request):
             # A viewer answering one of the owner's server→client requests (the sudo prompt): a
@@ -372,7 +392,8 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
-        if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
+        if self._operator is True and ws_method_refused_while_draining(
+                getattr(self.authority, 'runner', None), method, params):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.
             exc = AuthorityRefusal('runtime_draining')
@@ -418,15 +439,20 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+        live_batch = LIVE_BATCH_HANDLERS.get(method)
+        if (live_batch is None and method != 'session.events.since'
+                and not getattr(getattr(authority, 'runner', None), '_draining', False)
+                and isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
             # A first read of a session recovery never restored: its compression catch-up (#140060)
             # commits in a worker here, so the handler's synchronous restore only reads.
             from gateway.session_local_adoption import adopt_before_restore
             await adopt_before_restore(authority, ref.session_id)
-        handlers = self.handlers()
         try:
+            if live_batch is not None:
+                return await _dispatch_live_batch(self, live_batch, contract, ref, params, original_params, rid, method)
+            handlers = self.handlers()
             from gateway.session_group_controls import GROUP_METHODS, dispatch_group_control
             # Every handler reads config/jobs/policy for the OWNING profile: enter its home so
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
@@ -839,8 +865,8 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
+        from gateway.session_clarify_batch import batch_snapshot
         from gateway.session_queue_hold import queue_held
-        from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
@@ -858,8 +884,8 @@ class AuthorityConnection:
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
-                'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
-                                               snapshot.handle.ref.session_id)}
+                **batch_snapshot(self, self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
+                                 snapshot.handle.ref.session_id)}
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
@@ -899,14 +925,18 @@ class AuthorityConnection:
         return result
 
     async def events_since(self, ref, params):
+        from gateway.session_local_adoption import prepare_event_replay
+        await prepare_event_replay(self.authority, ref)
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')
         if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
             raise AuthorityRefusal('invalid_params')
-        from gateway.session_server_requests import open_requests
+        from gateway.session_clarify_batch import batch_snapshot
         stream = self.authority.sessions[ref.session_id].event_stream
-        replay = stream.since(epoch, sequence)
+        with stream.lock:
+            replay = stream.since(epoch, sequence)
+            recovery = batch_snapshot(self, stream, ref.session_id)
         # A read by a viewer holding the session (clarify recovery), or one this connection itself
         # detached (a backgrounded tab's probe), is no reconnect: its next resume is a real open. A
         # read from a connection that never held it cannot be told from a reconnect's, and counts as one.
@@ -915,7 +945,7 @@ class AuthorityConnection:
         if not replay['snapshot_required']:
             self.replay_cursors[ref.session_id] = (
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
-        return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
+        return {**replay, **recovery}
 
     async def submit(self, ref, params):
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
@@ -1006,8 +1036,10 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'clarify_projection'}
         if forbidden:
+            raise AuthorityRefusal('invalid_params')
+        if params.get('clarify_projection') is not None and not getattr(self.transport, 'canonical_clarify_projection', False):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:

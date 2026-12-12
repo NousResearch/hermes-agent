@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
@@ -20,9 +20,52 @@ from .groups_bot_relay import (
     GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
+from .liveness import ClientCapabilitiesParams, ClientCapabilitiesResult
+from .server_requests import CanonicalClarifyIdentity
 from .registry import canonical_method, canonical_namespace, method
 
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
+
+
+canonical_method('client.capabilities', params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,
+                 doc='Advertise support, then explicitly select canonical batch projection v1 per connection.')
+
+
+class CanonicalBatchParams(Params):
+    session_id: str = Field(min_length=1, strict=True)
+    request_id: str = Field(min_length=1, strict=True)
+    identity: CanonicalClarifyIdentity
+    profile: str | None = None
+
+
+class CanonicalBatchLockParams(CanonicalBatchParams):
+    question_id: str = Field(min_length=1, strict=True)
+    answer: str | list[str] | None
+
+
+class CanonicalBatchTerminal(Result):
+    answers: dict[str, str | None]
+    outcome: Literal['submitted', 'cancelled', 'timed_out', 'declined']
+
+    @model_validator(mode='after')
+    def decline_has_no_answers(self):
+        if self.outcome == 'declined' and self.answers:
+            raise ValueError('a viewer decline must have empty answers')
+        return self
+
+
+class CanonicalBatchRespondParams(CanonicalBatchParams):
+    result: CanonicalBatchTerminal
+
+
+class CanonicalBatchRespondResult(Result):
+    status: Literal['ok', 'expired']
+
+
+canonical_method('clarify.batch.lock', params=CanonicalBatchLockParams, result=ClarifyLockResult,
+                 doc='Exact-identity per-question lock against the existing native batch waiter.')
+canonical_method('clarify.batch.respond', params=CanonicalBatchRespondParams, result=CanonicalBatchRespondResult,
+                 doc='Exact-identity batch settlement, or a viewer-local decline with empty answers.')
 
 
 class CanonicalSessionRef(Result):

@@ -65,12 +65,18 @@ import {
   secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
+import {
+  markSecondaryTileReplayGap,
+  matchSecondaryTileReplay,
+  resetSecondaryTileBindings
+} from '@/store/gateway-tile-reconnect'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
-import { setConnection, setGatewayState } from '@/store/session'
+import { $gatewayState, setConnection, setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+export { finishSecondaryTileReconnect, secondaryTileReconnect } from '@/store/gateway-tile-reconnect'
 
 // ── Multi-profile gateway routing ──────────────────────────────────────────
 // Concurrent sessions across profiles need concurrent sockets: the renderer's
@@ -546,36 +552,16 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   }
 
   const dial = (async () => {
-    // A secondary can be reopened directly by the next routed user action, without passing through
-    // reconnectSecondary(). Its previous backend may have been respawned, so every stored→runtime
-    // binding for this exact scope is process-local stale state. Invalidate BEFORE connect publishes
-    // `open`: otherwise an eager route effect / submit can send the old runtime id in the narrow
-    // window between the new socket opening and post-connect cleanup.
-    //
-    // Dynamic import keeps the existing session-states → gateway module cycle
-    // open. Awaiting it is intentional: correctness at the generation boundary
-    // outranks the single local-module microtask this adds to a reconnect.
     const openedScopes = openedSecondaryScopes()
     const reopening = entry.lastOpenedAt > 0 || entry.connection !== null || openedScopes.has(entry.scope)
     let reconcileBusyAfterOpen: null | (() => void) = null
 
     if (reopening) {
       try {
-        const { reconcileBusyStatesOnReconnect, resetRouteOwnedTileRuntimeBindings, resetTileRuntimeBindings } =
-          await import('@/store/session-states')
-
-        const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
-
-        // Only the window's ambient gateway carries un-owned tiles and the main
-        // thread. A background route (e.g. a relay request lease that disposed
-        // its socket after the last tick) can only have minted runtimes for
-        // tiles that name it as their owner route.
-        if (g.activeKey === entry.scope) {
-          resetTileRuntimeBindings(scope)
-        } else {
-          resetRouteOwnedTileRuntimeBindings(scope)
-        }
-
+        // Await the reset before opening the socket; load the store lazily to avoid a cycle.
+        const sessionStates = await import('@/store/session-states')
+        const { reconcileBusyStatesOnReconnect } = sessionStates
+        resetSecondaryTileBindings(entry, g.activeKey === entry.scope, sessionStates)
         reconcileBusyAfterOpen = () => reconcileBusyStatesOnReconnect(entry.scope)
       } catch {
         // Best effort for partial test/HMR graphs. Production always loads the
@@ -831,7 +817,12 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
-  const gateway = new HermesGateway({ dialTarget: () => secondaryDialTarget(entry), workingSessionCount: () => secondaryWorkCount(entry) })
+  const gateway = new HermesGateway({
+    dialTarget: () => secondaryDialTarget(entry),
+    workingSessionCount: () => secondaryWorkCount(entry),
+    tileRebindOwnsReplay: (cursorId, ownerProfile) =>
+      Boolean(matchSecondaryTileReplay(entry.tileRebinds, cursorId, ownerProfile) && $gatewayState.get() === 'open')
+  })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {
@@ -873,6 +864,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
       canonicalOwnerProfile(event) ?? profile
     )
 
+    markSecondaryTileReplayGap(entry, scopedEvent)
     g.config?.onEvent(scopedEvent)
     releaseTerminalTurnLease(entry.scope, event)
   })

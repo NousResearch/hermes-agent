@@ -17,7 +17,7 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -47,7 +47,13 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { finishSecondaryTileReconnect } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import {
+  $tileReconnectGeneration,
+  registerMountedSessionTile,
+  TileReconnectSuperseded
+} from '@/store/gateway-tile-reconnect'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
@@ -478,11 +484,18 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const runtimeId = tile?.runtimeId ?? null
   const gatewayOpen = useStore($gatewayState) === 'open'
   const delegateRevision = useStore($sessionTileDelegateRevision)
-  const resumingRef = useRef(false)
+  const $reconnectGeneration = useMemo(
+    () => computed($tileReconnectGeneration, generations => generations.get(storedSessionId)),
+    [storedSessionId]
+  )
+  const reconnectGeneration = useStore($reconnectGeneration)
+  const resumingRef = useRef<{ generation: symbol | undefined } | null>(null)
   const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
   // Same quiet window as the primary thread: a warm tile resume usually lands
   // before the timer, so it never flashes the loader (HADESK-620).
   const showSessionSpinner = useDelayedLoading(!runtimeId)
+
+  useLayoutEffect(() => registerMountedSessionTile(storedSessionId), [storedSessionId])
 
   const storedSessionStillExists = useCallback(
     () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
@@ -543,7 +556,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       !shouldResumeSessionTile({
         gatewayOpen,
         removalPending: isSessionRemovalPending(storedSessionId),
-        resuming: resumingRef.current,
+        resuming: resumingRef.current !== null && resumingRef.current.generation === reconnectGeneration,
         runtimeId,
         tileError: tile?.error
       })
@@ -557,12 +570,28 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       return
     }
 
-    resumingRef.current = true
+    const attempt = { generation: reconnectGeneration }
+    resumingRef.current = attempt
+    const current = () => resumingRef.current === attempt && $reconnectGeneration.get() === reconnectGeneration
+    const finishReconnect = () => {
+      if (ownerRoute && reconnectGeneration) {
+        finishSecondaryTileReconnect(ownerRoute, storedSessionId, reconnectGeneration)
+      }
+    }
 
     delegate
       .resumeTile(storedSessionId)
-      .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
+      .then(id => {
+        if (current()) {
+          patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
+          finishReconnect()
+        }
+      })
       .catch(async (err: unknown) => {
+        if (!current() || err instanceof TileReconnectSuperseded) {
+          return
+        }
+        finishReconnect()
         const message = err instanceof Error ? err.message : String(err)
 
         if (!/session not found|\b404\b/i.test(message)) {
@@ -577,24 +606,35 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // retried by the user, but must never be deleted on an inconclusive
         // reconnect-time lookup.
         const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
-        const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+        const currentTile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
         const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
         const error = sessionTileResumeFailure(
           message,
           Boolean(durableSession),
-          Boolean(current && !current.runtimeId),
+          Boolean(currentTile && !currentTile.runtimeId),
           identityChanged
         )
 
-        if (error) {
+        if (error && current()) {
           patchSessionTile(storedSessionId, { error })
         }
       })
       .finally(() => {
-        resumingRef.current = false
+        if (resumingRef.current === attempt) {
+          resumingRef.current = null
+        }
       })
-  }, [delegateRevision, gatewayOpen, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [
+    $reconnectGeneration,
+    delegateRevision,
+    gatewayOpen,
+    ownerRoute,
+    reconnectGeneration,
+    runtimeId,
+    storedSessionId,
+    tile?.error
+  ])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

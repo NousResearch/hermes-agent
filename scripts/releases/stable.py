@@ -1103,7 +1103,7 @@ def windows_baseline(env: dict) -> None:
                               archive=previous["archive"])
     if not old_has_update_drain(previous["commit"]):
         _skip_not_applicable(env, f"skipped: OLD {previous['tag']} lacks the update drain (#168133); "
-                                  "v1.0.x cannot update in-app while its gateway runs")
+                                  "v1.0.0-v1.0.2 cannot update in-app while its gateway runs")
         return
     rows = [{"arch": old[target]["arch"], "id": target.replace("/", "-"), "old": old[target]["tag"],
              "old_row": old[target], "manifest": transition_manifest_url(base, archive, target)}

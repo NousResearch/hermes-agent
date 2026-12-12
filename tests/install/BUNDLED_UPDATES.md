@@ -32,14 +32,14 @@ Before #168133 a packaged Windows app quits for an in-app update while the gatew
 
 `windows-baseline` (`scripts/releases/stable.py` `windows_baseline`) therefore reads OLD's release tree before any runner installs OLD. If the tree has no `hermes_cli/windows_package_update_gateways.py` (v1.0.0 to v1.0.2):
 - it plans no Windows leg and emits `baseline=not-applicable`;
-- it logs `::notice title=Windows signed-package acceptance not applicable::skipped: OLD vX lacks the update drain (#168133); v1.0.x cannot update in-app while its gateway runs`, plus the same line in the job summary.
+- it logs `::notice title=Windows signed-package acceptance not applicable::skipped: OLD vX lacks the update drain (#168133); v1.0.0-v1.0.2 cannot update in-app while its gateway runs`, plus the same line in the job summary.
 
 `windows-packaged` and `windows-packaged-wait` are then skipped, and the gate (`require_gate`, `NO_UPGRADE_ARM`) expects exactly that:
 - **It never blocks publication.** A not-applicable arm passes only as `skipped`, only on the planner's own successful output. A run arm under a not-applicable planner blocks.
 - **It never counts as a pass.** Auto-waive counts only legs that ran (`waiver.emptied`), so a skipped Windows leg never lets another Windows failure be waived.
 - **The next release still gets its Windows smokes.** The leg starts running again once the published stable has the drain, so the release after the first drain-capable stable is the first one this leg upgrades from.
 
-For users still on v1.0.x, the advice proven live (run 48940779102, v1.0.0 → v1.0.2 x64) is: **if the update fails, end the Hermes gateway process (`python.exe`), then click Update in the "Update Hermes Agent?" App Installer window.** In that run the swap, the automatic relaunch, the leftover-process check, NEW health and data carry-over all passed. `hermes gateway stop` was not proven at that point: with the update pending, App Installer holds a CLI launch behind its own update window.
+For users still on v1.0.0–v1.0.2, the advice proven live (run 48940779102, v1.0.0 → v1.0.2 x64) is: **if the update fails, end the Hermes gateway process (`python.exe`), then click Update in the "Update Hermes Agent?" App Installer window.** In that run the swap, the automatic relaunch, the leftover-process check, NEW health and data carry-over all passed. `hermes gateway stop` was not proven at that point: with the update pending, App Installer holds a CLI launch behind its own update window.
 
 ## Proof boundaries
 

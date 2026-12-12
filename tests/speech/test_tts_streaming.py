@@ -1097,7 +1097,7 @@ def test_openai_streamer_honors_endpoint_reported_rate_in_wav_playback(monkeypat
 
     monkeypatch.setattr(sp._StreamerPlayback, "_device_usable", lambda self: False)
     with patch("speech.voice.mode.play_audio_file", side_effect=_fake_play):
-        playback = sp._StreamerPlayback(streamer, threading.Event())
+        playback = sp._StreamerPlayback(streamer, threading.Event(), sp._FailureNotice(None))
         playback.speak("One sentence.")
         playback.finish()
     assert streamer.sample_rate == 44100

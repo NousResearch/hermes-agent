@@ -88,6 +88,9 @@ class TestThirdPartyCardRows:
 
     @pytest.mark.parametrize("model_id, card_window", [
         ("us.amazon.nova-2-lite-v1:0", 1_000_000),
+        ("amazon.ergo-1.0", 1_000_000),
+        ("us.amazon.ergo-1.0", 1_000_000),
+        ("global.amazon.ergo-1.0", 1_000_000),
         ("ai21.jamba-1-5-large-v1:0", 256_000),
         ("google.gemma-4-31b", 256_000),
         ("minimax.minimax-m2.5", 196_000),

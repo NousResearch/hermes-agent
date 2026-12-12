@@ -236,6 +236,69 @@ class _SounddevicePlayoutSink:
             logger.debug("Grok Voice speaker close failed", exc_info=True)
 
 
+@dataclass
+class _HeardItem:
+    """An assistant audio item on its way out: each chunk handed to the speaker (its start on the
+    playout clock and its length, seconds) and how many chunks still wait in the queue."""
+
+    item_id: str
+    content_index: int
+    chunks: list[tuple[float, float]]
+    queued: int = 0
+
+    def end(self) -> float:
+        return self.chunks[-1][0] + self.chunks[-1][1] if self.chunks else 0.0
+
+    def unfinished(self, now: float) -> bool:
+        return self.queued > 0 or now < self.end()
+
+    def heard_ms(self, now: float) -> int:
+        """Milliseconds heard by ``now``: gaps between chunks (an underrun) are not audio."""
+        return round(1000 * sum(min(max(0.0, now - at), length) for at, length in self.chunks))
+
+
+class _HeardLedger:
+    """Which assistant audio the user actually heard, per item (the Desktop's ``heardMs``,
+    grok-live.ts). A barge-in cuts each unfinished item at its heard length with
+    ``conversation.item.truncate``, so the model's memory holds only what was said aloud; an item
+    still queued was heard for zero ms. Thread-safe: audio arrives on the receive thread and is
+    played on the playout thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: list[_HeardItem] = []
+        self._play_head = 0.0
+
+    def queued(self, item_id: str, content_index: int, now: float) -> None:
+        if not item_id:
+            return
+        with self._lock:
+            tail = self._items[-1] if self._items else None
+            # Items heard in full need no truncation, except the one this chunk continues after an
+            # underrun: its heard prefix still counts toward where a barge-in cuts it.
+            self._items = [item for item in self._items
+                           if item.unfinished(now) or (item is tail and item.item_id == item_id)]
+            if not self._items or self._items[-1].item_id != item_id:
+                self._items.append(_HeardItem(item_id, content_index, []))
+            self._items[-1].queued += 1
+
+    def played(self, item_id: str, seconds: float, now: float) -> None:
+        """A chunk goes to the speaker: it starts once the audio ahead of it has played."""
+        with self._lock:
+            at = max(now, self._play_head)
+            self._play_head = at + seconds
+            item = next((i for i in reversed(self._items) if i.item_id == item_id), None) if item_id else None
+            if item is not None and item.queued > 0:
+                item.queued -= 1
+                item.chunks.append((at, seconds))
+
+    def cut(self, now: float) -> list[_HeardItem]:
+        """Forget everything queued or playing; the unfinished items, to truncate at ``heard_ms``."""
+        with self._lock:
+            items, self._items, self._play_head = self._items, [], 0.0
+        return [item for item in items if item.unfinished(now)]
+
+
 class _SounddeviceMic:
     """Default microphone: 16 kHz mono int16 InputStream → frame callback."""
 
@@ -405,7 +468,8 @@ class GrokVoiceSession:
         self._current_rms = 0
         self._greeted = False
         # Speech playback.
-        self._playout_q: queue.Queue[bytes] = queue.Queue(maxsize=400)
+        self._playout_q: queue.Queue[tuple[str, bytes]] = queue.Queue(maxsize=400)
+        self._heard = _HeardLedger()
         self._playout_thread: Optional[threading.Thread] = None
         self._playout_sink: Any = None
         self._playing = False
@@ -592,7 +656,12 @@ class GrokVoiceSession:
         self._send_event({"type": "response.cancel"})
 
     def clear_playout(self) -> None:
-        """Drop queued speech audio (barge-in, pause)."""
+        """Drop queued speech audio (barge-in, pause), and cut each interrupted item in the
+        model's memory at what the user heard, so it does not believe it said the rest."""
+        now = time.monotonic()
+        for item in self._heard.cut(now):
+            self._send_event({"type": "conversation.item.truncate", "item_id": item.item_id,
+                              "content_index": item.content_index, "audio_end_ms": item.heard_ms(now)})
         try:
             while True:
                 self._playout_q.get_nowait()
@@ -918,14 +987,15 @@ class GrokVoiceSession:
 
     # -- speech playback ----------------------------------------------------
 
-    def _enqueue_playout(self, chunk: bytes) -> None:
+    def _enqueue_playout(self, item_id: str, content_index: int, chunk: bytes) -> None:
         # A sink exception ends the playout loop; a dead-but-referenced thread would silently drop
         # all later speech, so a dead one is replaced.
         if self._playout_thread is None or not self._playout_thread.is_alive():
             self._playout_thread = spawn_context_thread(self._playout_loop, name="grok-voice-playout")
             self._playout_thread.start()
         try:
-            self._playout_q.put_nowait(chunk)
+            self._playout_q.put_nowait((item_id, chunk))
+            self._heard.queued(item_id, content_index, time.monotonic())
         except queue.Full:
             pass  # a sustained overrun: dropping late audio beats blocking the receive loop
 
@@ -951,12 +1021,13 @@ class GrokVoiceSession:
         try:
             while not self._stop.is_set():
                 try:
-                    chunk = self._playout_q.get(timeout=0.25)
+                    item_id, chunk = self._playout_q.get(timeout=0.25)
                 except queue.Empty:
                     if not _sink_pending(sink):  # buffering sinks stay audible after the queue drains
                         _mark(False)
                     continue
                 _mark(True)
+                self._heard.played(item_id, len(chunk) / (2 * OUTPUT_SAMPLE_RATE), time.monotonic())
                 sink.write(chunk)
         except Exception:  # a sink write failure ends playback; the next audio respawns the loop
             logger.warning("Grok Voice playback stopped", exc_info=True)
@@ -1061,7 +1132,8 @@ class GrokVoiceSession:
         b64 = event.get("delta") or event.get("audio") or ""
         if self._armed.is_set() and b64:
             try:
-                self._enqueue_playout(base64.b64decode(b64))
+                self._enqueue_playout(str(event.get("item_id") or ""), int(event.get("content_index") or 0),
+                                      base64.b64decode(b64))
             except (ValueError, TypeError):
                 logger.debug("Grok Voice: bad base64 audio delta")
 

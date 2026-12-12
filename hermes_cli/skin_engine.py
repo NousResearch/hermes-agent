@@ -56,44 +56,50 @@ def _wings(*glyphs) -> list[list[str]]:
             for g in glyphs]
 
 
-# Branding shared by every Hermes-named built-in (mono/daylight override help_header).
-_HERMES_BRANDING: dict[str, str] = _branding(
-    "Hermes", "☤", "Goodbye! ☤", prompt="❯", help_header="(^_^)? Available Commands")
+# Stable Lunz Research Group identity shared across the built-in terminal skins.
+_LUNZ_BRANDING: dict[str, str] = {
+    "agent_name": "Lunz Agent",
+    "welcome": "Bem-vindo, meu pesquisador de Harvard preferido.\nRumo ao MIT.",
+    "goodbye": "Até a próxima descoberta. · LRG",
+    "response_label": " λ Lunz ",
+    "prompt_symbol": "λ",
+    "help_header": "(λ) Comandos do Lunz Agent",
+}
 
 _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
     "default": {
-        "name": "default", "description": "Classic Hermes — gold and kawaii",
-        # Dark-authored; values match the TUI's DARK_THEME so both render the same gold.
+        "name": "default", "description": "Lunz Research Group — scientific blue, teal, and graphite",
         "colors": {
-            "banner_border": "#CD7F32", "banner_title": "#FFD700", "banner_accent": "#FFBF00",
-            "banner_dim": "#B8860B", "banner_text": "#FFF8DC", "ui_accent": "#FFBF00",
-            "ui_label": "#DAA520", "ui_ok": "#4caf50", "ui_error": "#ef5350", "ui_warn": "#ffa726",
-            "prompt": "#FFF8DC", "input_rule": "#CD7F32", "response_border": "#FFD700",
-            "status_bar_bg": "#1a1a2e", "status_bar_text": "#C0C0C0",
-            "status_bar_strong": "#FFD700", "status_bar_dim": "#8A7A4A",
-            "status_bar_good": "#8FBC8F", "status_bar_warn": "#FFD700", "status_bar_bad": "#FF8C00",
-            "status_bar_critical": "#FF6B6B", "session_label": "#DAA520",
-            "session_border": "#8B8682", "completion_menu_bg": "#1a1a2e",
-            "completion_menu_current_bg": "#333355", "selection_bg": "#3a3a55",
-            "shell_dollar": "#4dabf7", "voice_status_bg": "#1a1a2e"},
-        # Light overlay (merged onto `colors`). Goldenrod ladder: on white the vivid
-        # #FFD700/#FFBF00 read as glare and WCAG-darkened mustard (#867000) as mud; the
-        # statusbar's goldenrod family (#B8860B/#DAA520) keeps the hue, tames saturation.
-        # Hierarchy on white: ink body 8.9:1 > fade 5.2 > label 3.7 > muted 3.3 > title 2.7 >
-        # headers 2.4. Fills (*_bg) flip the dark navy surfaces to light polarity.
+            "banner_border": "#315F73", "banner_title": "#BFE8F1", "banner_accent": "#65DCE2",
+            "banner_dim": "#638A9B", "banner_text": "#E2F3F7", "ui_accent": "#65DCE2",
+            "ui_label": "#9AC8F5", "ui_ok": "#65D6A5", "ui_error": "#F17D85", "ui_warn": "#E6C77A",
+            "prompt": "#E2F3F7", "input_rule": "#315F73", "response_border": "#65DCE2",
+            "status_bar_bg": "#101E2A", "status_bar_text": "#D5E6EE",
+            "status_bar_strong": "#BFE8F1", "status_bar_dim": "#6B8796",
+            "status_bar_good": "#65D6A5", "status_bar_warn": "#E6C77A", "status_bar_bad": "#F59B80",
+            "status_bar_critical": "#FF6B7D", "session_label": "#9AC8F5",
+            "session_border": "#315F73", "completion_menu_bg": "#101E2A",
+            "completion_menu_current_bg": "#1D3C4D", "selection_bg": "#24556B",
+            "shell_dollar": "#65DCE2", "voice_status_bg": "#101E2A"},
         "light_colors": {
-            "banner_title": "#C8961E", "banner_accent": "#D89B04", "banner_dim": "#B8860B",
-            "banner_text": "#5C4718", "ui_accent": "#D89B04", "ui_label": "#A97E10",
-            "ui_ok": "#2E7D32", "ui_error": "#C62828", "ui_warn": "#D97706", "prompt": "#5C4718",
-            "response_border": "#C8961E", "session_label": "#A97E10", "status_bar_text": "#6F6F6F",
-            "status_bar_strong": "#C8961E", "status_bar_dim": "#9A8A5A",
-            "status_bar_good": "#2E7D32", "status_bar_warn": "#C8961E", "status_bar_bad": "#C2410C",
-            "status_bar_critical": "#B91C1C", "shell_dollar": "#1E6FC0",
-            "completion_menu_bg": "#F5F5F5", "completion_menu_current_bg": "#E0D1BF",
-            "selection_bg": "#D4E4F7", "status_bar_bg": "#F5F5F5", "voice_status_bg": "#F5F5F5"},
-        "spinner": {},  # empty = hardcoded defaults in display.py
-        "branding": _HERMES_BRANDING,
-        "tool_prefix": "┊"},
+            "banner_title": "#164B63", "banner_accent": "#087F8C", "banner_dim": "#4F6F7A",
+            "banner_text": "#1E293B", "ui_accent": "#087F8C", "ui_label": "#245C78",
+            "ui_ok": "#177245", "ui_error": "#B42318", "ui_warn": "#9A6700", "prompt": "#1F2937",
+            "response_border": "#087F8C", "session_label": "#245C78", "status_bar_text": "#1F2937",
+            "status_bar_strong": "#164B63", "status_bar_dim": "#5E7580",
+            "status_bar_good": "#177245", "status_bar_warn": "#9A6700", "status_bar_bad": "#B45309",
+            "status_bar_critical": "#B42318", "shell_dollar": "#087F8C",
+            "completion_menu_bg": "#F4FAFC", "completion_menu_current_bg": "#DCEFF4",
+            "selection_bg": "#D7EEF4", "status_bar_bg": "#F4FAFC", "voice_status_bg": "#F4FAFC"},
+        "spinner": {
+            "waiting_faces": ["(λ)", "(∿)", "(⌁)", "(◌)"],
+            "thinking_faces": ["(λ)", "(Ψ)", "(⌁)", "(∿)"],
+            "thinking_verbs": [
+                "testing hypotheses", "mapping dependencies", "checking invariants",
+                "analyzing relations", "running experiments"],
+            "wings": _wings("λ", "∿", "⌁", "Ψ")},
+        "branding": _LUNZ_BRANDING,
+        "tool_prefix": "│"},
     "ares": {
         "name": "ares", "description": "War-god theme — crimson and bronze",
         "colors": {
@@ -153,7 +159,7 @@ _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
             "completion_menu_current_bg": "#464646", "selection_bg": "#505050",
             "shell_dollar": "#aaaaaa", "voice_status_bg": "#1F1F1F"},
         "spinner": {},
-        "branding": {**_HERMES_BRANDING, "help_header": "[?] Available Commands"},
+        "branding": {**_LUNZ_BRANDING, "help_header": "[?] Available Commands"},
         "tool_prefix": "┊"},
     "slate": {
         "name": "slate", "description": "Cool blue — developer-focused",
@@ -169,7 +175,7 @@ _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
             "session_border": "#545E6B", "completion_menu_bg": "#151C2F",
             "completion_menu_current_bg": "#324867", "selection_bg": "#3A5375",
             "shell_dollar": "#7eb8f6", "voice_status_bg": "#151C2F"},
-        "spinner": {}, "branding": _HERMES_BRANDING, "tool_prefix": "┊"},
+        "spinner": {}, "branding": _LUNZ_BRANDING, "tool_prefix": "┊"},
     "daylight": {
         "name": "daylight",
         "description": "Light theme for bright terminals with dark text and cool blue accents",
@@ -187,7 +193,7 @@ _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
             "completion_menu_meta_current_bg": "#BFDBFE", "selection_bg": "#D3E0FB",
             "shell_dollar": "#2563EB", "voice_status_bg": "#E5EDF8"},
         "spinner": {},
-        "branding": {**_HERMES_BRANDING, "help_header": "[?] Available Commands"},
+        "branding": {**_LUNZ_BRANDING, "help_header": "[?] Available Commands"},
         "tool_prefix": "│"},
     "warm-lightmode": {
         "name": "warm-lightmode",
@@ -205,7 +211,7 @@ _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
             "completion_menu_current_bg": "#E8DCC8", "completion_menu_meta_bg": "#F0E8D8",
             "completion_menu_meta_current_bg": "#DFCFB0", "selection_bg": "#E8DAD0",
             "shell_dollar": "#8B4513", "voice_status_bg": "#F5F0E8"},
-        "spinner": {}, "branding": _HERMES_BRANDING, "tool_prefix": "┊"},
+        "spinner": {}, "branding": _LUNZ_BRANDING, "tool_prefix": "┊"},
     "poseidon": {
         "name": "poseidon", "description": "Ocean-god theme — deep blue and seafoam",
         "colors": {

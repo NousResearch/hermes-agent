@@ -16,6 +16,25 @@ import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
 
+interface OverlayReturn {
+  path: string
+  view: AppView
+}
+
+/** The open overlay pages after navigating to `view` from `from`, oldest first, each with the route
+ *  it was opened from. Revisiting a page already open drops back to its first visit (and closes the
+ *  record of the pages opened over it), so Back never loops between two pages; leaving the overlays
+ *  for a chat or a workspace page clears the stack. */
+function enterRoute(stack: readonly OverlayReturn[], view: AppView, from: string): OverlayReturn[] {
+  if (!isOverlayView(view)) {
+    return []
+  }
+
+  const open = stack.findIndex(entry => entry.view === view)
+
+  return open >= 0 ? stack.slice(0, open + 1) : [...stack, { path: from, view }]
+}
+
 export function useOverlayRouting() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -35,16 +54,16 @@ export function useOverlayRouting() {
   // closing it returns there instead of bouncing to /: a chat, or another overlay page such as
   // Agents (HADESK-717). A close itself records nothing, so the page it lands on keeps its own way
   // back; a deep link with nothing before it falls back to a new chat.
-  const returnPathsRef = useRef(new Map<AppView, string>())
-  const lastRouteRef = useRef<null | { path: string; view: AppView }>(null)
+  const openOverlaysRef = useRef<OverlayReturn[]>([])
+  const lastRouteRef = useRef<null | OverlayReturn>(null)
   const closingRef = useRef(false)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const last = lastRouteRef.current
 
-    if (last && last.view !== currentView && isOverlayView(currentView) && !closingRef.current) {
-      returnPathsRef.current.set(currentView, last.path)
+    if (last && last.view !== currentView && !closingRef.current) {
+      openOverlaysRef.current = enterRoute(openOverlaysRef.current, currentView, last.path)
     }
 
     closingRef.current = false
@@ -71,13 +90,16 @@ export function useOverlayRouting() {
   )
 
   const resetOverlayReturnRoute = useCallback(() => {
-    returnPathsRef.current.clear()
+    openOverlaysRef.current = []
   }, [])
 
   const closeOverlayToPreviousRoute = useCallback(() => {
+    const stack = openOverlaysRef.current
+    const open = stack.findIndex(entry => entry.view === currentView)
     closingRef.current = true
+    openOverlaysRef.current = open >= 0 ? stack.slice(0, open) : stack
 
-    return navigate(returnPathsRef.current.get(currentView) || NEW_CHAT_ROUTE, { replace: true })
+    return navigate(open >= 0 ? stack[open].path : NEW_CHAT_ROUTE, { replace: true })
   }, [currentView, navigate])
 
   const toggleCommandCenter = useCallback(() => {

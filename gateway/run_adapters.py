@@ -1407,8 +1407,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             configs = self._profile_configs = {}
         rescan = profile_name in configs
         configs[profile_name] = profile_cfg
+        prebuilt: dict[Platform, BasePlatformAdapter] = {}
         if rescan:  # retire what is no longer wanted or was built from inputs that changed since
-            await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed)
+            prebuilt = await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed) or {}
         multiplex = self._multiplex_on()
         profile_map = self._profile_adapters.setdefault(profile_name, {})
         checkpoint = batch.checkpoint()
@@ -1416,9 +1417,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             for platform, platform_config in profile_cfg.platforms.items():
                 if platform_config.enabled:
                     self._renew_systemd_boot_during_prep(batch, platform)
-                adapter = await self._prepare_one_profile_platform(
-                    profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                )
+                if platform in prebuilt:
+                    adapter = prebuilt.pop(platform)
+                else:
+                    adapter = await self._prepare_one_profile_platform(
+                        profile_name, profile_home, platform, platform_config, multiplex, profile_map,
+                    )
                 if adapter is not None:
                     self._stage_or_defer_adapter(
                         _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,

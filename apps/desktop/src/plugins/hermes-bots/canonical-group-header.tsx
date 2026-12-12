@@ -463,7 +463,7 @@ function PortalGroupHeaderBar({
               type="button"
             >
               {StopFilled ? <StopFilled aria-hidden /> : <Codicon name="debug-stop" />}
-              <span>{labels.stop}</span>
+              <span>{labels.stopShort}</span>
             </button>
           </Tip>
         )}

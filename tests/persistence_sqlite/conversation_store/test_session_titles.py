@@ -19,6 +19,7 @@ from persistence.sqlite.conversation._store.titles import (
     get_next_title_in_lineage,
     resolve_session_by_title,
     sanitize_title,
+    set_auto_title,
     set_session_title,
 )
 
@@ -232,6 +233,25 @@ class TestSessionTitleLineage:
         set_session_title(db, "tip", "renamed tip")
         rows = list_sessions_rich(db, limit=50, order_by_last_active=True)
         assert [(r["id"], r["title"]) for r in rows] == [("tip", "renamed tip")]
+
+    def test_projected_title_source_follows_a_middle_title_holder(self, db):
+        """An untitled tip shows the nearest titled ancestor's title, and that ancestor's source."""
+        import time as _time
+        t0 = _time.time() - 3600
+        create_session(db, "root", "cli")
+        create_session(db, "mid", "cli", parent_session_id="root")
+        create_session(db, "tip", "cli", parent_session_id="mid")
+        for i, sid in enumerate(("root", "mid", "tip")):
+            db._conn.execute("UPDATE sessions SET started_at=? WHERE id=?", (t0 + 200 * i, sid))
+        for i, sid in enumerate(("root", "mid")):
+            db._conn.execute(
+                "UPDATE sessions SET ended_at=?, end_reason='compression' WHERE id=?", (t0 + 200 * i + 100, sid))
+        db._conn.execute("UPDATE sessions SET title_source=? WHERE id='root'", (_schema.TITLE_SOURCE_DERIVED,))
+        db._conn.commit()
+        set_auto_title(db, "mid", "middle name", source=_schema.TITLE_SOURCE_LLM)
+        rows = list_sessions_rich(db, limit=50, order_by_last_active=True)
+        assert [(r["id"], r["title"], r["title_source"]) for r in rows] == [
+            ("tip", "middle name", _schema.TITLE_SOURCE_LLM)]
 
 
 class TestSanitizeTitle:

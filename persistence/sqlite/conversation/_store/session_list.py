@@ -29,10 +29,12 @@ def project_compression_tips(
     # An untitled tip inherits the nearest titled segment's name, not only the root's: a lineage
     # titled after its first rotation keeps that title on a MIDDLE segment, so the tip read '—'.
     untitled = sorted({i for c in chain_by_root.values() if not (tip_rows.get(c[-1]) or {}).get("title") for i in c[:-1]})
-    titles = {}
+    titles, title_sources = {}, {}
     for chunk in _id_chunks(untitled):  # long chains x many rows must stay under SQLite's variable limit
-        titles.update(db._read_all(
-            f"SELECT id, title FROM sessions WHERE title IS NOT NULL AND id IN ({_placeholders(chunk)})", chunk))
+        for row_id, title, source in db._read_all(
+                f"SELECT id, title, title_source FROM sessions WHERE title IS NOT NULL AND id IN ({_placeholders(chunk)})",
+                chunk):
+            titles[row_id], title_sources[row_id] = title, source
     projected = []
     for s in sessions:
         chain = chain_by_root.get(s["id"])
@@ -47,11 +49,19 @@ def project_compression_tips(
         ):
             if key in tip_row:
                 merged[key] = tip_row[key]
-        if merged.get("title") is None:
+        # ``title_source`` comes from the segment whose title the row shows: a root's stale
+        # ``derived`` beside a tip's user rename made Desktop's branch row prefer its first
+        # follow-up message over the rename.
+        if merged.get("title") is not None:
+            merged["title_source"] = tip_row["title_source"]
+        else:
             # The title is carried root->tip AFTER the publish transaction; a rotation cut off in
             # between leaves it on the ended root, and exact-title lookups (`hermes peer dm` ->
             # canonical "Bot Chat") must still see the lineage under its name (#106165).
-            merged["title"] = next((titles[i] for i in reversed(chain[:-1]) if titles.get(i)), s.get("title"))
+            holder_id = next((i for i in reversed(chain[:-1]) if titles.get(i)), None)
+            merged["title"] = titles[holder_id] if holder_id else s.get("title")
+            if holder_id:
+                merged["title_source"] = title_sources[holder_id]
         merged["_lineage_root_id"] = s["id"]
         merged["_lineage_ids"] = chain
         # #121148: the projected row IS an automatic continuation, not a fresh conversation and

@@ -3147,6 +3147,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineLiveNeedsKey: string
     voiceEngineGeminiLive: string
     voiceEngineGeminiLiveNeedsKey: string
+    /** Under the missing-key rows: live engines are the vendor's, not a Nous subscription's. */
+    voiceEngineNotInNous: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string

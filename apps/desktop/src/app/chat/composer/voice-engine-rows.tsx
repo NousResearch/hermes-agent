@@ -14,9 +14,20 @@ import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { $voiceLiveStatus, configuredVoiceChatMode, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
 
-const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
-
 type ComposerCopy = Translations['composer']
+
+/** The env key each live engine reads: none of them is served by a Nous subscription, so the
+ *  missing-key row opens Providers → API keys on that vendor's card. */
+const ENGINE_KEY: Record<LiveEngineMode, string> = {
+  'gemini-live': 'GEMINI_API_KEY',
+  'gpt-live': 'OPENAI_API_KEY',
+  'grok-live': 'XAI_API_KEY'
+}
+
+/** Settings → Providers → API keys, scrolled to and expanding `mode`'s vendor key. */
+export function engineKeyRoute(mode: LiveEngineMode): string {
+  return `/settings?${new URLSearchParams({ key: ENGINE_KEY[mode], pview: 'keys', tab: 'providers' })}`
+}
 
 /** Each engine's menu row, short name and missing-key hint. */
 const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; needsKey: string; short: string }> = {
@@ -64,7 +75,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   }
 
   const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode])
-  const missing = engines.filter(mode => !status.engines[mode]?.available).map(mode => ENGINE_COPY[mode](c).needsKey)
+  const missing = engines.filter(mode => !status.engines[mode]?.available)
   // A backend from before the engine table knows only chained | gpt-live: no Auto row there.
   const autoKnown = status.selected === 'auto' || engines.length > 1
 
@@ -103,19 +114,20 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {missing.length === 0 ? null : (
+      {missing.map(mode => (
         <DropdownMenuItem
           className={dropdownMenuRow}
+          key={mode}
           onSelect={() => {
             triggerHaptic('open')
-            requestRoute(VOICE_SETTINGS_ROUTE)
+            requestRoute(engineKeyRoute(mode))
           }}
         >
-          <span className="flex min-w-0 flex-col">
-            <span>{t.settings.subpages.voiceConversation}</span>
-            <span className="text-muted-foreground truncate text-xs">{missing.join(' · ')}</span>
-          </span>
+          {ENGINE_COPY[mode](c).needsKey}
         </DropdownMenuItem>
+      ))}
+      {missing.length === 0 ? null : (
+        <p className="text-muted-foreground max-w-72 px-2 pb-1.5 text-xs">{c.voiceEngineNotInNous}</p>
       )}
     </>
   )

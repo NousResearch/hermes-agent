@@ -25,7 +25,7 @@ interface Mod {
 }
 
 const { hostMock } = vi.hoisted(() => ({
-  hostMock: { notify: vi.fn(), navigate: vi.fn() }
+  hostMock: { notify: vi.fn(), navigate: vi.fn(), settings: { get: vi.fn() } }
 }))
 
 vi.mock('@hermes/plugin-sdk', () => ({
@@ -77,6 +77,77 @@ const ev = (
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // "Kanban in-app toasts" is on unless a test switches it off.
+  hostMock.settings.get.mockImplementation((key: string) => key === 'boardNotices.inApp')
+})
+
+describe('board notices inside the app setting', () => {
+  it('on by default: a completed card shows the toast', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed', { summary: 'Done' })])
+
+    expect(hostMock.settings.get).toHaveBeenCalledWith('boardNotices.inApp')
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('off: every terminal kind stays silent in the window', async () => {
+    hostMock.settings.get.mockReturnValue(false)
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [
+      ev(101, 'completed'),
+      ev(102, 'blocked', { reason: 'x' }),
+      ev(103, 'block_loop_detected', { reason: 'x' }),
+      ev(104, 'crashed'),
+      ev(105, 'gave_up'),
+      ev(106, 'timed_out')
+    ])
+
+    expect(hostMock.notify).not.toHaveBeenCalled()
+  })
+
+  it('off leaves the cursor and the OS notification alone', async () => {
+    hostMock.settings.get.mockReturnValue(false)
+    const os = { notify: vi.fn() }
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never, undefined, os)
+
+    await expect(m.onKanbanEventsFrame('smoke', [ev(101, 'completed', { summary: 'Done' })])).resolves.toBe(true)
+    expect(os.notify).toHaveBeenCalledTimes(1)
+
+    // The cursor moved to 101: a replay of it is history, only 102 is new.
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed'), ev(102, 'completed')])
+    expect(os.notify).toHaveBeenCalledTimes(2)
+    expect(hostMock.notify).not.toHaveBeenCalled()
+  })
+
+  it('is read on every event, so switching it back on applies at once', async () => {
+    hostMock.settings.get.mockReturnValue(false)
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+    expect(hostMock.notify).not.toHaveBeenCalled()
+
+    hostMock.settings.get.mockReturnValue(true)
+    await m.onKanbanEventsFrame('smoke', [ev(102, 'completed')])
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a host that cannot answer keeps the toast on', async () => {
+    hostMock.settings.get.mockImplementation(() => {
+      throw new Error('Unsupported desktop setting: boardNotices.inApp')
+    })
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('authoritative baseline', () => {

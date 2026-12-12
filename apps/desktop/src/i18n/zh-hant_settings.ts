@@ -301,7 +301,9 @@ export const zhHantSettings = {
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',
       completionSoundDesc: '代理回合結束時播放。可在此選擇預設並預覽。',
-      completionSoundPreview: '預覽'
+      completionSoundPreview: '預覽',
+      boardNoticesTitle: 'Kanban 應用程式內提示',
+      boardNoticesDesc: 'Kanban 卡片完成、被封鎖或失敗時，在 Hermes 視窗內顯示提示。關閉後，看板和系統通知維持不變。'
     },
     sections: {
       model: '模型',

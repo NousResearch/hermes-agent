@@ -54,6 +54,16 @@ const TERMINAL_NOTIFY = new Map<string, { titleKey: string; toast: ToastKind }>(
   ['timed_out', { titleKey: 'notify.timedOutTitle', toast: 'warning' }]
 ])
 
+/** Read on every event, so a change in Settings applies at once. Only an explicit `false` turns the
+ *  toast off: a host without the setting (an older app) or a failed read keeps today's behaviour. */
+function inAppNoticesOn(): boolean {
+  try {
+    return host.settings.get('boardNotices.inApp') !== false
+  } catch {
+    return true
+  }
+}
+
 const seenEventIdByBoard = new Map<string, number>()
 const baselinePending = new Set<string>()
 
@@ -163,13 +173,18 @@ function notifyOne(kind: string, spec: { titleKey: string; toast: ToastKind }, e
   const detail = [taskId, artifactText, rawErrorFor(kind, ev)].filter(Boolean).join(' · ')
   const title = t(spec.titleKey)
   const message = body || taskId || title
-  host.notify({
-    kind: spec.toast,
-    title,
-    message,
-    ...(detail ? { detail } : {}),
-    action: { label: t('notify.openKanban'), onClick: () => host.navigate('/kanban') }
-  })
+
+  // Settings > Notifications > "Kanban in-app toasts" (on by default). Off skips only this
+  // toast: the cursor and the OS door below are not affected.
+  if (inAppNoticesOn()) {
+    host.notify({
+      kind: spec.toast,
+      title,
+      message,
+      ...(detail ? { detail } : {}),
+      action: { label: t('notify.openKanban'), onClick: () => host.navigate('/kanban') }
+    })
+  }
 
   // Native OS notification — the desktop shell fires it only while the user
   // is away from Hermes (the toast above covers the foreground case). Isolated:

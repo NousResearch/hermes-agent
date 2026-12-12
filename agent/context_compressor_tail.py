@@ -56,20 +56,28 @@ def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> st
     )
 
 
-def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
-    """Map each ``skill_view`` tool-call id to the skill name it loaded."""
+def skill_view_refs_by_call_id(messages: list[dict[str, Any]]) -> dict[str, tuple[str, str | None]]:
+    """Map each ``skill_view`` tool-call id to the ``(name, file_path)`` it loaded; ``file_path`` is None
+    when the call loaded the skill's own SKILL.md."""
     from agent.context_compressor import _json_dict, _tc_get
 
-    names: dict[str, str] = {}
+    refs: dict[str, tuple[str, str | None]] = {}
     for msg in messages:
         if msg.get("role") != "assistant":
             continue
         for tc in msg.get("tool_calls") or []:
             fn = _tc_get(tc, "function", {})
-            skill = _json_dict(_tc_get(fn, "arguments")).get("name") if _tc_get(fn, "name") == "skill_view" else None
+            args = _json_dict(_tc_get(fn, "arguments")) if _tc_get(fn, "name") == "skill_view" else {}
+            skill = args.get("name")
             if isinstance(skill, str) and skill:
-                names[str(_tc_get(tc, "id") or "")] = skill
-    return names
+                file_path = args.get("file_path")
+                refs[str(_tc_get(tc, "id") or "")] = (skill, file_path if isinstance(file_path, str) and file_path else None)
+    return refs
+
+
+def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """Map each ``skill_view`` tool-call id to the skill name it loaded."""
+    return {call_id: name for call_id, (name, _) in skill_view_refs_by_call_id(messages).items()}
 
 
 def demote_stale_tail_tools(
@@ -95,7 +103,7 @@ def demote_stale_tail_tools(
         protected.add(i)
     result = list(messages)
     demoted = 0
-    skills: dict[str, str] | None = None
+    skills: dict[str, tuple[str, str | None]] | None = None
     for i in range(tail_start, len(messages)):
         msg = messages[i]
         content = msg.get("content")
@@ -104,9 +112,9 @@ def demote_stale_tail_tools(
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
-        skills = skill_view_names_by_call_id(messages) if skills is None else skills
-        if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
-            stub += " " + _skill_pruned_marker(skill)
+        skills = skill_view_refs_by_call_id(messages) if skills is None else skills
+        if (ref := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
+            stub += " " + _skill_pruned_marker(*ref)
         result[i] = _rewritten(msg, stub)
         demoted += 1
     if demoted:  # the demoted originals are saved and named like the window's prune stubs
@@ -247,3 +255,24 @@ def with_pruned_row_skill_safety_rule(original: list[dict[str, Any]], pruned: li
         if isinstance(content, str) and SKILL_PRUNED_MARKER_PREFIX in content and content != before.get("content"):
             return [*pruned[:i], {**after, "content": content + _SKILL_SAFETY_SUFFIX}, *pruned[i + 1:]]
     return pruned
+
+
+def collect_ghosted_skill_refs(turns: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+    """Skill files about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
+    ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline. Each is a
+    ``(name, file_path)`` pair; ``file_path`` is None for the skill's own SKILL.md."""
+    from agent.context_compressor import _content_text_for_contains, _extract_pruned_skill_refs, _skill_view_failed
+    from agent.skill_commands import skills_loaded_by_scaffold
+
+    call_id_to_ref = skill_view_refs_by_call_id(turns)
+    refs: list[tuple[str, str | None]] = []
+    for msg in turns:
+        content = msg.get("content")
+        text = _content_text_for_contains(content)
+        refs += _extract_pruned_skill_refs(text)
+        if msg.get("role") == "user":
+            refs += [(name, None) for name in skills_loaded_by_scaffold(text)]
+        elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
+            refs.append(call_id_to_ref.get(str(msg.get("tool_call_id") or ""), ("", None)))
+    return [ref for ref in dict.fromkeys(refs) if ref[0]]
+

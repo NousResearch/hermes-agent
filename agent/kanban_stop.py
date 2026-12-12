@@ -80,21 +80,24 @@ def build_kanban_stop_nudge(
     tid = (task_id or os.environ.get("HERMES_KANBAN_TASK") or "").strip() or "this task"
     # The transcript is the status source: this text is only reached when the session made no
     # handoff call, so it never tells a worker to close a card it already sent to review.
+    # Wording follows Anthropic's guidance for unattended runs: a text-only end of turn is often a
+    # progress report mid-task, so say to carry on with open work rather than pushing toward a
+    # close-out (https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5#unattended-agentic-runs).
     return (
-        "[System: You are a Hermes kanban worker. A plain-text reply is NOT a "
-        "terminal state for the board.\n\n"
-        f"Task `{tid}` has not been handed off: this session made no terminal board "
-        "call (`kanban_complete` / `kanban_request_review` / `kanban_block`). Ending now "
-        "causes a protocol violation (clean exit with the card still `running`).\n\n"
-        "Do this immediately in your next response — do not narrate intent:\n"
-        "1. Finish any remaining deliverable (write the required file(s) now).\n"
-        "2. Call `kanban_complete(summary=..., artifacts=[...])` if the work is done "
-        "and needs no review, `kanban_request_review(summary=...)` if it is a code "
-        "change that needs same-card review, OR `kanban_block(reason=...)` if you are "
-        "blocked. Reviewers approve with `kanban_complete` or send the card back with "
+        "[System: You are a Hermes kanban worker. Your last turn ended with text and no tool "
+        f"call, and task `{tid}` has not been handed off yet (no `kanban_complete`, "
+        "`kanban_request_review` or `kanban_block` call), so treat that text as a progress "
+        "note, not the end of the job.\n\n"
+        "If the card's work isn't finished, carry on with the next step in this response; "
+        "nothing here asks you to cut it short. If a background command or subagent you "
+        "started is still running, wait for it rather than ending the turn. When the work "
+        "is done and checked, call `kanban_complete(summary=..., artifacts=[...])`, or "
+        "`kanban_request_review(summary=...)` if it needs same-card review. If something "
+        "you can't resolve stops the work, call `kanban_block(reason=...)` and name it. "
+        "Reviewers approve with `kanban_complete` or send the card back with "
         "`kanban_request_changes(reason=...)`.\n\n"
-        "Never end a turn with only a promise of future action. Repeated "
-        "protocol violations will block this task and require manual intervention.]"
+        "If a run ends with no handoff call, the dispatcher records a protocol violation and "
+        "restarts the card in a fresh run, which loses this session's context.]"
     )
 
 

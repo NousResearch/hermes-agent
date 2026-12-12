@@ -222,6 +222,36 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
+### Making `prefetch()` fast
+
+`prefetch()` runs before each API call, on the turn's critical path. An
+external provider gets a short budget (8 seconds today,
+`_EXTERNAL_PREFETCH_TIMEOUT_S` in `agent/memory_manager.py`). If the call
+overruns, the turn continues without recalled context and the call keeps
+running on its daemon thread. A provider that overruns repeatedly is parked:
+after four stuck calls the shared admission gate admits one probe per minute,
+and never more than 16 calls in flight, until a call returns. A wedged backend
+therefore stops costing a thread per turn, but it also stops contributing
+recall.
+
+For that reason, do not run backend I/O inside `prefetch()`. Split recall into
+two hooks:
+
+- `queue_prefetch(query, session_id=...)` runs after the turn. Start or await
+  the backend search here and store the result for the session.
+- `prefetch(query, session_id=...)` returns the cached result, or `""` when
+  there is none, and never waits on the backend.
+
+Keep the cache per `session_id`, keyed by the query, so repeated calls in the
+same turn reuse it. Expire it on a TTL or when the query changes topic. Clear
+it in `on_session_switch(..., reset=True)` so a new conversation does not
+inherit the previous session's recall.
+
+A provider that searches inline looks fine against a fast local index and then
+loses recall, and eventually gets parked, against one that takes longer than
+the budget. `MemoryProvider.prefetch()` already states the rule: recall in the
+background and return cached results. This is the shape that satisfies it.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the

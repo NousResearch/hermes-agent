@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
+import unicodedata
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugins_dispatch import DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
@@ -27,6 +28,108 @@ if TYPE_CHECKING:
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
+
+_MAX_PLUGIN_SUBCOMMANDS = 64
+_MAX_PLUGIN_SUBCOMMAND_SCAN = 256
+_MAX_PLUGIN_SUBCOMMAND_NAME_CHARS = 64
+_MAX_PLUGIN_SUBCOMMAND_DESC_CHARS = 200
+_VALID_ARGUMENT_MODES = frozenset({"options", "text", "mixed"})
+_SCALAR_SUBCOMMANDS_TYPES = (str, bytes, bytearray, memoryview, Mapping)
+
+
+def _is_control_or_format_char(ch: str) -> bool:
+    return unicodedata.category(ch)[0] == "C"
+
+
+def _sanitize_subcommand_description(raw_desc: Any) -> str:
+    if raw_desc is None:
+        return ""
+    try:
+        text = raw_desc if isinstance(raw_desc, str) else str(raw_desc)
+    except Exception:  # health: allow BLE001 -- hostile plugin __str__ must not break normalization
+        return ""
+    # Bound raw text before filtering/splitting so hostile multi-MB inputs stay O(1).
+    bounded = text[: _MAX_PLUGIN_SUBCOMMAND_DESC_CHARS * 4]
+    cleaned = "".join(ch for ch in bounded if ch.isspace() or not _is_control_or_format_char(ch))
+    return " ".join(cleaned.split())[:_MAX_PLUGIN_SUBCOMMAND_DESC_CHARS]
+
+
+def normalize_plugin_subcommands(subcommands: Any) -> tuple[tuple[str, str], ...]:
+    """Normalize plugin slash-command subcommands to ordered, deduplicated ``(name, description)`` pairs.
+
+    Accepts an ordered iterable of:
+    - ``"name"`` strings,
+    - ``("name", "description")`` 2-item tuples/lists, or
+    - ``{"name": ..., "description": ...}`` / ``{"value": ..., "description": ...}`` mappings
+      (matching ``ctx.ask_choice`` choice dicts).
+
+    Invalid entries (non-string/empty/overlong names, leading ``/``, whitespace, or Unicode
+    control/format characters) are skipped, names are lowercased, descriptions are stripped of
+    control characters and collapsed to a single bounded line, duplicates keep the first entry,
+    and both inspected items and output entries are bounded.
+    """
+    if subcommands is None or isinstance(subcommands, _SCALAR_SUBCOMMANDS_TYPES):
+        return ()
+    try:
+        iterator = iter(subcommands)
+    except TypeError:
+        return ()
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for _ in range(_MAX_PLUGIN_SUBCOMMAND_SCAN):
+        try:
+            item = next(iterator)
+        except StopIteration:
+            break
+        except Exception:  # health: allow BLE001 -- hostile plugin iterator must not crash registration
+            break
+        raw_name: Any = None
+        raw_desc: Any = ""
+        if isinstance(item, str):
+            raw_name = item
+        elif isinstance(item, Mapping):
+            candidate = item.get("name")
+            if isinstance(candidate, str) and candidate.strip():
+                raw_name = candidate
+            else:
+                raw_name = item.get("value")
+            raw_desc = item.get("description", "")
+        elif isinstance(item, (tuple, list)) and len(item) >= 1:
+            raw_name = item[0]
+            raw_desc = item[1] if len(item) >= 2 else ""
+        if not isinstance(raw_name, str):
+            continue
+        stripped = raw_name.strip()
+        if not stripped or len(stripped) > _MAX_PLUGIN_SUBCOMMAND_NAME_CHARS:
+            continue
+        name = stripped.lower()
+        if (
+            name.startswith("/")
+            or len(name) > _MAX_PLUGIN_SUBCOMMAND_NAME_CHARS
+            or any(ch.isspace() or _is_control_or_format_char(ch) for ch in name)
+        ):
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append((name, _sanitize_subcommand_description(raw_desc)))
+        if len(out) >= _MAX_PLUGIN_SUBCOMMANDS:
+            break
+    return tuple(out)
+
+
+def infer_plugin_argument_mode(
+    argument_mode: str | None,
+    *,
+    subcommands: tuple[tuple[str, str], ...] = (),
+    args_hint: str = "",
+) -> str | None:
+    """Resolve ``argument_mode`` for a plugin command: explicit wins, then options (subcommands), then text."""
+    if argument_mode in _VALID_ARGUMENT_MODES:
+        return argument_mode
+    if subcommands:
+        return "options"
+    return "text" if (args_hint or "").strip() else None
 
 
 def _facade():
@@ -543,10 +646,17 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_command(
         self, name: str, handler: Callable, description: str = "", args_hint: str = "",
         argument_mode: str | None = None, busy_policy: str | None = None,
+        subcommands: Iterable[Any] | None = None,
     ) -> Optional[PluginRegistration]:
         """Register an in-session slash command (``/name``); handler ``fn(raw_args: str) -> str | None``
-        (sync or async), plus the session-context keywords it declares (``plugin_command_dispatch``). ``args_hint`` (e.g. ``"<file>"``) lets adapters like Discord surface an argument
-        field; without it the command registers parameterless there but still accepts trailing text.
+        (sync or async), plus the session-context keywords it declares (``plugin_command_dispatch``).
+
+        ``args_hint`` (e.g. ``"<file>"``) lets adapters like Discord surface an argument field;
+        without it the command registers parameterless there but still accepts trailing text.
+        ``subcommands`` accepts an ordered iterable of subcommand names (``"status"``),
+        ``(name, description)`` pairs, or ``{"name"/"value", "description"}`` dicts for
+        tab-completion and Desktop/TUI option popovers (defaults ``argument_mode`` to ``"options"``
+        when ``argument_mode`` is omitted).
         ``busy_policy="dispatch"`` runs the command while the session's turn is running (the classic
         CLI and messaging otherwise hold it until the turn ends), as built-in ``/btw`` does; the
         handler must then return promptly and leave the running turn alone."""
@@ -561,11 +671,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                                          "with a built-in command. Skipping.", self.manifest.name, clean)
                 return
         hint = (args_hint or "").strip()
+        if subcommands is not None and isinstance(subcommands, _SCALAR_SUBCOMMANDS_TYPES):
+            _facade().logger.warning(
+                "Plugin '%s' passed non-sequence subcommands (%s) for '/%s'; ignoring.",
+                self.manifest.name, type(subcommands).__name__, clean,
+            )
+        norm_subcommands = normalize_plugin_subcommands(subcommands)
         entry = {
             "handler": handler, "description": description or "Plugin command",
             "plugin": self.manifest.name, "plugin_key": self.plugin_id, "args_hint": hint,
-            "argument_mode": argument_mode if argument_mode in {"options", "text", "mixed"}
-            else ("text" if hint else None),
+            "subcommands": norm_subcommands,
+            "argument_mode": infer_plugin_argument_mode(
+                argument_mode, subcommands=norm_subcommands, args_hint=hint
+            ),
             "busy_policy": "dispatch" if busy_policy == "dispatch" else None,
         }
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,

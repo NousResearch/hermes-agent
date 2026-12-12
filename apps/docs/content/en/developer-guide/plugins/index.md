@@ -2228,14 +2228,39 @@ def register(ctx):
 
 After registration, users can type `/mystatus` in any session. The command appears in autocomplete, `/help` output, and the Telegram bot menu.
 
-**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None)`
+**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None, subcommands: Iterable | None = None)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `str` | Command name without the leading slash (e.g. `"lcm"`, `"mystatus"`) |
 | `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
+| `args_hint` | `str` | Optional argument hint (e.g. `"<file>"` or `"[status\|reauth]"`). Adapters like Discord use it to surface an argument field (subcommands alone leave Discord parameterless unless `args_hint` is also set); when `argument_mode` and `subcommands` are omitted, a non-empty `args_hint` sets `argument_mode="text"`. |
+| `argument_mode` | `"options" \| "text" \| "mixed" \| None` | Controls Desktop composer completion behavior after `/name `. When omitted, defaults to `"options"` if `subcommands` is non-empty, `"text"` if `args_hint` is non-empty, else `None`. Pass `"mixed"` when a command accepts both named subcommands and free-form text. |
+| `subcommands` | `Iterable \| None` | Ordered subcommands for tab-completion (classic CLI, Ink TUI, Desktop `OPTIONS` popover) and `commands.catalog`'s `sub` map. Pass an ordered iterable (`list` or `tuple`) for deterministic order; each entry may be a string (`"status"`), a `(name, description)` pair, or a `{"name": ..., "description": ...}` / `{"value": ..., "description": ...}` dict (matching `ctx.ask_choice()` choices). Names are lowercased and deduplicated (max 64 entries); descriptions appear in Desktop/TUI `complete.slash` popovers and off-gateway CLI completion (`commands.catalog["sub"]` carries subcommand names). |
 | `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
+
+```python
+_SUBCOMMANDS = [
+    {"value": "status", "description": "Show current status"},
+    {"value": "refresh", "description": "Refresh cached state"},
+]
+
+def _handle_mystatus(raw_args: str) -> str:
+    action = raw_args.strip().lower() or "status"
+    if action == "refresh":
+        return "Refreshed cached state."
+    return "Status: healthy"
+
+def register(ctx):
+    ctx.register_command(
+        "mystatus",
+        handler=_handle_mystatus,
+        description="Inspect or refresh plugin state",
+        args_hint="[status|refresh]",
+        subcommands=_SUBCOMMANDS,
+    )
+```
 
 **Key differences from `register_cli_command()`:**
 

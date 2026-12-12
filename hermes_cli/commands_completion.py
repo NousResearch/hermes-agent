@@ -274,9 +274,11 @@ class SlashCommandCompleter(Completer):
         skill_commands_provider: Callable[[], Mapping[str, dict[str, Any]]] | None = None,
         command_filter: Callable[[str], bool] | None = None,
         skill_bundles_provider: Callable[[], Mapping[str, dict[str, Any]]] | None = None,
-        plugin_commands_provider: Callable[[], Mapping[str, str] | None] | None = None) -> None:
+        plugin_commands_provider: Callable[[], Mapping[str, str] | None] | None = None,
+        plugin_subcommands_provider: Callable[[], Mapping[str, Any] | None] | None = None) -> None:
         self._skill_commands_provider = skill_commands_provider
         self._plugin_commands_provider = plugin_commands_provider
+        self._plugin_subcommands_provider = plugin_subcommands_provider
         self._command_filter = command_filter
         self._skill_bundles_provider = skill_bundles_provider
         # Cached project file list for fuzzy @ completions
@@ -432,16 +434,18 @@ class SlashCommandCompleter(Completer):
             # Completing arguments: base command already typed.
             sub_text = parts[1] if len(parts) > 1 else ""
             first_arg = " " not in sub_text
-            # Stacked slash-skill chain (see split_stacked_skill_commands in agent/skill_commands).
-            if self._is_skill_command(base_cmd):
-                yield from self._stacked_skill_completions(text)
-                return
             handler, single_word = _DYNAMIC_COMPLETIONS.get(base_cmd, (None, False))
             if handler is not None and (not single_word or first_arg):
                 yield from handler(sub_text, sub_text.lower())
             elif first_arg and base_cmd in SUBCOMMANDS and self._command_allowed(base_cmd):
                 yield from _prefix_completions(
                     ((s, None) for s in SUBCOMMANDS[base_cmd]), sub_text)
+            elif first_arg and (plugin_subs := self._plugin_subcommands(base_cmd)):
+                yield from _prefix_completions(
+                    ((name, desc or None) for name, desc in plugin_subs), sub_text)
+            elif self._is_skill_command(base_cmd) and not self._is_plugin_command(base_cmd):
+                # Stacked slash-skill chain (see split_stacked_skill_commands in agent/skill_commands).
+                yield from self._stacked_skill_completions(text)
             return
         word = text[1:]
 
@@ -476,6 +480,53 @@ class SlashCommandCompleter(Completer):
             logging.getLogger(__name__).debug("plugin command completion unavailable", exc_info=True)
             return {}
 
+    def _is_plugin_command(self, base_cmd: str) -> bool:
+        """True when ``base_cmd`` resolves to a registered plugin slash command."""
+        from hermes_cli.commands import registered_command_key, resolve_command, retired_command
+        cmd_name = base_cmd.lstrip("/")
+        if resolve_command(cmd_name) is not None or retired_command(cmd_name) is not None:
+            return False
+        return registered_command_key(self._plugin_commands(), cmd_name) is not None
+
+    def _plugin_subcommands(self, base_cmd: str) -> tuple[tuple[str, str], ...]:
+        """Ordered ``((name, description), ...)`` subcommands for a plugin command, or ``()``."""
+        if not self._command_allowed(base_cmd):
+            return ()
+        try:
+            from hermes_cli.commands import registered_command_key, resolve_command, retired_command
+            from hermes_cli.plugins_context import normalize_plugin_subcommands
+            cmd_name = base_cmd.lstrip("/")
+            if resolve_command(cmd_name) is not None or retired_command(cmd_name) is not None:
+                return ()
+            all_cmds = (
+                self._plugin_commands_provider() if self._plugin_commands_provider is not None else None
+            )
+            if self._plugin_subcommands_provider is not None:
+                provided = self._plugin_subcommands_provider()
+                if provided is not None:
+                    # Resolve against the full plugin command table first when available so a
+                    # command with no subcommands (e.g. my_tool) never borrows from a sibling
+                    # with folded spelling (e.g. my-tool).
+                    lookup = all_cmds if all_cmds is not None else provided
+                    key = registered_command_key(lookup, cmd_name)
+                    if key is None or not self._command_allowed(f"/{key}"):
+                        return ()
+                    return normalize_plugin_subcommands(provided.get(key))
+            if all_cmds is not None:
+                # Attached to a gateway whose catalog did not supply a subcommands provider:
+                # do not import local plugins in the CLI process.
+                return ()
+            from hermes_cli.plugins import get_plugin_commands
+            plugin_cmds = get_plugin_commands()
+            key = registered_command_key(plugin_cmds, cmd_name)
+            if key is None or not self._command_allowed(f"/{key}"):
+                return ()
+            info = plugin_cmds.get(key)
+            return normalize_plugin_subcommands(info.get("subcommands")) if isinstance(info, Mapping) else ()
+        except Exception:  # a plugin's registry or the gateway call must never break typing
+            logging.getLogger(__name__).debug("plugin subcommand completion unavailable", exc_info=True)
+            return ()
+
 
 class SlashCommandAutoSuggest(AutoSuggest):
     """Inline ghost-text for slash commands and subcommands; history fallback for other input."""
@@ -509,19 +560,26 @@ class SlashCommandAutoSuggest(AutoSuggest):
 
         sub_text = parts[1] if len(parts) > 1 else ""
         sub_lower = sub_text.lower()
+        if not self._allowed(base_cmd):
+            return None
+        if " " not in sub_text:
+            subs = SUBCOMMANDS.get(base_cmd)
+            if subs is None and self._completer is not None:
+                subs = tuple(name for name, _ in self._completer._plugin_subcommands(base_cmd))
+            for sub in subs or ():
+                if sub.startswith(sub_lower) and sub != sub_lower:
+                    return Suggestion(sub[len(sub_text):])
         # Stacked skill chain: ghost the rest of the next skill name, else history fallback.
-        if self._completer is not None and self._completer._is_skill_command(base_cmd):
+        if (
+            self._completer is not None
+            and self._completer._is_skill_command(base_cmd)
+            and not self._completer._is_plugin_command(base_cmd)
+        ):
             for completion in self._completer._stacked_skill_completions(text):
                 start = completion.start_position
                 remainder = completion.text[-start:] if start else completion.text
                 if remainder.strip():
                     return Suggestion(remainder)
-        if not self._allowed(base_cmd):
-            return None
-        if " " not in sub_text:
-            for sub in SUBCOMMANDS.get(base_cmd, ()):
-                if sub.startswith(sub_lower) and sub != sub_lower:
-                    return Suggestion(sub[len(sub_text):])
         return self._history_suggestion(buffer, document)
 
 
@@ -532,4 +590,6 @@ def cli_slash_completer(cli):
     from hermes_cli import gateway_plugin_commands
     return SlashCommandCompleter(
         skill_commands_provider=lambda: _session_skill_commands(cli), command_filter=cli._command_available,
-        skill_bundles_provider=lambda: get_skill_bundles(), plugin_commands_provider=lambda: gateway_plugin_commands.names(cli))
+        skill_bundles_provider=lambda: get_skill_bundles(),
+        plugin_commands_provider=lambda: gateway_plugin_commands.names(cli),
+        plugin_subcommands_provider=lambda: gateway_plugin_commands.subcommands(cli))

@@ -67,7 +67,21 @@ def _read(cli, connection):
               for key in catalog.get("skills") or {} if isinstance(key, str)}
     served = (connection, epoch, session)
     if _boundary(cli, connection) == served:
+        raw_sub = catalog.get("sub") or {}
+        plugin_subs: dict[str, tuple[tuple[str, str], ...]] = {}
+        if isinstance(raw_sub, dict):
+            for pname in found:
+                if resolve_command(pname) is not None:
+                    continue
+                entries = raw_sub.get(f"/{pname}")
+                cleaned = (
+                    tuple((s, "") for s in entries if isinstance(s, str) and s)
+                    if isinstance(entries, list)
+                    else ()
+                )
+                plugin_subs[pname] = cleaned
         cli._gateway_plugin_commands = (served, found)
+        cli._gateway_plugin_subcommands = (served, plugin_subs)
         cli._gateway_busy_plugin_commands = (served, frozenset(
             name.lstrip("/") for name in catalog.get("plugin_busy_commands") or () if isinstance(name, str)))
         cli._gateway_skills = (served, skills, str(catalog.get("warning") or ""))
@@ -91,7 +105,7 @@ def _catalog(cli, connection, session):
 def invalidate(cli):
     """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
-    cli._gateway_plugin_commands = cli._gateway_skills = None
+    cli._gateway_plugin_commands = cli._gateway_plugin_subcommands = cli._gateway_skills = None
 
 
 def _hung_up(connection):
@@ -209,6 +223,24 @@ def names(cli):
         except GatewayClientError:
             return {}  # not cached: the next read asks again
     return found
+
+
+def subcommands(cli):
+    """``{name: ((sub, desc), ...)}`` of the gateway's plugin subcommands for completion, or None
+    off the gateway. Populated by the same ``commands.catalog`` read as :func:`names`."""
+    from hermes_cli.gateway_side import connection_for
+    connection = connection_for(cli)
+    if connection is None:
+        return None
+    if _cached(cli, connection) is None:
+        try:
+            _read(cli, connection)
+        except GatewayClientError:
+            return {}
+    if _hung_up(connection):
+        return {}
+    boundary, subs = getattr(cli, "_gateway_plugin_subcommands", None) or (None, None)
+    return subs if boundary == _boundary(cli, connection) and isinstance(subs, dict) else {}
 
 
 def runs_mid_turn(cli, name):

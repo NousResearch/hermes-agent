@@ -347,7 +347,7 @@ class ProjectIntelligenceEngine:
             except Exception:
                 pass
 
-        # Python dependencies
+        # Python dependencies (pip requirements files)
         for req_file in [
             "requirements.txt",
             "requirements-dev.txt",
@@ -358,9 +358,22 @@ class ProjectIntelligenceEngine:
                 try:
                     for line in req_path.read_text().split("\n"):
                         line = line.strip()
-                        if line and not line.startswith("#"):
-                            # Extract package name
-                            name = re.split(r"[<>!=~]", line)[0].strip()
+                        if not line or line.startswith(("#", "-")):
+                            # comments and pip DIRECTIVES (-r include, -e
+                            # editable, --index-url) are instructions to pip,
+                            # not packages; reporting them manufactured phantom
+                            # dependencies (and a phantom maintenance risk).
+                            continue
+                        if "://" in line:
+                            # VCS / URL requirements name a source, not a package
+                            continue
+                        # Extract the package name: strip version specifiers AND
+                        # extras, so "uvicorn[standard]==0.23.0" -> "uvicorn".
+                        # The pyproject branch below already strips extras; this
+                        # branch did not, so the graph carried a name that
+                        # matches no package on any index.
+                        name = re.split(r"[<>=!~;\[\s]", line, maxsplit=1)[0].strip()
+                        if name:
                             deps.direct.append(name)
                 except Exception:
                     pass
@@ -417,17 +430,37 @@ class ProjectIntelligenceEngine:
         # Go dependencies
         if (root_path / "go.mod").exists():
             try:
-                content = (root_path / "go.mod").read_text()
-                for line in content.split("\n"):
+                in_require_block = False
+                for line in (root_path / "go.mod").read_text().split("\n"):
+                    # a trailing "// indirect" marker is a comment, not part of
+                    # the module path
+                    if "//" in line:
+                        line = line.split("//", 1)[0]
                     line = line.strip()
-                    if (
-                        line
-                        and not line.startswith("module")
-                        and not line.startswith("go ")
-                    ):
-                        parts = line.split()
-                        if parts:
+                    if not line:
+                        continue
+                    parts = line.split()
+                    if in_require_block:
+                        if line == ")":
+                            in_require_block = False
+                        else:
                             deps.direct.append(parts[0])
+                        continue
+                    if parts[0] == "require":
+                        if len(parts) == 2 and parts[1] == "(":
+                            in_require_block = True
+                        elif len(parts) >= 2:
+                            # single-line form: require <module> <version>. The
+                            # module is parts[1] — reporting parts[0] named the
+                            # keyword "require" as the dependency and silently
+                            # DROPPED the real module.
+                            deps.direct.append(parts[1])
+                        continue
+                    # module / go / toolchain / exclude / replace / retract are
+                    # DIRECTIVES: they announce the module or a constraint, not a
+                    # dependency. The old blocklist only skipped "module" and
+                    # "go ", so "require", ")", "toolchain" and "exclude" all
+                    # reached deps.direct.
             except Exception:
                 pass
 

@@ -19,6 +19,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
+from gateway.session_mcp_tools import prepare_scoped_mcp_tools
 from gateway.turn_context import TurnContext
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
@@ -210,6 +211,7 @@ class GatewaySessionAgentMixin:
         # The session's user computer (gateway/user_device_bridge.py): its tools and prompt block are
         # built into the agent, so turning it on/off or another device attaching rebuilds it.
         device = turn_device(self)
+        prepare_scoped_mcp_tools(ctx.enabled_toolsets)
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}

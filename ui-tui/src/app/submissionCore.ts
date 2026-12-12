@@ -401,26 +401,30 @@ export function submitPrompt(
   }
 
   const startSubmit = (displayText: string, submitText: string, show = true) => {
+    const item = opts.queueItem
+
+    // A busy correction carries text only. A backstop (useSubmission queues image input before
+    // staging a control): this control was never sent, so the whole input is admitted behind the
+    // turn, before prepareQueueItem would mark it as an unconfirmed delivery that is never resent.
+    if (item?.controlMethod && (item.attachments ?? opts.attachments)?.length) {
+      item.preparedText ??= submitText
+      item.attachments ??= opts.attachments?.map(attachment => ({ ...attachment }))
+
+      if (focused()) {
+        deps.sys(t('canonical.submit.busyTextOnly'))
+      }
+
+      return readmit(item)
+    }
+
     if (ownsTurn()) {
       const images = (opts.queueItem?.attachments ?? opts.attachments ?? []).map(attachment => attachment.path)
 
       beginOwnedTurn(deps, text, displayOverride, displayText, show, images)
     }
 
-    const item = opts.queueItem
-
     if (item) {
       prepareQueueItem(item, submitText, opts, ownsTurn, show)
-    }
-
-    if (item?.controlMethod && item.attachments?.length) {
-      item.settle?.(false)
-
-      if (focused()) {
-        deps.sys(t('canonical.submit.busyTextOnly'))
-      }
-
-      return
     }
 
     retireCanonicalControls(deps.gw, sid)

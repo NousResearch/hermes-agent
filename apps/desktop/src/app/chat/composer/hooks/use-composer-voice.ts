@@ -22,7 +22,7 @@ import {
   type LiveEngineMode
 } from '@/lib/voice-live'
 import { engineShortName } from '@/lib/voice-live-copy'
-import { isVoiceAsideNote, voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
+import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -30,6 +30,7 @@ import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { $todosBySession } from '@/store/todos'
+import { clearVoiceAsides, isVoiceAside, recordVoiceAside } from '@/store/voice-asides'
 import {
   $voiceLiveStatus,
   autoFallbackMode,
@@ -199,16 +200,22 @@ export function useComposerVoice({
     }
   }
 
+  const sendAside = (text: string) => (onSteerHidden ? onSteerHidden(recordVoiceAside(text)) : false)
+
   /**
    * Voice-conversation selector: every unspoken assistant bubble of the turn,
    * in order — narration interims AND the final answer, not just whichever
-   * bubble happens to be last. See `collectUnspokenTurnSpeech`.
+   * bubble happens to be last. See `collectUnspokenTurnSpeech`. An aside the
+   * turn could not take any more (it was already finishing) runs as its own
+   * follow-up turn, its user row the words said: that row continues the turn.
    */
   const pendingTurnResponse = () => {
     const messages = $messages.get()
 
-    return collectUnspokenTurnSpeech(messages, resolveSpokenReply(sessionId, messages)?.id ?? null, message =>
-      isVoiceAsideNote(chatMessageText(message))
+    return collectUnspokenTurnSpeech(
+      messages,
+      resolveSpokenReply(sessionId, messages)?.id ?? null,
+      message => isVoiceAside(chatMessageText(message))
     )
   }
 
@@ -229,6 +236,7 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
+    clearVoiceAsides()
     await submitFromVoice(() => onSubmit(text, { voiceTurn: true }))
   }
 
@@ -308,8 +316,9 @@ export function useComposerVoice({
     // the same seam as the Stop button — so the interjection becomes the next
     // turn instead of waiting behind a reply the user already rejected.
     onInterrupt,
-    // Words said while the turn runs join it as a note (it answers them briefly and keeps working).
-    onAside: onSteerHidden ? text => onSteerHidden(voiceAsideNote(text)) : undefined,
+    // Words said while the turn runs join it as the user's own words (the backend frames them for the
+    // model: it answers them briefly and keeps working).
+    onAside: onSteerHidden ? sendAside : undefined,
     voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off

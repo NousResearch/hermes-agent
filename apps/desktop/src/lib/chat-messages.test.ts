@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import { toolResultRecord } from '@/lib/tool-result-metadata'
-import { isVoiceAsideNote, voiceAsideNote } from '@/lib/voice-progress'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ChatMessage, ChatMessagePart } from './chat-messages'
@@ -1550,15 +1549,16 @@ describe('collectUnspokenTurnSpeech', () => {
 
   it('a voice aside the finishing turn ran as its own follow-up turn does not hide the answer before it', () => {
     // Rig e-bike run (state.db 825-827): "How far along are you?" reached the turn as it was
-    // finishing; the gateway ran the note as a follow-up turn with its own user row.
+    // finishing; the gateway ran it as a follow-up turn whose user row is those words.
     const messages = [
       user('u1', 'Research the five best reviewed commuter e-bikes under two thousand dollars and pick one.'),
       assistant('a1', 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'),
-      user('u2', voiceAsideNote('How far along are you?')),
+      user('u2', 'How far along are you?'),
       assistant('a2', 'The research is complete: I picked the Aventon Level 4 REC.')
     ]
 
-    const speech = collectUnspokenTurnSpeech(messages, null, message => isVoiceAsideNote(chatMessageText(message)))
+    const asides = new Set(['How far along are you?'])
+    const speech = collectUnspokenTurnSpeech(messages, null, message => asides.has(chatMessageText(message)))
 
     expect(speech?.text).toBe(
       'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.\n\n' +

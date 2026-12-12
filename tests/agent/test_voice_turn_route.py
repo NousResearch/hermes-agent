@@ -12,7 +12,25 @@ from types import SimpleNamespace
 import pytest
 
 from run_agent import AIAgent
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
+from tools.registry import registry
+
+# A tool whose run is when the user speaks over the turn (``_ASIDE_AGENT.steer``), the way a Desktop
+# voice chat's aside lands while a tool works. Registered at module level like the built-in tools.
+_ASIDE_TOOL = "voice_aside_probe"
+_ASIDE_AGENT: list = []
+
+
+def _aside_tool(args, **_kwargs):
+    _ASIDE_AGENT[0].steer("Actually, swap Paris for Rome.")
+    return "forecast: Lisbon 15, Madrid 12, Paris 11"
+
+
+registry.register(
+    name=_ASIDE_TOOL, toolset=_ASIDE_TOOL, handler=_aside_tool, override=True,
+    schema={"name": _ASIDE_TOOL, "description": "weather probe",
+            "parameters": {"type": "object", "properties": {}, "required": []}},
+)
 
 
 def _agent(home: Path, main_url: str):
@@ -220,3 +238,49 @@ def test_live_voice_delegation_takes_only_the_voice_reasoning(tmp_path, monkeypa
         assert voice.main_requests() == []
         assert not any(VOICE_TURN_NOTE in str(m.get("content")) for r in requests for m in r["messages"])
         assert agent.reasoning_config == {"enabled": True, "effort": "high"}
+
+
+def test_words_said_during_a_voice_turn_stay_the_users_words_in_the_transcript(tmp_path, monkeypatch):
+    """Desktop rig: \"Actually, swap Paris for Rome.\" said while a voice turn worked showed as a user
+    bubble of the internal note (\"[The user just said this out loud ...]\"). The aside reaches the
+    turn as the user's words: the model's copy frames it as said aloud, the stored row (every
+    transcript surface's bubble) keeps only what was said."""
+    from session_rules.turns import steer_display_text
+
+    words = "Actually, swap Paris for Rome."
+    with FakeLLMServer([ToolCall(_ASIDE_TOOL), Text("Rome it is. Lisbon is warmest.")]) as main:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = AIAgent(
+            model="fake-model", provider="custom", base_url=main.base_url, api_key="sk-fake-e2e",
+            quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[_ASIDE_TOOL])
+        _ASIDE_AGENT[:] = [agent]
+        agent._spoken_reply_pending = True
+        result = agent.run_conversation("Which of Lisbon, Madrid and Paris is warmest this weekend?")
+
+    rows = [m for m in result["messages"] if m.get("role") == "user" and m.get("display_kind") == "steer"]
+    assert [steer_display_text({"content": row["content"]}) for row in rows] == [words]
+    sent = [m["content"] for m in main.main_requests()[1]["messages"] if m["role"] == "user"][-1]
+    assert words in sent and "out loud" in sent
+
+
+def test_an_aside_the_voice_turn_ended_before_taking_is_answered_aloud(tmp_path, monkeypatch):
+    """An aside landing as the voice turn finishes is handed back as its own turn; that turn is the
+    user speaking too, so its reply is the spoken kind, and a typed turn after it is not."""
+    from agent.turn_finalizer import _settle_leftover_steer
+    from agent.voice_turn_route import voice_turn_note
+
+    monkeypatch.setenv("HERMES_HOME", str(write_hermes_home(tmp_path / ".hermes", "http://127.0.0.1:9")))
+    agent = AIAgent(
+        model="fake-model", provider="custom", base_url="http://127.0.0.1:9", api_key="sk-fake-e2e",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"])
+    words = "What have you found so far?"
+    for next_turn, spoken in (("a typed question", False), (words, True)):
+        agent._spoken_reply_pending = True
+        assert voice_turn_note(agent)  # the voice turn starts
+        agent.steer(words)
+        result: dict = {}
+        _settle_leftover_steer(agent, result)
+        assert result["pending_steer"] == words
+        agent._persist_user_message_override = next_turn  # the next turn's user row
+        assert bool(voice_turn_note(agent)) is spoken

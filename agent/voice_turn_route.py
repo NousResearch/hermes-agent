@@ -89,14 +89,35 @@ def voice_instructions(voice: Any) -> str:
     return str(voice.get("instructions") or "").strip() if isinstance(voice, dict) else ""
 
 
+# What a steer the user speaks while a voice turn works is framed with, in the model's copy of its row
+# only (``api_content``): the row's ``content``, the bubble every surface shows, stays their words.
+VOICE_ASIDE_NOTE = (
+    "[The user just said this out loud while you work on the task. It will be heard, not read: answer "
+    "it in one short spoken sentence at the start of your next reply text (a status question gets your "
+    "progress so far), then continue the task. Do not restart it.]"
+)
+
+
+def _answers_spoken_aside(agent: Any) -> bool:
+    """True when this turn is a spoken aside the last voice turn ended before taking, handed back as
+    its own turn (``turn_finalizer._settle_leftover_steer``): its reply is spoken like that turn's."""
+    words = vars(agent).pop("_voice_aside_followup", None)
+    text = getattr(agent, "_persist_user_message_override", None)
+    return bool(words) and isinstance(text, str) and text.strip() == words
+
+
 def voice_turn_note(agent: Any) -> str:
     """Pop the spoken-reply marker (``agent._spoken_reply_pending``, set by the surface that will speak
     the reply) and return the note for it: the brief-reply guidance unless ``voice.concise_responses``
     is off, then the user's ``voice.instructions``; ``""`` when unmarked or both are off.
-    Rides the user message, so the system prompt stays byte-stable."""
-    if getattr(agent, "_spoken_reply_pending", False) is not True:
-        return ""
+    Rides the user message, so the system prompt stays byte-stable. A spoken turn's mid-turn steers
+    are framed with ``VOICE_ASIDE_NOTE`` (``agent._voice_steer_note``, read by ``steer_user_row``)."""
+    aside = _answers_spoken_aside(agent)  # always consumed: the hand-back is for the very next turn
+    spoken = getattr(agent, "_spoken_reply_pending", False) is True or aside
     agent._spoken_reply_pending = False
+    agent._voice_steer_note = VOICE_ASIDE_NOTE if spoken else ""
+    if not spoken:
+        return ""
     try:
         from hermes_cli.config import load_config_readonly
         voice = load_config_readonly().get("voice")

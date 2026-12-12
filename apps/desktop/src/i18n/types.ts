@@ -4211,6 +4211,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
       responseStopped: string
+      responseStoppedByRestart: string
+      responseStoppedByHermes: string
       /** Greyed notice on a safety-refused turn kept for display, used when the
        *  backend sent none in display_metadata.content_refused.notice. */
       contentRefusedNotice: string

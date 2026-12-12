@@ -34,6 +34,14 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def stopped_display_metadata(agent) -> dict:
+    """``display_metadata`` for the row that closes an interrupted turn. A system producer's slug
+    rides along as ``stop_cause``, so a reopened chat never books a restart or a watchdog as the
+    user's Stop; a human stop (any ``USER_INTERRUPT_REASONS``) carries no cause."""
+    cause = interrupt_issuer(agent)
+    return {"interrupted": True, **({"stop_cause": cause} if cause else {})}
+
+
 def is_user_stop(agent) -> bool:
     """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
     An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)

@@ -2,7 +2,8 @@
 launch the user's REAL browser binary on it through the launcher.
 
 The real binary (not the packaged Chromium, and never ``--password-store=basic``/``--use-mock-keychain``)
-keeps the OS keychain path intact, so macOS cookies decrypt and the copy stays signed in. One shared
+keeps the OS keychain path intact, so macOS cookies decrypt and the copy stays signed in. On macOS it runs from
+a clone of the app bundle, so the user's own browser still opens (``browser.macos_app_clone``). One shared
 browser per profile home serves every session of that profile (concurrent tasks must not launch rival
 Chromiums on one copy dir); it is terminated at exit or when THAT profile turns consent off.
 """
@@ -18,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
+
+from browser.macos_app_clone import isolated_binary, prune_clones
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +169,9 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
     real_binary = chromium_executable(browser_name)
     if real_binary is None:
         return None, f"{_RP}the real browser binary for '{browser_name}' could not be found. Reinstall it or turn the toggle off."
+    users_binary, real_binary = real_binary, isolated_binary(real_binary)
+    # macOS checks a new clone on its first start (over 10 s): give it the launcher's cold-start allowance.
+    timeout = 30.0 if real_binary == users_binary else None
     snapshot_failure: list[str] = []
     copied_cookies: list[int] = []
     copy_dir = real_profile_copy_dir(browser_name)
@@ -174,6 +180,7 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
         # step on the copy dir: never beside another process's copy, never under a live copy-browser (maybe
         # from an earlier Hermes process; the launcher ATTACHES to that one instead).
+        prune_clones(real_binary)
         copied, err = snapshot_real_profile(browser_name)
         if err or not copied:
             snapshot_failure.append(_snapshot_error(err))
@@ -196,7 +203,7 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
     ensure_screen_for_headed_chromium()
     launched, err = launch_chromium(real_profile_key(), executable=real_binary,
                                     user_data_dir=copy_dir, ephemeral=False,
-                                    extra_args=_REAL_PROFILE_EXTRA_FLAGS, timeout=30.0, sandbox_bypass=False,
+                                    extra_args=_REAL_PROFILE_EXTRA_FLAGS, timeout=timeout, sandbox_bypass=False,
                                     prepare=overlay, verify=jar_survived)
     if launched is None:
         return None, snapshot_failure[0] if snapshot_failure else f"{_RP}the real-profile browser failed to start: {err}"

@@ -8,6 +8,7 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
@@ -17,6 +18,22 @@ from tools.schema_sanitizer import resolve_local_schema_ref
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
 logger = logging.getLogger("model_tools")
+
+_LEAKED_TOOL_ARG_CLOSER_PATTERN = re.compile(
+    r"(?:</arg_value>>?|</parameter>)(?P<trailing_ws>\\s*)$", re.IGNORECASE
+)
+_TOOL_ARG_OPENING_TAG_PATTERN = re.compile(r"<\\s*(?:arg_value|parameter)\\b", re.IGNORECASE)
+
+
+def _strip_leaked_tool_arg_closer(value: str) -> str:
+    """Remove a trailing tool-argument closer only when it has no opener in the value."""
+    if _TOOL_ARG_OPENING_TAG_PATTERN.search(value):
+        return value
+    match = _LEAKED_TOOL_ARG_CLOSER_PATTERN.search(value)
+    if match is None:
+        return value
+    logger.debug("coerce_tool_args: stripped leaked trailing tool-argument closer")
+    return value[:match.start()] + match.group("trailing_ws")
 
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -43,6 +60,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
+        if isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):
+            value = _strip_leaked_tool_arg_closer(value)
+            args[key] = value
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         is_container = isinstance(value, (list, tuple))
 

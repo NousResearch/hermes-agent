@@ -1173,6 +1173,28 @@ def _best_effort(what: str, fn) -> None:
         _log.debug("%s skipped: %s", what, exc)
 
 
+async def _best_effort_async(what: str, coro_fn) -> None:
+    """The awaited counterpart of :func:`_best_effort`; same never-fatal contract.
+
+    Startup steps that have to ``await`` (the host rendezvous publish does) cannot go through the
+    synchronous helper, and they must not be dropped either: a failed publish only costs discovery.
+    """
+    try:
+        await coro_fn()
+    except Exception as exc:
+        _log.debug("%s skipped: %s", what, exc)
+
+
+async def _best_effort_off_loop(what: str, fn) -> None:
+    """Best-effort startup step in a worker thread — for the ones that signal processes and wait.
+
+    ``asyncio.to_thread`` is the boundary, not a change to the step: the sweeps stay synchronous
+    because threaded reapers call the very same functions. Only the waiting moves off
+    ``_serve``'s loop, where a corpse sweep used to freeze every open dashboard tab.
+    """
+    await _best_effort_async(what, lambda: asyncio.to_thread(fn))
+
+
 def _reclaim_host_from_orphaned_owner(role: str) -> bool:
     """True when the conflicting host owner was reaped/cleared and the claim is worth retrying.
 
@@ -1207,9 +1229,15 @@ def _reclaim_host_from_orphaned_owner(role: str) -> bool:
     return True
 
 
-def _publish_host_rendezvous(host: str, port: int) -> None:
+async def _publish_host_rendezvous(host: str, port: int) -> None:
     """Publish this backend's host record: ``ROLE_SERVE`` for the machine-level owner,
-    ``ROLE_DESKTOP_SERVE`` for a Desktop-owned child."""
+    ``ROLE_DESKTOP_SERVE`` for a Desktop-owned child.
+
+    A coroutine only because of the conflicting-owner reap below: that one SIGTERMs a foreign
+    process and waits out the whole grace, and its caller is the serving loop. Everything else here
+    stays on the loop's own thread — ``cleanup_on_exit`` installs SIGTERM handlers, which is
+    main-thread-only work.
+    """
     # Desktop-spawned backends (flag + per-spawn credential; the bare flag is inherited by every
     # Desktop shell) are loopback, random-port and per-profile. Recording one as the HOST owner
     # made a later independently supervised `dashboard --host 0.0.0.0 --port N` refuse behind
@@ -1231,8 +1259,10 @@ def _publish_host_rendezvous(host: str, port: int) -> None:
         # A prior backend whose session died (dead spawner, PID re-parented to init) is still
         # alive, so it still holds the flock and its record passes every staleness check: the
         # pre-#121964 code returned observe-only here forever, and every attach retried against
-        # the same orphan. Reap exactly that corpse and re-claim instead.
-        if _reclaim_host_from_orphaned_owner(role):
+        # the same orphan. Reap exactly that corpse and re-claim instead. The reap is a SIGTERM, a
+        # full reap grace of waiting and then a SIGKILL, so it runs in a worker thread: the caller
+        # here is ``_serve``'s loop, and this wait used to freeze the whole dashboard.
+        if await asyncio.to_thread(_reclaim_host_from_orphaned_owner, role):
             outcome, error = hr.claim_host_lock(role)
     if outcome is hr.HostLockOutcome.HELD_BY_OTHER:
         owner = hr.read_record(role)
@@ -1261,7 +1291,35 @@ def _publish_host_rendezvous(host: str, port: int) -> None:
     hr.cleanup_on_exit(role)
 
 
-def _on_server_started(
+async def _reap_orphaned_startup_children() -> None:
+    """Clear corpses from a previous unclean exit before stacking a new tree — off the loop.
+
+    A crashed, SIGKILLed or update-handed-off Desktop leaves an orphaned ``serve`` and its MCP
+    subtree re-parented to init, and every boot used to stack a fresh tree on the corpses until
+    EMFILE. Both sweeps terminate their victims and then wait on them (a fixed 1.5 s grace, then
+    up to 2 s per helper), which is why neither runs on ``_serve``'s loop: a startup sweep froze
+    every open dashboard tab for its duration.
+    """
+
+    def _reap_desktop_serves() -> None:
+        from hermes_cli.dashboard_procs import _reap_orphaned_desktop_local_serves
+
+        _reap_orphaned_desktop_local_serves()
+
+    def _reap_mcp_helpers() -> None:
+        from hermes_cli.process_identity import reap_orphaned_mcp_helpers
+
+        reap_orphaned_mcp_helpers()
+
+    # The parent-death watchdog armed below only protects *this* process going forward.
+    if is_desktop_owned_backend():
+        await _best_effort_off_loop("orphan desktop-local serve reap", _reap_desktop_serves)
+    # Same sweep for stdio MCP helpers (#61514): positive identity only (spawn
+    # ledger + spawner provably dead); anything alive or unprovable is untouched.
+    await _best_effort_off_loop("orphan MCP helper reap", _reap_mcp_helpers)
+
+
+async def _on_server_started(
     server,
     *,
     host: str,
@@ -1279,26 +1337,12 @@ def _on_server_started(
     Reap prior corpses, parent-death watchdog, process identity, READY
     announcement, browser open, deferred MCP discovery, loop-noise filter,
     loop heartbeat.
+
+    Async because its corpse sweeps block on the processes they just signalled (``asyncio.to_thread``
+    for those, and for the conflicting-owner reap inside the rendezvous publish). Everything else
+    runs on the loop's own thread, exactly as before.
     """
-    # Clear corpses from a previous unclean Desktop exit (crash/SIGKILL/update
-    # handoff leaves an orphaned backend + its MCP subtree) before stacking a
-    # new tree (EMFILE / missing tabs). The watchdog only protects *this*
-    # process going forward.
-    def _reap_desktop_serves() -> None:
-        from hermes_cli.dashboard_procs import _reap_orphaned_desktop_local_serves
-
-        _reap_orphaned_desktop_local_serves()
-
-    def _reap_mcp_helpers() -> None:
-        from hermes_cli.process_identity import reap_orphaned_mcp_helpers
-
-        reap_orphaned_mcp_helpers()
-
-    if is_desktop_owned_backend():
-        _best_effort("orphan desktop-local serve reap", _reap_desktop_serves)
-    # Same sweep for stdio MCP helpers (#61514): positive identity only (spawn
-    # ledger + spawner provably dead); anything alive or unprovable is untouched.
-    _best_effort("orphan MCP helper reap", _reap_mcp_helpers)
+    await _reap_orphaned_startup_children()
 
     # No-op for standalone `hermes serve` (no HERMES_PARENT_PID).
     _start_parent_death_watchdog()
@@ -1359,7 +1403,8 @@ def _on_server_started(
     # for any profile find this process and attach instead of binding a second port. Published
     # after the bind so the record carries the real port, and beside — not instead of — the
     # spawn-ledger entry above, which Desktop's attach ladder reads.
-    _best_effort("host rendezvous publish", lambda: _publish_host_rendezvous(host, actual_port))
+    await _best_effort_async(
+        "host rendezvous publish", lambda: _publish_host_rendezvous(host, actual_port))
 
     _write_dashboard_ready_file(actual_port)
     # Port-discovery sentinel parsed by the Desktop spawn. Written to fd 1:
@@ -1609,7 +1654,7 @@ def _start_server_runtime(
             if server.should_exit:
                 return
 
-            _on_server_started(
+            await _on_server_started(
                 server,
                 host=host,
                 port=port,

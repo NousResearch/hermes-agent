@@ -3112,7 +3112,7 @@ class TestDesktopHostRendezvousIsolation:
 
         monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
         try:
-            web_server._publish_host_rendezvous("127.0.0.1", 9231)
+            asyncio.run(web_server._publish_host_rendezvous("127.0.0.1", 9231))
 
             # Not a host owner: the supervised public dashboard's attach ladder sees nobody.
             assert hr.read_record(hr.ROLE_SERVE) is None
@@ -3143,7 +3143,7 @@ class TestDesktopHostRendezvousIsolation:
         monkeypatch.setattr(hr, "publish_record", lambda *args, **kwargs: published.append((args, kwargs)))
         monkeypatch.setattr(hr, "cleanup_on_exit", lambda role: None)
 
-        web_server._publish_host_rendezvous("0.0.0.0", 9119)
+        asyncio.run(web_server._publish_host_rendezvous("0.0.0.0", 9119))
 
         assert claimed == [hr.ROLE_SERVE]
         assert published[0][0] == (hr.ROLE_SERVE,)
@@ -3221,7 +3221,7 @@ class TestOrphanedOwnerReclaim:
         )
         monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
 
-        web_server._publish_host_rendezvous("0.0.0.0", 9119)
+        asyncio.run(web_server._publish_host_rendezvous("0.0.0.0", 9119))
         return claimed, published, made
 
     def test_dead_spawner_owner_is_reaped_and_lock_reclaimed(self, monkeypatch, tmp_path):

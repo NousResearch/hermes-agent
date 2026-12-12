@@ -13,7 +13,11 @@ test('a self-relaunch never hands the launcher ready-pipe fd number to the new p
   const env: NodeJS.ProcessEnv = { [LAUNCHER_READY_FD_ENV]: '4', KEEP: '1' }
   const seen: Array<{ args?: string[]; carried: string | undefined }> = []
 
-  relaunchApp({ relaunch: options => seen.push({ args: options.args, carried: env[LAUNCHER_READY_FD_ENV] }) }, { args: ['--disable-gpu'] }, env)
+  relaunchApp(
+    { relaunch: options => seen.push({ args: options.args, carried: env[LAUNCHER_READY_FD_ENV] }) },
+    { args: ['--disable-gpu'] },
+    env
+  )
 
   expect(seen).toEqual([{ args: ['--disable-gpu'], carried: undefined }])
   expect(env.KEEP).toBe('1')
@@ -190,4 +194,36 @@ test.skipIf(process.platform !== 'linux')('a Linux relaunch whose target cannot 
     logged.mockRestore()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// Electron's app.relaunch() appends: each call starts one more process when this one exits.
+test('macOS and Windows hand over only the first relaunch request of a process', () => {
+  for (const platform of ['darwin', 'win32']) {
+    const events: string[] = []
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const relauncher = createAppRelauncher(recordingApp(events), platform, '/nonexistent/hermes', {})
+
+    try {
+      relaunchApp(relauncher, { args: ['--hermes-bundle-swap-relaunched'] }, {})
+      relaunchApp(relauncher, { args: ['--hermes-bundle-swap-relaunched'] }, {})
+      relaunchApp(relauncher, { args: ['--disable-gpu'] }, {})
+      relauncher.exit(0)
+
+      expect(events).toEqual(['relaunch --hermes-bundle-swap-relaunched', 'exit 0'])
+      expect(warned).toHaveBeenCalledTimes(2)
+    } finally {
+      warned.mockRestore()
+    }
+  }
+})
+
+test('macOS and Windows still release the single-instance lock and expose the command line', () => {
+  const events: string[] = []
+  const app = recordingApp(events)
+  const relauncher = createAppRelauncher(app, 'darwin', '/nonexistent/hermes', {})
+
+  relauncher.releaseSingleInstanceLock()
+
+  expect(events).toEqual(['release'])
+  expect(relauncher.commandLine).toBe(app.commandLine)
 })

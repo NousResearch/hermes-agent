@@ -83,6 +83,15 @@ export const BUNDLE_SWAP_RELAUNCH_FLAG = '--hermes-bundle-swap-relaunched'
 // banner than a window that never comes back.
 export const BUNDLE_SWAP_RELAUNCH_FAILSAFE_MS = 15_000
 
+// Set once the swap relaunch has been handed over; the process exits right after, so it never resets
+// in production. A failed schedule leaves it clear so a later wait may still try.
+let bundleSwapRelaunchScheduled = false
+
+/** Clears the one-relaunch latch (tests only: production processes exit after the relaunch). */
+export function resetBundleSwapRelaunchLatchForTests(): void {
+  bundleSwapRelaunchScheduled = false
+}
+
 export interface BundleSwapRelaunchHost {
   isPackaged: boolean
   argv: string[]
@@ -118,6 +127,15 @@ export function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): boolean
     return false
   }
 
+  // One relaunch per process. The process is already on its way out after the first schedule, so a
+  // second caller (any other start that was parked on the same update) parks too and adds nothing:
+  // a second relaunch would start a second copy of the app.
+  if (bundleSwapRelaunchScheduled) {
+    host.log('[updates] app bundle relaunch is already scheduled; not scheduling another')
+
+    return true
+  }
+
   if (!detectBundleSwap(host.running, readBundleSwapStamp(host.resourcesPath))) {
     return false
   }
@@ -126,6 +144,7 @@ export function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): boolean
 
   try {
     host.relaunch([BUNDLE_SWAP_RELAUNCH_FLAG])
+    bundleSwapRelaunchScheduled = true
   } catch (err) {
     host.log(
       `[updates] bundle-swap relaunch failed: ${(err as Error)?.message || err}; continuing with the current build`

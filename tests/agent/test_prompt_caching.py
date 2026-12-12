@@ -867,3 +867,28 @@ def test_only_a_positive_catalog_cache_write_price_buys_markers(cache_write, mar
     with patch("providers.get_provider_profile", return_value=profile), \
             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=rows):
         assert catalog_cache_markers("nous", "https://n.example/v1", "m") is markers
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "expected"),
+    [
+        ("5m", "5m"),
+        ("30m", "5m"),
+        ("1h", "1h"),
+        ("12h", "1h"),
+        ("24h", "1h"),
+        ("invalid", "1h"),
+        (None, "1h"),
+    ],
+)
+def test_effective_cache_ttl_clamps_1h_only_when_route_ceiling_is_shorter(monkeypatch, tmp_path, ceiling, expected):
+    """Route ceilings shorter than 1h (5m, 30m) clamp Anthropic 1h markers down to 5m; 1h/12h/24h keep 1h."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    if ceiling is not None:
+        (tmp_path / "config.yaml").write_text(
+            f"prompt_caching:\n  route_ttl_ceilings:\n    anthropic: {ceiling}\n",
+            encoding="utf-8",
+        )
+    assert effective_cache_ttl(
+        "1h", provider="anthropic", model="claude-sonnet-4-6", base_url="https://api.anthropic.com"
+    ) == expected

@@ -255,15 +255,16 @@ def _gemini_client(sent):
     {"thinking_config": {"thinkingBudget": 8192}},
 ])
 def test_a_native_gemini_thinking_request_is_bounded_or_not_warmed(extra_body):
-    """Native Gemini lifts any cap to 65,535 output tokens when thinking is on, so a ``max_tokens=1``
-    replay would generate a full reasoning answer: such a chat is not warmed. With thinking off the
-    same client sends the cap it is given, and the keep-alive goes out with ``maxOutputTokens=1``."""
+    """A custom client that lifts ``max_tokens=1`` to 65,535 when thinking is on would generate a
+    full reasoning answer on replay: such a chat is not warmed even on an OpenAI-spec route. With
+    thinking off the same client honours the cap and sends ``maxOutputTokens=1``. Native Google
+    Gemini implicit-cache routes are never warmed regardless of thinking (#164198)."""
     sent = []
     client = _gemini_client(sent)
-    agent = _chat(api_mode="chat_completions", provider="gemini", model="gemini-3.7-pro",
-                  base_url="https://generativelanguage.googleapis.com/v1beta", _anthropic_client=None)
+    agent = _chat(api_mode="chat_completions", provider="openrouter", model="google/gemini-3.7-pro",
+                  base_url="https://openrouter.ai/api/v1", _anthropic_client=None)
     agent.client = client
-    request = {"model": "gemini-3.7-pro", "max_tokens": 8192, "stream": True, "extra_body": extra_body,
+    request = {"model": "google/gemini-3.7-pro", "max_tokens": 8192, "stream": True, "extra_body": extra_body,
                "messages": [{"role": "system", "content": "sys " * 9000}, {"role": "user", "content": "hi"}]}
     usage = SimpleNamespace(prompt_tokens=40_000, completion_tokens=20,
                             prompt_tokens_details=SimpleNamespace(cached_tokens=39_000))
@@ -276,6 +277,16 @@ def test_a_native_gemini_thinking_request_is_bounded_or_not_warmed(extra_body):
     _fire(pcl.get_prompt_cache_warmer(agent))
     (body,) = sent
     assert body["generationConfig"]["maxOutputTokens"] == 1
+
+    # Native Google Gemini implicit caching has no guaranteed TTL, so warming never arms even with thinking off.
+    native_sent = []
+    native_agent = _chat(api_mode="chat_completions", provider="gemini", model="gemini-3.7-pro",
+                         base_url="https://generativelanguage.googleapis.com/v1beta", _anthropic_client=None)
+    native_agent.client = _gemini_client(native_sent)
+    assert _respond(native_agent, {**request, "model": "gemini-3.7-pro"}, SimpleNamespace(usage=usage)) == (
+        "cache window not guaranteed warm"
+    )
+    assert native_sent == []
 
 
 def test_a_long_decode_budget_is_dropped_from_the_replay_and_unknown_clients_are_never_warmed():

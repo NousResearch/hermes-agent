@@ -227,12 +227,14 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
         clamped = "1h"  # the catalog route's own ceiling decides, not the model family
     else:
         clamped = "5m" if is_qwen_model(model) or provider_lower in ALIBABA_FAMILY_PROVIDERS else "1h"
-    return "5m" if clamped == "5m" or route_ttl_ceiling(provider, base_url) == "5m" else "1h"
+    ceiling = route_ttl_ceiling(provider, base_url)
+    return "5m" if clamped == "5m" or (ceiling is not None and TTL_SECONDS[ceiling] < TTL_SECONDS["1h"]) else "1h"
 
 
-# Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
-TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200}
-_CEILING_TIERS = ("5m", "1h")
+# Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl``
+# (30m/12h), and extended retention / route-ceiling estimates (24h).
+TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200, "24h": 86400}
+_CEILING_TIERS = tuple(TTL_SECONDS)
 
 
 def _route_names(provider: str, base_url: str) -> list[str]:
@@ -290,9 +292,9 @@ def learned_or_catalog_markers(provider: str, base_url: str = "", model: str = "
 def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
     """Longest cache tier the route keeps, or None when it keeps whatever is asked for.
 
-    Data, not code: config ``prompt_caching.route_ttl_ceilings: {<provider>: 5m|1h}`` wins, else the
-    provider profile's ``prompt_cache_max_ttl``. A route that silently keeps less than it is asked
-    for gets a ``5m`` ceiling so it is never asked for (or billed) the dearer tier; a gateway that
+    Data, not code: config ``prompt_caching.route_ttl_ceilings: {<provider>: 5m|30m|1h|12h|24h}`` wins,
+    else the provider profile's ``prompt_cache_max_ttl``. A route that silently keeps less than it is
+    asked for gets a lower ceiling so it is never asked for (or billed) the dearer tier; a gateway that
     keeps 1h declares ``1h`` so the prompt-cache clock trusts the tier it sends.
     """
     from hermes_cli.config import load_config_readonly

@@ -401,6 +401,55 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toHaveLength(3)
   })
 
+  // Review of #168915: queued text outlived its request.
+  it('text queued behind a reading is dropped once the user speaks over it', async () => {
+    vi.useFakeTimers()
+    const { sent, session, userSays, voiceSays } = await connected()
+    const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
+
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('Paris reaches')
+    session.speak('d1', 'Madrid reaches 12 degrees.')
+    userSays('Actually, swap Paris for Rome.', 5_000, 6_000)
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(said()).toEqual(['Paris reaches 11 degrees.'])
+  })
+
+  it('a newer request drops text queued for an older one, even with no words over the reading', async () => {
+    vi.useFakeTimers()
+    const { delegates, sent, session, voiceSays } = await connected()
+
+    delegates('d1')
+    session.speak('d1', 'Paris reaches 11 degrees.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('Paris reaches')
+    session.speak('d1', 'Madrid reaches 12 degrees.')
+    delegates('d2')
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
+      'Paris reaches 11 degrees.'
+    ])
+  })
+
+  it('nothing queued goes out after the call is closed', async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+
+    session.speak('d1', 'First.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('First.')
+    session.speak('d1', 'Second.')
+    session.close()
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    const closeAt = sent.findIndex(frame => frame.type === 'session.close')
+    expect(closeAt).toBeGreaterThan(-1)
+    expect(sent.slice(closeAt).filter(frame => frame.type === 'session.commentary.append')).toEqual([])
+  })
+
   it("a reading the voice never started does not hold a result behind the voice's own later words", async () => {
     vi.useFakeTimers()
     const { sent, session, voiceSays } = await connected()

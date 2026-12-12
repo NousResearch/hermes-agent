@@ -721,6 +721,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (id) {
           this.activeDelegationId = id
+          this.commentary.keepOnly(id)
           this.utterances.delegationCreated(id)
         }
 
@@ -751,8 +752,12 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   }
 
   private handleTranscript(event: LiveServerEvent): void {
-    this.noteCallClock(event.end_ms)
     const fragment = this.transcriptFragment(event)
+
+    // The user's transcript trails their audio; the voice's can run ahead of its playback.
+    if (fragment.speaker === 'user') {
+      this.noteCallClock(event.end_ms)
+    }
 
     this.transcript.push(fragment)
 
@@ -764,6 +769,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     if (fragment.speaker === 'user' && said && fragment.startMs >= this.relayFromMs) {
       this.relaying = false
+      this.commentary.clear()
     }
 
     if (fragment.speaker === 'assistant' && said) {
@@ -892,6 +898,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.finalized) {
       return
     }
+
+    this.commentary.dispose()
 
     if (!this.send({ type: 'session.close' })) {
       this.finish('close_requested', null)

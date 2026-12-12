@@ -1402,7 +1402,13 @@ def _normalize_codex_response(
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts
     final_text = "\n".join(scan.content_parts).strip()
-    if not final_text and (scan.saw_final_answer_phase or not scan.saw_commentary_phase):
+    if response_incomplete_content_filter:
+        # #167096: the text of a safety-filtered incomplete stream is the fragment the filter cut
+        # off, not a partial answer. Never keep it as assistant content (the refusal path would
+        # echo it back as ``Provider said: ...``), and never fall back to output_text below.
+        final_text = ""
+    if not final_text and not response_incomplete_content_filter and (
+            scan.saw_final_answer_phase or not scan.saw_commentary_phase):
         out_text = getattr(response, "output_text", "")
         final_text = out_text.strip() if isinstance(out_text, str) else final_text
     # Tool-call leak recovery: gpt-5.x sometimes emits the intended ``function_call`` as plain Harmony text

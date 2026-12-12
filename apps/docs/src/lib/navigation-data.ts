@@ -378,6 +378,7 @@ const navigation: NavigationConfig = {
                     'user-guide/skills/optional/creative/creative-meme-generation',
                     'user-guide/skills/optional/creative/creative-mono-color',
                     'user-guide/skills/optional/creative/creative-pixel-art',
+                    'user-guide/skills/optional/creative/creative-pixelcore',
                     'user-guide/skills/optional/creative/creative-pretext',
                     'user-guide/skills/optional/creative/creative-simple-english',
                     'user-guide/skills/optional/creative/creative-sketch',

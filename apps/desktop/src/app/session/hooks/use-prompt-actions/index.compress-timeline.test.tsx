@@ -43,6 +43,11 @@ const after: SessionMessage[] = [
   { role: 'assistant', content: 'latest reply', timestamp: 2_001 }
 ] as SessionMessage[]
 
+// The live transcript as the window holds it: the latest reply streamed in, stamped by the client's clock.
+const live = toChatMessages(before).map(message =>
+  message.role === 'assistant' && message.timestamp === 2_001 ? { ...message, timestamp: 2_001.3 } : message
+)
+
 const texts = (messages: ChatMessage[]) =>
   messages.map(message =>
     message.parts.map(part => (part.type === 'text' ? part.text : part.type === 'tool-call' ? 'tool' : '')).join('+')
@@ -77,7 +82,7 @@ describe('/compress transcript', () => {
         onSeedState={state => seeds.push(state)}
         refreshSessions={async () => undefined}
         requestGateway={requestGateway as never}
-        seedMessages={toChatMessages(before)}
+        seedMessages={live}
       />
     )
 

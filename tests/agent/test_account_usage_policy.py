@@ -336,3 +336,96 @@ def test_persistent_background_row_projects_display_and_shares_codex_unchanged(m
     rows = [{"slug": SLUG, "authenticated": True}]
     inventory._apply_usage(rows)
     assert set(rows[0]["usage"]) == {"windows"}
+
+
+# ── review-fix regressions ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("precision", "kept"), [(0, ["  ok: 60%", "  int: 40%"]),
+                                                 (1, ["  ok: 60.0%", "  int: 40.0%"])])
+def test_status_drops_nonfinite_or_out_of_range_shares(monkeypatch, signed_in, precision, kept):
+    from hermes_cli import status_report
+
+    monkeypatch.setattr(status_report, "egress_status_lines", list)
+    signed_in._policy = {**POLICY, "precision": precision}
+    signed_in._snapshot = _snapshot(50.0, shares=(("ok", 60.0), ("nan", math.nan), ("inf", math.inf),
+                                                  ("huge", 10**400), ("int", 40)))
+    lines = status_report.status_sections(SLUG)
+    assert lines[1].startswith("Acme pooled allowance: 50") and lines[2] == "[" + "#" * 10 + "-" * 10 + "]"
+    assert lines[-3:] == ["Share of usage by model:", *kept]
+    signed_in._snapshot = _snapshot(50.0, shares=(("nan", math.nan), ("inf", math.inf), ("huge", 10**400)))
+    lines = status_report.status_sections(SLUG)
+    assert lines[1].startswith("Acme pooled allowance: 50") and not any("Share of usage" in x for x in lines)
+
+
+def test_on_demand_low_only_read_keeps_every_window(signed_in):
+    from hermes_cli.model_picker_usage import on_demand_usage_payload
+
+    signed_in._policy = {"fetch_mode": "on_demand"}
+    reset = datetime.now(UTC) + timedelta(days=2)
+    signed_in._snapshot = AccountUsageSnapshot(SLUG, "t", datetime.now(UTC), windows=(
+        AccountUsageWindow("Session", 10.0), AccountUsageWindow("Weekly", 99.0, reset, scope="model")))
+    usage = on_demand_usage_payload()["providers"][0]["usage"]
+    assert usage["windows"] == [
+        {"label": "Session", "used_percent": 10.0, "resets_at": None, "scope": "account"},
+        {"label": "Weekly", "used_percent": 99.0, "resets_at": reset.isoformat(), "scope": "model"}]
+
+
+def test_low_only_on_demand_rows_carry_no_persistent_display_keys(monkeypatch, signed_in):
+    from agent import account_usage_cache
+    from hermes_cli import inventory
+    from hermes_cli.model_picker_usage import on_demand_usage_payload
+
+    signed_in._policy = {"fetch_mode": "on_demand", "precision": 1, "summary_label": "x"}
+    monkeypatch.setattr(account_usage_cache, "refresh_account_usage_async", lambda slugs: None)
+    rows = [{"slug": SLUG, "authenticated": True}]
+    inventory._apply_usage(rows)
+    assert rows[0]["usage"] == {"on_demand": True} and signed_in.calls == 0
+    usage = on_demand_usage_payload()["providers"][0]["usage"]
+    assert set(usage) == {"on_demand", "unavailable", "windows", "model_shares"}
+    assert usage["windows"][0]["used_percent"] == 99.9 and usage["unavailable"] is False
+
+
+def test_failed_background_refresh_reports_unavailable_through_the_real_cache(monkeypatch, signed_in):
+    from agent import account_usage_cache
+    from hermes_cli import inventory
+
+    for name in ("_snapshots", "_started", "_last_try", "_failed"):
+        monkeypatch.setattr(account_usage_cache, name, {}, raising=False)
+    signed_in._policy = {"display_mode": "persistent", "summary_label": "Allowance"}
+    codex = {"result": RuntimeError("codex down")}
+
+    def codex_fetch(*_):
+        if isinstance(codex["result"], Exception):
+            raise codex["result"]
+        return codex["result"]
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openai-codex", codex_fetch)
+
+    def read(*, snapshot=None, error=None):
+        signed_in._snapshot, signed_in._error = snapshot, error
+        account_usage_cache._last_try.clear()  # a new refresh round; _apply_usage's own is then throttled
+        for thread in account_usage_cache.refresh_account_usage_async([SLUG, "openai-codex"]):
+            thread.join(5)
+        rows = [{"slug": SLUG, "authenticated": True}, {"slug": "openai-codex", "authenticated": True}]
+        inventory._apply_usage(rows)
+        return rows[0].get("usage"), rows[1].get("usage")
+
+    unavailable = {"display_mode": "persistent", "precision": 1, "warn_used_percent": 80.0,
+                   "danger_used_percent": 95.0, "show_unavailable": True, "summary_label": "Allowance",
+                   "unavailable": True}
+    assert read(error=RuntimeError("transport")) == (unavailable, None)  # (a) fetch raises
+    down = AccountUsageSnapshot(SLUG, "t", datetime.now(UTC), unavailable_reason="down")
+    assert read(snapshot=down) == (unavailable, None)  # (b) windowless snapshot
+    codex["result"] = AccountUsageSnapshot("openai-codex", "t", datetime.now(UTC),
+                                           windows=(AccountUsageWindow("Session", 15.0),))
+    usage, codex_usage = read(snapshot=_snapshot(40.0))
+    assert usage["windows"][0]["used_percent"] == 40.0 and "unavailable" not in usage
+    assert set(codex_usage) == {"windows"}
+    assert read(error=RuntimeError("transport"))[0] == unavailable  # (c) never the stale 40%
+    usage, _ = read(snapshot=_snapshot(55.0))  # (d) a later success restores the gauge
+    assert usage["windows"][0]["used_percent"] == 55.0 and "unavailable" not in usage
+    codex["result"] = RuntimeError("codex down")  # (e) undeclared rows keep the cached gauge
+    _, codex_usage = read(snapshot=_snapshot(55.0))
+    assert codex_usage["windows"][0]["used_percent"] == 15.0
+    assert account_usage_cache.cached_account_usage("openai-codex").windows[0].used_percent == 15.0

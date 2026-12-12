@@ -233,11 +233,18 @@ def _render_persistent_usage_lines(snapshot: AccountUsageSnapshot, policy: dict[
              f"[{'#' * filled}{'-' * (20 - filled)}]"]
     if window.reset_at:
         lines.append(t("account_usage.persistent.reset", time=_format_reset(window.reset_at)))
-    if used and snapshot.model_shares:
+    shares = valid_model_shares(snapshot) if used else []
+    if shares:
         lines.append(t("account_usage.persistent.shares"))
-        lines.extend(f"  {model}: {_persistent_number(float(share), precision)}%"
-                     for model, share in snapshot.model_shares)
+        lines.extend(f"  {model}: {_persistent_number(share, precision)}%" for model, share in shares)
     return lines
+
+
+def valid_model_shares(snapshot: Optional[AccountUsageSnapshot]) -> list[tuple[str, float]]:
+    """*snapshot*'s model shares that are real percentages (0 < share <= 100), in order. The range
+    check runs before ``math.isfinite`` so an out-of-range int (10**400) never overflows a float."""
+    return [(str(model), float(share)) for model, share in getattr(snapshot, "model_shares", None) or ()
+            if type(share) in (int, float) and 0 < share <= 100 and math.isfinite(share)]
 
 
 def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,

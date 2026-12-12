@@ -69,11 +69,13 @@ class AccountUsagePolicy(TypedDict, total=False):
     ``fetch_mode``: ``"background"`` (default; catalog reads refresh the cache) or ``"on_demand"``
     (only an explicit picker/``/usage``/``/status`` read fetches; catalog reads never poll).
     ``display_mode``: ``"low_only"`` (default; a chip only when nearly spent) or ``"persistent"``
-    (one pooled allowance, always shown). ``precision``: decimal places, 0 or 1 (default 0 for
-    low_only, 1 for persistent). ``warn_used_percent``/``danger_used_percent``: threshold colors
-    (defaults 80/95). ``show_in_status``: include the usage block in ``/status`` (default False).
-    ``show_unavailable``: say ``Usage temporarily unavailable`` instead of hiding a failed read
-    (default False for low_only, True for persistent). ``summary_label``: heading of the pooled
+    (one pooled allowance, always shown). ``show_in_status``: include the usage block in
+    ``/status`` (default False). These three are orthogonal and honored for any declared policy.
+
+    Persistent display only (a ``low_only`` chip ignores them and its rows never carry them):
+    ``precision``: decimal places, 0 or 1 (default 1). ``warn_used_percent``/``danger_used_percent``:
+    threshold colors (defaults 80/95). ``show_unavailable``: say ``Usage temporarily unavailable``
+    instead of hiding a failed read (default True). ``summary_label``: heading of the pooled
     allowance in ``/usage`` and ``/status`` (fallback: the snapshot title).
     """
 

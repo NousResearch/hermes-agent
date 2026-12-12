@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
-from hermes_platform.resolver.git import resolve_usable_git
 
 _OFFICIAL_ORIGIN_SLUGS = frozenset({"nousresearch/hermes-agent"})
 _SEMVER_RE = re.compile(
@@ -153,8 +152,23 @@ def compare_versions(left: str | None, right: str | None) -> int | None:
     return _compare_prerelease(a[3], b[3])
 
 
+def _resolve_git(git_cmd: str | None = None) -> str | None:
+    """*git_cmd* when given, else the pm-managed git then a usable PATH git; None when none is usable.
+
+    Stock Windows has no PATH git, only pm's pinned Git for Windows, so a PATH-only lookup would
+    fail every inspection of an official checkout. ``_git_binary`` keeps the PATH fallback's
+    refusal of macOS CLT stubs.
+    """
+    if git_cmd is not None:
+        return git_cmd
+    from hermes_cli.boot_bootstrap import _git_binary
+
+    return _git_binary()
+
+
 def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple[int, str]:
-    exe = git_cmd if git_cmd is not None else resolve_usable_git()
+    """``(returncode, stdout)``; ``(-1, "")`` when git is unusable, cannot start, or times out."""
+    exe = _resolve_git(git_cmd)
     if not exe:
         return (-1, "")
     try:
@@ -195,12 +209,9 @@ def _release_tag_version_at_head(source_root: Path, *, git_cmd: str | None = Non
     git_entry = source_root / ".git"
     if not git_entry.exists():
         return None
-    if git_cmd is None:
-        from hermes_cli.boot_bootstrap import _git_binary
-
-        git_cmd = _git_binary()
-        if not git_cmd:
-            return None
+    git_cmd = _resolve_git(git_cmd)
+    if not git_cmd:
+        return None
     from hermes_cli.update_channel import STABLE_TAG_RE
 
     rc, out = _run_git(
@@ -312,6 +323,9 @@ def inspect_git_state(
     default_redirected = _default_path_redirects_outside_home(default_candidate, hermes_home)
     is_symlinked = _is_link_or_junction(source_root) or (default_redirected and matches_default_target)
     default_managed = not is_symlinked and matches_default_target
+    if is_git_repo:
+        # Resolve once for every call below; "" means none is usable, so each call fails closed.
+        git_cmd = _resolve_git(git_cmd) or ""
     version = read_checkout_version(source_root, git_cmd=git_cmd)
 
     if not is_git_repo:
@@ -365,7 +379,10 @@ def inspect_git_state(
     rc_origin, origin_out = _run_git(source_root, "remote", "get-url", "origin", git_cmd=git_cmd)
     origin_url = origin_out if rc_origin == 0 and origin_out else None
     official_origin = is_official_origin_url(origin_url)
-    if not official_origin:
+    if rc_origin == -1:
+        # git itself did not run: the remote is unknown, not a fork.
+        keep_reasons.append("git_inspection_failed")
+    elif not official_origin:
         keep_reasons.append("non_official_remote")
 
     has_unpushed, unpushed_reason = _has_unpushed_commits(source_root, git_cmd=git_cmd)

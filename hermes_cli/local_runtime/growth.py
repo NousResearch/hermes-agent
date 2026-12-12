@@ -133,6 +133,13 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
         logger.debug("growth %s: the next rung does not fit beside other programs' GPU memory",
                      model_id)
         return None
+    # A zero-spill model never grows into a window that would displace weights: the rung may
+    # price under VRAM+RAM yet spill on the card alone. Hold instead; compression stays the
+    # alternative.
+    if plan.spilled and running is not None and not running.spilled:
+        logger.info("growth %s: %s would spill; holding the zero-spill window",
+                    model_id, decision.next_window)
+        return None
 
     logger.info("context growth %s: %s", model_id, decision.reason)
     save_window_override(model_id, decision.next_window)

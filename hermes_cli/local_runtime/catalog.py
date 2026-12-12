@@ -416,8 +416,16 @@ def refresh_catalog(force: bool = False) -> bool:
         logger.debug("catalog refresh skipped: %s", exc)
         return False
     if fetched != CATALOG:
-        logger.info("catalog refreshed from repo (%d models)", len(fetched))
-    CATALOG = fetched
+        # Keep local-only entries (community models not yet in the repo catalog) across the
+        # in-memory swap; for shared ids the repo version still wins. Without this, a startup
+        # refresh clobbers packaged additions and preset generation loses their mmproj/sampling
+        # /window keys.
+        fetched_ids = {e.id for e in fetched}
+        local_only = tuple(e for e in CATALOG if e.id not in fetched_ids)
+        if local_only:
+            logger.info("catalog refreshed from repo (%d models) + %d local-only kept",
+                        len(fetched), len(local_only))
+        CATALOG = fetched + local_only
     return True
 
 

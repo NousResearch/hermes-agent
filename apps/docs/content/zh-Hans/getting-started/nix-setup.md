@@ -507,7 +507,7 @@ sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
 hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
 hermes mcp login my-oauth-server
 state_files=()
-for file in "${HERMES_HOME:-$HOME/.hermes}/mcp-tokens"/my-oauth-server{,.client,.meta}.json; do
+for file in "${HERMES_HOME:-$HOME/.hermes}/mcp-tokens"/my-oauth-server{,.client,.meta,.client-binding}.json; do
   if [ -f "$file" ]; then
     state_files+=("$file")
   fi

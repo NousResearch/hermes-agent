@@ -517,3 +517,26 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     assert result.files
     assert "'/c/remote-tools/rg' --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]
+
+
+def test_missing_path_hint_probes_are_time_bounded(tmp_path):
+    """Both hint probes pass an explicit timeout.
+
+    With no timeout they inherit ``terminal.timeout`` (180s by default), so a protected or
+    unreachable parent — macOS TCC on ``~/Desktop``, an offline mount — stalls the whole turn
+    for three minutes just to name a neighbour (#158400).
+    """
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    seen = []
+    real_run = ops.searcher.shell.run
+
+    def spy(command, cwd=None, timeout=None, stdin_data=None):
+        seen.append(timeout)
+        return real_run(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
+
+    ops.searcher.shell.run = spy
+    ops.searcher._path_not_found_result(str(tmp_path / "missing_sibling"))
+
+    assert seen, "the hint ran no probes"
+    assert all(t is not None for t in seen), f"probe without a timeout: {seen}"
+    assert all(t <= 5 for t in seen), f"hint probe timeout too large: {seen}"

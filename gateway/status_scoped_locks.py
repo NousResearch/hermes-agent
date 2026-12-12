@@ -1,4 +1,4 @@
-"""Scoped-lock ownership and release, split from :mod:`gateway.status` (acquire stays there).
+"""Scoped-lock ownership, release, and takeover, split from :mod:`gateway.status` (acquire stays there).
 
 Helpers read status through the module at call time, preserving its patch seams.
 The acquire path imports the ownership check lazily to avoid an import cycle.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -148,3 +149,124 @@ def release_all_scoped_locks(
             lock_file.unlink(missing_ok=True)
             removed += 1
     return removed
+
+
+def _validated_scoped_lock_gateway_owner(record: dict[str, Any]) -> Optional[tuple[int, int, Path]]:
+    """Resolve a live scoped-lock owner to a verified ``(pid, start_time, home)``. A lock file is
+    only a claim: the record, the target home's PID record, and the live process must agree on
+    PID, start-time, gateway identity, and home. Missing legacy metadata fails closed."""
+    if not isinstance(record, dict) or not _status._record_looks_like_gateway(record):
+        return None
+    owner_pid = _status._pid_from_record(record)
+    owner_start_time = record.get("start_time")
+    raw_home = record.get("hermes_home")
+    if (
+        owner_pid is None or owner_pid <= 0 or owner_pid == os.getpid()
+        or not isinstance(owner_start_time, int) or isinstance(owner_start_time, bool)
+        or not isinstance(raw_home, str) or not raw_home.strip()
+        or not Path(raw_home).expanduser().is_absolute()
+    ):
+        return None
+    target_home = _status._canonical_hermes_home(raw_home)
+    if _scoped_lock_owner_state(owner_pid, owner_start_time) != "same":
+        return None
+    live_cmdline = _status._read_process_cmdline(owner_pid)
+    if live_cmdline is not None and not _status.looks_like_gateway_runtime_command_line(live_cmdline):
+        return None
+    # The target home's own PID record must corroborate the claim.
+    pid_record = _status._read_json_file(target_home / "gateway.pid") or {}
+    pid_record_home = pid_record.get("hermes_home")
+    if (
+        not _status._record_looks_like_gateway(pid_record)
+        or _status._pid_from_record(pid_record) != owner_pid
+        or pid_record.get("start_time") != owner_start_time
+        or not isinstance(pid_record_home, str)
+        or not _status._same_hermes_home(pid_record_home, target_home)
+    ):
+        return None
+    return owner_pid, owner_start_time, target_home
+
+
+def _scoped_lock_owner_state(owner_pid: int, owner_start_time: int) -> str:
+    """Return ``same``, ``exited``, or ``unknown`` for a validated owner."""
+    if not _status._pid_exists(owner_pid):
+        return "exited"
+    live_start_time = _status._get_process_start_time(owner_pid)
+    # A different start time means the PID was recycled; never signal the replacement.
+    if live_start_time is None:
+        return "unknown"
+    return "same" if live_start_time == owner_start_time else "exited"
+
+
+def _wait_for_scoped_lock_owner_exit(
+    owner_pid: int, owner_start_time: int, *, attempts: int, delay: float
+) -> tuple[bool, bool]:
+    """Return ``(exited, safe_to_force)`` after bounded identity-aware waits."""
+    for _ in range(max(0, attempts)):
+        state = _scoped_lock_owner_state(owner_pid, owner_start_time)
+        if state == "exited":
+            return True, False
+        if state == "unknown":
+            return False, False
+        time.sleep(max(0.0, delay))
+    return False, _scoped_lock_owner_state(owner_pid, owner_start_time) == "same"
+
+
+def take_over_scoped_lock_holder(
+    record: dict[str, Any], *, graceful_attempts: int = 20, force_attempts: int = 20
+) -> Optional[int]:
+    """Terminate one verified scoped-lock holder for explicit ``--replace``. Returns the owner PID
+    only after that exact PID/start-time identity exited; validation or marker-write failure returns
+    None without signalling (a cross-home handoff must place a consumable marker in the target's
+    home or its supervisor revives it: flap loop). On POSIX the snapshotted children are reaped."""
+    owner = _validated_scoped_lock_gateway_owner(record)
+    if owner is None:
+        return None
+    owner_pid, owner_start_time, target_home = owner
+    # Snapshot while the owner is alive; afterwards children are reparented.
+    owner_children = _status._snapshot_gateway_children(owner_pid)
+    if not _status.write_takeover_marker(
+        owner_pid, target_home=target_home, target_start_time=owner_start_time
+    ):
+        return None
+    try:
+        replaced = _terminate_verified_owner(
+            owner_pid, owner_start_time, graceful_attempts=graceful_attempts,
+            force_attempts=force_attempts,
+        )
+    finally:
+        # The target normally consumes the marker; clean up any remainder.
+        _status.clear_takeover_marker(target_home)
+    if replaced is not None:
+        _status.reap_gateway_children(owner_children, parent_pid=owner_pid)
+    return replaced
+
+
+def _terminate_verified_owner(
+    owner_pid: int, owner_start_time: int, *, graceful_attempts: int, force_attempts: int
+) -> Optional[int]:
+    """Bounded identity-aware SIGTERM-then-SIGKILL of a verified owner; the PID once it exited, else
+    None. Per signal step: ``ProcessLookupError`` => already gone; other ``OSError`` => refuse."""
+    state = _scoped_lock_owner_state(owner_pid, owner_start_time)
+    if state == "exited":
+        return owner_pid
+    if state != "same":
+        return None
+    for attempts, delay, kwargs in (
+        (graceful_attempts, 0.5, {"force": False}),
+        (force_attempts, 0.25, {"force": True, "expected_start_time": owner_start_time}),
+    ):
+        try:
+            _status.terminate_pid(owner_pid, **kwargs)
+        except ProcessLookupError:
+            return owner_pid
+        except OSError:
+            return None
+        exited, safe_to_force = _wait_for_scoped_lock_owner_exit(
+            owner_pid, owner_start_time, attempts=attempts, delay=delay
+        )
+        if exited:
+            return owner_pid
+        if not safe_to_force:
+            return None
+    return None

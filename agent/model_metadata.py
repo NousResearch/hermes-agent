@@ -1258,14 +1258,13 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
         r'exceeds model(?:\'s)? maximum output tokens\s*\(?\s*(\d+)\s*\)?',
         r'max_tokens\s*:\s*\d+\s*>\s*(\d+)\s*,?\s*which is the maximum allowed number of output tokens',
         r'range of max_tokens should be\s*\[\s*\d+\s*,\s*(\d+)\s*\]',
-        r'available_tokens[:\s]+(\d+)',
-        r'available\s+tokens[:\s]+(\d+)',
-        # Switchyard: "max_tokens cannot exceed the configured model output limit of 16384".
-        r'output limit (?:of|is)\s*(\d+)',
+        r'available(?:_|\s+)tokens[:\s]+(\d+)',
+        r'output limit (?:of|is)\s*(\d+)',  # Switchyard: "... configured model output limit of 16384"
         # Azure OpenAI: "max_tokens is too large: 65536. This model supports at most 32768 completion tokens."
         r'supports at most\s+(\d+)\s*(?:completion\s+)?tokens',
-        # Scaleway: "max_completion_tokens is limited to 16384 for glm-5.2".
-        r'(?:max_tokens|max_completion_tokens) is limited to\s*(\d+)',
+        r'(?:max_tokens|max_completion_tokens) is limited to\s*(\d+)',  # Scaleway: "... limited to 16384 for glm-5.2"
+        # Halogen (#167307): policy "max_tokens 8192 exceeds this server's cap of 4096", or "... leaving room for 5455".
+        r"(?:exceeds this server's cap of|leaving room for)\s*(\d+)",
         r'=\s*(\d+)\s*$',
     ):
         match = re.search(pattern, error_lower)
@@ -1322,6 +1321,7 @@ _OUTPUT_CAP_SIGNALS = (
     ("output limit",), ("maximum allowed number of output tokens",),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
     ("limited to",),  # Scaleway: "max_completion_tokens is limited to 16384 for <model>" (#67453)
+    ("max_tokens", "cap of"), ("max_tokens", "leaving room for"),  # Halogen server cap / room left (#167307)
 )
 _INPUT_OVERFLOW_SIGNALS = (
     "prompt is too long", "prompt too long", "input is too long", "input token",
@@ -1339,7 +1339,7 @@ _PARSEABLE_OUTPUT_CAP_SIGNALS = (
     ("range of max_tokens should be",), ("exceeds model", "maximum output tokens"),
     ("output limit",), ("max_tokens", "maximum allowed number of output tokens"),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
-    ("limited to",),
+    ("limited to",), ("max_tokens", "cap of"), ("max_tokens", "leaving room for"),
 )
 
 

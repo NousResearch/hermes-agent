@@ -101,6 +101,10 @@ def register(ctx) -> None:
             emoji="\U0001f9e9",  # puzzle piece
             allowed_users_env="A2A_ALLOWED_USERS", allow_all_env="A2A_ALLOW_ALL_USERS",
             cron_deliver_env_var="A2A_HOME_CHANNEL", allow_update_command=False, platform_hint=_PLATFORM_HINT,
+            # A peer parses our task result as the answer: no tool-progress bubbles, no interim
+            # chatter, no streaming (the MINIMAL tier), and — because a global display.show_reasoning
+            # outranks any tier — a hard opt-out of reasoning projection.
+            display_tier="minimal", projects_reasoning=False,
         )
     except Exception:
         logger.warning("A2A: failed to register platform adapter", exc_info=True)

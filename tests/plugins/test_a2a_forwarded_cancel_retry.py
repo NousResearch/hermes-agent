@@ -34,3 +34,43 @@ def test_a_resend_evicted_from_the_process_memory_is_still_a_retry(monkeypatch):
     # The resends never spent the context's turn budget: the next distinct message is turn 2.
     # The counter is owner-scoped, so the probe uses the same key the adapter uses.
     assert adapter._turns.track(sessions.live_id("peer-x", "dev", "ctx-evict")) == 2
+
+
+def test_a_full_background_pool_fails_the_task_with_a_clear_message(monkeypatch):
+    """Bounded forwarding: when every worker + queued slot is taken, a non-blocking delegated task
+    must FAIL with the capacity message — not be admitted onto a thread and not sit WORKING forever
+    with nothing to record its outcome (the unbounded thread-per-task this replaces never refused)."""
+    import threading
+
+    from plugins.platforms.a2a import adapter as adapter_mod
+
+    adapter, agent = _adapter()
+    adapter._forward_workers, adapter._forward_capacity = 1, 1
+    gate = threading.Event()
+    dispatched = []
+
+    def forward(agent_arg, peer, context_id, framed_text, *, input_id):
+        dispatched.append(input_id)
+        return "owner reply", protocol.STATE_COMPLETED
+
+    adapter._forward_to_profile = forward  # type: ignore[method-assign]
+    try:
+        # Occupy the single admitted slot.
+        assert adapter._submit_background(lambda: gate.wait(10), "a2a-forward") is True
+        params = {"tenant": "dev", "configuration": {"blocking": False}, "message": protocol.text_message(
+            protocol.ROLE_USER, "delegate this", context_id="ctx-busy")}
+        task, pending = adapter._prepare_task(params, "peer-x", agent=agent)
+        assert pending is None
+        assert task["status"]["state"] == protocol.STATE_FAILED
+        message = protocol.extract_text(task["status"]["message"])
+        assert "A2A_FORWARD_WORKERS=1" in message and "capacity" in message
+        assert dispatched == []  # nothing reached the destination profile
+        assert adapter._forward_stats()["rejected"] >= 1
+        assert adapter_mod.protocol.metrics.snapshot()["a2a_forwards_rejected"] >= 1
+        # And the refused task left no pending reply behind (no orphan future to time out).
+        assert "ctx-busy" not in adapter._pending_order
+    finally:
+        gate.set()
+        import asyncio
+
+        asyncio.run(adapter.disconnect())

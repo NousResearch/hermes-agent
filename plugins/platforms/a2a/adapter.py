@@ -20,9 +20,10 @@ import urllib.request
 from collections import OrderedDict, deque
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
@@ -37,6 +38,21 @@ _DEFAULT_PORT = 9900
 # seconds: orphan grace floor / ceiling / watchdog period. The ceiling keeps the sweep
 # meaningful when A2A_REPLY_TIMEOUT is absurd (1e18 would never fail an orphan).
 _MIN_ORPHAN_TIMEOUT, _MAX_ORPHAN_TIMEOUT, _WATCHDOG_INTERVAL = 300, 86400, 60
+# One text for every way a reply misses its window (HTTP wait, watchdog sweep): a peer must not be
+# able to tell which thread noticed.
+_REPLY_TIMEOUT_TEXT = "[agent did not reply in time]"
+# Background work (non-blocking runs + profile forwards) runs on ONE bounded pool: the per-task
+# thread this replaces was unbounded, and a slow destination could pile up hundreds of them.
+_DEFAULT_REPLY_TIMEOUT = 300.0
+_DEFAULT_FORWARD_WORKERS, _MAX_FORWARD_WORKERS = 8, 64
+# Admitted background work = workers + one queued per worker. Beyond it a task is refused (and
+# counted) instead of growing the backlog without bound.
+_FORWARD_BACKLOG_PER_WORKER = 1
+_FORWARD_BUSY = (
+    "A2A is at capacity: {running} background task(s) running and {queued} queued "
+    "(A2A_FORWARD_WORKERS={workers}). Retry shortly."
+)
+
 _MAX_BODY = 1_048_576  # 1MB max request body — prevents DoS via memory exhaustion
 _SSE_KEEPALIVE = 5  # seconds between SSE keepalive comments
 # seconds a concurrent retry waits for the winning claim's task record to exist before answering
@@ -88,11 +104,30 @@ class SessionRefused(Exception):
 
 
 def _reply_timeout() -> float:
-    """Seconds to wait for the agent to answer an inbound task."""
+    """Seconds to wait for the agent to answer an inbound task (``A2A_REPLY_TIMEOUT``).
+
+    Scoped read: under multiplexing ``os.environ`` is the launch profile's, so a secondary must not
+    inherit the default's window. Deployments run 1800s; the fallback is only what an unset var gets.
+    """
+    raw = _get_scoped_secret("A2A_REPLY_TIMEOUT")
     try:
-        return max(1.0, float(os.getenv("A2A_REPLY_TIMEOUT", "300")))
+        return max(1.0, float(raw)) if raw not in (None, "") else _DEFAULT_REPLY_TIMEOUT
     except (ValueError, TypeError):
-        return 300.0
+        return _DEFAULT_REPLY_TIMEOUT
+
+
+def _forward_workers() -> int:
+    """Worker threads for background work — non-blocking runs and profile forwards
+    (``A2A_FORWARD_WORKERS``).
+
+    Scoped for the same reason as ``_reply_timeout``: one thread per task was unbounded, so a burst
+    of non-blocking delegations could open hundreds of OS threads in the gateway process.
+    """
+    raw = _get_scoped_secret("A2A_FORWARD_WORKERS")
+    try:
+        return max(1, min(_MAX_FORWARD_WORKERS, int(str(raw).strip())))
+    except (TypeError, ValueError):
+        return _DEFAULT_FORWARD_WORKERS
 
 
 def _orphan_timeout() -> float:
@@ -131,6 +166,64 @@ def _active_profile_name() -> str:
         return get_active_profile_name() or "default"
     except Exception:
         return os.getenv("HERMES_PROFILE", "default") or "default"
+
+
+def secondary_under_multiplex() -> bool:
+    """True when this adapter is being built for a non-default profile inside ONE multiplexed
+    gateway process (the shipped default: the default profile's gateway serves every profile).
+
+    Such a profile's own ``.env`` is not evidence that it should expose an inbound A2A server: a
+    copied ``.env`` carries the DEFAULT profile's ``A2A_PORT``, and there is no second process to
+    bind it. Live (tierprobe): the copy made a secondary profile retry 8787 every 5 minutes,
+    ``[Errno 98] Address already in use`` / ``a2a failed to connect (profile: tierprobe)``.
+
+    A profile that runs its OWN gateway (``gateway.standalone``, or a single-profile process) is not
+    a secondary: ``is_multiplex_active()`` is false there and env enablement keeps working.
+    """
+    try:
+        from agent.secret_scope import is_multiplex_active
+        if not is_multiplex_active():
+            return False
+    except Exception:
+        return False
+    return _active_profile_name() != "default"
+
+
+# (bind host, port) -> profile serving it, for the listeners THIS process owns. One listener per
+# address per gateway: a sibling profile must not bind a port a sibling already serves (a second
+# socket cannot exist, and a reconnect loop only spams the log). Every read/write takes the lock;
+# the dict itself is never touched without it.
+_LISTENERS: dict[tuple[str, int], str] = {}
+_LISTENERS_LOCK = threading.Lock()
+
+
+def _listener_owner(host: str, port: int) -> Optional[str]:
+    with _LISTENERS_LOCK:
+        return _LISTENERS.get((str(host), int(port)))
+
+
+def _claim_listener(key: tuple[str, int], profile: str) -> Optional[str]:
+    """Claim *key* for *profile*; returns the OTHER profile that already owns it, else None.
+
+    Atomic on purpose: the bind happens before this call (a bind can block on name resolution, so
+    it does not run under the lock), and the registry is what decides the claim afterwards.
+    """
+    with _LISTENERS_LOCK:
+        owner = _LISTENERS.get(key)
+        if owner is not None and owner != str(profile):
+            return owner
+        _LISTENERS[key] = str(profile)
+        return None
+
+
+def _release_listener(key: Optional[tuple[str, int]], profile: str) -> None:
+    """Drop *key*'s claim IFF this profile made it: a sibling whose bind failed must never release
+    the winner's claim by disconnecting."""
+    if key is None:
+        return
+    with _LISTENERS_LOCK:
+        if _LISTENERS.get(key) == str(profile):
+            _LISTENERS.pop(key, None)
 
 
 def _profile_home(profile: str) -> Optional[str]:
@@ -209,6 +302,33 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
     def _error(self, http_code: int, req_id: Any, code: int, message: str):
         self._json(http_code, _err(req_id, code, message))
 
+    def _text(self, code: int, body: str, content_type: str = "text/plain; version=0.0.4; charset=utf-8"):
+        """A plain-text response (the Prometheus exposition; see ``_wants_text_exposition``)."""
+        payload = body.encode("utf-8")
+        self.send_response(code)
+        for k, v in (("Content-Type", content_type), ("Content-Length", str(len(payload)))):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _wants_text_exposition(self) -> bool:
+        """Whether this ``/metrics`` reader asked for the Prometheus text format.
+
+        Prometheus sends ``Accept: application/openmetrics-text;…,text/plain;…``, so accepting
+        either spelling is enough to serve it; a browser, ``curl`` or the plugin's own tools
+        send ``*/*`` or no ``Accept`` at all and keep getting the JSON snapshot they always got.
+        ``?format=prometheus|json`` overrides the header either way (handy for curl and for a
+        scrape config that cannot set headers).
+        """
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        forced = (query.get("format") or [""])[0].strip().lower()
+        if forced in ("prometheus", "openmetrics", "text"):
+            return True
+        if forced == "json":
+            return False
+        accept = (self.headers.get("Accept") or "").lower()
+        return "openmetrics-text" in accept or "text/plain" in accept
+
     def _client_ip(self) -> str:
         """The peer's address; an IPv4 peer of a dual-stack ``::`` bind keeps its plain IPv4 identity."""
         ip = self.client_address[0] if self.client_address else ""
@@ -240,6 +360,11 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
             return self._json(200, adapter._build_card(public_url, agent=agent))
         if subpath == "/metrics":
+            # A scraper cannot read JSON: serve Prometheus text when the client asks for it
+            # (Accept: text/plain / application/openmetrics-text, or ?format=prometheus) and
+            # the JSON snapshot otherwise, so nothing that reads this endpoint today changes.
+            if self._wants_text_exposition():
+                return self._text(200, protocol.prometheus_exposition(protocol.metrics.snapshot()))
             return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
             return self._json(404, {"error": "not found"})
@@ -327,6 +452,9 @@ class A2AAdapter(BasePlatformAdapter):
         self._public_url = _get_scoped_secret("A2A_PUBLIC_URL", "").strip()
         self._agents = self._load_served_agents(extra)
         self._httpd: Optional[ThreadingHTTPServer] = None
+        # The (host, port) this adapter actually claimed in _LISTENERS, released on disconnect only
+        # if it is still ours.
+        self._listener_key: Optional[tuple[str, int]] = None
         self._server_thread = self._watchdog_thread = None  # type: Optional[threading.Thread]
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._watchdog_stop = threading.Event()
@@ -336,11 +464,28 @@ class A2AAdapter(BasePlatformAdapter):
         # FIFO so adapter.send() — which only knows the context — resolves the oldest task.
         self._pending: dict[str, tuple[str, Future]] = {}
         self._pending_order: dict[str, deque[str]] = {}
+        # task_id -> wall-clock deadline (admission + A2A_REPLY_TIMEOUT). A blocked RPC thread times
+        # itself out; a non-blocking task (done-callback) and a turn the gateway DEFERRED have no
+        # thread to do it, so the watchdog sweeps this map and fails them at the same window.
+        self._pending_deadlines: dict[str, float] = {}
         # Request ownership outlives reply Futures and also covers synchronous profile forwards.
         self._active_tasks: set[str] = set()
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
         self._pending_lock = threading.Lock()
+        # Bounded background pool (non-blocking runs + profile forwards): created on first use so an
+        # adapter that only ever answers synchronously never pays for idle threads, and shut down in
+        # disconnect(). *_forwards_* are the /metrics gauges below.
+        self._forward_workers = _forward_workers()
+        self._forward_capacity = self._forward_workers * (1 + _FORWARD_BACKLOG_PER_WORKER)
+        self._forward_pool: Optional[ThreadPoolExecutor] = None
+        self._forward_pool_lock = threading.Lock()
+        self._forward_closed = False  # disconnect() shuts the pool; connect() reopens it
+        self._forwards_active = 0
+        self._forwards_outstanding = 0
+        self._forwards_rejected = 0
+        self._forward_stats_lock = threading.Lock()
+
         # Delegation sessions (ADR-001): limits now, registry lazily on first use so an adapter
         # that never sees traffic never creates the state file.
         self._session_limits = sessions.SessionLimits.resolve(extra, _get_scoped_secret)
@@ -491,19 +636,56 @@ class A2AAdapter(BasePlatformAdapter):
         """
         return True
 
+    def _refuse_served_port(self, owner: str) -> None:
+        """Report a port a sibling profile in this process already serves: one INFO line, and a
+        NON-retryable fatal error so the secondary's reconnect loop stops instead of repeating
+        ``[Errno 98]`` forever (live: profile tierprobe retried 8787 every 5 minutes)."""
+        logger.info(
+            "A2A: %s:%s is already served by profile %r in this process; not starting a second "
+            "inbound listener for profile %r", self.host, self.port, owner, self._active_profile)
+        self._set_fatal_error("port_served_in_process",
+                              f"A2A {self.host}:{self.port} already served by profile {owner!r}",
+                              retryable=False)
+
     async def connect(self, **_kwargs) -> bool:
         # Capture the gateway loop so the HTTP thread can marshal events via run_coroutine_threadsafe.
         self._loop = asyncio.get_running_loop()
+        owner = _listener_owner(self.host, self.port)
+        if owner is not None and owner != self._active_profile:
+            # One listener per address per multiplexed gateway: this profile's env named a port a
+            # sibling already serves. Answer once and never retry (a reconnect loop of EADDRINUSE
+            # errors is what the live tierprobe profile did).
+            self._refuse_served_port(owner)
+            return False
         try:
             self._httpd = _http_server_class(self.host)((self.host, self.port), A2ARequestHandler)
         except OSError as e:
+            # Lost a concurrent race for the same port to a sibling in this process: its claim may
+            # not be visible yet, so re-read it before reporting a generic (retryable) bind failure.
+            owner = _listener_owner(self.host, self.port)
+            if owner is not None and owner != self._active_profile:
+                self._refuse_served_port(owner)
+                return False
             logger.error("A2A: could not bind %s:%s — %s", self.host, self.port, e)
             self._set_fatal_error("bind_failed", f"A2A bind failed: {e}", retryable=True)
             return False
         self._httpd.daemon_threads = True
         self._httpd.adapter = self  # type: ignore[attr-defined]
+        # Claim the address that actually got bound (A2A_PORT=0 asks the OS for one), so the claim
+        # and the release that follows a disconnect name the same key.
+        bound_port = self._httpd.server_address[1]
+        owner = _claim_listener((self.host, bound_port), self._active_profile)
+        if owner is not None:
+            with contextlib.suppress(Exception):
+                self._httpd.server_close()
+            self._httpd = None
+            self._refuse_served_port(owner)
+            return False
+        self._listener_key = (self.host, bound_port)
         self._server_thread = _daemon_thread(self._httpd.serve_forever, "a2a-http")
         self._watchdog_stop.clear()  # disconnect sets it; reset for reconnection
+        with self._forward_pool_lock:
+            self._forward_closed = False  # a reconnect may submit background work again
         self._watchdog_thread = _daemon_thread(self._watchdog_loop, "a2a-watchdog")
         self._mark_connected()
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
@@ -529,12 +711,15 @@ class A2AAdapter(BasePlatformAdapter):
                 self._httpd.shutdown()
                 self._httpd.server_close()
             self._httpd = None
+        _release_listener(self._listener_key, self._active_profile)
+        self._listener_key = None
         # Fail any in-flight replies so blocked HTTP threads don't hang.
         with self._pending_lock:
             for tid in list(self._pending):
                 self._resolve_locked(tid, protocol.STATE_FAILED, "[agent shutting down]")
             self._pending.clear()
             self._pending_order.clear()
+            self._pending_deadlines.clear()
             self._active_tasks.clear()
         with self._sessions_lock:
             manager, self._sessions = self._sessions, None
@@ -544,6 +729,14 @@ class A2AAdapter(BasePlatformAdapter):
             # a clean close, and the next connect (a reconnect) builds a fresh manager anyway.
             with contextlib.suppress(Exception):
                 manager.registry.close()
+        # Last: stop the background pool. In-flight forwards finish (they only resolve a Future the
+        # shutdown above already failed); a queued one is dropped, and a later submit is refused.
+        with self._forward_pool_lock:
+            pool, self._forward_pool = self._forward_pool, None
+            self._forward_closed = True
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        self._publish_forward_metrics()
 
     def _watchdog_loop(self) -> None:
         """Background thread that fails orphaned tasks (keeps them queryable)."""
@@ -557,12 +750,35 @@ class A2AAdapter(BasePlatformAdapter):
         """Fail stale tasks that no request still owns."""
         with self._pending_lock:
             active_tasks = set(self._active_tasks)
+        self._expire_pending_once()
         timeout = _orphan_timeout()
         failed = self.tasks.fail_orphans(timeout, exclude=active_tasks)
         for tid in failed:
             logger.warning("A2A: orphaned task %s marked failed (timeout %gs)", tid, timeout)
             protocol.metrics.tasks_failed += 1
         return failed
+
+    def _expire_pending_once(self) -> list[str]:
+        """Fail reply Futures that outlived ``A2A_REPLY_TIMEOUT`` since admission.
+
+        A blocked RPC thread times itself out (``_await_reply``), but two paths have no thread to
+        do that: a non-blocking task (finished by a done-callback) and a turn the gateway DEFERRED
+        for startup-restore replay. Without this sweep such a task would stay WORKING forever —
+        ``tasks.fail_orphans`` cannot collect it either, because an admitted task is excluded as
+        active. Same window as the HTTP wait, so no peer is ever promised a longer deadline.
+        """
+        now = time.time()
+        expired: list[str] = []
+        with self._pending_lock:
+            due = [tid for tid, deadline in self._pending_deadlines.items() if deadline <= now]
+            for tid in due:
+                if self._resolve_locked(tid, protocol.STATE_FAILED, _REPLY_TIMEOUT_TEXT):
+                    expired.append(tid)
+                else:
+                    self._pending_deadlines.pop(tid, None)  # the owner is already finalizing it
+        for tid in expired:
+            logger.warning("A2A: task %s did not reply within %gs; failing it", tid, _reply_timeout())
+        return expired
 
     def _load_served_agents(self, extra: dict) -> dict[str, dict]:
         """Served-agent routing from ``platforms.a2a.extra.agents`` (top-level ``a2a_served_agents``
@@ -683,9 +899,13 @@ class A2AAdapter(BasePlatformAdapter):
     def _add_pending(self, task_id: str, session_id: str) -> Future:
         """Register a run's reply Future under its owner-scoped session id."""
         fut: Future = Future()
+        # Computed outside the lock: the scoped read may touch the profile's env scope, and nothing
+        # else in the pending path does I/O while holding it.
+        deadline = time.time() + _reply_timeout()
         with self._pending_lock:
             self._active_tasks.add(task_id)
             self._pending[task_id] = (session_id, fut)
+            self._pending_deadlines[task_id] = deadline
             self._pending_order.setdefault(session_id, deque()).append(task_id)
         return fut
 
@@ -713,6 +933,7 @@ class A2AAdapter(BasePlatformAdapter):
     def _pop_pending(self, task_id: str) -> None:
         with self._pending_lock:
             self._active_tasks.discard(task_id)
+            self._pending_deadlines.pop(task_id, None)
             entry = self._pending.pop(task_id, None)
             order = self._pending_order.get(entry[0]) if entry else None
             if order and task_id in order:
@@ -873,7 +1094,14 @@ class A2AAdapter(BasePlatformAdapter):
                            "peer": peer, "agent": agent_slug, "future": self._add_pending(task_id, session_id),
                            "created_iso": rec["created_iso"], "started": time.time(), "session": session_meta}
                 self.tasks.set_state(task_id, protocol.STATE_WORKING)
-                self._forward_in_background(pending, agent, handle, framed, input_id or task_id)
+                self._complete_in_background(pending)  # records the outcome when the forward resolves
+                if not self._forward_in_background(pending, agent, handle, framed, input_id or task_id):
+                    # Bounded pool is full: refuse cleanly instead of leaving the peer a task that
+                    # never runs (and never records an outcome).
+                    msg = self._busy_message()
+                    self._pop_pending(task_id)
+                    return protocol.with_session_meta(
+                        self._end_task(rec, protocol.STATE_FAILED, msg, stored_reply=msg)[0], session_meta), None
                 return None, pending
             self._activate_task(task_id)
             try:
@@ -1010,7 +1238,7 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _await_reply(self, pending: dict, keepalive=None) -> tuple[str, str]:
         return self._await_future(pending["future"], pending["started"] + _reply_timeout(), keepalive,
-                                  (protocol.STATE_FAILED, "[agent did not reply in time]"))
+                                  (protocol.STATE_FAILED, _REPLY_TIMEOUT_TEXT))
 
     @staticmethod
     def _non_blocking(params: dict) -> bool:
@@ -1029,18 +1257,121 @@ class A2AAdapter(BasePlatformAdapter):
                                    rec.get("reply", ""), created_at=pending["created_iso"])
         return protocol.with_session_meta(task, pending.get("session") or {})
 
+    # ---------------------------------------------------------------- bounded background pool
+
+    def _forward_executor(self) -> ThreadPoolExecutor:
+        """The background pool, created on first use (A2A_FORWARD_WORKERS threads)."""
+        with self._forward_pool_lock:
+            if self._forward_closed:
+                raise RuntimeError("A2A background pool is shut down")
+            if self._forward_pool is None:
+                self._forward_pool = ThreadPoolExecutor(
+                    max_workers=self._forward_workers, thread_name_prefix="a2a-bg")
+            return self._forward_pool
+
+    def _forward_stats(self) -> dict:
+        with self._forward_stats_lock:
+            return {"active": self._forwards_active,
+                    "queued": max(0, self._forwards_outstanding - self._forwards_active),
+                    "rejected": self._forwards_rejected}
+
+    def _publish_forward_metrics(self) -> None:
+        """Expose the pool on /metrics (gauges: active, queued; counter: rejected)."""
+        stats = self._forward_stats()
+        protocol.metrics.forwards_active = stats["active"]
+        protocol.metrics.forwards_queued = stats["queued"]
+        protocol.metrics.forwards_rejected = stats["rejected"]
+
+    def _busy_message(self) -> str:
+        stats = self._forward_stats()
+        return _FORWARD_BUSY.format(running=stats["active"], queued=stats["queued"],
+                                    workers=self._forward_workers)
+
+    def _submit_background(self, run: Callable[[], None], name: str) -> bool:
+        """Admit one unit of background work onto the bounded pool; False when the backlog is full.
+
+        Refused work is counted (``forwards_rejected``/``a2a_forwards_rejected``) and the caller
+        fails its task with ``_busy_message()`` — a bounded pool must say no, not queue forever.
+        """
+        with self._forward_stats_lock:
+            if self._forwards_outstanding >= self._forward_capacity:
+                self._forwards_rejected += 1
+                refused = True
+            else:
+                self._forwards_outstanding += 1
+                refused = False
+        if refused:
+            self._publish_forward_metrics()
+            logger.warning("A2A: background pool full (%d workers, %d admitted); refusing %s",
+                           self._forward_workers, self._forward_capacity, name)
+            return False
+        try:
+            self._forward_executor().submit(self._run_background, run, name)
+        except Exception as exc:  # a shut-down pool (disconnect raced the submit)
+            with self._forward_stats_lock:
+                self._forwards_outstanding -= 1
+            self._publish_forward_metrics()
+            logger.debug("A2A: %s not admitted: %s", name, exc)
+            return False
+        self._publish_forward_metrics()
+        return True
+
+    def _run_background(self, run: Callable[[], None], name: str) -> None:
+        with self._forward_stats_lock:
+            self._forwards_active += 1
+        self._publish_forward_metrics()
+        try:
+            run()
+        except Exception:
+            logger.debug("A2A: background %s failed", name, exc_info=True)
+        finally:
+            with self._forward_stats_lock:
+                self._forwards_active -= 1
+                self._forwards_outstanding -= 1
+            self._publish_forward_metrics()
+
     def _complete_in_background(self, pending: dict) -> None:
-        """A non-blocking send still has to finish the task (tasks/get must not lie)."""
+        """A non-blocking send still has to finish the task (tasks/get must not lie).
+
+        No waiting thread: the outcome is recorded when the reply Future resolves — by ``send()``,
+        the completion hook, a cancel, a forward worker, or the reply-timeout sweep — which is the
+        same moment the old blocking waiter woke up.
+        """
+        def finished(fut: Future) -> None:
+            try:
+                state, reply = fut.result() if not fut.cancelled() else (
+                    protocol.STATE_FAILED, "[cancelled]")
+            except Exception as exc:
+                state, reply = protocol.STATE_FAILED, security.redact_outbound(f"Background task failed: {exc}")
+            self._finalize_off_thread(pending, state, reply)
+        pending["future"].add_done_callback(finished)
+
+    def _finalize_off_thread(self, pending: dict, state: str, reply: str) -> None:
+        """Record a background task's outcome on a thread that does NOT hold ``_pending_lock``.
+
+        A Future's done-callback runs inline in whichever thread resolved it, and every resolver
+        (`_resolve_task`, `_resolve_locked` from `disconnect`, the sweep) holds ``_pending_lock``
+        while calling ``set_result``. ``_finalize_task`` takes that same lock via ``_pop_pending``,
+        so finalizing inline would deadlock a non-reentrant Lock. The gateway loop is the normal
+        hop; a bare adapter (tests, a caller resolving from its own thread) gets a short-lived
+        daemon thread instead.
+        """
         def run() -> None:
             try:
-                self._finalize_task(pending, *self._await_reply(pending))
+                self._finalize_task(pending, state, reply)
             except Exception:
                 logger.debug("A2A: background task completion failed", exc_info=True)
-        _daemon_thread(run, "a2a-bg-task")
+
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(run)
+                return
+        _daemon_thread(run, "a2a-bg-finalize")
 
     def _forward_in_background(self, pending: dict, agent: dict, handle: str, framed_text: str,
-                               input_id: str) -> None:
-        """Run a non-blocking forward off the request thread.
+                               input_id: str) -> bool:
+        """Run a non-blocking forward on the bounded pool. False when it was refused (full).
 
         MCP callers time out at ~60s, so a forwarded delegation must not hold the HTTP response
         until the destination profile answers. The worker only resolves the pending Future: the
@@ -1057,7 +1388,8 @@ class A2AAdapter(BasePlatformAdapter):
                 logger.debug("A2A: background forward failed", exc_info=True)
                 reply, state = security.redact_outbound(f"Profile dispatch unverified: {exc}"), protocol.STATE_FAILED
             self._resolve_task(pending["task_id"], state, reply)
-        _daemon_thread(run, "a2a-forward")
+        return self._submit_background(run, "a2a-forward")
+
 
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
         try:
@@ -1333,11 +1665,29 @@ class A2AAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": f"a2a:{chat_id}", "type": "dm"}
 
+    @staticmethod
+    def _turn_not_started(event: MessageEvent) -> bool:
+        """True while the gateway still holds this input instead of running it.
+
+        ``gateway.run_startup`` queues inbound for replay while startup auto-resume runs, and its
+        admission returns ``None`` for that input — which ``_process_message_background`` reads as
+        "handled, nothing to send" and reports as ``ProcessingOutcome.SUCCESS``. Settling the task
+        here would answer the peer with an empty completed task and drop the reply the replayed
+        turn sends seconds later (live: A2A-LIVE-OK lost, `delegate[default] result=''`).
+        """
+        return bool(getattr(event, "_hermes_startup_restore_queued", False)
+                    and not getattr(event, "_hermes_startup_restore_replay", False))
+
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Resolve the task future when processing ends without a reply send (failures,
         cancellations, empty runs, or a reply the gateway already streamed to the user) so the
         HTTP thread returns promptly."""
         task_id = str(getattr(event, "message_id", "") or "")
+        if task_id and self._turn_not_started(event):
+            # No turn ran, so its outcome says nothing about this task: leave the future pending
+            # for the replayed turn (the orphan watchdog still fails a task whose replay is dropped).
+            logger.debug("A2A: task %s deferred by the gateway; leaving it in flight", task_id)
+            return
         if task_id:
             # A streamed turn never calls send() with notify=True (the gateway suppresses the
             # normal final send once streaming delivered the body), so the SUCCESS default must

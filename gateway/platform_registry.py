@@ -119,6 +119,11 @@ class PlatformEntry:
     # Per-key display defaults layered over ``display_tier`` (e.g. Discord ``reasoning_style``);
     # empty = the tier as-is. Same keys as display_config._GLOBAL_DEFAULTS.
     display_overrides: dict = field(default_factory=dict)
+    # False: the platform's consumer reads the SENT TEXT as the answer itself (A2A: a task result a
+    # peer parses; a reasoning preview or runtime status line spliced in becomes part of the answer).
+    # A hard gate, unlike ``display_tier``: a global ``display.show_reasoning: true`` beats a tier
+    # default, so only a capability can keep scratch text off such a surface.
+    projects_reasoning: bool = True
     # Env prefixes shared with a non-channel capability (the same plugin's tools): profile clones
     # strip keys under them only when the source profile runs the adapter (profile_channels.py).
     shared_env_prefixes: tuple = ()

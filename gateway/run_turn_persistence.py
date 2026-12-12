@@ -163,10 +163,17 @@ class GatewayTurnPersistenceMixin:
             # Local viewers receive reasoning.delta through their event stream; projecting it into
             # the final response duplicates it and leaks messaging-platform formatting into Desktop.
             return response
-        from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
+        from gateway.run import _load_gateway_config, _platform_config_key
+        _platform_key = _platform_config_key(source.platform)
+        from gateway.display_config import platform_projects_reasoning
+        if not platform_projects_reasoning(_platform_key):
+            # The peer reads the sent text AS the answer (A2A task result): no scratch text, whatever
+            # display.show_reasoning says globally.
+            return response
+        from gateway.run import _resolve_gateway_display_bool
         try:
             _show_reasoning_effective = _resolve_gateway_display_bool(
-                _load_gateway_config(), _platform_config_key(source.platform), "show_reasoning",
+                _load_gateway_config(), _platform_key, "show_reasoning",
                 default=bool(getattr(self, "_show_reasoning", False)), platform=source.platform,
                 require_platform_override_for={Platform.MATTERMOST},
             )
@@ -204,9 +211,13 @@ class GatewayTurnPersistenceMixin:
     def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds):
         """Runtime-metadata footer for the FINAL message of the turn; off by default
         (display.runtime_footer.enabled=false). Never on a finite (`-z`, `chat -q`) turn: its reply is
-        the printed answer itself."""
+        the printed answer itself, and never on a platform that reads the sent text as the answer
+        (A2A task result)."""
         from gateway.run import _load_gateway_config, _platform_config_key, _terminal_scope_cwd
         from gateway.session_finite import finite_turn_required
+        from gateway.display_config import platform_projects_reasoning
+        if platform_projects_reasoning(_platform_config_key(source.platform)) is False:
+            return ""
         if finite_turn_required() is True:
             return ""
         try:

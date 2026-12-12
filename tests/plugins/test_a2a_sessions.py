@@ -1146,3 +1146,101 @@ class TestClaimedReplay:
             {"task_id": "task-ghost", "state": protocol.STATE_SUBMITTED}, row, None)
         assert replayed["id"] == "task-ghost"
         assert replayed["status"]["state"] == protocol.STATE_SUBMITTED
+
+
+# ------------------------------------------------- gateway deferral: the local reply path
+
+class TestDeferredInbound:
+    """The gateway can HOLD an inbound instead of running it.
+
+    ``gateway.run_startup`` queues inbound for replay while startup auto-resume runs, and its
+    admission answers ``None`` for such an input — which ``_process_message_background`` reads as
+    "handled, nothing to send" and reports as ``ProcessingOutcome.SUCCESS`` with no delivery. Live
+    (2026-12-12 20:04) that settled the task ``completed`` with ``''`` before the turn ran:
+    ``delegate[default] result=''`` while the drained turn's ``A2A-LIVE-OK`` was dropped as "no
+    pending waiter". These drive the REAL base-class dispatch (``handle_message`` →
+    ``_process_message_background`` → the completion hook) and the real final-send API, which the
+    stubbed ``handle_message`` in ``make_adapter`` hides.
+    """
+
+    def test_a_deferred_inbound_stays_in_flight_until_the_replayed_turn_replies(self, home, loop, monkeypatch):
+        monkeypatch.setenv("A2A_REPLY_TIMEOUT", "10")  # a regression fails fast, it never hangs
+        adapter = A2AAdapter(PlatformConfig(enabled=True))
+        adapter._loop = loop
+        state: dict = {}
+
+        async def gateway_handler(event):
+            if "event" not in state:  # startup restore: park it, run nothing, send nothing
+                state["event"], state["deferred"] = event, True
+                event._hermes_startup_restore_queued = True
+                return None
+            return "A2A-LIVE-OK"  # the drain replays it: the base lifecycle sends this final text
+
+        adapter._message_handler = gateway_handler
+        result: dict = {}
+
+        def http_thread():  # the blocked RPC thread, exactly as the HTTP handler drives it
+            result["response"] = send(adapter, message("Reply with exactly: A2A-LIVE-OK"), peer="mcp-local")
+
+        try:
+            thread = threading.Thread(target=http_thread, daemon=True)
+            thread.start()
+            # The deferral pass must unwind (firing its SUCCESS hook) with the task still open.
+            assert wait_until(lambda: state.get("deferred") and not adapter._active_sessions), \
+                "the deferral pass never unwound"
+            assert result.get("response") is None, f"settled on the deferral: {result.get('response')}"
+            # gateway.run_startup._drain_startup_restore_queue: mark + re-dispatch the SAME event.
+            state["event"]._hermes_startup_restore_replay = True
+            asyncio.run_coroutine_threadsafe(adapter.handle_message(state["event"]), loop).result(5)
+            thread.join(timeout=10)
+            assert wait_until(lambda: not adapter._active_sessions), "the replayed turn never unwound"
+            task = task_of(result["response"])
+            status = task["status"]
+            reply = protocol.extract_text(status["message"]) if status.get("message") else ""
+            assert status["state"] == protocol.STATE_COMPLETED
+            assert reply == "A2A-LIVE-OK", f"reply lost on the deferral: state={status['state']!r} text={reply!r}"
+        finally:
+            adapter._pop_pending("task-x")  # defensive: a regression leaves its own pending entry
+            for task_id in list(adapter._pending):
+                adapter._pop_pending(task_id)
+
+    def test_a_deferred_inbound_is_failed_when_the_replay_never_comes(self, home, loop, monkeypatch):
+        """The deferral guard must not park a task forever. If the gateway never replays the queued
+        event (a drain that drops it, a listener that dies, a restart), the reply-timeout sweep has
+        to fail the task at the same ``A2A_REPLY_TIMEOUT`` the HTTP wait uses — otherwise the peer
+        sits on a WORKING task that ``tasks.fail_orphans`` cannot collect either, because an
+        admitted task is excluded from that sweep as active."""
+        monkeypatch.setenv("A2A_REPLY_TIMEOUT", "60")  # long: only the sweep may end this task
+        adapter = A2AAdapter(PlatformConfig(enabled=True))
+        adapter._loop = loop
+        deferred = {}
+
+        async def gateway_handler(event):
+            deferred["event"] = event
+            event._hermes_startup_restore_queued = True  # parked by startup restore, never replayed
+
+        adapter._message_handler = gateway_handler
+        result: dict = {}
+
+        def http_thread():
+            result["response"] = send(adapter, message("never answered"), peer="mcp-local")
+
+        try:
+            thread = threading.Thread(target=http_thread, daemon=True)
+            thread.start()
+            assert wait_until(lambda: "event" in deferred and not adapter._active_sessions)
+            task_id = str(deferred["event"].message_id)
+            assert task_id in adapter._pending, "the deferral settled the task early"
+            # Rewind the admission deadline instead of sleeping out the 60s window.
+            adapter._pending_deadlines[task_id] = 0.0
+            adapter._fail_orphans_once()  # the watchdog sweep: fail_orphans + the reply-timeout expiry
+            assert wait_until(lambda: task_id not in adapter._pending)
+            thread.join(timeout=10)
+            status = task_of(result["response"])["status"]
+            assert status["state"] == protocol.STATE_FAILED
+            assert protocol.extract_text(status["message"]) == "[agent did not reply in time]"
+            assert (adapter.tasks.get(task_id) or {}).get("state") == protocol.STATE_FAILED
+            assert adapter._pending_deadlines == {}
+        finally:
+            for pending_id in list(adapter._pending):
+                adapter._pop_pending(pending_id)

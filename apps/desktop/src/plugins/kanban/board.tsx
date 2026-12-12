@@ -36,6 +36,7 @@ import {
   isSubmitEnter,
   KanbanCardBadges,
   Loader,
+  OVERLAY_SURFACE_SELECTOR,
   SearchField,
   Select,
   SelectContent,
@@ -1283,6 +1284,14 @@ export function KanbanBoardPage() {
 
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Stand down while an overlay (dialog, drawer, menu, popper) owns the
+        // keyboard, so Escape closes the overlay instead of also clearing the
+        // board selection behind it (same guard as the dependency pin/Escape
+        // handler and the hermes-bots Escape stop).
+        if (document.querySelector(OVERLAY_SURFACE_SELECTOR)) {
+          return
+        }
+
         setSelected(new Set())
       }
     }

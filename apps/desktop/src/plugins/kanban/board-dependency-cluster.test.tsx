@@ -833,6 +833,33 @@ describe('kanban board: pin of a group', () => {
     }
   })
 
+  it('Escape clears the selection, but not while a dialog owns the keyboard', async () => {
+    await renderIn('hover')
+    fireEvent.click(cardOf('t_a'), { ctrlKey: true })
+
+    expect(selectionBar(), 'precondition: A is selected').not.toBeNull()
+
+    const dialog = root.ownerDocument.createElement('div')
+
+    dialog.setAttribute('role', 'dialog')
+    root.append(dialog)
+
+    try {
+      pressKey('Escape')
+
+      expect(
+        selectionBar(),
+        'Escape with a dialog open must close the dialog only: the board selection stays',
+      ).not.toBeNull()
+    } finally {
+      dialog.remove()
+    }
+
+    pressKey('Escape')
+
+    expect(selectionBar(), 'with the dialog closed, Escape clears the selection again').toBeNull()
+  })
+
   it('hovering C shows the pin button; a click pins without opening the detail; the button stays on the pinned card', async () => {
     await renderIn('hover')
     hover('t_c')

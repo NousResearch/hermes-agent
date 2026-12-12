@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { allPaneIds, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
 import {
   $activePresetId,
   $hiddenTreePanes,
   $layoutTree,
   $userPlacedPanes,
-  applyTree
+  applyTree,
+  restoreTreePane,
+  setPaneCollapsed
 } from '@/components/pane-shell/tree/store'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $widthClass } from './breakpoints'
-import { bindPhoneTerminalDock } from './phone-terminal-dock'
+import { $workspaceLayoutView, phoneTerminalView } from './phone-terminal-dock'
 
 /** The split joining the chat and the terminal: a row means the terminal stands beside the chat. */
 function joining(node: LayoutNode): LayoutNode | null {
@@ -44,12 +46,9 @@ const savedTrees = () =>
     }
   })
 
-const SIDE_COLUMN = split('row', [
-  group(['workspace'], { id: 'main' }),
-  group([OVERVIEW_PANE_ID, 'terminal'], { id: 'tools' })
-])
+const SIDE_COLUMN = split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })])
 
-let unbind = () => {}
+const NONE = new Set<string>()
 
 beforeEach(() => {
   $shellChoice.set(true)
@@ -60,12 +59,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  unbind()
   $widthClass.set('wide')
   $hiddenTreePanes.set(new Set())
 })
 
-// Wherever a layout puts the terminal, a phone shows it above or below the chat, never in a row
+// Wherever a layout puts the terminal, a phone draws it above or below the chat, never in a row
 // beside it, where its column's width crushed the chat to a sliver (HADESK-665).
 it.each([
   ['a side column', SIDE_COLUMN],
@@ -86,69 +84,61 @@ it.each([
       group(['terminal', 'review'], { id: 'deck' })
     ])
   ]
-])('never leaves a terminal in %s beside the chat on a phone', (_name, layout) => {
-  $layoutTree.set(layout)
-  unbind = bindPhoneTerminalDock()
-  $widthClass.set('compact')
+])('never draws a terminal in %s beside the chat on a phone', (_name, layout) => {
+  const view = phoneTerminalView(layout, NONE)
 
-  expect(besideChat($layoutTree.get())).toBe(false)
-  expect(allPaneIds($layoutTree.get()!).sort()).toEqual(allPaneIds(layout).sort())
+  expect(besideChat(view)).toBe(false)
+  expect(allPaneIds(view).sort()).toEqual(allPaneIds(layout).sort())
+  // The terminal's zone is the saved one, so its zone actions land on the saved tree.
+  expect(findGroupOfPane(view, 'terminal')?.id).toBe(findGroupOfPane(layout, 'terminal')?.id)
 })
 
-// A preset's own band already keeps the terminal clear of the chat: it is left as the layout has it.
-it('leaves a terminal that is not beside the chat exactly where it is', () => {
-  const deck = split('column', [
-    split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID], { id: 'tools' })]),
-    group(['terminal', 'review'], { id: 'deck' })
-  ])
-
-  $layoutTree.set(deck)
-  unbind = bindPhoneTerminalDock()
-  $widthClass.set('compact')
-
-  expect($layoutTree.get()).toBe(deck)
+// A terminal the user has not got on screen is left alone: behind another tab of its zone,
+// minimized, hidden, or already clear of the chat.
+it.each([
+  [
+    'behind another tab',
+    split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID, 'terminal'], { id: 'tools' })]),
+    NONE
+  ],
+  [
+    'minimized',
+    split('row', [group(['workspace'], { id: 'main' }), { ...group(['terminal'], { id: 'tools' }), minimized: true }]),
+    NONE
+  ],
+  ['hidden', SIDE_COLUMN, new Set(['terminal'])],
+  [
+    'in its own band',
+    split('column', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'deck' })]),
+    NONE
+  ]
+] as const)('draws a terminal that is %s as saved', (_name, layout, hidden) => {
+  expect(phoneTerminalView(layout, hidden)).toBe(layout)
 })
 
-// The phone placement is the viewport's, not a layout edit: nothing is saved, the preset and the
-// user-placed pins stay, and a window that widens again gets back the layout it had.
-it('docks on a phone without saving, and gives the layout back when the window widens', () => {
+// The phone view is drawn, never saved: opening, closing and widening through the real store keep
+// the saved tree, the preset and the pins the user's, and a wider window draws the saved layout.
+it('keeps the saved layout through opening, closing and widening on a phone', () => {
   applyTree(SIDE_COLUMN, 'default')
-  const mine = $layoutTree.get()
-
-  unbind = bindPhoneTerminalDock()
+  $hiddenTreePanes.set(new Set(['terminal']))
   $widthClass.set('compact')
 
-  expect(besideChat($layoutTree.get())).toBe(false)
+  // Open it, close it (Greptile's case: closing commits a tree, which must be the saved layout's),
+  // open it again.
+  restoreTreePane('terminal')
+  expect(besideChat($workspaceLayoutView.get())).toBe(false)
+  setPaneCollapsed('terminal', true)
+  setPaneCollapsed('terminal', false)
+  expect(besideChat($workspaceLayoutView.get())).toBe(false)
+
+  expect(besideChat($layoutTree.get())).toBe(true)
+  expect(savedTrees().length).toBeGreaterThan(0)
+  expect(savedTrees().every(besideChat)).toBe(true)
   expect($activePresetId.get()).toBe('default')
   expect($userPlacedPanes.get().has('terminal')).toBe(false)
-  // Storage still holds the user's layout, terminal beside the chat, and no docked one.
-  expect(savedTrees().some(besideChat)).toBe(true)
-  expect(savedTrees().some(tree => allPaneIds(tree).includes('terminal') && !besideChat(tree))).toBe(false)
 
   $widthClass.set('medium')
 
-  expect($layoutTree.get()).toBe(mine)
-})
-
-// A medium (half-screen) window is not a phone: the side panel keeps its terminal.
-it('leaves the layout alone at medium width', () => {
-  $layoutTree.set(SIDE_COLUMN)
-  unbind = bindPhoneTerminalDock()
-  $widthClass.set('medium')
-
-  expect($layoutTree.get()).toBe(SIDE_COLUMN)
-})
-
-// A reload on a phone with the terminal open places it again, and a hidden terminal is not moved.
-it('places an already open terminal when bound on a phone, and leaves a hidden one', () => {
-  $widthClass.set('compact')
-  $hiddenTreePanes.set(new Set(['terminal']))
-  $layoutTree.set(SIDE_COLUMN)
-  unbind = bindPhoneTerminalDock()
-
-  expect($layoutTree.get()).toBe(SIDE_COLUMN)
-
-  $hiddenTreePanes.set(new Set())
-
-  expect(besideChat($layoutTree.get())).toBe(false)
+  expect($workspaceLayoutView.get()).toBe($layoutTree.get())
+  expect(besideChat($workspaceLayoutView.get())).toBe(true)
 })

@@ -281,6 +281,19 @@ class ProfileRepairAdmin(Protocol):
         """Rewrite the legacy main-profile keys of the sessions to ``profile``; returns the rows changed."""
         ...
 
+    def rekey_legacy_main_routing_rows(self, routes: Iterable[str], profile: str) -> int:
+        """Rename the legacy main-profile ROUTING rows alone to ``profile`` (their sessions are
+        already on the profile's namespace); returns the rows changed."""
+        ...
+
+    def legacy_main_session_briefs(self, ids: Iterable[str]) -> dict:
+        """Identity + first-user-message preview per session id, for operator decisions."""
+        ...
+
+    def session_key_profiles(self) -> dict:
+        """session_id -> the profile named in the row's own key, for every keyed session row."""
+        ...
+
     def delete_gateway_routing_rows(self, rows: Iterable[tuple[str, str]]) -> int:
         """Delete the routing rows; returns how many went."""
         ...

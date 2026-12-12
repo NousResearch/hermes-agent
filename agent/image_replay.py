@@ -77,13 +77,13 @@ def _retained_data_url(ref: str) -> Optional[str]:
     if not ref:
         return None
     from agent.image_routing import _file_to_data_url
-    from gateway.session_ingress_media import native_inputs_root
+    from gateway.session_ingress_media import _fs, native_inputs_root
 
     path = Path(ref)
     try:
-        if path.parent.parent != native_inputs_root() or path.is_symlink() or not path.is_file():
+        if path.parent.parent != native_inputs_root() or _fs(path).is_symlink() or not _fs(path).is_file():
             return None
-        if hashlib.sha256(path.read_bytes()).hexdigest() != path.parent.name:
+        if hashlib.sha256(_fs(path).read_bytes()).hexdigest() != path.parent.name:
             return None
     except OSError:
         return None

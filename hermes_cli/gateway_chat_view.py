@@ -265,7 +265,7 @@ class GatewayChatView:
             "tool.start": self._tool_start, "tool.complete": self._tool_complete,
             "approval.request": self._request, "clarify.request": self._request,
             "approval.settled": self._settled, "clarify.settled": self._settled,
-            "session.info": self._session_info,
+            "session.info": self._session_info, "session.usage": self._usage,
             "status.update": self._notice, "notification.show": self._notice,
         }.get(kind)
         if handler:
@@ -274,6 +274,10 @@ class GatewayChatView:
     def _session_info(self, admission, payload):
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
+
+    def _usage(self, admission, payload):
+        if self.emitter is not None:
+            self.emitter.on_usage(payload)
 
     def _notice(self, admission, payload):
         # The owner already applied display.warning_notifications; it publishes only what shows.

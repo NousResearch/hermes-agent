@@ -42,6 +42,25 @@ def test_emitter_event_stream_is_valid_jsonl(capsys):
     assert all("timestamp" in e for e in events)
 
 
+def test_emitter_usage_reports_running_totals_in_result_shape(capsys):
+    """``usage`` lines carry the session's totals so far, keyed and counted like the ``result`` tokens
+    (``input`` is the whole prompt, cache included), so the last one equals the final figure."""
+    emitter = StreamJsonEmitter(model="m")
+    counters = {"input_tokens": 4, "prompt_tokens": 6119, "output_tokens": 147, "completion_tokens": 147,
+                "total_tokens": 6266, "cache_read_tokens": 5036, "cache_write_tokens": 1079, "model": "m"}
+    emitter.on_usage(counters)
+    emitter.on_usage({"prompt_cache_warm_until": 0.0})  # a cold-cache notice: no counters
+    emitter.on_usage(dict(counters))  # a keep-alive that billed nothing: same totals
+    emitter.on_usage({**counters, "prompt_tokens": 12737, "completion_tokens": 150, "total_tokens": 12887})
+    emitter.emit_result({"final_response": "done", "input_tokens": 12737, "output_tokens": 150, "total_tokens": 12887,
+                         "cache_read_tokens": 5036, "cache_write_tokens": 1079})
+
+    events = _events(capsys)
+    assert [e["type"] for e in events] == ["system", "usage", "usage", "result"]
+    assert events[1]["tokens"] == {"input": 6119, "output": 147, "total": 6266, "cache_read": 5036, "cache_write": 1079}
+    assert events[2]["tokens"] == events[3]["tokens"]
+
+
 def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
     """parser → cmd_chat → gateway transport with a deterministic fake authority peer.
 
@@ -94,6 +113,8 @@ def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
 
 def _ok_turn(peer):
     peer.emit("message.delta", {"text": "hello"})
+    peer.emit("session.usage", {"usage": {"input": 3}, "input_tokens": 3, "prompt_tokens": 9, "output_tokens": 2,
+                                "completion_tokens": 2, "total_tokens": 11})
     peer.emit("tool.start", {"tool_call_id": "c1", "tool_name": "read_file", "args": {"path": "f"}})
     peer.emit("tool.complete", {"tool_call_id": "c1", "tool_name": "read_file", "args": {"path": "f"},
                                 "is_error": False, "result": "contents"})
@@ -105,7 +126,7 @@ def _interrupted_turn(_peer):
 
 
 @pytest.mark.parametrize("turn, credentials_ok, exit_code, types", [
-    (_ok_turn, True, 0, ["system", "text", "tool_use", "tool_result", "result"]),
+    (_ok_turn, True, 0, ["system", "text", "usage", "tool_use", "tool_result", "result"]),
     (_interrupted_turn, True, 130, ["system", "result"]),
     (_ok_turn, False, 1, ["system", "result"]),  # credentials fail before any session exists
 ])

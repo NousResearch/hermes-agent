@@ -274,6 +274,34 @@ def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
     assert any(r.get("slug") == "openrouter" and r.get("models") for r in rows), "OpenRouter row lost its curated snapshot"
 
 
+def test_non_blocking_listing_makes_no_models_dev_network_fetch(monkeypatch, tmp_path):
+    """``non_blocking_catalogs=True`` must read models.dev from cache only, never calling
+    ``_fetch_models_dev_from_network`` even when the models.dev disk cache is empty."""
+    import agent.models_dev as models_dev
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    monkeypatch.setattr(models_dev, "_models_dev_cache", {})
+    monkeypatch.setattr(models_dev, "_models_dev_cache_time", 0.0)
+    monkeypatch.setattr(models_dev, "_models_dev_retry_after", 0.0)
+    monkeypatch.setattr(models_mod, "_spawn_swr_refresh", lambda *a, **k: None)
+
+    network_calls: list[tuple] = []
+
+    def _forbid_network(*args, **kwargs):
+        network_calls.append((args, kwargs))
+        raise AssertionError("models.dev network fetch called on non_blocking_catalogs=True")
+
+    monkeypatch.setattr(models_dev, "_fetch_models_dev_from_network", _forbid_network)
+
+    rows = model_switch_providers.list_authenticated_providers(
+        user_providers={}, custom_providers=[], excluded_providers=[],
+        max_models=0, non_blocking_catalogs=True, probe_custom_providers=False)
+
+    assert network_calls == []
+    assert any(r.get("slug") == "anthropic" for r in rows)
+
+
 def test_curated_openrouter_row_keeps_free_tail_past_max_models(monkeypatch):
     """The OpenRouter row is already curated; its bottom "Free tier" block must survive the picker cap
     while an ordinary provider row stays capped."""

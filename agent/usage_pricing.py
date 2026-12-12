@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, fields, replace
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
 
@@ -35,6 +35,32 @@ _SUBCENT_THRESHOLD = Decimal("0.01")
 # Attached to every CostResult with status="included" so consumers can
 # distinguish "free because subscription" from "free because $0 pricing".
 _INCLUDED_NOTE = "subscription-included; no provider invoice for usage"
+
+# DeepSeek bills peak windows at exactly 2x the off-peak rate for every billing
+# item, so the static table below holds OFF-PEAK baselines. Verified against the
+# live pricing page on 2026-10-19 (page published 2026-10-17): peak cache-miss
+# input $0.30 / output $1.20 for deepseek-flash, double the off-peak $0.15 / $0.60.
+# Peak = 01:00-04:00 and 06:00-10:00 UTC, MONDAY TO FRIDAY ONLY; weekends are
+# off-peak all day. Chinese public holidays are also off-peak in full — NOT
+# modelled here (no holiday calendar in-tree), so those days over-report by 2x.
+_DEEPSEEK_PEAK_MULTIPLIER = Decimal(2)
+
+_DEEPSEEK_PEAK_NOTE = "DeepSeek peak window (Mon-Fri 01-04, 06-10 UTC): 2x off-peak rates applied"
+
+
+def _in_deepseek_peak_window(now_utc: Optional[datetime] = None) -> bool:
+    """True when *now* (UTC) falls in a DeepSeek peak billing window.
+
+    Peak hours are UTC 01:00-04:00 and 06:00-10:00 (exclusive ends)
+    = PHT 09:00-12:00 and 14:00-18:00, Monday to Friday ONLY -- DeepSeek bills
+    weekends at the off-peak rate all day. Chinese public holidays are off-peak
+    too but are not on the calendar here.
+    """
+    dt = now_utc or datetime.now(UTC)
+    if dt.weekday() >= 5:  # Sat=5, Sun=6 -> off-peak all day
+        return False
+    hour = dt.hour
+    return (1 <= hour < 4) or (6 <= hour < 10)
 
 
 def format_cost_label(amount: Decimal) -> str:
@@ -217,9 +243,13 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         "gpt-4.1-nano": ("0.10", "0.40", "0.025"), "o3": ("10.00", "40.00", "2.50"),
         "o3-mini": ("1.10", "4.40", "0.55"),
     }),
-    # Off-peak USD rates (peak = 2x, Mon-Fri 01-04 + 06-10 UTC). ``deepseek-v4-flash`` and the
-    # retired deepseek-chat / deepseek-reasoner aliases are served by V4.1-Flash at the Flash price.
-    ("deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "deepseek-pricing-2026-09-10", {
+    # Off-peak USD rates (peak = 2x, Mon-Fri 01-04 + 06-10 UTC; weekends off-peak
+    # all day, Chinese public holidays not modelled). Verified live 2026-10-19
+    # against the page published 2026-10-17: deepseek-flash is served by
+    # DeepSeek-V4.1-Flash-1017, deepseek-v4-pro by DeepSeek-V4-Pro-0813, and the
+    # retired deepseek-v4-flash / deepseek-chat / deepseek-reasoner aliases bill
+    # at the Flash price. Rows unchanged from the 2026-09-10 snapshot.
+    ("deepseek", "https://api-docs.deepseek.com/quick_start/pricing", "deepseek-pricing-2026-10-17", {
         ("deepseek-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"): ("0.15", "0.60", "0.003"),
         "deepseek-v4-pro": ("0.66", "1.98", "0.022"),
     }),
@@ -834,6 +864,14 @@ def estimate_usage_cost(
     # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
     # threshold the *_above rates apply to the entire request; None falls back.
     above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    # DeepSeek's table rows are OFF-PEAK baselines; peak windows bill every item
+    # at 2x. Applied to the rates before accumulation so the multiplier covers
+    # input, output, cache-read and cache-write alike.
+    peak_multiplier = (
+        _DEEPSEEK_PEAK_MULTIPLIER
+        if route.provider == "deepseek" and _in_deepseek_peak_window()
+        else Decimal(1)
+    )
     amount = _ZERO
     for tokens, rate, rate_above, note in (
         (usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
@@ -848,7 +886,7 @@ def estimate_usage_cost(
             if tokens:
                 return _unknown_cost(entry.source, *note)
             continue
-        amount += Decimal(tokens) * rate / _ONE_MILLION
+        amount += Decimal(tokens) * rate * peak_multiplier / _ONE_MILLION
     if entry.request_cost is not None and usage.request_count:
         amount += Decimal(usage.request_count) * entry.request_cost
 
@@ -862,6 +900,8 @@ def estimate_usage_cost(
 
     if route.provider == "openrouter":
         notes.append("OpenRouter cost is estimated from the models API until reconciled.")
+    if peak_multiplier != Decimal(1):
+        notes.append(_DEEPSEEK_PEAK_NOTE)
 
     return CostResult(
         amount_usd=amount, status=status, source=entry.source, label=label,

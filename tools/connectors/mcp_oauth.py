@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from hermes_constants import get_hermes_home
-from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +201,7 @@ def run_worker(
     try:
         from agent.secret_scope import (
             build_profile_secret_scope, reset_secret_scope, set_secret_scope)
+        from tools.mcp.auth.coordinator import interactive_login  # health: allow PLC0415 -- avoid importing mcp/uvicorn at tool registration
         from tools.mcp.auth.flows import dashboard_oauth_flow
         home_token = secret_token = None
         try:

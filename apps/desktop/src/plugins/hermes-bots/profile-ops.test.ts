@@ -296,4 +296,32 @@ describe('roster avatar sync (#102978)', () => {
 
     expect(fetches()).toBe(afterFirst)
   })
+
+  it('retries a failed asset read instead of trusting the cached image', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    $botMeta.set({ 'local::flaky': { image: 'data:image/png;base64,OLD' } })
+    hostMock.request.mockRejectedValueOnce(new Error('gateway hiccup')).mockResolvedValue({ found: false })
+
+    const row = {
+      connectionId: 'local',
+      has_avatar: true,
+      name: 'flaky',
+      route: { connectionId: 'local', mode: 'local', profile: 'flaky', targetProfile: 'flaky' },
+      sourceScoped: true
+    } as RosterRow
+    const reads = () => hostMock.request.mock.calls.filter(([method]) => method === 'profiles.get_asset').length
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // The second read answered "no asset": definitive, so the row settles.
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads()).toBe(2)
+  })
 })

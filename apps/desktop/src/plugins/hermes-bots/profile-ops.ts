@@ -205,6 +205,10 @@ export function pullServerAvatars(roster: RosterRow[]) {
 
     assetRequest
       .then(res => {
+        // A definitive answer — including "no asset" — is what closes this
+        // row for the session; a transport failure must stay retryable.
+        avatarValidated.add(key)
+
         if (res?.found && res.data) {
           const current = $botMeta.get()
           const mine = current[key] || {}
@@ -235,7 +239,6 @@ export function pullServerAvatars(roster: RosterRow[]) {
       })
       .catch(() => undefined)
       .finally(() => {
-        avatarValidated.add(key)
         avatarFetchInflight.delete(key)
       })
   }

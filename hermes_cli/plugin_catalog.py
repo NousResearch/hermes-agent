@@ -48,6 +48,7 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+_TOTAL_DOWNLOAD_TIMEOUT = 15.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -491,25 +492,29 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
         return None
 
 
-def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
+async def _download_live_catalog(httpx: Any) -> bytes:
+    """Fetch the bounded body, following HTTPS redirects only onto the catalog hosts."""
+    import asyncio
+
     url = LIVE_CATALOG_URL
-    for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
-                          follow_redirects=False) as resp:
-            if resp.next_request is not None:
-                target = resp.next_request.url
-                if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
-                    raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
-                url = str(target)
-                continue
-            resp.raise_for_status()
-            return _read_capped(resp)
+    # HTTPX resets its read timeout on each socket read, even inside a single response header.
+    async with asyncio.timeout(_TOTAL_DOWNLOAD_TIMEOUT), httpx.AsyncClient(
+        headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT, follow_redirects=False,
+    ) as client:
+        for _hop in range(_MAX_LIVE_REDIRECTS + 1):
+            async with client.stream("GET", url) as resp:
+                if resp.next_request is not None:
+                    target = resp.next_request.url
+                    if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
+                        raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
+                    url = str(target)
+                    continue
+                resp.raise_for_status()
+                return await _read_capped(resp)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any) -> bytes:
+async def _read_capped(resp: Any) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
@@ -524,7 +529,7 @@ def _read_capped(resp: Any) -> bytes:
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
     body = bytearray()
     raw_len = 0
-    for chunk in resp.iter_raw():
+    async for chunk in resp.aiter_raw():
         raw_len += len(chunk)
         if inflate is None:
             body += chunk
@@ -558,9 +563,10 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     try:
         import httpx
         from hermes_constants import mkdir_under_hermes_home
+        from tools.context import run_async
         from utils import atomic_write_text
 
-        data = json.loads(_download_live_catalog(httpx))
+        data = json.loads(run_async(_download_live_catalog(httpx)))
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             raise ValueError("unexpected live catalog payload")
         mkdir_under_hermes_home(cache.parent)

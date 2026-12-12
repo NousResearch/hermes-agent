@@ -731,7 +731,8 @@ describe('Gemini Live captions', () => {
         outputTranscription: { text: "\u09be\u09ac\u09be\u09a6call:ask_hermes{request:What's the weather" }
       }
     })
-    ws.receive({ serverContent: { outputTranscription: { text: ' in Tokyo?}' } } })
+    ws.receive({ serverContent: { outputTranscription: { text: ' in Tokyo' } } })
+    ws.receive({ serverContent: { outputTranscription: { text: ' right now?}' } } })
     ws.receive({ serverContent: { outputTranscription: { text: ' One moment.' } } })
 
     expect(said()).toBe("I'll check the current weather conditions in Tokyo for you. One moment.")

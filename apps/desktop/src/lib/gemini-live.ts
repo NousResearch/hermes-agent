@@ -44,7 +44,7 @@ const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
 /**
  * Tool-call text Gemini sometimes leaks into its output transcription while it calls a tool
  * (`াবাদcall:ask_hermes{request:What's the weather`), glued to a run of stray non-ASCII
- * characters: never words the voice said. An unclosed brace runs on into the next chunk.
+ * characters: never words the voice said. An unclosed brace runs on to its `}` or the turn's end.
  */
 const TOOL_CALL_TEXT = /[^\s\p{ASCII}]*\bcall:\s*[a-z_]+\s*\{[^}]*(\}|$)/giu
 const NO_SPEECH_TEXT = /<no speech>(\{[^}]*\})?/gi
@@ -252,7 +252,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
    *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
   private relayedAt = 0
-  /** The last chunk ended inside a leaked tool call's braces: the next chunk's text up to `}` is the leak's tail. */
+  /** Inside a leaked tool call's braces: transcription up to its `}` (or the turn's end) is the leak's tail. */
   private toolTextOpen = false
   private readonly cancelledCalls = new Set<string>()
 
@@ -919,10 +919,16 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private spokenText(text: string): string {
     let rest = text
 
-    // The rest of a leak split across chunks ends at its brace; a chunk with none is speech again.
+    // A leak split across chunks runs to its closing brace (or the turn's end).
     if (this.toolTextOpen) {
+      const close = rest.indexOf('}')
+
+      if (close < 0) {
+        return ''
+      }
+
       this.toolTextOpen = false
-      rest = rest.slice(rest.indexOf('}') + 1)
+      rest = rest.slice(close + 1)
     }
 
     return rest.replace(NO_SPEECH_TEXT, '').replace(TOOL_CALL_TEXT, (_leak, brace: string) => {

@@ -1,9 +1,18 @@
 import { paletteToggle } from '@/app/command-palette/contrib'
 import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
-import { isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import {
+  $layoutTree,
+  $narrowViewport,
+  isPaneVisible,
+  moveTreePane,
+  restoreTreePane,
+  togglePaneVisible
+} from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
+import { $portalShell } from '@/store/shell-variant'
 
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
@@ -48,6 +57,26 @@ function scheduleFocusAttempt(attempts: number): void {
 }
 
 /**
+ * Below its wide breakpoint the redesign shows its tool panel as a sheet, but a terminal left in the
+ * panel's column kept that column's width in the grid and crushed the chat to a sliver on a phone
+ * (HADESK-665). There it docks under the chat instead, as classic's bottom terminal does; a wide
+ * window gathers it back into the panel (prepareDeveloperToolPanel).
+ */
+function dockTerminalUnderChat(): void {
+  const tree = $layoutTree.get()
+
+  if (!tree || !$portalShell.get() || !$narrowViewport.get()) {
+    return
+  }
+
+  const chat = findGroupOfPane(tree, 'workspace')
+
+  if (chat && findGroupOfPane(tree, 'terminal')?.id !== chat.id) {
+    moveTreePane('terminal', { groupId: chat.id, pos: 'bottom' })
+  }
+}
+
+/**
  * User toggle of the terminal pane. The reveal direction claims keyboard
  * focus; the hide direction does not.
  */
@@ -56,6 +85,7 @@ export function toggleTerminalPane(): void {
 
   if (revealed) {
     prepareDeveloperToolPanel('terminal')
+    dockTerminalUnderChat()
     restoreTreePane('terminal')
   } else if (!hideDeveloperToolPanel('terminal')) {
     togglePaneVisible('terminal')

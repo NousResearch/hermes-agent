@@ -83,6 +83,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
         model={model}
         onSelectModel={nextModel => controller.select(nextModel, provider)}
         onSetOptions={patch => controller.setOptions(patch, row)}
+        persistentSupported={caps?.persistent_reasoning ?? false}
         provider={provider}
         reasoning={caps?.reasoning ?? true}
         serviceTier={controller.current.serviceTier}

@@ -22,6 +22,9 @@ describe('reasoning-effort', () => {
   it('labels a route clamp from the gateway wire level only, never by inference', () => {
     expect(reasoningEffortLabel('ultra', 'max')).toBe('Ultra→Max')
     expect(reasoningEffortClamp('ultra', 'max')).toEqual({ effort: 'ultra', wire: 'max' })
+    expect(reasoningEffortLabel('persistent', 'max')).toBe('Persistent→Max')
+    expect(reasoningEffortLabel('persistent', 'persistent')).toBe('Persistent')
+    expect(reasoningEffortClamp('persistent', 'persistent')).toBeNull()
     // Unknown ('' — not stamped yet / optimistic pick) or verbatim: plain label, no claim.
     expect(reasoningEffortLabel('ultra', '')).toBe('Ultra')
     expect(reasoningEffortLabel('ultra')).toBe('Ultra')

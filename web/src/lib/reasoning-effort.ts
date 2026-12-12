@@ -29,6 +29,7 @@ const EFFORT_LABELS: Record<ReasoningEffortValue, string> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 /** `none` first, then the eight levels ascending — the shared value order. */

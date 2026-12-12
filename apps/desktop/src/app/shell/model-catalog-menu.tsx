@@ -1243,6 +1243,7 @@ function ModelFamilyRow({
         onSetOptions={patch =>
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
+        persistentSupported={Boolean(((activeId && provider.capabilities?.[activeId]) || caps)?.persistent_reasoning)}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

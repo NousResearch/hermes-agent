@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "عملية في الخلفية"
     last_output: "الأخير: {detail}"
     starting: "جارٍ البدء"
+    running: "قيد التشغيل"
     exit_code: "خروج {code}"
     verdict_killed: "أُنهيت"
     verdict_lost: "مفقودة"
@@ -3957,6 +3958,13 @@ tips:
     p11: "اكتب / لاستعراض الأوامر، أو Ctrl+P للوحة الأوامر"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% مستخدم ({remaining}% متبقي)"
+    reset: "إعادة التعيين {time}"
+    shares: "حصة الاستخدام حسب النموذج:"
+    unavailable: "الاستخدام غير متاح مؤقتًا"
+
 plan_usage:
   level_free: "مجاني"
   basis_line: "1× = سعر {model}"

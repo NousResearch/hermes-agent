@@ -28,8 +28,8 @@ name: Install & Update E2E
 # gate.
 #
 # The starting versions are chosen at runtime from the repo's release tags
-# (scripts/sandbox/pick-release-tags.sh): newest, oldest, and a spread
-# between. A hardcoded list would stop covering the newest release the day
+# (scripts/releases/pick_tags.py): newest, oldest since v1.0.0, and a
+# spread between. A hardcoded list would stop covering the newest release the day
 # after it ships, and would pin an "oldest" that nobody still runs.
 #
 # Triggers: release builds only. The stable-release gate calls it
@@ -69,7 +69,7 @@ on:
         type: string
         default: ''
       tag-count:
-        description: 'How many release tags to sample (newest, oldest, and a spread between).'
+        description: 'How many release tags to sample since v1.0.0 (newest, oldest, and a spread between).'
         required: false
         type: string
         default: '3'
@@ -117,7 +117,7 @@ on:
         type: string
         default: ''
       tag-count:
-        description: 'How many release tags to sample (newest, oldest, and a spread between).'
+        description: 'How many release tags to sample since v1.0.0 (newest, oldest, and a spread between).'
         required: false
         type: string
         default: '3'
@@ -164,7 +164,16 @@ jobs:
           filter: blob:none
           fetch-tags: true
           sparse-checkout: |
-            scripts/sandbox/pick-release-tags.sh
+            scripts/releases/pick_tags.py
+          sparse-checkout-cone-mode: false
+      # The sampling policy (which releases are still in support) comes from the
+      # workflow's own revision, not the candidate: a rerun of an older candidate
+      # must sample the same baselines, and its tree may predate this picker.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-picker
+          sparse-checkout: |
             scripts/releases/pick_tags.py
           sparse-checkout-cone-mode: false
       # Only reviewed code can feed a release run. A hand dispatch may name any fetchable
@@ -225,7 +234,6 @@ jobs:
           TAG_COUNT: ${{ inputs.tag-count || 2 }}
           INSTALL_REF: ${{ inputs.install-ref }}
           EXCLUDE_REF: ${{ inputs.exclude-ref }}
-          RELEASE_MODE: ${{ inputs.release }}
         run: |
           set -euo pipefail
           [[ "$TAG_COUNT" =~ ^(10|[1-9])$ ]] || { echo "tag-count must be 1-10, got: $TAG_COUNT" >&2; exit 1; }
@@ -236,10 +244,8 @@ jobs:
               || git fetch --quiet --no-tags origin "+refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
             git rev-parse --verify "refs/tags/$INSTALL_REF^{commit}" >/dev/null
             tags="$(jq -cn --arg ref "$INSTALL_REF" '[$ref]')"
-          elif [ "$RELEASE_MODE" = true ]; then
-            tags="$(python3 -m scripts.releases.pick_tags --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
           else
-            tags="$(scripts/sandbox/pick-release-tags.sh --count "$TAG_COUNT")"
+            tags="$(python3 .release-picker/scripts/releases/pick_tags.py --repo . --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
           fi
           echo "Testing updates from: $tags"
           # Annotate each tag with what its own tree supports, so run

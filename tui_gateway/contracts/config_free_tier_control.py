@@ -514,6 +514,7 @@ method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnecti
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only the on-demand providers' usage rows; builds no catalog.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -596,6 +597,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of the usage so far: a proportion of one allowance, not a per-model cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -605,6 +613,17 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
+    # the open picker's ``picker_usage`` request; the rest is display config for that heading.
+    on_demand: bool | None = None
+    unavailable: bool | None = None
+    model_shares: list[ProviderUsageShare] | None = None
+    display_mode: Literal["low_only", "persistent"] | None = None
+    precision: int | None = None
+    warn_used_percent: float | None = None
+    danger_used_percent: float | None = None
+    show_unavailable: bool | None = None
+    summary_label: str | None = None
 
 
 class ModelOptionProvider(OpenModel):

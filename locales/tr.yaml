@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "arka plan süreci"
     last_output: "son: {detail}"
     starting: "başlatılıyor"
+    running: "çalışıyor"
     exit_code: "çıkış {code}"
     verdict_killed: "sonlandırıldı"
     verdict_lost: "kayboldu"
@@ -3957,6 +3958,13 @@ tips:
     p11: "Komutlara göz atmak için / yazın, palet için Ctrl+P"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: %{used} kullanıldı (%{remaining} kaldı)"
+    reset: "{time} sıfırlanır"
+    shares: "Modele göre kullanım payı:"
+    unavailable: "Kullanım geçici olarak kullanılamıyor"
+
 plan_usage:
   level_free: "Ücretsiz"
   basis_line: "1× = {model} fiyatı"

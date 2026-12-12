@@ -408,6 +408,10 @@ export const arChrome = {
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
+      allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,
+      allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
+      modelShares: 'نسبة الاستخدام حسب النموذج',
+      usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,

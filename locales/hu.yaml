@@ -2321,6 +2321,7 @@ cli:
     process_goal_label: "háttérfolyamat"
     last_output: "utolsó: {detail}"
     starting: "indul"
+    running: "fut"
     exit_code: "kilépés {code}"
     verdict_killed: "leállítva"
     verdict_lost: "elveszett"
@@ -3974,6 +3975,13 @@ tips:
     p11: "Írj / jelet a parancsokhoz, vagy nyomj Ctrl+P-t a palettához"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% felhasználva ({remaining}% maradt)"
+    reset: "Visszaáll: {time}"
+    shares: "Használat megoszlása modellenként:"
+    unavailable: "A használat átmenetileg nem elérhető"
+
 plan_usage:
   level_free: "Ingyenes"
   basis_line: "1× = {model} ára"

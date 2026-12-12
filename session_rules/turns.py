@@ -469,6 +469,27 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 
+
+def _split_after_marker_line(text: str, marker: str) -> str | None:
+    """Text after the first line starting with *marker*, or None when no line matches.
+
+    Markers are emitted on their own lines, so only a line-start match claims the
+    boundary: a marker quoted mid-line (log excerpt, code span) stays data (#165277).
+    """
+    match = re.search(r"^" + re.escape(marker), text, re.MULTILINE)
+    if match is None:
+        return None
+    line_end = text.find("\n", match.start())
+    return "" if line_end == -1 else text[line_end + 1:]
+
+
+def _truncate_before_marker_line(text: str, marker: str) -> str | None:
+    """Text before the first line starting with *marker*, or None when no line matches."""
+    match = re.search(r"^" + re.escape(marker), text, re.MULTILINE)
+    if match is None:
+        return None
+    return text[:match.start()]
+
 # Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
 # (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
 # The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human
@@ -615,9 +636,9 @@ def classify_summary_content(content: Any, paraphrased: bool = False) -> Optiona
     pass it only for rows known to be model output (a user may paste the marker)."""
     text = _content_text_for_contains(content).lstrip()
     # Merged summaries carry the handoff prefix after the delimiter; detect it there too.
-    if _MERGED_SUMMARY_DELIMITER in text:
-        after = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return "merged" if _starts_with_summary_prefix(after, paraphrased) else None
+    after = _split_after_marker_line(text, _MERGED_SUMMARY_DELIMITER)
+    if after is not None:
+        return "merged" if _starts_with_summary_prefix(after.lstrip(), paraphrased) else None
     return "standalone" if _starts_with_summary_prefix(text, paraphrased) else None
 
 
@@ -718,22 +739,21 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
         return unwrapped
 
     if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
+        before_delimiter = _truncate_before_marker_line(content, _MERGED_SUMMARY_DELIMITER)
+        if before_delimiter is not None:
+            prior = before_delimiter.strip()
             if prior.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
                 prior = prior[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
-        elif _SUMMARY_END_MARKER in content:
-            prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
         else:
-            prior = ""
+            prior = (_split_after_marker_line(content, _SUMMARY_END_MARKER) or "").lstrip()
         return _unwrapped(prior) if prior else None
     if isinstance(content, list):
         prior_blocks: list[Any] = []
         found_delimiter = False
         for item in content:
             text = _part_text(item)
-            if isinstance(text, str) and _MERGED_SUMMARY_DELIMITER in text:
-                before = text.split(_MERGED_SUMMARY_DELIMITER, 1)[0]
+            before = _truncate_before_marker_line(text, _MERGED_SUMMARY_DELIMITER) if isinstance(text, str) else None
+            if before is not None:
                 if before.strip():
                     prior_blocks.append(_with_part_text(item, before))
                 found_delimiter = True
@@ -743,8 +763,9 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             # Legacy end-marker form: live content follows the marker inside/after one part.
             for index, item in enumerate(content):
                 text = _part_text(item)
-                if isinstance(text, str) and _SUMMARY_END_MARKER in text:
-                    remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
+                after = _split_after_marker_line(text, _SUMMARY_END_MARKER) if isinstance(text, str) else None
+                if after is not None:
+                    remainder = after.lstrip()
                     legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
                     legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
                     return _unwrapped(legacy_blocks) if legacy_blocks else None
@@ -789,22 +810,22 @@ SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions",)
 def _handoff_only_content(content: Any) -> Any:
     """Project summary-bearing content to the synthetic handoff alone; never keeps live media."""
     def _through_end_marker(text: str) -> str:
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        return text[: marker_idx + len(_SUMMARY_END_MARKER)] if marker_idx >= 0 else text
+        before = _truncate_before_marker_line(text, _SUMMARY_END_MARKER)
+        return text if before is None else before + _SUMMARY_END_MARKER
 
     if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            content = content.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return _through_end_marker(content)
+        after = _split_after_marker_line(content, _MERGED_SUMMARY_DELIMITER)
+        return _through_end_marker(content if after is None else after.lstrip())
     if not isinstance(content, list):
         return content
     # Ordinary merge: summary suffix starts in the delimiter part; later parts may carry live media
     # — never retain.
     for item in content:
         text = _part_text(item)
-        if not isinstance(text, str) or _MERGED_SUMMARY_DELIMITER not in text:
+        after = _split_after_marker_line(text, _MERGED_SUMMARY_DELIMITER) if isinstance(text, str) else None
+        if after is None:
             continue
-        suffix = _through_end_marker(text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip())
+        suffix = _through_end_marker(after.lstrip())
         return [_with_part_text(item, suffix)] if suffix else []
 
     # Force-user-leading: keep parts through the end marker, truncated before the live ask.
@@ -813,8 +834,8 @@ def _handoff_only_content(content: Any) -> Any:
         text = _part_text(item)
         if not isinstance(text, str):
             continue
-        if _SUMMARY_END_MARKER in text:
-            projected.append(_with_part_text(item, text.split(_SUMMARY_END_MARKER, 1)[0] + _SUMMARY_END_MARKER))
+        if _truncate_before_marker_line(text, _SUMMARY_END_MARKER) is not None:
+            projected.append(_with_part_text(item, _through_end_marker(text)))
             return projected
         projected.append(item.copy() if isinstance(item, dict) else item)
     return projected

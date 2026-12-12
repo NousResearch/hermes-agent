@@ -29,6 +29,7 @@ from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
+from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
@@ -75,9 +76,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
     return message_text.removeprefix(prefix)
 
 
-class GatewayInboundMixin(
-    GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
-):
+class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin, GatewayInboundNativeMediaMixin):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
     async def _hm_offer_pairing_code(self, source: SessionSource) -> None:
@@ -1652,7 +1651,7 @@ class GatewayInboundMixin(
         return message_text
 
     @classmethod
-    def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str) -> str:
+    def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str, *, skip_paths: Optional[set[str]] = None) -> str:
         """Prepend a context note per non-media attachment (anything not routed as image/audio/video)."""
         from gateway.run import (
             _build_document_context_note, _event_media_is_audio, _event_media_is_image,
@@ -1666,6 +1665,8 @@ class GatewayInboundMixin(
         inline_flags = getattr(event, "media_text_inlined", None) or []
         names = getattr(event, "media_filenames", None) or []
         for i, path in enumerate(event.media_urls):
+            if skip_paths and path in skip_paths:
+                continue
             # A document mixed into a PHOTO/VOICE message (message-level type != DOCUMENT) still
             # reaches the agent; only genuine non-media files get a note.
             if any(f(event, i) for f in (_event_media_is_image, _event_media_is_audio, _event_media_is_video)):
@@ -1800,8 +1801,9 @@ class GatewayInboundMixin(
         # Prefer the caller's resolved session key so this write key matches the consume key at the
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
-        # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
+        # Reset only this session's per-call buffers; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
+        self._consume_pending_native_media_attachments(session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
         if (attached := await authored_reference_context(self, event, source, session_key)) is None:
@@ -1813,9 +1815,11 @@ class GatewayInboundMixin(
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+        audio_file_paths, video_paths, native_pdf_paths = await self._prepare_inbound_native_media(
+            event, source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
-        message_text = self._prepend_inbound_document_notes(event, message_text)
+        message_text = self._prepend_inbound_document_notes(event, message_text, skip_paths=native_pdf_paths)
         return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
 
     async def _prepare_profile_scoped_inbound_message_text(

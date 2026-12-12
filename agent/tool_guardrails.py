@@ -22,7 +22,6 @@ from utils import safe_json_loads
 from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
-from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
 
@@ -228,7 +227,7 @@ def canonical_tool_args(args: Mapping[str, Any]) -> str:
     return _canonical_json(args)
 
 
-def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str]:
+def classify_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     """Fallback classifier used only when callers don't pass ``failed``; mirrors
     ``agent.display._detect_tool_failure`` so the guardrail never disagrees with the CLI's ``[error]`` tag."""
     if result is None or file_mutation_result_landed(tool_name, result):
@@ -242,11 +241,11 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
         return False, ""
 
     if tool_name == "terminal":
-        data = safe_json_loads(result)
+        data = result if isinstance(result, dict) else safe_json_loads(result)
         exit_code = data.get("exit_code") if isinstance(data, dict) else None
         return (True, f" [exit {exit_code}]") if exit_code is not None and exit_code != 0 else (False, "")
 
-    data = safe_json_loads(result)
+    data = result if isinstance(result, dict) else safe_json_loads(result)
     if isinstance(data, dict):
         failed = data.get("success") is False
         if tool_name == "memory" and failed and "exceed the limit" in data.get("error", ""):
@@ -255,6 +254,8 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
         # shape, never by a substring scan of its nested content.
         err = data.get("error") or data.get("message")
         return (True, " [error]") if (err and (failed or "error" in data)) or shape_failure_error(data) else (False, "")
+    if not isinstance(result, str):
+        return False, ""
     return (True, " [error]") if has_failure_marker(result) else (False, "")
 
 
@@ -426,7 +427,7 @@ class ToolCallGuardrailController:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
 
     def after_call(
-        self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
+        self, tool_name: str, args: Mapping[str, Any] | None, result: Any,
         *, failed: bool | None = None,
     ) -> ToolGuardrailDecision:
         args = _coerce_args(args)
@@ -673,13 +674,28 @@ def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     return json.dumps(body, ensure_ascii=False)
 
 
+def _append_text_to_multimodal(value: dict[str, Any], suffix: str) -> dict[str, Any]:
+    """Append guidance text to a ``_multimodal`` tool result envelope without mutating ``value``."""
+    updated = dict(value)
+    parts = list(value.get("content") or [])
+    for idx, part in enumerate(parts):
+        if isinstance(part, dict) and part.get("type") == "text":
+            parts[idx] = {**part, "text": str(part.get("text", "")) + suffix}
+            break
+    else:
+        parts.insert(0, {"type": "text", "text": suffix.lstrip()})
+    updated["content"] = parts
+    if isinstance(value.get("text_summary"), str):
+        updated["text_summary"] = value["text_summary"] + suffix
+    return updated
+
+
 def append_tool_result_note(result: Any, note: str) -> Any:
     """Append ``note`` as its own paragraph to a tool result in its own shape: a string gets it
-    concatenated, a multimodal envelope on its text part (image blocks untouched), a content-part
+    concatenated, a multimodal envelope on its text part (media blocks untouched), a content-part
     list as a new text part. Any other value is returned unchanged rather than raising."""
-    if _is_multimodal_tool_result(result):
-        _append_subdir_hint_to_multimodal(result, "\n\n" + note)
-        return result
+    if _is_multimodal_tool_result(result) or (isinstance(result, dict) and result.get("_multimodal") is True):
+        return _append_text_to_multimodal(result, "\n\n" + note)
     if isinstance(result, list):  # a bare content-part list (MCP text + image parts)
         return [*result, {"type": "text", "text": note}]
     if isinstance(result, str) or result is None:
@@ -771,13 +787,18 @@ def _replay_result_hash(result: Any) -> str:
     """Fingerprint of a successful result for the successful-replay streak: identifier fields
     (``comment_id``, ``url``, ``created_at``) are dropped, so a re-posted comment still matches
     while a poll whose progress or state changed does not."""
-    parsed = result if isinstance(result, (dict, list)) else safe_json_loads(result or "")
+    parsed = result if isinstance(result, (dict, list)) else safe_json_loads(result if isinstance(result, str) else "")
     if parsed is None:
         return _sha256(str(result or ""))
     return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
-def _result_hash(result: str | None, tool_name: str = "") -> str:
+def _result_hash(result: Any, tool_name: str = "") -> str:
+    if isinstance(result, dict):
+        parsed = _without_execute_code_metadata(result) if tool_name == "execute_code" else result
+        return _sha256(_canonical_json(parsed))
+    if not isinstance(result, str):
+        return _sha256("" if result is None else _canonical_json(result))
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(result or "")

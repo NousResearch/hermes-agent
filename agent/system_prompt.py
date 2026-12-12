@@ -745,8 +745,6 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     if getattr(agent, "_bot_mode_protocol", True):
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
-    from agent.user_device_prompt import agent_user_device_block
-    parts.append(agent_user_device_block(agent))  # "" unless the session has the user's computer
     return parts
 
 
@@ -827,6 +825,10 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # The profile line names this home's path, so it rides in the volatile tier: the stable
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
+    # Device switches already rebuild the prompt. Keep just this metadata in
+    # the tail so a switch with unchanged tools can retain the stable marker.
+    from agent.user_device_prompt import agent_user_device_block
+    volatile_parts.append(agent_user_device_block(agent))
     volatile_parts.append(_timestamp_line(agent))
     # Keep the renderer-owned runtime anchor after all user/plugin prose so quoted
     # host examples cannot shadow it during persisted-prompt validation.

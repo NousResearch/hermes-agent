@@ -10,12 +10,14 @@ interface PortalSectionHeaderProps {
   onToggle?: () => void
   /** A count badge beside the disclosure (Agents, 147:6259). */
   count?: number
+  /** A leading glyph naming the section (messaging platforms, classic's `labelIcon`). */
+  icon?: ReactNode
   action?: ReactNode
 }
 
 /** A section's caption (label 16292:15524): the label on the row inset with the disclosure chevron
  *  right after it, then at the end an optional count badge and a trailing action. */
-export function PortalSectionHeader({ label, open, onToggle, count, action }: PortalSectionHeaderProps) {
+export function PortalSectionHeader({ label, open, onToggle, count, icon, action }: PortalSectionHeaderProps) {
   const trailing = (
     <>
       {onToggle && <ChevronDown aria-hidden className="portal-section-chevron" />}
@@ -31,11 +33,13 @@ export function PortalSectionHeader({ label, open, onToggle, count, action }: Po
     <div className="portal-section-header" data-slot="sidebar-section-label">
       {onToggle ? (
         <RowButton aria-expanded={open} className="portal-section-title" onClick={onToggle}>
+          {icon}
           <span className="portal-section-label">{label}</span>
           {trailing}
         </RowButton>
       ) : (
         <span className="portal-section-title">
+          {icon}
           <span className="portal-section-label">{label}</span>
           {trailing}
         </span>

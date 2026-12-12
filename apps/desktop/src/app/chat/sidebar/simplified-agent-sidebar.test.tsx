@@ -34,6 +34,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
+  $sidebarMessagingOpenIds,
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
@@ -194,6 +195,7 @@ describe('Portal sidebar', () => {
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
+    $sidebarMessagingOpenIds.set([])
     $archivedSessions.set([])
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
@@ -651,39 +653,21 @@ describe('Portal sidebar', () => {
     expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
-  it('keeps an unloaded messaging page reachable from the agents that may own it', async () => {
-    $sessions.set([
-      ...$sessions.get(),
-      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
-    ])
+  it('pages an unloaded messaging platform from its own section, never from an agent card', async () => {
     const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local', profile: 'default' })
     $messagingSessions.set([telegram])
     $messagingTruncated.set(true)
-    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
-      sessions: [telegram],
-      total: 2,
-      profile_totals: { default: 1, research: 1 }
-    })
-    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
-    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
-    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
-    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+    const loadMessaging = vi.fn()
+    mount({ onLoadMoreMessaging: loadMessaging })
 
-    // Which profile the unloaded Telegram chats belong to is not known yet: folding the agent whose
-    // chat was loaded hands the pager to the agents still open.
-    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
-    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    // No agent card claims the platform's unloaded page: the platform section owns it.
+    expect(
+      within(screen.getByRole('group', { name: /^Hermes ·/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
 
-    // A page reports each profile's share: the other Telegram chat is Research's, so its pager stays
-    // with Research even after Hermes opens again.
-    fireEvent.click(within(research()).getByRole('button', { name: 'Load more' }))
-    await waitFor(() => expect($messagingPlatformTotals.get()).toMatchObject({ 'research:telegram': 1 }))
-    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
-    await waitFor(() =>
-      expect(within(research()).getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false)
-    )
-    expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
   })
 
   it('offers Show less after a page only when folding would hide a chat', async () => {
@@ -984,6 +968,7 @@ describe('Portal sidebar', () => {
       $messagingPlatformTotals.set(totals)
       const loadMessaging = vi.fn()
       mount({ onLoadMoreMessaging: loadMessaging })
+      fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
       fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
       await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
     }
@@ -997,6 +982,7 @@ describe('Portal sidebar', () => {
     const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
     mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
 
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect($messagingPlatformTotals.get()).toEqual({ 'all:telegram': 160 }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false))

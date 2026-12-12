@@ -1,4 +1,7 @@
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
+  $layoutTree,
+  noteActiveTreeGroup,
   registerPaneCloser,
   removeTreePane,
   revealTreePane,
@@ -37,6 +40,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
       dock:
         options.dock ??
         (inToolPanel ? { pane: OVERVIEW_PANE_ID, pos: 'center' } : { pane: 'workspace', pos: 'center' }),
+      filesCwd: options.filesCwd?.trim(),
       headerVeto: options.headerVeto,
       minWidth: options.minWidth ?? '22rem',
       placement: inToolPanel ? 'right' : 'main',
@@ -65,6 +69,16 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
   }
 
   revealTreePane(paneId)
+
+  // Files follows the focused group's active pane: front this one so Files shows its folder.
+  if (options.filesCwd) {
+    const tree = $layoutTree.get()
+    const group = tree && findGroupOfPane(tree, paneId)
+
+    if (group) {
+      noteActiveTreeGroup(group.id)
+    }
+  }
 
   return close
 }

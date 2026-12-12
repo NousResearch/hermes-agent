@@ -86,6 +86,19 @@ def _named_profile_dirs(hermes_home: Path) -> list[tuple[str, Path]]:
     return found
 
 
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def gateway_autostart_disabled() -> bool:
+    """``HERMES_GATEWAY_AUTOSTART=0`` marks a container that must never boot a gateway from a
+    persisted run intent: a CLI/helper container that shares a HERMES_HOME with the real gateway
+    hosts. Its CMD (``sleep infinity``, ``tail -f /dev/null``) can't tell that apart from a
+    container whose operator ran ``hermes gateway start`` and wants it back after a restart, so
+    it takes an explicit opt-out. Only an explicit falsy value disables; a typo keeps autostart."""
+    # health: allow HX002 -- a per-container switch: config.yaml lives in the HERMES_HOME this container shares with the gateway hosts
+    return os.environ.get("HERMES_GATEWAY_AUTOSTART", "").strip().lower() in _FALSY_ENV_VALUES
+
+
 def reconcile_profile_gateways(
     *, hermes_home: Path, scandir: Path, dry_run: bool = False,
     container_argv: Sequence[str] | None = None) -> list[ReconcileAction]:
@@ -135,7 +148,10 @@ def reconcile_profile_gateways(
         tuple(container_argv) if container_argv is not None else _read_container_argv(), hermes_home)
     if foreground is not None and foreground not in standalone:
         default_should_start = False
-    if folded and default_prior_state not in _AUTOSTART_STATES:
+    # Slots stay registered so `hermes gateway start` still has a target; nothing boots on its own.
+    autostart = not gateway_autostart_disabled()
+    default_should_start = default_should_start and autostart
+    if autostart and folded and default_prior_state not in _AUTOSTART_STATES:
         log.warning("%s", boot_notice(folded, foreground=not default_should_start))
     if not dry_run:
         _cleanup_stale_runtime_files(hermes_home)
@@ -148,7 +164,8 @@ def reconcile_profile_gateways(
     for name, entry, prior_state in named:
         # Registered down unless standalone: any other started named slot IS a second gateway on this host.
         # ...and a standalone profile the CMD already serves in the foreground stays down too.
-        should_start = name in standalone and prior_state in _AUTOSTART_STATES and name != foreground
+        should_start = (autostart and name in standalone and prior_state in _AUTOSTART_STATES
+                        and name != foreground)
         if not dry_run:
             _cleanup_stale_runtime_files(entry)
             if should_start:  # a multiplexed profile has no gateway of its own to overwrite its state
@@ -461,7 +478,10 @@ def main() -> int:
     scandir = Path(os.environ.get("S6_PROFILE_GATEWAY_SCANDIR", str(S6_DYNAMIC_SCANDIR)))
     actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=scandir)
     folded = [a.profile for a in actions if a.profile != "default" and a.folded_into_root]
-    if folded:
+    if gateway_autostart_disabled():
+        print("reconcile: HERMES_GATEWAY_AUTOSTART is off; every gateway slot is registered down "
+              "(start one explicitly with `hermes gateway start`)")
+    elif folded:
         print(boot_notice(folded, foreground=actions[0].action != "started"))
     for a in actions:
         print(f"reconcile: profile={a.profile} prior_state={a.prior_state} action={a.action}")

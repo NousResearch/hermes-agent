@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import requests
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
+
+if TYPE_CHECKING:
+    import requests
 
 from terminal_backends.environment import BaseEnvironment, touch_activity_if_due
 from tools.context import is_interrupted
@@ -21,6 +23,20 @@ from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from terminal_backends.sudo_askpass import fill_timeout_token
 
 logger = logging.getLogger(__name__)
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off terminal backend startup
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _TERMINAL_EXEC_STATUSES = frozenset({"completed", "failed", "cancelled", "timeout"})
 _CLIENT_TIMEOUT_GRACE_SECONDS = 10.0
@@ -187,7 +203,7 @@ class ManagedModalEnvironment(BaseEnvironment):
                  extra_headers: dict[str, str] | None = None) -> requests.Response:
         headers = {"Authorization": f"Bearer {self._nous_user_token}", "Content-Type": "application/json",
                    **(extra_headers or {})}
-        return requests.request(method, f"{self._gateway_origin}{path}", headers=headers, json=json, timeout=timeout)
+        return _requests().request(method, f"{self._gateway_origin}{path}", headers=headers, json=json, timeout=timeout)
 
     @staticmethod
     def _format_error(prefix: str, response: requests.Response) -> str:

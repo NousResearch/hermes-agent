@@ -52,6 +52,33 @@ PRODUCER_CARD_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUCER_N
 # Longer than any marker could plausibly be, even with stray punctuation.
 _MARKER_LENGTH_CAP = 64
 
+_RAW_TEXT_GATEWAY_PLATFORMS = frozenset({"local", "api_server", "webhook", "msgraph_webhook"})
+
+
+def _gateway_surface_passes_raw_text(platform: Any) -> bool:
+    """True only for programmatic/local surfaces that must keep raw text."""
+    value = str(getattr(platform, "value", platform) or "").strip().lower()
+    return value in _RAW_TEXT_GATEWAY_PLATFORMS
+
+
+def _passes_raw_gateway_response(platform: str, text: Any, interrupt_prefix: str) -> bool:
+    """Keep raw programmatic responses, except room cancellation metadata on the API server."""
+    value = str(getattr(platform, "value", platform) or "").strip().lower()
+    if value not in _RAW_TEXT_GATEWAY_PLATFORMS:
+        return False
+    if value == "api_server" and str(text).strip().startswith(interrupt_prefix):
+        from gateway.session_api_turn import api_execution
+
+        execution = api_execution.get()
+        settings = execution.get("settings") if isinstance(execution, dict) else None
+        if isinstance(settings, dict) and settings.get("room_execution_policy") is not None:
+            return False
+        from gateway.hosted_room_execution_policy import current_room_execution_policy
+
+        if current_room_execution_policy() is not None:
+            return False
+    return True
+
 
 def _strip_format_characters(text: str) -> str:
     """Drop Unicode *format* characters (category ``Cf``): zero-width space/joiners,

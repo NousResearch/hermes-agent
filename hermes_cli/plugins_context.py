@@ -544,7 +544,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, name: str, handler: Callable, description: str = "", args_hint: str = "",
         argument_mode: str | None = None, busy_policy: str | None = None,
     ) -> Optional[PluginRegistration]:
-        """Register an in-session slash command (``/name``); handler ``fn(raw_args: str) -> str | None``
+        """Register an in-session slash command (``/name``); handler ``fn(raw_args: str) -> str | CommandReply | None``
         (sync or async), plus the session-context keywords it declares (``plugin_command_dispatch``). ``args_hint`` (e.g. ``"<file>"``) lets adapters like Discord surface an argument
         field; without it the command registers parameterless there but still accepts trailing text.
         ``busy_policy="dispatch"`` runs the command while the session's turn is running (the classic

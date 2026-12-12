@@ -398,15 +398,16 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean } = {}
+      options: { appendAfterActiveReply?: boolean; slashMarkdown?: ChatMessage['slashMarkdown'] } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
       // in the chat panel, so without this the `[1;31m…[0m` payload leaks as
       // literal text.
-      const body = stripAnsi(text).trim()
+      const output = stripAnsi(text)
+      const body = options.slashMarkdown ? output : output.trim()
 
-      if (!body) {
+      if (!body.trim()) {
         return
       }
 
@@ -418,7 +419,8 @@ export function usePromptActions({
           const message: ChatMessage = {
             id: messageId,
             role,
-            parts: [textPart(body)]
+            parts: [textPart(body)],
+            ...(options.slashMarkdown ? { slashMarkdown: options.slashMarkdown } : {})
           }
 
           // Mid-turn correction: arrival order. The bubble lands after the

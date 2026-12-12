@@ -11,6 +11,7 @@ from pathlib import Path
 import shlex
 
 from gateway.session_cron_commands import cron_read
+from hermes_cli.slash_exec import command_reply_payload
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -519,7 +520,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
               viewer_choices(live, ref.session_id, _ask_owner(params))):
             output = await _run_runner_command(authority.runner, live, name, arg, *runner_command)
-        return {'type': 'exec', 'output': _text(output)}
+        return {'type': 'exec', **command_reply_payload(output)}
     if definition is None:
         def build():  # in the session's folder: its trusted project skills, as its catalog lists them
             with _profile_runtime_scope(home), _session_workspace(authority.runner, live.source):

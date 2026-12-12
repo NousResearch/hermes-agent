@@ -20,13 +20,21 @@ $displayTimestamps.set(true)
 const timestamp = new Date('2026-05-01T00:00:00.000Z')
 stubThreadEnvironment()
 
-function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) {
+function Harness({
+  text,
+  asyncResult,
+  slashMarkdown
+}: {
+  text: string
+  asyncResult?: string
+  slashMarkdown?: { command?: string }
+}) {
   const message = {
     id: 'system-1',
     role: 'system',
     content: [{ type: 'text', text }],
     createdAt: timestamp,
-    metadata: { custom: { timelineTimestamp: timestamp.getTime() / 1000, asyncResult } }
+    metadata: { custom: { timelineTimestamp: timestamp.getTime() / 1000, asyncResult, slashMarkdown } }
   } as unknown as ThreadMessage
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -226,6 +234,38 @@ describe('system message timestamp text separation', () => {
 
 describe('slash output face', () => {
   const body = (container: HTMLElement) => container.querySelector('[data-role="system"] .whitespace-pre-wrap')
+
+  it('renders only opted-in slash output as inert Markdown, preserving indentation and breaks', async () => {
+    const text = [
+      '    indented code',
+      '',
+      '**Status**',
+      'Ready for `w_example`',
+      '',
+      '<b>literal HTML</b>',
+      '',
+      '```html',
+      '<p>source only</p>',
+      '```'
+    ].join('\n')
+    const { findByText, unmount } = render(<Harness text={text} slashMarkdown={{ command: '/report' }} />)
+    const strong = await findByText('Status', { selector: 'strong, [data-streamdown="strong"]' })
+    const row = strong.closest('[data-role="system"]')!
+
+    expect(row.textContent).toContain('/report')
+    expect(row.textContent).toContain('<b>literal HTML</b>')
+    expect(row.querySelector('b, iframe, [data-slot="aui_artifact-card"]')).toBeNull()
+    expect(row.querySelector('br')).not.toBeNull()
+    expect(row.querySelector('pre code')?.textContent).toContain('indented code')
+    expect(row.querySelector('code:not(pre code)')?.textContent).toBe('w_example')
+    expect(row.textContent).toContain('<p>source only</p>')
+
+    unmount()
+    const { container } = render(<Harness text={`slash:/report\n${text}`} />)
+
+    expect(body(container)?.textContent).toContain('**Status**')
+    expect(container.querySelector('strong, [data-streamdown="strong"], pre, code')).toBeNull()
+  })
 
   it('keeps column-padded output without a plan gauge in the default face', () => {
     const { container } = render(

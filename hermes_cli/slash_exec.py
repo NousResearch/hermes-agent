@@ -38,7 +38,24 @@ class CommandReply:
     ``data`` it derived so a surface can re-render with its own decoration."""
     text: str
     data: Mapping[str, Any] = field(default_factory=dict)
-    format: str = "plain"               # "plain" | "markdown" (hint, not a contract)
+    format: str = "plain"               # "plain" | "markdown" (presentation hint)
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def as_command_reply(reply: Any) -> CommandReply:
+    """Normalize a legacy plugin result to the shared reply shape."""
+    return reply if isinstance(reply, CommandReply) else CommandReply(str(reply or ""))
+
+
+def command_reply_payload(reply: CommandReply | str | None) -> dict[str, str]:
+    """Keep the legacy string output on the wire and add only an explicit Markdown hint."""
+    reply = as_command_reply(reply)
+    payload = {"output": reply.text}
+    if reply.format == "markdown":
+        payload["format"] = "markdown"
+    return payload
 
 
 # Executors — pure formatters, no agent/session mutation.

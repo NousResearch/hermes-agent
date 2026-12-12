@@ -1007,6 +1007,38 @@ class TestSessionListAccess:
         rest = adapter._rpc_session_list(1, {"pageSize": 2, "pageToken": "2"}, peer="peer-a")["result"]
         assert len(rest["sessions"]) == 1 and rest["nextPageToken"] == ""
 
+    def test_list_on_the_root_route_shows_only_that_route(self, home, loop):
+        """ADR-001: a list returns the caller's sessions *on that agent route* only.
+
+        The root/default route's slug is ``""`` — a real route, not a wildcard. Reading it used
+        to return every served agent's sessions for the same peer.
+        """
+        adapter = make_adapter(loop, extra={"agents": {"dev": {"profile": "default", "local": True}}})
+        dev = adapter._agents["dev"]
+        root_handle = adapter._rpc_session_open(1, {}, peer="peer-a")["result"]["contextId"]
+        dev_handle = adapter._rpc_session_open(1, {}, peer="peer-a", agent=dev)["result"]["contextId"]
+
+        on_root = adapter._rpc_session_list(1, {}, peer="peer-a")["result"]["sessions"]
+        assert [s["contextId"] for s in on_root] == [root_handle]
+        assert on_root[0]["agent"] == ""
+        on_dev = adapter._rpc_session_list(1, {}, peer="peer-a", agent=dev)["result"]["sessions"]
+        assert [s["contextId"] for s in on_dev] == [dev_handle]
+
+    def test_list_on_the_root_route_does_not_expire_another_routes_session(self, home, loop):
+        """A list expires the caller's own due rows — never another route's (and its runs)."""
+        adapter = make_adapter(loop, extra={"agents": {"dev": {"profile": "default", "local": True}},
+                                            "sessions": {"idle_ttl": 100, "max_lifetime": 100000}})
+        dev = adapter._agents["dev"]
+        manager = adapter.session_manager
+        now = use_clock(adapter)
+        root_handle = adapter._rpc_session_open(1, {}, peer="peer-a")["result"]["contextId"]
+        dev_handle = adapter._rpc_session_open(1, {}, peer="peer-a", agent=dev)["result"]["contextId"]
+        now[0] += 101  # both rows are idle past their TTL, and no sweep has run
+        adapter._rpc_session_list(1, {}, peer="peer-a")
+        assert manager.registry.get("peer-a", "", root_handle)["state"] == sessions.EXPIRED
+        assert manager.registry.get("peer-a", "dev", dev_handle)["state"] == sessions.IDLE, \
+            "a root-route list expired another agent route's session"
+
 
 class TestDisconnect:
     def test_disconnect_closes_the_registry(self, home, loop):

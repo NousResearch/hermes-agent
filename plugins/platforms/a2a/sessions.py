@@ -356,15 +356,21 @@ class SessionRegistry:
                                      (_skey(peer, agent, str(handle or "")),)).fetchone()
         return dict(row) if row is not None else None
 
-    def list_sessions(self, peer: str, agent: str = "", include_settled: bool = False,
+    def list_sessions(self, peer: str, agent: Optional[str] = None, include_settled: bool = False,
                       page_size: int = 0, offset: int = 0, with_total: bool = False):
         """This peer's rows (newest activity first), or ``(rows, total)`` with ``with_total``.
+
+        ``agent`` narrows the list to one served-agent route, and ``""`` is a real route: the
+        root/default agent (ADR-001 §Wire contract — "the caller's own sessions on that agent
+        route only"). Only ``None`` means "no route filter", which is what the reaper's
+        owner-less scans want; treating ``""`` as "every route" leaked another route's handles
+        to a root-route caller.
 
         ``page_size`` of 0 means "no page" — the caller wants them all.
         """
         sql = "SELECT * FROM a2a_sessions WHERE peer=?"
         params: list[Any] = [peer]
-        if agent:
+        if agent is not None:
             sql += " AND agent=?"
             params.append(agent)
         if not include_settled:
@@ -470,13 +476,15 @@ class SessionRegistry:
                                (str(session_id or ""), *params))
 
     def expire_due(self, limits: SessionLimits, now: Optional[float] = None,
-                   *, peer: str = "", agent: str = "") -> list[dict]:
+                   *, peer: str = "", agent: Optional[str] = None) -> list[dict]:
         """Rows past ``idle_ttl`` (no run in progress) or ``max_lifetime``, moved to ``expired``.
 
         The same rule :meth:`SessionManager.resolve` applies on access: a run in progress is
         activity, so only ``max_lifetime`` retires it; idle time retires an idle row. With
         ``peer`` the scan is narrowed to that owner, which is what ``hermes.session.list`` uses:
-        a list call must never expire (or purge) another caller's rows.
+        a list call must never expire (or purge) another caller's rows. ``agent`` narrows it
+        further to one served-agent route — ``""`` is the root/default route, and only ``None``
+        means "every route of this peer" (the owner-less sweep).
         """
         stamp = now if now is not None else time.time()
         sql = ("SELECT * FROM a2a_sessions WHERE state IN ('open','running','idle') AND "
@@ -485,7 +493,7 @@ class SessionRegistry:
         if peer:
             sql += " AND peer=?"
             params.append(peer)
-            if agent:
+            if agent is not None:
                 sql += " AND agent=?"
                 params.append(agent)
         with self._lock:
@@ -813,11 +821,12 @@ class SessionManager:
                 logging.getLogger(__name__).debug("A2A: sweep counter publish failed", exc_info=True)
         return counts
 
-    def expire_owned(self, peer: str, agent: str = "") -> int:
+    def expire_owned(self, peer: str, agent: Optional[str] = None) -> int:
         """Expire only this owner's due rows, on access.
 
-        Deliberately not :meth:`reap`: ``hermes.session.list`` must not sweep — let alone purge —
-        rows that belong to another peer or route.
+        The owner is ``(peer, agent route)``: ``""`` is the root/default route, and only ``None``
+        means "every route of this peer". Deliberately not :meth:`reap`: ``hermes.session.list``
+        must not sweep — let alone purge — rows that belong to another peer or route.
         """
         now = self.clock()
         rows = self.registry.expire_due(self.limits, now, peer=peer, agent=agent)

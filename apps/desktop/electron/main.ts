@@ -465,7 +465,7 @@ import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
 import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
-import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
+import { PrimaryProfilePin, resolveStartLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
 import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
@@ -10682,7 +10682,7 @@ async function stopRegistryConnectionBackends(connectionId) {
 
   for (const key of [...backendPool.keys()]) {
     if (String(key).startsWith(prefix)) {
-      stopPoolBackend(key)
+      void stopPoolBackend(key)
     }
   }
 
@@ -11089,16 +11089,13 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
   // the --profile argv and the child env all derive from the same read, so a
   // hermes:profile:remember landing mid-startup becomes the NEXT boot's
   // preference instead of splitting routing identity from the launch
-  // argument. An explicit profile-scoped caller names both.
-  const launch = requestedProfile
-    ? { argvProfile: requestedProfile, routingProfile: requestedProfile }
-    : resolveLaunchProfile(readActiveDesktopProfile)
-
+  // argument. A live pin stays booted, so a forgotten endpoint cannot re-home it.
+  const launch = resolveStartLaunchProfile(primaryProfilePin.booted, requestedProfile, readActiveDesktopProfile)
   const activeProfile = launch.argvProfile
   let primaryProfile = launch.routingProfile
-
-  // Keep routing and native paths on this attempt's effective launch profile.
-  primaryProfilePin.pin(primaryProfile)
+  if (primaryProfilePin.booted !== primaryProfile) {
+    primaryProfilePin.pin(primaryProfile)
+  }
   setActiveGatewayProfile(primaryProfile)
 
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
@@ -15969,7 +15966,7 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
     hideQuickEntryWindow()
 
     if (process.platform === 'darwin') {
-      app.dock?.show()
+      void app.dock?.show()
     }
 
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -16944,7 +16941,7 @@ app.on('open-url', (event, url) => {
   handleDeepLink(url)
 })
 
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   if (secondaryBundleHandoff) {
     await runSecondaryBundleHandoff({
       app,

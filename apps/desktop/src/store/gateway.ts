@@ -31,13 +31,13 @@ import {
   isMissingConnectionError,
   isMissingProfileError,
   isStalledDialError,
-  noteSecondaryCloudOutcome,
+  noteSecondaryCloudOutcome, parkStackOverflow,
   recordDialFailure,
   recordSecondaryDisconnect,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayRoute, primaryRouteFields, sameLocalPrimaryEndpoint } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
@@ -218,10 +218,9 @@ export function setPrimaryGateway(gateway: HermesGateway | null, profile = 'defa
 export function setPrimaryGatewayConnectionId(
   connectionId: null | string | undefined,
   mode: 'local' | 'remote' | null | undefined = undefined,
-  profile?: string
+  profile?: string, endpoint?: { baseUrl?: string; port?: number } | null
 ): void {
-  // Every caller publishes the window's OWN primary socket (boot, reconnect,
-  // connection apply, HMR survivor), so record it even while a secondary is
+  // Every caller publishes the window's OWN primary socket (boot, reconnect, connection apply, HMR survivor), so record it even while a secondary is
   // foregrounded. Refusing it there left the primary route naming the
   // machine the primary socket had just left, and owner routing then sent
   // that machine's requests to the other one. What belongs to the active
@@ -229,7 +228,7 @@ export function setPrimaryGatewayConnectionId(
   // the primary is in front.
   const id = (connectionId ?? '').trim() || null
   const primaryMode = mode === 'local' || mode === 'remote' ? mode : null
-  $primaryGatewayRoute.set({ connectionId: id, mode: primaryMode })
+  $primaryGatewayRoute.set(primaryRouteFields(id, primaryMode, endpoint))
 
   // A re-home names the profile the primary will serve on its new machine;
   // pairing the new connection with the OLD machine's primary profile let a
@@ -261,9 +260,9 @@ export function dialedGatewayModeFor(connectionId: null | string, profile: strin
 }
 
 /** Publish the registry source owned by the window primary socket: the connection it now dials for. */
-export function setPrimaryGatewayConnection(connection: GatewayDialTarget | null, profile?: string): void {
+export function setPrimaryGatewayConnection(connection: (GatewayDialTarget & { baseUrl?: string; port?: number }) | null, profile?: string): void {
   g.primaryDialTarget = connection
-  setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile)
+  setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile, connection)
 }
 
 function traceAgentRoute(scope: string, via: string): void {
@@ -313,7 +312,7 @@ async function ridesPrimaryBackend(connectionId: null | string, profile: string)
       `Timed out resolving the backend route for "${key}"`
     )
 
-    return conn?.sharedRemote === true || conn?.sharedPrimary === true
+    return conn?.sharedRemote === true || conn?.sharedPrimary === true || sameLocalPrimaryEndpoint($primaryGatewayRoute.get(), conn)
   } catch (error) {
     // A failed remote probe rides primary to avoid a ghost socket (#96493).
     // A local probe must fail closed: guessing primary can mint a session on the
@@ -651,6 +650,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     await pending
     noteSecondaryCloudOutcome(entry, null)
   } catch (error) {
+    parkStackOverflow(entry, () => clearTimer(entry), error)
     if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false

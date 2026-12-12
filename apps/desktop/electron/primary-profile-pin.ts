@@ -69,3 +69,38 @@ export function resolveLaunchProfile(readPreference: () => null | string | undef
 
   return { argvProfile, routingProfile: argvProfile ?? 'default' }
 }
+
+/**
+ * Launch profile for one startHermes attempt.
+ *
+ * A live pin is the profile the window primary already booted as. Dropping
+ * the cached descriptor (a stale canonical endpoint) is not a teardown, so
+ * the next start must not adopt the profile that triggered the re-ensure or
+ * the preference a profile switch just wrote. Doing that re-homes the
+ * process, the caller's descriptor comes back without `sharedPrimary`, and
+ * the renderer opens a second socket to the same gateway.
+ *
+ * A cleared pin is a real teardown: an explicit requested profile wins, and
+ * otherwise the stored preference decides, including the flag-less default.
+ */
+export function resolveStartLaunchProfile(
+  booted: null | string | undefined,
+  requestedProfile: null | string | undefined,
+  readPreference: () => null | string | undefined
+): { argvProfile: null | string; routingProfile: string } {
+  const live = String(booted ?? '').trim()
+
+  if (live) {
+    return live === 'default'
+      ? { argvProfile: null, routingProfile: 'default' }
+      : { argvProfile: live, routingProfile: live }
+  }
+
+  const requested = String(requestedProfile ?? '').trim()
+
+  if (requested) {
+    return { argvProfile: requested, routingProfile: requested }
+  }
+
+  return resolveLaunchProfile(readPreference)
+}

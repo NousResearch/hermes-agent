@@ -11,11 +11,19 @@ const secondaryGateways: Array<{
 }> = []
 
 let connectGate: Promise<void> | null = null
+let connectError: Error | null = null
 
 vi.mock('@/hermes', () => ({
   HermesGateway: class {
     connectionState = 'closed'
+    stateHandler: ((state: string) => void) | null = null
     connect = vi.fn(async () => {
+      if (connectError) {
+        this.connectionState = 'error'
+        this.stateHandler?.('error')
+        throw connectError
+      }
+
       if (this.connectionState === 'connecting') {
         return
       }
@@ -37,7 +45,13 @@ vi.mock('@/hermes', () => ({
     })
     close = vi.fn()
     onEvent = vi.fn(() => () => {})
-    onState = vi.fn(() => () => {})
+    onState = vi.fn((handler: (state: string) => void) => {
+      this.stateHandler = handler
+
+      return () => {
+        this.stateHandler = null
+      }
+    })
 
     constructor() {
       secondaryGateways.push(this)
@@ -81,6 +95,7 @@ function makePrimary() {
 beforeEach(async () => {
   secondaryGateways.length = 0
   connectGate = null
+  connectError = null
   configureGatewayRegistry({ onEvent: vi.fn() })
   closeSecondaryGateways()
 })
@@ -871,6 +886,48 @@ describe('session-owner calls for a profile on the shared local host backend (#1
       text: 'hi',
       profile: 'work'
     })
+  })
+
+  it('reuses the primary socket when the probe is that same endpoint without sharedPrimary', async () => {
+    // forget-stale re-ensure can answer the opened profile as the primary's
+    // own descriptor: same process, no sharedPrimary flag. Dialing it opens a
+    // second WebSocket and the renderer overflows its stack.
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'dev')
+    setPrimaryGatewayConnection({ baseUrl: 'http://127.0.0.1:4242', connectionId: 'local', mode: 'local', port: 4242 })
+    installLocalHost(profile => ({ baseUrl: 'http://127.0.0.1:4242', mode: 'local', port: 4242, profile }))
+    await ensureGatewayForProfile('dev')
+
+    await requestGatewayForAgent('local', 'psyche', 'session.create', { title: 'g' })
+
+    expect(secondaryGateways).toHaveLength(0)
+    expect(primary.request).toHaveBeenCalledWith('session.create', { title: 'g', profile: 'psyche' })
+  })
+
+  it('does not keep redialing a secondary whose connect overflows the stack', async () => {
+    vi.useFakeTimers()
+
+    try {
+      connectError = new RangeError('Maximum call stack size exceeded')
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'dev')
+      setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local', port: 4242 })
+      installLocalHost(profile => ({ mode: 'local', port: 5151, profile }))
+      await ensureGatewayForProfile('dev')
+
+      await expect(
+        requestGatewayForAgent('local', 'psyche', 'session.create', { title: 'g' }, undefined, undefined, {
+          spawnPriority: 'foreground'
+        })
+      ).rejects.toThrow('Maximum call stack size exceeded')
+
+      expect(secondaryGateways[0].connect).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(secondaryGateways[0].connect).toHaveBeenCalledOnce()
+      expect(primary.request).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('still dials a secondary for a pooled local profile (isolated backend, #101416)', async () => {

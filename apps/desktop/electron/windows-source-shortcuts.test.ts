@@ -362,6 +362,29 @@ describe('repairSourceDesktopShortcuts', () => {
     expect(h.files[PROGRAMS_LNK]).toEqual(programsShortcut())
   })
 
+  it('hands off shell-reported UNC shortcuts without probing malformed folders', async () => {
+    const desktop = String.raw`\\server\Desktop$`
+    const programs = String.raw`\\server\profiles\u\Start Menu\Programs`
+    const link = `${desktop}\\Hermes.lnk`
+    const menu = `${programs}\\Hermes.lnk`
+    const h = harness({ [link]: desktopShortcut(), [menu]: programsShortcut() }, { desktopFolders: [], startMenuFolders: [] })
+    h.resolve.mockResolvedValue({
+      familyName: FAMILY,
+      appId: 'HermesBundled',
+      desktopFolders: [desktop, '\\\\', '\\\\server', '\\\\server\\', '\\\\server\\\\Desktop'],
+      startMenuFolders: [programs, '\\\\.\\C:\\Programs', '\\\\server\\..\\Programs']
+    })
+    const exists = vi.spyOn(h.deps, 'exists')
+    const read = vi.spyOn(h.deps, 'readShortcutLink')
+    const result = await repairSourceDesktopShortcuts(h.deps)
+
+    expect(result).toMatchObject({ status: 'repaired', removed: [menu], retargeted: [link], failed: [] })
+    expect(exists.mock.calls).toEqual([[link], [menu]])
+    expect(menu in h.files).toBe(false)
+    expect(h.writes).toEqual([link])
+    expect(read).toHaveLastReturnedWith(expect.objectContaining({ target: 'C:\\Windows\\explorer.exe', args: ACTIVATION_ARGS }))
+  })
+
   it('handles shell-reported redirected folders by role once ownership is established', async () => {
     const redirectedDesktop = 'D:\\Redirected\\u\\Desktop'
     const redirectedPrograms = '\\\\server\\u\\Start Menu\\Programs'

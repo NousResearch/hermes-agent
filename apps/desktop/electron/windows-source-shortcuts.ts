@@ -120,6 +120,17 @@ function matchesInstallerShape(details: ShortcutDetails, unpacked: string, env: 
   )
 }
 
+// Validate the UNC root before joining: Hermes.lnk must never become the share name.
+function isUncShortcutFolder(folder: string): boolean {
+  if (!folder.startsWith('\\\\')) {
+    return false
+  }
+
+  const [server, share] = folder.slice(2).split('\\', 2)
+
+  return [server, share].every(part => part && part.trim() && part !== '.' && part !== '..' && !/[/:*?"<>|]/.test(part))
+}
+
 type ShortcutRole = 'desktop' | 'start-menu'
 
 interface ShortcutCandidate {
@@ -133,7 +144,7 @@ function shortcutCandidates(desktopFolders: readonly string[], startMenuFolders:
 
   const add = (folders: readonly string[], role: ShortcutRole) => {
     for (const folder of folders) {
-      if (typeof folder === 'string' && WIN_ABS_RE.test(folder)) {
+      if (typeof folder === 'string' && (WIN_ABS_RE.test(folder) || isUncShortcutFolder(folder))) {
         const candidate = win.join(folder, SOURCE_SHORTCUT_NAME)
         seen.set(key(candidate), { path: candidate, role })
       }

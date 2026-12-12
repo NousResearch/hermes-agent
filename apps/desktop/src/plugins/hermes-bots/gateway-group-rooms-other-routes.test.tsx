@@ -1,0 +1,118 @@
+/**
+ * The Bots roster lists gateway Group Chats from every route this desktop
+ * holds, not only the window's active connection: a room hosted on another
+ * gateway is listed whichever connection is active, labelled with its
+ * connection, and opens under its own (connection, profile) key. Two rooms
+ * with one name on two gateways are two rows. An unreachable gateway keeps its
+ * last good rooms and never hides another gateway's.
+ *
+ * Real SDK components and stores; only the gateway transport is mocked.
+ */
+
+import type * as HermesSdk from '@hermes/plugin-sdk'
+import { cleanup, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { translateBotsIn } from './i18n-test-helper'
+
+const { connections, profileRoutes, requestProfile } = vi.hoisted(() => ({
+  connections: vi.fn(),
+  profileRoutes: vi.fn(),
+  requestProfile: vi.fn()
+}))
+
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof HermesSdk>()
+
+  return {
+    ...sdk,
+    host: {
+      ...sdk.host,
+      connections,
+      profileRoutes,
+      requestProfile,
+      state: { ...sdk.host.state, connectionId: atom<null | string>('local'), gateway: atom('open'), profile: atom('default') }
+    },
+    usePluginI18n: () => translateBotsIn('en')
+  }
+})
+
+import { $canonicalGroupBindings, refreshGatewayGroupRooms } from './canonical-group-registry'
+import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
+
+const route = (connectionId: string, profile: string) => ({
+  connectionId, profile, targetProfile: profile, mode: connectionId === 'local' ? 'local' : 'remote'
+})
+
+const room = (room_id: string, name: string) => ({ room_id, name, members: [], updated_at: Date.now() / 1000 })
+
+let rooms: Record<string, (() => unknown) | undefined>
+
+beforeEach(() => {
+  rooms = {
+    'local/default': () => ({ rooms: [room('room-mac', 'Launch')], next_offset: null }),
+    'studio/default': () => ({ rooms: [room('room-studio', 'Launch'), room('room-2', 'Studio, Garage')], next_offset: null })
+  }
+  connections.mockResolvedValue([{ id: 'local', label: 'This Mac' }, { id: 'studio', label: 'Studio' }])
+  profileRoutes.mockResolvedValue([route('local', 'default'), route('studio', 'default'), route('garage', 'default')])
+  requestProfile.mockImplementation(async (target: { connectionId: string; profile: string }) => {
+    const answer = rooms[`${target.connectionId}/${target.profile}`]
+
+    if (!answer) {throw new Error('Hermes gateway is not connected')}
+
+    return answer()
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  $canonicalGroupBindings.set({})
+  vi.clearAllMocks()
+})
+
+it('lists another gateway\'s rooms beside the active one\'s, same-name rooms as separate rows', async () => {
+  const opened: string[] = []
+  renderGatewayRooms(key => opened.push(key))
+
+  await screen.findByRole('button', { name: 'Studio, Garage' })
+  const launch = screen.getAllByRole('button', { name: 'Launch' })
+  expect(launch).toHaveLength(2)
+
+  // The active connection's room carries no label; the other gateway's names its connection.
+  expect(launch.filter(row => row.textContent?.includes('Studio'))).toHaveLength(1)
+
+  launch.forEach(row => row.click())
+  screen.getByRole('button', { name: 'Studio, Garage' }).click()
+
+  // Each row opens on its own gateway: the key is its (connection, profile, room).
+  expect(opened.sort()).toEqual([
+    'canonical:local:default:room-mac',
+    'canonical:studio:default:room-2',
+    'canonical:studio:default:room-studio'
+  ])
+})
+
+it('an unreachable gateway hides no other gateway\'s rooms and keeps its own last good list', async () => {
+  renderGatewayRooms()
+  await screen.findByRole('button', { name: 'Studio, Garage' })
+
+  // garage never answered (no route answer above) and studio now drops too.
+  rooms['studio/default'] = undefined
+  const before = requestProfile.mock.calls.length
+  refreshGatewayGroupRooms()
+  await waitFor(() => expect(requestProfile.mock.calls.length).toBeGreaterThan(before + 1))
+
+  expect(screen.getAllByRole('button', { name: 'Launch' })).toHaveLength(2)
+  expect(screen.getByRole('button', { name: 'Studio, Garage' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('one gateway answering for a room under two profiles lists it once', async () => {
+  profileRoutes.mockResolvedValue([route('local', 'default'), route('local', 'launch-ops')])
+  rooms['local/launch-ops'] = () => ({ rooms: [room('room-mac', 'Launch'), room('room-ops', 'Ops only')], next_offset: null })
+  renderGatewayRooms()
+
+  await screen.findByRole('button', { name: 'Ops only' })
+  expect(screen.getAllByRole('button', { name: 'Launch' })).toHaveLength(1)
+})

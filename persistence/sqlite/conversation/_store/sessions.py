@@ -1048,8 +1048,11 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
 
 def set_session_pinned(holder: StoreHolder, session_id: str, pinned: bool) -> bool:
     """Pin/unpin a session and its compression lineage (pins are exempt from the auto_archive sweep).
-    Pinning also clears ``hidden``: a pin means "keep this visible", and a hidden+pinned row is
-    otherwise absent from both the default listing and the pinned back-fill (see #106171).
+    Pinning also clears ``hidden`` and ``archived``: a pin means "keep this visible", and a
+    hidden+pinned row is otherwise absent from both the default listing and the pinned back-fill
+    (see #106171); an archived+pinned row is absent from every default list a client resolves its
+    pins against, so the pin alone could never surface it. Archiving a pinned row is untouched —
+    an explicit archive (or the idle sweep, which spares pins anyway) still wins when it acts.
     Exempt the canonical Bot Chat (hidden + exact registry title): the desktop contract keeps it
     hidden and reachable only through the bot row, and unhiding it would also disable the
     rename guard in ``_set_session_title`` that protects its identity (see review on #106180)."""
@@ -1061,6 +1064,11 @@ def set_session_pinned(holder: StoreHolder, session_id: str, pinned: bool) -> bo
         )
         if not is_canonical_bot_chat:
             _set_lineage_column(holder, "hidden", session_id, 0)
+        # A pin on an archived conversation restores it — same "explicit keep" reasoning as the
+        # hidden clear above. The unarchive direction of set_session_archived is silent (the
+        # session-deleted event fires on the archive side only).
+        if bool(row) and bool(row.get("archived")):
+            set_session_archived(holder, session_id, False)
     return result
 
 

@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
-from tools.patch_parser import PatchShape, patch_shape
+from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import device_tool_names

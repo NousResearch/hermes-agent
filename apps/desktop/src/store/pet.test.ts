@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import type { SessionInfo } from '@/types/hermes'
 
 import {
   $petActivity,
@@ -11,9 +12,11 @@ import {
   flashPetActivity,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
+  petProfile,
   setPetActivity
 } from './pet'
-import { $activeSessionId, $busy } from './session'
+import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
+import { $activeSessionId, $busy, $selectedStoredSessionId, $sessions, setConnection } from './session'
 import { clearAllSessionStates, publishSessionState } from './session-states'
 
 describe('derivePetState', () => {
@@ -167,5 +170,56 @@ describe('setPetActivity publishing', () => {
 
     stop()
     expect(notifications).toBe(2)
+  })
+})
+
+describe('petProfile follows the agent whose chat is open (HADESK-675)', () => {
+  const row = (id: string, profile: string, connectionId = 'local') =>
+    ({ id, title: '', created_at: '', updated_at: '', profile, connection_id: connectionId }) as unknown as SessionInfo
+
+  afterEach(() => {
+    $sessions.set([])
+    $selectedStoredSessionId.set(null)
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+    $activeGatewayProfile.set('default')
+    setConnection(null)
+  })
+
+  it('follows the focused chat across profiles without a gateway switch', () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    $sessions.set([row('a', 'fern'), row('b', 'reimu')])
+
+    $selectedStoredSessionId.set('a')
+    expect(petProfile()).toBe('fern')
+
+    $selectedStoredSessionId.set('b')
+    expect(petProfile()).toBe('reimu')
+  })
+
+  it('follows a draft opened for another agent while the window socket stays on the previous one', () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    $selectedStoredSessionId.set(null)
+    pinNewChatProfile('reimu')
+
+    expect(petProfile()).toBe('reimu')
+  })
+
+  it('falls back to the gateway profile for an unpinned draft', () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('gwen')
+    $selectedStoredSessionId.set(null)
+    expect(petProfile()).toBe('gwen')
+  })
+
+  it('keeps the window agent for a chat another connection owns', () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    $sessions.set([row('r', 'reimu', 'homelab')])
+    $selectedStoredSessionId.set('r')
+
+    expect(petProfile()).toBe('default')
   })
 })

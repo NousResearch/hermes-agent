@@ -1,0 +1,20 @@
+name: hostilo
+title: Hostilo
+repo: https://github.com/hostilo/hostilo-mcp
+sha: d65367c9a81ec3db21f6c40545c96a12e3bf8e35
+subdir: ""
+version: "1.10.0"
+description: "Publish websites from Hermes: single HTML pages, multi-file static sites, ZIP projects or 19 ready templates, live at https://<name>.hostilo.page. Edit live sites, restore earlier versions, check visitor stats and connect a custom domain. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/publish-website). The hosted MCP server is https://hostilo.app/mcp (Streamable HTTP, OAuth sign-in), marked untrusted. Network: only hostilo.app (MCP server and REST API at https://hostilo.app/api/v1). No shell commands, no local helper, no background processes. Optional credential: HOSTILO_API_KEY (an hk_ key from the Hostilo dashboard) read from the environment for the REST path; nothing is written to disk by the plugin. Disclosure — sites you publish are sent to Hostilo (hostilo.app) and served publicly at https://<name>.hostilo.page; every Hostilo MCP tool call asks for approval (server marked untrusted), and the optional HOSTILO_API_KEY is sent only to hostilo.app by the skill's REST calls."
+maintainer: Hostilo (IMJ sp. z o.o.)
+tier: community
+category: web
+docs_url: https://hostilo.app/agents
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "The MCP server signs in with OAuth, which a portable mcp.json cannot start. Either run `hermes mcp add hostilo --url https://hostilo.app/mcp --auth oauth` then `hermes mcp login hostilo`, or set HOSTILO_API_KEY (Dashboard, API & tools) so the publish-website skill uses the REST API."
+requires_hermes: ">=1.0.0"

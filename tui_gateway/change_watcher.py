@@ -750,11 +750,11 @@ def _bot_relay_outbox_sig():
     signal, exactly like the pairing store. See #92760, #93091.
     """
     global _bot_relay_outbox_seen
-    home = _watcher_home()
-    # Kept as text: the outbox is the sender's own folder, and profile_layout_root would move a `..` home off it.
-    root = home.parent.parent if home.parent.name == "profiles" else home
+    # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
+    # load today; after the first poll this is a sys.modules lookup.
+    from bots.relay import OUTBOX_DIR, relay_mailbox_root, relay_root
     with contextlib.suppress(OSError):
-        for entry in (root / "bot_relay" / "outbox").iterdir():
+        for entry in (relay_root(relay_mailbox_root(_watcher_home())) / OUTBOX_DIR).iterdir():
             if entry.name.endswith(".json"):
                 _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
     return _bot_relay_outbox_seen or None

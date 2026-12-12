@@ -16,7 +16,8 @@ interface Props {
   conversationActive?: boolean
   conversationMuted?: boolean
   conversationStatus?: 'idle' | 'listening' | 'speaking'
-  draftText?: string
+  getDraftLength?: () => number
+  transcribingDraftLength?: number
   voiceStatus?: 'idle' | 'recording' | 'transcribing'
 }
 
@@ -31,7 +32,8 @@ function Probe(props: Props) {
     conversationActive: false,
     conversationMuted: false,
     conversationStatus: 'idle',
-    draftText: '',
+    getDraftLength: () => 0,
+    transcribingDraftLength: -1,
     voiceStatus: 'idle',
     ...props
   })
@@ -61,25 +63,35 @@ afterEach(cleanup)
 
 describe('usePortalAnnouncements', () => {
   it('announces dictation start, and the transcript only when it actually landed', () => {
-    const view = mount()
+    let draft = ''
+    const getDraftLength = () => draft.length
+    const view = mount({ getDraftLength })
 
     expect(screen.getByRole('status').textContent).toBe('')
 
     // idle → recording: start is announced.
     let status = view.container.querySelector('[role="status"]')
-    view.rerender(<Probe voiceStatus="recording" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} voiceStatus="recording" />)
     status = view.container.querySelector('[role="status"]')
     expect(status?.textContent).toBe('Dictation started')
 
     // recording → transcribing → idle with a longer draft: the text landed.
-    view.rerender(<Probe voiceStatus="transcribing" />)
-    view.rerender(<Probe draftText="hello" voiceStatus="idle" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={draft.length} voiceStatus="transcribing" />)
+    draft = 'hello'
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={-1} voiceStatus="idle" />)
     expect(lastAnnouncement()).toBe('Dictation added to your message')
   })
 
   it('never says "Dictation added" for an empty, failed or canceled take', () => {
-    const view = mount({ voiceStatus: 'transcribing' })
-    view.rerender(<Probe draftText="" voiceStatus="idle" />)
+    let draft = ''
+    const getDraftLength = () => draft.length
+    const view = mount({ getDraftLength, transcribingDraftLength: 0, voiceStatus: 'transcribing' })
+
+    // Typing or a debounced composer flush during transcribing updates the baseline without
+    // falsely attributing that text to a failed/empty transcription when returning to idle.
+    draft = 'typed while waiting'
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={draft.length} voiceStatus="transcribing" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={-1} voiceStatus="idle" />)
 
     expect(lastAnnouncement()).toBe('')
   })

@@ -170,7 +170,7 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
 
 const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, percent }) => (
   <span className="flex min-w-0 flex-1 items-center gap-2">
-    <span className={cn(SCAFFOLD_LABEL_CLASS, 'shimmer min-w-0 shrink truncate')}>{label}</span>
+    <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 shrink truncate')}>{label}</span>
     {percent !== null && (
       <>
         <span className="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">

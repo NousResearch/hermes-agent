@@ -11,9 +11,9 @@ import shutil
 
 import pytest
 
-from tools import file_operations_search
+from tools.builtin.files import search as file_operations_search
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 pytestmark = [
     pytest.mark.platforms("linux", "macos"),
@@ -70,8 +70,8 @@ def test_many_unreadable_dirs_do_not_eat_the_result_budget(locked_tree, target, 
 
 def test_find_fallback_names_the_unreadable_dir(locked_tree, monkeypatch):
     ops = ShellFileOperations(LocalEnvironment(cwd=str(locked_tree)), cwd=str(locked_tree))
-    real_has = ops._has_command
-    monkeypatch.setattr(ops, "_has_command", lambda cmd: False if cmd == "rg" else real_has(cmd))
+    real_has = ops.shell.has_command
+    monkeypatch.setattr(ops.shell, "has_command", lambda cmd, cwd=None: False if cmd == "rg" else real_has(cmd))
     result = ops.search("*.log", path=str(locked_tree), target="files", limit=50)
     assert result.error is None
     assert sorted(os.path.basename(p) for p in result.files) == [f"f{i}.log" for i in range(5)]

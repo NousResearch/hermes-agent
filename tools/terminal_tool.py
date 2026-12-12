@@ -50,6 +50,7 @@ from terminal_backends.config import (
     _in_sandbox_home, coerce_ssh_remote_cwd, home_profile_name, profile_container_key,
     translate_mounted_host_path,
 )
+from terminal_backends.docker_mount_guard import is_within_host_dir
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
     _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
@@ -352,6 +353,10 @@ def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
     new_cwd = coerce_ssh_remote_cwd(new_cwd, env_type)
     if not env_type or not _is_container_backend(env_type):
         return new_cwd
+    if _under_refused_host_cwd(new_cwd, env):
+        # The Docker backend declined to bind this host dir: nothing under it is visible in the
+        # container, and /srv-style paths miss the host-prefix heuristic below.
+        return None
     host_mount = getattr(env, "host_cwd", None)
     mounted = host_mount if isinstance(host_mount, str) and host_mount else None
     # Mount equality before the prefix heuristic. /mnt and /srv are absolute,
@@ -1120,6 +1125,13 @@ def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patte
     return watch_patterns, ""
 
 
+def _under_refused_host_cwd(path: str, env) -> bool:
+    """True when *path* is, or is under, the host cwd the Docker backend declined to bind (both sides
+    resolved, so a symlink alias or ``..`` into it counts and a ``..`` out of it does not)."""
+    refused = getattr(env, "refused_host_cwd", None) if env is not None else None
+    return isinstance(path, str) and isinstance(refused, str) and is_within_host_dir(path, refused)
+
+
 def _rewrite_via_env_mount(path: str, env) -> str | None:
     """Container path for *path* when *env* bind-mounted that host directory."""
     if env is None or not path:
@@ -1189,6 +1201,15 @@ def _resolve_command_cwd(
     if workdir:
         return coerce_ssh_remote_cwd(_container_visible_cwd(workdir, env_type, env), env_type)
     recorded = get_session_cwd(session_key)
+    if env_type and _is_container_backend(env_type) and _under_refused_host_cwd(default_cwd, env):
+        # A plan default at or under the unmounted host dir: use the container's own /workspace,
+        # the same cwd the Docker backend starts in for it.
+        default_cwd = "/workspace"
+    if recorded and env_type and _is_container_backend(env_type) and _under_refused_host_cwd(recorded, env):
+        # A refused host cwd can reach env.cwd only when the container itself reports that spelling.
+        if recorded == getattr(env, "cwd", None):
+            return recorded
+        return _container_visible_default(default_cwd, env_type, env)
     if recorded and env_type and _is_container_backend(env_type) and _is_unusable_container_cwd(
         recorded, mounted_host=mounted_host
     ) and not _in_sandbox_home(recorded, env):
@@ -1332,8 +1353,8 @@ class _ExecPlan:
 _PROMOTED_NOTE = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; poll with "
-    "process_manage(action=\"poll\", session_id=...) if you need it sooner."
+    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
+    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
 )
 
 
@@ -1429,10 +1450,11 @@ def _plan_execution(
     )
 
 
-_PROMOTED_NOTE_POLL_ONLY = (
+_PROMOTED_NOTE_WAIT_ONLY = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications, so poll it with process_manage(action=\"poll\", session_id=...) until it exits."
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
 )
 
 
@@ -1446,7 +1468,7 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
         return result_json
     if not isinstance(data, dict) or data.get("error"):
         return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_POLL_ONLY
+    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
 

@@ -398,6 +398,28 @@ session that was mid-turn when the drain timeout fired. Reasons:
 
 All three reasons are in `_AUTO_RESUME_REASONS` and eligible for startup auto-resume.
 
+A turn whose adapter reports `reply_is_private(event)` gets neither marker, and its final is
+not ledgered. Today that is a Slack native slash command in a channel. Its private lane (the
+command's `response_url`) does not survive the process, while the ledger sweep and auto-resume
+deliver through the public lane. Such a turn is not recovered through these paths after a
+restart; the user runs the command again. The check judges the turn running now: an in-band
+follow-up run in the opener's task, and for the outer final of a queued chain its last turn.
+A follow-up with no event of its own (a late `/steer`, interrupt text) is judged by the event the
+runner resolves for it (`_follow_up_turn_event`), the one its processing hook binds.
+A private turn starts only once no marker stands for its session (`_private_turn_may_start`):
+in-band, the opener's marker is cleared first; a fresh turn clears a stale stored one. If every
+clear write fails, an in-band follow-up goes back to the queue head and the opener keeps its
+token; a fresh turn does not start and replies with the history-unavailable notice. A private
+follow-up also goes back to the queue once a shutdown is under way after a public opener, which
+may already be marked. A normal follow-up run in-band after a private turn gets no marker: until
+its own input is stored the transcript's unanswered tail is the private turn's input, so it is
+not recovered after an unclean restart. From the in-band hand-off on, the shutdown resume mark
+takes the same verdict as the marker. These are the paths covered: the active-turn marker, the
+shutdown resume mark and the delivery ledger. Native session-queue admissions replayed at boot
+do not consult this check. A row the session drain runs is judged by its invocation's owner in
+`_admission_raw` (its event is rebuilt with no `raw_message`); a row recovered after a restart has
+none and is judged public.
+
 ### Auto-Resume on Next Access
 
 When `get_or_create_session()` encounters `resume_pending=True`:

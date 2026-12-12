@@ -197,7 +197,7 @@ class FakeConnector:
 
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
         # The relay modules open credentialed requests through the redirect-safe seam.
-        monkeypatch.setattr("gateway.relay.open_credentialed_url", urlopen)
+        monkeypatch.setattr("gateway.relay.open_tls_or_loopback_url", urlopen)
         monkeypatch.setattr("gateway.relay.media.open_credentialed_url", urlopen)
 
     @staticmethod

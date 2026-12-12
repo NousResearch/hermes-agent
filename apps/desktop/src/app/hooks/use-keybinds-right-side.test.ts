@@ -16,10 +16,13 @@ vi.mock('@/app/right-sidebar/terminal/reveal-focus', async importOriginal => ({
 }))
 
 import { useKeybinds } from '@/app/hooks/use-keybinds'
+import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { isMacPlatform } from '@/lib/platform'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $shellChoice } from '@/store/shell-variant'
 
 // ⌘J dispatch must resolve the SAME physical right target the toggle mutates:
@@ -59,6 +62,8 @@ afterEach(() => {
   unmountKeybinds?.()
   $layoutTree.set(null)
   $hiddenTreePanes.set(new Set())
+  $narrowViewport.set(false)
+  $narrowOverlayPaneIds.set(new Set())
   $shellChoice.set(null)
 })
 
@@ -96,5 +101,27 @@ describe('⌘J (view.toggleRightSidebar)', () => {
     expect($hiddenTreePanes.get().has(BROWSER)).toBe(false)
     expect(findGroupOfPane($layoutTree.get() as LayoutNode, BROWSER)?.minimized).toBeFalsy()
     expect(toggleTerminalPane).not.toHaveBeenCalled()
+  })
+
+  // Below wide the redesign's panel is a sheet; no column means the tool-panel toggle declines, and
+  // without a workspace folder Files is not in the tree. ⌘J must still open the pinned Overview
+  // instead of falling through to the terminal.
+  it('reveals Overview on a narrow portal window without a right column', () => {
+    const reveals: unknown[] = []
+    const listener = (event: Event) => reveals.push((event as CustomEvent).detail)
+    $shellChoice.set(true)
+    $narrowViewport.set(true)
+    $narrowOverlayPaneIds.set(new Set())
+    $layoutTree.set(split('row', [group(['sessions']), group(['workspace'])]))
+    window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
+
+    try {
+      pressToggle()
+
+      expect(reveals).toContainEqual({ id: OVERVIEW_PANE_ID, mode: 'open' })
+      expect(toggleTerminalPane).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
+    }
   })
 })

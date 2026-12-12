@@ -8,7 +8,6 @@ never acts on the serving gateway's origin, and the browser's own credentials ne
 """
 import asyncio
 import json
-import socket
 import threading
 import time
 
@@ -25,6 +24,7 @@ from hermes_cli import webapp_relay_target
 from hermes_cli.web_routers import webapp_relay_proxy
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 _REAL_RELAY_CLIENT = webapp_relay_proxy.relay_client
 OTHER = "http://other.lan:8000"
@@ -225,12 +225,6 @@ def test_a_saved_gateway_redirect_within_itself_resolves_under_its_relay(webapp)
 
 
 # ---- On real sockets ------------------------------------------------------------------------------
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
 
 @pytest.fixture
 def live_other(webapp, monkeypatch):

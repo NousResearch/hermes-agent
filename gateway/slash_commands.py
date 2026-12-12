@@ -794,7 +794,7 @@ class GatewaySlashCommandsMixin(
         """
         key, arrived = self._voice_key_for_source(event.source), event._received_at
         arg = event.get_command_args().strip().lower()
-        self._flush_chat_text_batch(event)
+        self._flush_chat_text_batch(event, key)
 
         if not arg and clear_chat_mute(key, at=arrived):
             return t("gateway.mute.unmuted")
@@ -808,18 +808,22 @@ class GatewaySlashCommandsMixin(
             return t("gateway.mute.muted_timed", remaining=format_remaining(entry))
         return t("gateway.mute.muted_indefinite")
 
-    def _flush_chat_text_batch(self, event: MessageEvent) -> None:
+    def _flush_chat_text_batch(self, event: MessageEvent, mute_key: str) -> None:
         """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
         period (Telegram runs a command at once) is dispatched now, on its own, and judged by when
-        it arrived; text after the toggle starts a new batch."""
+        it arrived; text after the toggle starts a new batch. Batches are per sender, so every
+        batch whose held text belongs to this (bot, chat) is flushed, each as its own dispatch."""
         adapter = self._intake_adapter_for(event.source)
         if not isinstance(adapter, BasePlatformAdapter):
             return
-        # The adapter takes the batch synchronously (later text starts a new one) and owns its
+        # The adapter takes each batch synchronously (later text starts a new one) and owns its
         # dispatch; it runs as a task so a per-chat guard /mute itself holds cannot deadlock it.
-        task = asyncio.ensure_future(adapter._flush_text_batch_now(adapter._text_batch_key(event)))
-        adapter._background_tasks.add(task)
-        task.add_done_callback(adapter._background_tasks.discard)
+        for batch_key, held in list(adapter._pending_text_batches.items()):
+            if self._voice_key_for_source(held.source) != mute_key:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                continue
+            task = asyncio.ensure_future(adapter._flush_text_batch_now(batch_key))
+            adapter._background_tasks.add(task)
+            task.add_done_callback(adapter._background_tasks.discard)
 
     def _mute_drops(self, event: MessageEvent) -> bool:
         """True when ``/mute`` silences *event*: a person's ordinary message that arrived while its

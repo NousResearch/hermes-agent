@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import copy
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
@@ -33,6 +35,37 @@ _EXTRA_FIELDS = (
     "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
     *ROUTE_VERDICT_FIELDS,
 )
+
+
+_REVIEW_REASONING: ContextVar[Optional[tuple[Any, Any]]] = ContextVar("voice_review_reasoning", default=None)
+
+
+@contextmanager
+def review_reasoning_scope(agent: Any):
+    """Capture the voice effort alongside the review's queued/threaded context."""
+    token = _REVIEW_REASONING.set((agent, copy.deepcopy(getattr(agent, "_voice_review_reasoning", None))))
+    try:
+        yield
+    finally:
+        _REVIEW_REASONING.reset(token)
+
+
+def review_reasoning(agent: Any) -> Optional[dict[str, Any]]:
+    """The last voice turn's reasoning while ``agent`` still runs that turn's runtime, else None. A
+    review scheduled inside ``review_reasoning_scope`` sees only the capture from its scheduling time."""
+    captured = _REVIEW_REASONING.get()
+    voice = captured[1] if captured is not None and captured[0] is agent else getattr(agent, "_voice_review_reasoning", None)
+    return voice if voice and voice["route"] == _runtime_key(agent) else None
+
+
+def _runtime_key(agent: Any) -> tuple[Any, ...]:
+    return (agent.provider, agent.model, agent.base_url, agent.api_mode)
+
+
+# The route's own verdicts decide what goes out for an effort (sent, floored or omitted): a fork
+# resending the voice turn's effort on that route needs them, or it repeats a rejected disable.
+_REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
+                       "_reasoning_effort_levels")
 
 
 def _route_target(agent: Any, cfg: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -143,6 +176,8 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
     effort = parse_reasoning_effort(cfg.get("reasoning_effort"))
     target = _route_target(agent, cfg)
     if target is None and effort is None:
+        # Nothing to bind or undo; the finalizer still records what this route accepted.
+        agent._voice_turn_unrouted = True
         return system_prompt
     state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
     agent._voice_route_state = state
@@ -168,8 +203,9 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
         rewrite_prompt_model_identity(agent, agent.model, agent.provider)
         agent._turn_route_task = TASK
         logger.info("Voice turn routed to %s (%s)", agent.model, agent.provider)
-    if effort is not None:
-        agent.reasoning_config = _voice_reasoning(agent, effort)
+    # Binding another model resolves its profile effort; an unset voice effort must
+    # still follow the session's live choice, not a newly resolved config default.
+    agent.reasoning_config = _voice_reasoning(agent, effort) if effort is not None else state["reasoning_config"]
     return agent._cached_system_prompt or system_prompt
 
 
@@ -201,7 +237,21 @@ def session_runtime_view(agent: Any) -> Any:
 def end_voice_turn_route(agent: Any) -> None:
     """Undo ``begin_voice_turn_route`` (idempotent; every turn exit calls it)."""
     state = getattr(agent, "_voice_route_state", None)
+    unrouted = getattr(agent, "_voice_turn_unrouted", False)
+    if not (state or unrouted):
+        return
+    if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
+        # The last accepted request's reasoning; an omitted one (None) is the configured effort,
+        # which the copied verdicts omit again.
+        accepted = getattr(agent, "_accepted_wire_reasoning", None)
+        agent._voice_review_reasoning = {
+            "route": _runtime_key(agent),
+            "reasoning_config": copy.deepcopy(agent.reasoning_config if accepted is None else accepted),
+            "verdicts": {name: copy.deepcopy(getattr(agent, name)) for name in _REASONING_VERDICTS if hasattr(agent, name)},
+        }
     if not state:
+        # A voice turn on the session's own route and effort: an effort the user set while it ran stays.
+        agent._voice_turn_unrouted = False
         return
     agent._voice_route_state = None
     agent._turn_route_task = ""

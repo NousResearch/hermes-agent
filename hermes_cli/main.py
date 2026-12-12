@@ -3218,7 +3218,7 @@ def main():
     if container_info:
         from hermes_cli.main_container import exec_in_container
 
-        exec_in_container(container_info, sys.argv[1:])
+        exec_in_container(container_info, sys.argv[1:], explicit_profile=explicit_cli_profile())
         sys.exit(1)  # unreachable: execve replaces the process or raises
 
     if _try_termux_fast_tui_launch():

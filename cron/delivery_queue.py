@@ -17,6 +17,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import timedelta, timezone
 from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
@@ -24,6 +25,7 @@ from agent.redact import redact_sensitive_text
 from cron.executions import _owner_is_live, _process_start_time
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
+from sqlite_support import read_only_db_uri
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +225,45 @@ def get_status(execution_id: str) -> Optional[dict]:
         "finished_at": tombstone["finished_at"],
         "error": None,
     }
+
+
+class QueueUnreadable(RuntimeError):
+    """The delivery queue exists but cannot be inspected."""
+
+
+def stalled_pending(min_age_seconds: float = 900.0) -> list[dict]:
+    """Unclaimed ``pending`` rows older than ``min_age_seconds``, oldest first.
+
+    Read-only and never creates the queue file. A row nobody has ever claimed
+    (``owner_pid IS NULL``) that stays pending this long means no drain is
+    running for it, which no other health surface reports. Rows already
+    claimed (``delivering``) are out of scope. Raises ``QueueUnreadable`` when
+    the file exists but cannot be read, so callers do not mistake "unknown"
+    for "healthy".
+    """
+    path = _path()
+    if not path.exists():
+        return []
+    # Age is an instant, not a string: rows carry a DST-varying local offset.
+    cutoff = (_hermes_now().astimezone(timezone.utc)
+              - timedelta(seconds=min_age_seconds)).isoformat()
+    try:
+        conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=5)
+    except sqlite3.Error as exc:
+        raise QueueUnreadable(str(exc)) from exc
+    try:
+        rows = conn.execute(
+            "SELECT execution_id, created_at FROM deliveries "
+            "WHERE status='pending' AND owner_pid IS NULL "
+            "AND julianday(created_at) < julianday(?) "
+            "ORDER BY julianday(created_at), created_at, execution_id",
+            (cutoff,),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise QueueUnreadable(str(exc)) from exc
+    finally:
+        conn.close()
+    return [{"execution_id": r[0], "created_at": r[1]} for r in rows]
 
 
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:

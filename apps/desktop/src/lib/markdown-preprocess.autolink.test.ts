@@ -87,6 +87,31 @@ describe('preprocessMarkdown / raw-URL autolinking inside markdown links', () =>
     expect(preprocessMarkdown(input)).toBe(input)
   })
 
+  it('preserves an explicit link with an inline-code label before a Korean particle', () => {
+    const url = 'https://example.com/repo'
+    const input = '[Open `repo`](' + url + ')은 비공개야.'
+
+    expect(preprocessMarkdown(input)).toBe(input)
+    expect(hrefs(input)).toEqual([url])
+  })
+
+  it('does not mistake link-like text inside a code span for a link boundary', () => {
+    const input = '[See `demo](x) https://example.com/a`]'
+
+    expect(preprocessMarkdown(input)).toBe(input)
+    expect(hrefs(input)).toEqual([])
+  })
+
+  it.each([
+    ['$intro `cost $$ https://example.com/a`', []],
+    ['https://example.com/a\uE002b', ['https://example.com/a\uE002b']]
+  ])('preserves literal span and URL boundaries in %s', (input, links) => {
+    expect(hrefs(input)).toEqual(links)
+    if (links.length === 0) {
+      expect(preprocessMarkdown(input)).toBe(input)
+    }
+  })
+
   it('still autolinks bare URLs sharing a line with a markdown link', () => {
     const input = 'Docs https://a.example/x and [https://b.example/y](https://b.example/y).'
 

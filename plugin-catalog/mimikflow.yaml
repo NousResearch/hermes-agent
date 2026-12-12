@@ -1,0 +1,17 @@
+name: mimikflow
+title: MimikFlow
+repo: https://github.com/mohamedalani/mimikflow-mcp
+sha: 1565c271c91b584eada82df6da9c844e5cb6e302
+description: "Work your hot sales leads from Hermes through MimikFlow, an AI SDR: buying signals, post engagers and profile visitors, multichannel follow-up on LinkedIn, email and WhatsApp, who to call first, drafts and replies to approve, booked meetings. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only: the hosted MimikFlow MCP server (remote streamable-http, OAuth 2.1 with PKCE and dynamic client registration, no API key) and two skills, a read-only daily rundown and a follow-up workflow. Disclosure: needs a paid MimikFlow account (14-day free trial); every tool call goes to mimikflow.com; some tools send real messages to prospects or spend account credits (email enrolment, phone lookups), and confirm-before-send is enforced by the skill instructions, not by Hermes. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: MimikFlow
+tier: community
+category: tools
+requires_hermes: ">=0.20"
+docs_url: https://github.com/mohamedalani/mimikflow-mcp#readme
+version: "1.2.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

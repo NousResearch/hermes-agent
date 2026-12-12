@@ -3,8 +3,15 @@
 An MCP server whose connection dropped (check_fn False) and came back without re-registering its
 tools left the memo holding the omission: ``tool_search`` / ``tool_describe`` read the memo, so the
 recovered server stayed invisible for the life of the process, ``/new`` included.
+
+Stale-while-revalidate contract (card t_8afb9945, voice-lane latency): an expired check_fn
+verdict now answers immediately while ONE background refresh re-probes it. A flip therefore
+lands on the catalog read AFTER that refresh, not on the read at the TTL boundary; the tests
+below settle the background refresh with ``wait_until`` and let the stale-served tool list age
+out (``_CHECK_FN_GRACE_REUSE_SECONDS``) before asserting the flip.
 """
 import json
+import queue
 from collections import OrderedDict
 
 import pytest
@@ -12,6 +19,7 @@ import pytest
 import model_tools
 from model_tools import get_tool_definitions
 from tests.module_clock import install_module_clock
+from tests.waiting import wait_until
 from tools import registry as registry_mod
 from tools.mcp_tool_agent import reprobe_tool_availability
 from tools.registry import invalidate_check_fn_cache, registry
@@ -42,6 +50,8 @@ def mail_state():
             state["during_probe"]()
         return state["up"]
 
+    state["check_fn"] = mail_connected
+
     registry.register(name=MAIL, toolset="mcp-probe-mail",
                       schema=_schema(MAIL, "List messages in the probe mailbox"),
                       handler=lambda args, **kw: "MAIL_OK", check_fn=mail_connected)
@@ -63,6 +73,26 @@ def clock(monkeypatch):
     return module_clock
 
 
+@pytest.fixture(autouse=True)
+def _settle_background_refreshes():
+    """A background re-probe from an EARLIER test must never run during a later one: between
+    tests the monkeypatched clock is gone, so a straggler drainer reads the real wall clock and
+    its prune pass wipes the next test's verdict entries. Drain the refresh queue and wait for
+    any in-flight re-probe on both sides of every test."""
+    def settle():
+        invalidate_check_fn_cache()
+        while True:
+            try:
+                registry_mod._refresh_queue.get_nowait()
+            except queue.Empty:
+                break
+        wait_until(lambda: not registry_mod._check_fn_refreshing, interval=0.02,
+                   what="in-flight check_fn refreshes to finish")
+    settle()
+    yield
+    settle()
+
+
 def test_reporter_reproducer_explicit_invalidation_reaches_quiet_memo(mail_state):
     kwargs = {"enabled_toolsets": ["mcp-probe-mail"], **BRIDGE_KW}
     assert get_tool_definitions(**kwargs) == []
@@ -82,7 +112,19 @@ def test_false_to_true_recovers_on_natural_ttl_expiry(mail_state, clock):
     assert _names(get_tool_definitions(**kwargs)) == {ANCHOR}  # the False verdict is still within its TTL
 
     clock.now += 2
+    # Stale-while-revalidate: the expired False verdict answers at once (conservatively: it only
+    # still hides the tool) and ONE background refresh re-probes; the flip lands on the next
+    # catalog read, once the stale-served list has aged out.
+    before = mail_state["probes"]
+    assert _names(get_tool_definitions(**kwargs)) == {ANCHOR}
+    wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+               what="background refresh to land the recovered verdict")
+    clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
     assert _names(get_tool_definitions(**kwargs)) == {ANCHOR, MAIL}
+    # The caller paid nothing at the scheduling-point read and exactly ONE background refresh
+    # re-probed. Counted after the awaited landing: an inline count at the scheduling point read
+    # the drainer thread's increment without synchronizing (measured flake at -P 6).
+    assert mail_state["probes"] - before == 1
 
 
 def test_memo_hits_within_verdict_ttl(mail_state, clock, monkeypatch):
@@ -105,7 +147,9 @@ def test_memo_hits_within_verdict_ttl(mail_state, clock, monkeypatch):
     get_tool_definitions(**kwargs)
     get_tool_definitions(**kwargs)
     assert len(computes) == 2
-    assert mail_state["probes"] == 2
+    # The expired verdict answered from stale material; the single scheduled refresh is what
+    # re-probes — asynchronously, so it is awaited rather than counted inline.
+    wait_until(lambda: mail_state["probes"] == 2, what="the one scheduled background refresh")
 
 
 def test_true_to_false_respects_ttl_then_failure_grace(mail_state, clock):
@@ -122,6 +166,11 @@ def test_true_to_false_respects_ttl_then_failure_grace(mail_state, clock):
 
     clock.now = start + ttl + 1
     assert MAIL in _names(get_tool_definitions(**kwargs))  # failure inside the grace window: a flake
+    # Stale-while-revalidate: the refresh re-probes off the caller's path, so its probe count
+    # is awaited before the reuse bound is pinned (inline counting here raced the drainer
+    # thread under CPU oversubscription — measured flake on the Hermes box).
+    wait_until(lambda: mail_state["probes"] == 2,
+               what="the one grace-window background refresh")
     clock.now += 1
     assert MAIL in _names(get_tool_definitions(**kwargs))
     assert mail_state["probes"] == 2  # a list built on the grace verdict is reused for a few seconds
@@ -203,6 +252,13 @@ def test_long_running_agent_bridge_recovers_after_mcp_reconnect(mail_state, cloc
 
         mail_state["up"] = True
         clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1  # the False verdict has expired
+        # Stale-while-revalidate: one read answers stale and arms the background refresh; wait
+        # for the recovery to land and let the stale-served list age out before turn two. The
+        # one-turn-frozen tools[] prefix asserted below is unaffected by this.
+        assert _names(get_tool_definitions(**{"enabled_toolsets": BOTH, **BRIDGE_KW})) == {ANCHOR}
+        wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+                   what="background refresh to land the recovered mail server")
+        clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
         agent.run_conversation("turn two", conversation_history=first.get("messages"))
         turn_two = list(_tool_results(server).values())[len(turn_one):]
 
@@ -249,6 +305,11 @@ def test_direct_tool_list_stays_frozen_mid_session_and_a_new_session_sees_the_re
         assert refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True) == set()
         assert json.dumps(agent.tools, sort_keys=True) == sent
 
+    # Stale-while-revalidate: wait for the last flip's background refresh to land, and let the
+    # stale-served list age out, before the fresh session reads live availability.
+    wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+               what="background refresh to land the final recovery")
+    clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
     assert MAIL in _names(_direct_agent().tools)  # /new: a fresh session takes the live availability
 
     reprobe_tool_availability()  # /reload-mcp
@@ -288,7 +349,14 @@ def test_grace_verdict_reuse_bounds_failing_probes_and_ends_with_the_grace(mail_
     for _ in range(15):  # 15 reads over 7.5 s, all inside the grace window
         assert MAIL in _names(get_tool_definitions(**kwargs))
         clock.now += 0.5
-    assert mail_state["probes"] - before == 2  # one probe per 5 s, not one per read
+    # Awaited bound, not an inline exact count. The first background probe always lands (awaited);
+    # at most ONE more can schedule inside the window: an early-landing re-stamp lets a later read
+    # go stale again, a late-landing one covers the rest of the window itself (measured: delta 1
+    # and delta 2 both occur legitimately at -P 6, so exact-2 would await a count that never
+    # fires). The regression this pins is one probe per read, which would count 15 here.
+    wait_until(lambda: mail_state["probes"] - before >= 1,
+               what="the first grace-window background refresh")
+    assert mail_state["probes"] - before <= 2  # one probe per ~5 s reuse window, not one per read
 
     clock.now = start + grace - 1
     assert MAIL in _names(get_tool_definitions(**kwargs))
@@ -332,6 +400,10 @@ def test_bridge_tools_stay_out_of_a_live_session_when_its_only_deferrable_tools_
     assert refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True) == set()
     assert json.dumps(agent.tools, sort_keys=True) == sent
 
+    # Stale-while-revalidate: the flip lands on the read AFTER the background refresh.
+    wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+               what="background refresh to land the recovered deferrable server")
+    clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
     assert BRIDGE <= _names(_agent(selection).tools)  # /new
 
 
@@ -424,6 +496,13 @@ def test_pin_restore_in_the_same_process_holds_a_check_fn_flip(mail_state, clock
 
     mail_state["up"] = True
     clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
+    stale_rebuild = _session_agent(store, "pinned-session")
+    # Stale-while-revalidate: the first build after the TTL answers from the expired False
+    # verdict while its background refresh re-probes; the recovery lands on the NEXT build.
+    assert MAIL not in _names(stale_rebuild.tools)
+    wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+               what="background refresh to land the recovery")
+    clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
     rebuilt = _session_agent(store, "pinned-session")
     assert MAIL in _names(rebuilt.tools)  # the fresh build sees the recovery
     restore_agent_tool_prefix(rebuilt, pin)
@@ -458,6 +537,12 @@ def test_pin_restore_still_appends_a_late_registration_and_a_restore_in_a_new_pr
     mail_state["up"] = True
     clock.now += registry_mod._CHECK_FN_TTL_SECONDS + 1
     monkeypatch.setattr(mcp_tool_agent, "_PINNED_SNAPSHOTS", OrderedDict(), raising=False)  # wrote no pin
+    # Stale-while-revalidate: one read arms the refresh for the expired verdict; wait for the
+    # flip to land and let the stale-served list age out, then the rebuild appends the tool.
+    get_tool_definitions(**{"enabled_toolsets": BOTH, **BRIDGE_KW})
+    wait_until(lambda: registry_mod.get_cached_check_fn_result(mail_state["check_fn"]) is True,
+               what="background refresh to land the recovery")
+    clock.now += registry_mod._CHECK_FN_GRACE_REUSE_SECONDS + 1
     rebuilt = _session_agent(store, "resumed-session")
     restore_agent_tool_prefix(rebuilt, pin)
     assert rebuilt.tools[:-1] == pin["tools"] and rebuilt.tools[-1]["function"]["name"] == MAIL
@@ -518,7 +603,12 @@ def test_grace_reuse_window_starts_when_a_slow_failing_probe_returns(mail_state,
     mail_state["during_probe"] = time_out
     clock.now = start + ttl + 1
     before = mail_state["probes"]
+    # Stale-while-revalidate: the expired True answers at once while the single scheduled
+    # refresh runs the slow probe off the caller's path. The reuse window must still count
+    # from the probe's RETURN — a slow probe may not turn every read into another slow probe.
+    assert MAIL in _names(get_tool_definitions(**kwargs))
+    wait_until(lambda: mail_state["probes"] == before + 1, what="the one slow background probe")
     for _ in range(3):
         assert MAIL in _names(get_tool_definitions(**kwargs))
         clock.now += 0.5
-    assert mail_state["probes"] - before == 1
+    assert mail_state["probes"] == before + 1

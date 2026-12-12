@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -132,6 +133,31 @@ def _legacy_row(home):
     return "legacy-cli"
 
 
+def _rescan_until_settled(home, *, timeout: float = 60.0):
+    """Send ``rescan-profiles`` until it answers settled (not ``pending``); return that answer.
+
+    Sync twin of ``_rescan_until_settled`` in
+    ``tests/gateway/test_single_profile_host_serves_new_profile.py`` (PR #339); this test's
+    rescan hook runs inside a synchronous CLI restore, not on an event loop. The verb is
+    bounded on purpose: ``run_bootstrap._rescan_profiles_handler`` waits 5 s for
+    ``reconcile_served_profiles`` and, while that keeps running, answers ``{"pending": True,
+    "served_profiles": ...}`` with NO ``added``/``removed``. Only a settled answer carries
+    the diff (``reconcile_served_profiles`` seeds ``added``/``removed`` in every settled
+    result), so a test that keys into the diff must poll for settlement first — a bare
+    subscript on a pending answer is a KeyError waiting for a slow box.
+    """
+    from gateway.control_socket import rescan_gateway_profiles
+
+    deadline = time.monotonic() + timeout
+    while True:
+        answer = rescan_gateway_profiles(home)
+        assert isinstance(answer, dict), "the control socket did not answer the rescan"
+        if not answer.get("pending"):
+            return answer
+        assert time.monotonic() < deadline, f"the rescan never settled within {timeout} s: {answer}"
+        time.sleep(0.25)
+
+
 @pytest.mark.platforms("posix")  # The fixture exercises the POSIX default/named profile layout.
 @pytest.mark.parametrize("multiplex, mode", [(False, "retained"), (True, "missing"), (False, "legacy-leased")],
                          ids=["standalone-resume-restored", "satellite-create-missing", "legacy-reimport-leased"])
@@ -174,13 +200,13 @@ def test_snapshot_restore_rejoins_the_restored_authority(local_gateway, multiple
     retained = mode != "missing"
     rescans = []
     if multiplex:
-        from gateway.control_socket import rescan_gateway_profiles
         from hermes_cli import profiles_remove
         unowned = profiles_remove.wait_profile_unowned
 
         def rescan_mid_handoff(target):
-            # The host's periodic rescan lands between the unserve and the restore.
-            rescans.append(rescan_gateway_profiles(target.parent.parent))
+            # The host's periodic rescan lands between the unserve and the restore; only the
+            # settled answer carries the ``added`` diff the assertion below reads.
+            rescans.append(_rescan_until_settled(target.parent.parent))
             return unowned(target)
         monkeypatch.setattr(profiles_remove, "wait_profile_unowned", rescan_mid_handoff)
     try:

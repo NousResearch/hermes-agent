@@ -597,6 +597,47 @@ CREATE INDEX IF NOT EXISTS idx_sessions_effective_activity
 CREATE INDEX IF NOT EXISTS idx_sessions_local_created_started
     ON sessions(created_source, started_at DESC)
     WHERE source = 'local';
+DROP TRIGGER IF EXISTS sessions_projection_epoch_insert;
+CREATE TRIGGER IF NOT EXISTS sessions_projection_epoch_insert AFTER INSERT ON sessions
+BEGIN
+    -- Projection epoch (t_59d623e8): bumped when a row is added, removed or a projected column
+    -- value moves, so the TUI change watcher reads one indexed state_meta row per commit instead
+    -- of digesting every sessions row per pass (8% of the busy GIL at fleet load). INSERT and
+    -- DELETE always move the projection; see the update trigger for the narrowed case.
+    INSERT INTO state_meta(key, value) VALUES ('session_projection_epoch', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(state_meta.value AS INTEGER) + 1 AS TEXT);
+END;
+DROP TRIGGER IF EXISTS sessions_projection_epoch_delete;
+CREATE TRIGGER IF NOT EXISTS sessions_projection_epoch_delete AFTER DELETE ON sessions
+BEGIN
+    -- A table with delete triggers cannot take SQLite's truncate optimization, so even a bare
+    -- bulk delete fires this row by row (pinned in test_maintenance_parity).
+    INSERT INTO state_meta(key, value) VALUES ('session_projection_epoch', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(state_meta.value AS INTEGER) + 1 AS TEXT);
+END;
+DROP TRIGGER IF EXISTS sessions_projection_epoch_update;
+CREATE TRIGGER IF NOT EXISTS sessions_projection_epoch_update
+AFTER UPDATE OF id, source, session_key, display_name, model, parent_session_id, started_at, ended_at, end_reason,
+    message_count, tool_call_count, cwd, git_branch, git_repo_root, title, title_source, profile_name, archived,
+    pinned, hidden, last_read_at, handoff_state ON sessions
+FOR EACH ROW WHEN old.id IS NOT new.id OR old.source IS NOT new.source OR old.session_key IS NOT new.session_key
+    OR old.display_name IS NOT new.display_name OR old.model IS NOT new.model
+    OR old.parent_session_id IS NOT new.parent_session_id OR old.started_at IS NOT new.started_at
+    OR old.ended_at IS NOT new.ended_at OR old.end_reason IS NOT new.end_reason
+    OR old.message_count IS NOT new.message_count OR old.tool_call_count IS NOT new.tool_call_count
+    OR old.cwd IS NOT new.cwd OR old.git_branch IS NOT new.git_branch OR old.git_repo_root IS NOT new.git_repo_root
+    OR old.title IS NOT new.title OR old.title_source IS NOT new.title_source
+    OR old.profile_name IS NOT new.profile_name OR old.archived IS NOT new.archived OR old.pinned IS NOT new.pinned
+    OR old.hidden IS NOT new.hidden OR old.last_read_at IS NOT new.last_read_at
+    OR old.handoff_state IS NOT new.handoff_state
+BEGIN
+    -- UPDATE OF names (statement syntax) narrowed by WHEN (value semantics): the heartbeat
+    -- restamps activity columns that are not projected, and a rewrite binding a value back to
+    -- what it was moves nothing — exactly the writes the projection digest ignores. The column
+    -- list must stay in step with SESSION_PROJECTION_FIELDS (drift pinned by test).
+    INSERT INTO state_meta(key, value) VALUES ('session_projection_epoch', '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(state_meta.value AS INTEGER) + 1 AS TEXT);
+END;
 """
 
 

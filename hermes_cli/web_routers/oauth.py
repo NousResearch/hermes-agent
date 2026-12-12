@@ -16,7 +16,8 @@ import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+import perf_telemetry
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
@@ -918,8 +919,18 @@ async def _long_poll(read: Callable[[], Any], changed: Callable[[Any], bool], wa
     return value
 
 
+def _declare_long_poll(response: Response, wait: float) -> None:
+    """Declare a ``wait > 0`` exchange as a deliberate park (perf_telemetry's declaration contract):
+    the perf middleware books it in the stream family, keeping a by-design wait out of the
+    request-duration histogram (card 8959's follow-up for core's own long-polls)."""
+    if wait > 0:
+        response.headers[perf_telemetry.PERF_KIND_HEADER] = perf_telemetry.PERF_KIND_LONG_POLL
+
+
 @router.get("/api/providers/oauth/{provider_id}/poll/{session_id}")
-async def poll_oauth_session(provider_id: str, session_id: str, profile: Optional[str] = None, wait: float = 0):
+async def poll_oauth_session(
+    provider_id: str, session_id: str, response: Response, profile: Optional[str] = None, wait: float = 0,
+):
     """Poll a session's status (no auth — read-only state). One endpoint serves
     every device-code flow: all report progress via the worker-updated ``status``.
     With *wait* (seconds) it is a long-poll: it answers once the session leaves ``pending``."""
@@ -938,6 +949,7 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
             return "cancelled" if sess.get("cancelled") else sess["status"]
 
     # The poller thread writes the session dict, so watching it costs no network.
+    _declare_long_poll(response, wait)
     await _long_poll(_status, lambda status: status != "pending", wait, tick=0.25)
     return {
         "session_id": session_id, "status": sess["status"],
@@ -955,7 +967,8 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
 
 @router.get("/api/providers/oauth/nous/handoff")
 async def nous_handoff_status(
-    request: Request, profile: Optional[str] = None, since: Optional[str] = None, wait: float = 0,
+    request: Request, response: Response, profile: Optional[str] = None, since: Optional[str] = None,
+    wait: float = 0,
 ):
     """The profile's latest free-tier handoff (``guest_handoff.wire_status``). Token-protected. A
     long-poll: given *since* (the ``updated_at`` the caller already shows) and *wait*, it answers once
@@ -967,6 +980,7 @@ async def nous_handoff_status(
         from hermes_cli.guest_handoff import handoff_status, wire_status
         return wire_status(handoff_status())
 
+    _declare_long_poll(response, wait)
     return await _long_poll(
         lambda: config_scoped_to_thread(profile_name, _read),
         lambda status: since is None or status.get("updated_at") != since, wait, tick=1.0)

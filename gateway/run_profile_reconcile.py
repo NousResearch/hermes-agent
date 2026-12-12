@@ -232,10 +232,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             from gateway.run_runtime import unpark_profile
             for name in [n for n in self._parked_profile_names() if n not in listed]:
                 unpark_profile(self, name)
-            parked = self._parked_profile_names()
-            # The watcher never re-parks the same profile every cycle; a creator's explicit signal does.
+            # A creator's explicit signal re-offers every parked profile; the periodic watcher
+            # re-offers only the transient class: a stuck-Stop park's wedged writer can settle,
+            # and each re-drive grants one fresh TURN_SETTLE_SECONDS grace. Terminal parks (config
+            # refusal, unusable store, home owned elsewhere) stay control-socket-only.
             retry_parked = reason == "control-socket"
-            added = [n for n in live if n not in known and n != active and (retry_parked or n not in parked)]
+            held_parked = set() if retry_parked else self._watcher_held_parked_names()
+            added = [n for n in live if n not in known and n != active and n not in held_parked]
             removed = [n for n in known if n not in live and n != active]
             unreadable = getattr(self, "_unreadable_signatures", None) or {}
             changed = [n for n in live if n in known and n != active and n not in added
@@ -375,6 +378,15 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         from gateway.run_runtime import parked_profile_map
         return list(parked_profile_map(self))
 
+    def _watcher_held_parked_names(self) -> set:
+        """Parked profiles a periodic watcher rescan must not re-offer. Only the stuck-Stop class
+        is released to it: the turn that outlived its Stop can settle on its own, and
+        ``serve_profile_runtime`` re-drives the retirement with one fresh settle grace per re-offer.
+        Every other park (``MultiplexConfigError`` config refusal, unusable store, home owned by
+        another gateway) is a terminal verdict that waits for an explicit control-socket rescan."""
+        from gateway.run_runtime import is_stuck_stop_park, parked_profile_map
+        return {name for name, why in parked_profile_map(self).items() if not is_stuck_stop_park(why)}
+
     async def _multiplex_for_added_profile(self) -> bool:
         """Start multiplexing in place when this gateway booted standalone ONLY because the host had
         one profile and a second now exists (#141623). Boot settles the mode once, so without this a
@@ -446,7 +458,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         steps). Returns the park reason — reservation released — when another gateway owns the home
         (a stray per-profile daemon) or its store cannot be opened; None when served. An
         adapters-only runner (no authority registry) grows the reservation alone."""
-        from gateway.run_runtime import release_profile_home, reserve_profile_home_in_worker, serve_profile_runtime
+        from gateway.run_runtime import (STUCK_STOP_PARK_REASON, release_profile_home,
+                                         reserve_profile_home_in_worker, serve_profile_runtime)
         from gateway.runtime_ownership import OwnershipConflict
         try:
             await reserve_profile_home_in_worker(self, name, home)
@@ -464,7 +477,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # adapters) and the batch goes on for every other profile.
                 logger.error("[MULTIPLEX] Profile '%s' not served (%s); a turn outlived its Stop, "
                              "ownership retained", name, exc, exc_info=True)
-                return f"stopping after a failed serve; ownership retained: {exc}"
+                return f"{STUCK_STOP_PARK_REASON}: {exc}"
             logger.error("[MULTIPLEX] Profile '%s' not served: its session store is unusable (%s): %s",
                          name, home, exc, exc_info=True)
             release_profile_home(self, home)

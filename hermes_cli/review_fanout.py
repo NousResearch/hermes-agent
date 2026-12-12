@@ -451,7 +451,11 @@ def build_seat_env(
     if profile_home:
         env["HERMES_HOME"] = profile_home
     env["HERMES_KANBAN_TASK"] = task_id
-    env["HERMES_SESSION_SOURCE"] = "kanban"
+    # Seats create their session through session.create (chat --cli --oneshot),
+    # whose strict create validation admits only SURFACES labels; "kanban" is a
+    # gateway-minted stored label there and killed every seat with invalid_params
+    # (t_58084f5a). A seat IS a finite one-shot run: label it "oneshot".
+    env["HERMES_SESSION_SOURCE"] = "oneshot"
     if workspace and os.path.isabs(workspace) and os.path.isdir(workspace):
         env["TERMINAL_CWD"] = workspace
     env["HERMES_KANBAN_DB"] = str(kb.kanban_db_path(board=board))

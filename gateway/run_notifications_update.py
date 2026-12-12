@@ -83,6 +83,9 @@ class GatewayUpdateNotificationsMixin:
             return live if live is not None else self.pinned_adapter
 
         def send_metadata(self):
+            """Tag for Discord history only. No lifecycle opt-in: this carrier streams update
+            output and forwards interactive update prompts — dropping those on Matrix would
+            stall the update flow waiting on a prompt the user never saw."""
             from gateway.run import _non_conversational_metadata
             return _non_conversational_metadata(self.metadata, platform=self.platform)
 
@@ -403,7 +406,8 @@ class GatewayUpdateNotificationsMixin:
                     msg = _update_failed_notice()
                     if output:
                         msg = t("gateway.update.last_lines", msg=msg, tail=_update_output_tail(output, 800))
-                await adapter.send(chat_id, msg, metadata=_non_conversational_metadata(metadata, platform=platform))
+                await adapter.send(chat_id, msg, metadata=_non_conversational_metadata(
+                    metadata, platform=platform, lifecycle=True))
                 logger.info("Sent post-update notification to %s:%s (exit=%s)", platform_str, chat_id, exit_code)
         except Exception as e:
             logger.warning("Post-update notification failed: %s", e)

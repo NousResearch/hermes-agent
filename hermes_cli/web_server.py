@@ -585,8 +585,6 @@ async def _perf_telemetry_middleware(request: Request, call_next):
     their header time says nothing about the stream's duration.
     """
     t0 = perf_telemetry.now()
-    if t0 is None:
-        return await call_next(request)
     conn = request.client.host if request.client else "unknown"
     path = request.url.path
     route = getattr(request.scope.get("route"), "path", None)
@@ -598,9 +596,14 @@ async def _perf_telemetry_middleware(request: Request, call_next):
         raise
     # call_next hands back Starlette's _StreamingResponse wrapper whose media_type attribute is
     # None — the content-type header is the only truth about an SSE lane through BaseHTTPMiddleware.
+    # A handler may also DECLARE its wait: X-Hermes-Perf-Kind: long-poll moves the exchange to
+    # the stream-aggregate family (perf_telemetry's contract block; card 8959).
+    long_poll = (response.headers.get(perf_telemetry.PERF_KIND_HEADER, "")
+                 .strip().lower() == perf_telemetry.PERF_KIND_LONG_POLL)
     perf_telemetry.finish_http(t0, surface="dashboard", path=path, route=route, conn=conn,
                                status=response.status_code,
-                               streaming=response.headers.get("content-type", "").startswith("text/event-stream"))
+                               streaming=response.headers.get("content-type", "").startswith("text/event-stream"),
+                               long_poll=long_poll)
     return response
 
 

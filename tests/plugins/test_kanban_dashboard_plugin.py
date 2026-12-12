@@ -435,7 +435,14 @@ def test_dashboard_reclaim_of_active_review_preserves_review_phase(client):
 # ---------------------------------------------------------------------------
 
 def test_delete_task(client):
+    """Permanent delete enforces the CLI's two-step guard (t_d7366009): an
+    active card gets 409; only an ARCHIVED card can be hard-deleted."""
     t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete"}).json()["task"]
+    r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
+    assert r.status_code == 409
+    assert "archiv" in r.json()["detail"].lower()
+    with kbc.connect() as conn:
+        assert kb.archive_task(conn, t["id"])
     r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
     assert r.status_code == 200
     assert r.json()["deleted"] is True

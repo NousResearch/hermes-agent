@@ -52,8 +52,11 @@ async def _handoff(runner, authority, sid, source):
 
 
 def _as_an_older_build(monkeypatch):
-    """An older build's repoint: the row's routing identity moves, its local receipt stays."""
-    monkeypatch.setattr('persistence.sqlite.gateway.routing.hand_off_conversations', lambda *_args: None, raising=False)
+    """An older build's repoint: the row's routing identity moves, its local receipt stays.
+    Patched on ``_local_lineage`` — the module the repoint verb resolves the hand-off through at
+    call time — and left ``raising``, so the patch says so out loud if that binding moves again
+    (a silent no-op here makes every 'older build' case quietly test this build instead)."""
+    monkeypatch.setattr('persistence.sqlite.gateway._local_lineage.hand_off_conversations', lambda *_args: None)
 
 
 def _receipt_held(authority, sid):

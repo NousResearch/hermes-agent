@@ -53,7 +53,7 @@ def _append_detached_result(holder: StoreHolder, session_id: str, content: str, 
             return existing[0]
         _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=True)
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, row).lastrowid
-        _bump_session_counters(conn, session_id, 1, 0, unit=True)
+        _bump_session_counters(conn, session_id, 1, 0, unit=True, holder=holder)
         return msg_id
 
     return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)

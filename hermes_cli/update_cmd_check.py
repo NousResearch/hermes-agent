@@ -325,3 +325,69 @@ def hold_channel_release_behind_runtime(git_cmd, target_ref: str, channel: str) 
     print(f"  Hermes stays on {head[:12]} until a newer {channel} release ships. "
           "To follow every commit instead: `hermes update --set-channel main`.")
     return head
+
+
+def early_parked_branch_skip(args) -> None:
+    """End a run that can only SKIP the code update before the fence gets expensive.
+
+    ``update_cmd._apply_parked_branch_guard`` fires only after the pre-update snapshot
+    and the fetch. 2026-12-10 production (t_3c31b07e): a checkout that could only SKIP
+    held the fleet-wide checkout fence 4m15s (the 14-profile snapshot phase) and 41m
+    (a hung fetch), and every kanban and cron spawn inside those minutes was refused
+    with "Gateway draining: update_paused". One shape is decidable before any of that,
+    from local reads plus one bounded fetch: parked on another branch, switch unsafe
+    (dirty/unverifiable), target is the branch tip. That shape is decided here;
+    everything else falls through to the untouched pipeline — an explicit ``--branch``
+    or a release-channel run (both can target a tag, and the guard's policy never
+    applies to tag targets), a ZIP install, a clean tree, detached HEAD, shallow and
+    partial clones (their fetch shapes belong to the healed/recovered fetch paths
+    downstream), and any probe that fails: the fetch and channel phases own reporting
+    their own failures.
+    """
+    from hermes_cli.update_cmd_common import _record_stop
+    from hermes_cli.update_cmd_git import (
+        _assess_parked_branch_switch,
+        _branch_head_suffix,
+        _print_parked_branch_skip_warning,
+    )
+
+    uc = _uc()
+    root = uc._m().PROJECT_ROOT
+    if getattr(args, "branch", None) or not (root / ".git").exists():
+        return  # a named ref may be a tag; a ZIP install has no checkout to park
+    try:
+        channel = uc._update_run_channel(args)
+    except ValueError:
+        return  # invalid channel: same token recorded, select_apply_target prints and exits
+    branch = uc._m()._resolve_update_branch(args)
+    if channel != branch:
+        return  # a named channel resolves to a release commit: the guard skips those
+    git_cmd = uc._base_git_cmd()
+    uc._map_ssl_cert_file_for_git(git_cmd)
+    current_branch = uc._current_branch_name(git_cmd)
+    if current_branch in ("", branch, "HEAD"):
+        return  # not parked (or the name is unreadable): nothing to decide before the pipeline
+    if uc._is_shallow_checkout(git_cmd):
+        return  # _heal_stale_shallow_checkout's unshallow-then-fetch owns shallow checkouts
+    promisor = uc._git_run(git_cmd, ["config", "--get", "remote.origin.promisor"])
+    if promisor.returncode == 0 and (promisor.stdout or "").strip():
+        return  # treeless/partial clone: fetch_with_partial_clone_recovery owns these
+    print("→ Checking the parked branch before the heavy phases...")
+    # Fetch the same refspec the update itself fetches: origin/<branch> can only move
+    # forward, so a verdict against this ref is the verdict the guard reaches after its
+    # own fetch. A failed fetch is not a skip — the fetch phase reports it, with advice.
+    bounded_fetch = uc._git_run(
+        git_cmd, ["fetch", "origin", tracking_refspec("origin", branch)], network=True)
+    if bounded_fetch.returncode != 0:
+        return
+    switch_safe, switch_block_reason = _assess_parked_branch_switch(
+        git_cmd, root, current_branch, branch)
+    if switch_safe:
+        return  # switchable (or fully merged): the guard runs its own policy on the full state
+    _print_parked_branch_skip_warning(
+        git_cmd, root, current_branch, branch, switch_block_reason)
+    print()
+    print(f"⚠ Update finished — code update SKIPPED{_branch_head_suffix(git_cmd, root)}")
+    # No gateway resume to run: the pause arms after this point, so none was stopped.
+    _record_stop("parked_branch_blocked")
+    sys.exit(1)

@@ -881,9 +881,12 @@ def _wait_for_launchd_service_pid(
     return poll_until(_fresh_pid, max(timeout, 0.5), 0.5)
 
 
-def launchd_restart() -> int | None:
+def launchd_restart(*, interrupt: bool = False) -> int | None:
     """Restart the invoking profile's launchd gateway. Returns the PID left running with its restart
-    pending (live work outlived the drain wait; KeepAlive relaunches it once idle), else None."""
+    pending (live work outlived the drain wait; KeepAlive relaunches it once idle), else None.
+    ``interrupt`` (live-session consent, see gateway_lifecycle_guards) skips every wait-for-idle
+    branch — the self-restart request, a left-pending handoff, and the SIGUSR1 drain — and takes the
+    bounded kickstart -k stop directly, live work and all (the drain-timeout force path)."""
     gateway_service_owner.refuse_foreign_launchd_plist("restart")
     label = _gw().get_launchd_label()
     domain = _gw()._launchd_domain()
@@ -902,7 +905,7 @@ def launchd_restart() -> int | None:
     try:
         pid = get_running_pid()
         born = get_process_start_time(pid) if pid is not None else None  # the identity signalled
-        if pid is not None and _gw()._request_gateway_self_restart(pid):
+        if pid is not None and not interrupt and _gw()._request_gateway_self_restart(pid):
             _launchd_ok("✓ Service restart requested")
             return
         if pid is not None and _gw().probe_gateway_loop_liveness(pid) == _gw().GATEWAY_LOOP_WEDGED:
@@ -913,9 +916,9 @@ def launchd_restart() -> int | None:
             pid = None
         from hermes_cli.update_cmd_drain_report import leave_restart_pending
         from hermes_cli.update_cmd_posix_pause import is_left_pending
-        if pid is not None and is_left_pending(pid) and leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
+        if pid is not None and not interrupt and is_left_pending(pid) and leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
             return pid  # the update's pause already waited it out
-        if pid is not None:
+        if pid is not None and not interrupt:
             # Graceful in-band restart via SIGUSR1 (mirrors systemd); the budget covers both the idle wait
             # and the drain. A bare SIGTERM would lose the resume_pending handoff. Announce BEFORE waiting:
             # surfaces with no other feedback (desktop updater) read silence as "update stuck".

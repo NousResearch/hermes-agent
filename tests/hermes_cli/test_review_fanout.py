@@ -338,3 +338,25 @@ def test_fresh_round_after_no_go(kanban_home, conn, fake_spawn):
     assert rf.consider_review_row(conn, _row(conn, tid), None, cfg=CFG_ON) is True
     hist = rf.parse_fanout_log()[tid]
     assert len(hist) == 2 and hist[1].launches
+
+
+# ---------------------------------------------------------------------------
+# Seat session source must be a session.create surface (t_58084f5a)
+# ---------------------------------------------------------------------------
+
+def test_seat_session_source_is_a_create_surface(kanban_home, tmp_path):
+    """A seat runs ``chat --cli --oneshot``; its ``session.create`` validates
+    the inherited ``HERMES_SESSION_SOURCE`` strictly against
+    ``gateway.session_policy.SURFACES``. The label ``kanban`` is minted by the
+    gateway for stored worker policies and is NOT a create surface, so the
+    live fan-out flip died with ``invalid_params`` on every seat (card
+    t_58084f5a). Pins membership, not the exact label: any future label must
+    stay creatable by the seat's own CLI path."""
+    from gateway.session_policy import SURFACES
+
+    workspace = tmp_path / "seat-workspace"
+    workspace.mkdir()
+    env = rf.build_seat_env(profile="no-such-seat-profile",
+                            task_id="t_seat_source", board="hermes-agent",
+                            workspace=str(workspace))
+    assert env["HERMES_SESSION_SOURCE"] in SURFACES

@@ -134,7 +134,7 @@ _WS_READER_HEARTBEAT_RESULTS: dict[str, dict] = {"gateway.ping": {"ok": True}, "
 # (SO_KEEPALIVE/_disable_nagle, and kernel TCP_USER_TIMEOUT from #178, only speak to the kernel —
 # over the overlay the local daemon ACKs on the far side's behalf), and the WEBSOCKET-PROTOCOL layer
 # was healthy too: uvicorn's own ping ran at its 20/20 default (the event loop sat idle-in-epoll in
-# 191/243 sampled dumps, so pings fired on cadence) across ~500 cycles with zero keepalive closes —
+# 166/204 parseable py-spy dumps, so pings fired on cadence) across ~500 cycles with zero keepalive closes —
 # every ping was ANSWERED. A pong is emitted by the peer's transport stack, not its app: the far
 # clients' stacks were alive and auto-ponging while the far APPS had abandoned those legs in a
 # reconnect storm (one desktop: ~17 open abandoned legs; serve_threads 109→213 in 3h as every leg

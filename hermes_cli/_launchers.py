@@ -520,7 +520,15 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         f"    print_runtime_command(Path({root!r}), sys.argv[2:])\n"
         "    sys.exit(0)\n"
         f"sys.{PIN_DEFAULT_HOME_FLAG} = True\n"
+        # ``import hermes_bootstrap`` must be the checkout's OWN file. A store interpreter whose
+        # site-packages carries hermes as an editable install has a meta-path finder that answers
+        # the name from its own tree when the killed merge left the checkout without one — and the
+        # launch then boots THAT tree instead of running the repair (and its imports can even pull
+        # stdlib-named files out of the torn checkout still on sys.path). Gate on the file the
+        # launcher is pinned to: missing is the "cannot be imported" the repair is armed for.
         "try:\n"
+        f"    if not os.path.isfile(os.path.join({root!r}, 'hermes_bootstrap.py')):\n"
+        "        raise ImportError('hermes_bootstrap.py is missing from the checkout', name='hermes_bootstrap')\n"
         "    import hermes_bootstrap\n"
         "except Exception:\n"
         "    _hermes_closure_repair()\n"

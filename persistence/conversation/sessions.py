@@ -1096,6 +1096,10 @@ class SessionRepository(Protocol):
         """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals."""
         ...
 
+    def get_many(self, session_ids: Sequence[SessionId]) -> dict[SessionId, SessionRecord]:
+        """``{id: row}`` in one read for lineage-walk readers (batched ``get`` minus the usage flush and prompt joins, whose readers keep ``get``); ids with no row are absent."""
+        ...
+
     def owns_session(self, session_id: SessionId) -> bool:
         """Whether the row exists and its owner is unset or the scope's profile."""
         ...

@@ -534,6 +534,33 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _neutralize_gateway_guard_spawn(request, monkeypatch):
+    """Never let a test spawn the gateway's machine-singleton guard unit.
+
+    ``start_gateway`` boots ``gateway.memory_guard.start_memory_guard``, which
+    runs ``systemd-run --user`` for real and hands the unit
+    ``Restart=always``/``RestartSec=5``. Any test that drives the real bootstrap
+    with a capped cgroup (the ``start_gateway`` startup-order suites do) leaves
+    a transient ``hermes-memory-guard.service`` in the developer's user manager,
+    pointed at a pytest tmp home: a kill-rung guard whose gateway is long dead,
+    that systemd restarts forever. Card t_aebdf250 found one ACTIVE on a real
+    box, with its home directory already deleted.
+
+    Pinning the seam to ``None`` reproduces the no-systemd case every existing
+    test was already written against. A test that genuinely wants the unit opts
+    in with ``@pytest.mark.real_memory_guard_unit`` and owns verified teardown
+    (see ``tests/gateway/test_memory_guard_e2e.py``).
+    """
+    if request.node.get_closest_marker("real_memory_guard_unit"):
+        return
+    try:
+        from gateway import memory_guard as _gm
+    except ImportError:
+        return
+    monkeypatch.setattr(_gm, "start_memory_guard", lambda *a, **k: None, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_git_safe_directory_read(request, monkeypatch):
     """Skip the ``git config --get-all safe.directory`` pre-read in ``noninteractive_git_env()``.
 
@@ -1386,6 +1413,13 @@ def pytest_configure(config):
         "real_memory_guard: bypass the autouse fixture that pins the kanban "
         "dispatcher's memory guard to 'no data' — only for tests that "
         "exercise the guard itself with their own patched samples.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_memory_guard_unit: bypass the autouse fixture that keeps the "
+        "gateway boot leg from spawning hermes-memory-guard.service — only for "
+        "the e2e that spawns a guard unit of its own NAME and verifies its "
+        "teardown removed it.",
     )
     config.addinivalue_line(
         "markers",

@@ -537,6 +537,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `MATRIX_SESSION_SCOPE` | Matrix session scope for project rooms: `auto`, `room`, or `thread` (default: `auto`) |
 | `MATRIX_ALLOW_ROOM_MENTIONS` | Allow outbound `@room` mentions to notify all room members (default: `false`) |
 | `MATRIX_ROOM_MENTION_WAKE` | Count an inbound room-wide `@room` (`m.mentions.room`) as a mention of the bot (default: `true`) |
+| `MATRIX_DELIVER_NON_CONVERSATIONAL` | Post gateway lifecycle status bumps (`💾` review summaries, update results, restart/online notices) as ordinary chat (default: `false` — they are dropped before the room sees them; knob-governed lanes like tool progress and the `⏳` heartbeat are never part of this family) |
 | `MATRIX_AUTO_THREAD` | Auto-create threads for room messages (default: `true`). Does not apply to rooms auto-classified as DMs (2 or fewer joined members) — those follow `MATRIX_DM_AUTO_THREAD` instead. |
 | `MATRIX_DM_AUTO_THREAD` | Auto-create threads for DM messages in Matrix (default: `false`) |
 | `MATRIX_DM_MENTION_THREADS` | Create a thread when bot is `@mentioned` in a DM (default: `false`) |

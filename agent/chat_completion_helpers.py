@@ -3192,7 +3192,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls.materialize()
         self._close_managed_stream()
         if self._stream_attempt_was_cancelled(stream_attempt_id):
-            raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
+            raise self._as_lifetime_error(_httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded"))  # cap kill: name the setting at the source (the retry loop converts only its own copy); a genuine retry or /stop supersession passes through unchanged
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,

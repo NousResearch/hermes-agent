@@ -68,11 +68,21 @@ entries:
     intent: divergence-guard step lives in the house gate; an upstream edit could delete the step
     area: upstream-guard
     date: 2026-12-07
+  - path: .woodpecker/gate.yaml
+    card: t_d1ee6fe9
+    intent: check step judges nmm-targeted PRs against nmm (fork-sync PRs false-red against main)
+    area: deploy-gates
+    date: 2026-12-08
   - path: hermes_cli/deploy_gate.py
     card: t_c5701324
     intent: pre-merge deploy gate refuses merges without a go verdict + green CI at head
     area: deploy-gates
     date: 2026-12-05
+  - path: hermes_cli/deploy_gate.py
+    card: t_a4978d29
+    intent: merge-time main-drift probe - origin base tip must be an ancestor of the PR head, never merge an unreviewed re-merge product
+    area: deploy-gates
+    date: 2026-12-11
   - path: hermes_cli/pr_pipeline.py
     card: t_c5701324
     intent: shared PR-pipeline mechanics so the CI gate and the deploy gate cannot drift
@@ -114,6 +124,31 @@ entries:
     intent: spawns deferred while the assignee profile is parked (no doomed worker burns)
     area: kanban-dispatch
     date: 2026-12-06
+  - path: hermes_cli/kanban_db_dispatch/pr_hold.py
+    card: t_08f15124
+    intent: active_pr hold lifts on merged/closed PRs; a green orphaned PR is auto-routed to review, a stuck one escalates visibly
+    area: kanban-dispatch
+    date: 2026-12-09
+  - path: tests/hermes_cli/test_kanban_pr_hold.py
+    card: t_08f15124
+    intent: regression suite for the PR-hold release/route/escalate policy (the t_c5701324 ready-forever family)
+    area: kanban-dispatch
+    date: 2026-12-09
+  - path: hermes_cli/kanban_db_respawn_guard.py
+    card: t_9dbdf1af
+    intent: a card in the deployer seat is not held by the implementer-seat duplicate-work guards — its open PR is the seat's work item
+    area: kanban-dispatch
+    date: 2026-12-10
+  - path: hermes_cli/kanban_db/deployer_seat.py
+    card: t_9dbdf1af
+    intent: dispatcher-synthesized ship-chain runs book dispatcher-origin with a synthetic flag, never under a profile that never executed
+    area: kanban-dispatch
+    date: 2026-12-10
+  - path: hermes_cli/kanban_db_dispatch/pr_hold.py
+    card: t_9dbdf1af
+    intent: the auto-route names itself dispatcher-origin when it synthesizes the review hand-off
+    area: kanban-dispatch
+    date: 2026-12-10
   - path: hermes_cli/kanban_db_respawn_guard.py
     card: t_fce58510
     intent: an owner-wire loss is infrastructure, not a worker failure — respawn, do not block
@@ -134,6 +169,11 @@ entries:
     intent: managed worker reports owner-wire loss as exit 79 instead of a silent death
     area: kanban-dispatch
     date: 2026-12-05
+  - path: hermes_cli/kanban_db_dispatch/worker_argv.py
+    card: t_5fb601f5
+    intent: worker spawn argv built once, cwd kept off the child's sys.path (-P)
+    area: kanban-dispatch
+    date: 2026-12-11
 
   # ── healer (t_6e91f690) — crash-loop recognition with an evidence-gated owner-fault
   #    verdict; incidents route to ops and auto-release on clear.
@@ -183,3 +223,23 @@ entries:
     intent: full test suite runs on every nmm commit (upstream merges prove themselves before main)
     area: ops-wiring
     date: 2026-12-05
+  - path: persistence/sqlite/_holder.py
+    card: t_61a77c18
+    intent: read-only attach confirms the WAL header and escalates to the bounded read pool under contention, so the serve browse pool's one shared holder per store never serializes concurrent reads
+    area: state-db-read-path
+    date: 2026-12-11
+
+  # ── house-deleted class (t_f19ab9cf) — paths the fork deleted on purpose. No marker
+  #    (a deleted path holds none); the guard fails any tree that tracks them again.
+  - path: .github/workflows/
+    card: t_f19ab9cf
+    intent: fork runs Woodpecker; Actions files are a zombie-run factory upstream must never resurrect
+    area: ci-platform
+    date: 2026-12-11
+    status: house-deleted
+  - path: .github/actions/
+    card: t_f19ab9cf
+    intent: composite actions exist only to serve the deleted workflows; same zombie class
+    area: ci-platform
+    date: 2026-12-11
+    status: house-deleted

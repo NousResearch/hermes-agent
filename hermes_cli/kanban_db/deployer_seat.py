@@ -187,3 +187,57 @@ def try_decider_handoff(
     return _apply_deployer_handoff(
         conn, task_id, seat, result=result, summary=summary, metadata=metadata,
     )
+
+
+# house: t_9dbdf1af — the ship chain's other dispatcher-authored bookkeeping:
+# when a held card's PR turns CI-green, the pr_hold auto-route synthesizes the
+# review hand-off the implementer never requested. The run booked for that
+# transition must not wear a profile that never executed — runs 2709/2755
+# landed under the deployer seat's name with started_at == ended_at, so every
+# later reader (reviewer, next ops run) had to decode the 0-second signature
+# to avoid treating it as an attempted merge. The route books dispatcher-origin
+# with an explicit synthetic flag instead. The review_requested EVENT keeps the
+# inferred implementer: that field is routing provenance for request_changes,
+# not an execution record. Lives in the ship-chain module beside the seat
+# hand-off for the same reason: both are dispatcher-visible ship-chain state.
+DISPATCHER_ORIGIN_PROFILE = "dispatcher"  # precedent: dispatcher-signed comments
+
+
+def synthetic_route_run_fields(
+    dispatcher_origin: Optional[str], metadata: Optional[dict], implementer: Optional[str],
+    *, expected_run_id: Optional[int] = None, force: bool = False,
+) -> tuple[Optional[str], Optional[dict]]:
+    """Resolve ``(run_profile, run_metadata)`` for a ``review_requested`` run
+    write. ``dispatcher_origin=None`` — every worker-driven transition —
+    returns the caller's values untouched. A named origin is the dispatcher's
+    own act: no profile executed, so the run books under
+    :data:`DISPATCHER_ORIGIN_PROFILE` with ``synthetic``/``origin`` metadata,
+    and run-ownership arguments are refused (fail fast at the API seam)."""
+    if not dispatcher_origin:
+        return implementer, metadata
+    if expected_run_id is not None or force:
+        raise ValueError(
+            "dispatcher_origin marks a dispatcher-synthesized route; "
+            "it takes no expected_run_id/force"
+        )
+    return DISPATCHER_ORIGIN_PROFILE, {**(metadata or {}), "synthetic": True, "origin": dispatcher_origin}
+
+
+def _prior_reviewer(conn: sqlite3.Connection, task_id: str):
+    """Reviewer recorded by the latest ``changes_requested`` run's event.
+    ``None`` = first review (no such run); ``False`` = a run exists but its
+    provenance is missing/malformed. Ship-chain hand-off provenance, moved out
+    of the over-cap facade per its own FILE_LINES remedy; the package accessor
+    is bound lazily inside the body like every other package internal here."""
+    from hermes_cli import kanban_db as _kb
+
+    changes_run = conn.execute(
+        "SELECT id FROM task_runs "
+        "WHERE task_id = ? AND outcome = 'changes_requested' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if changes_run is None:
+        return None
+    changes_event = _kb._latest_event(conn, task_id, "changes_requested", changes_run["id"])
+    reviewer = _json_dict(_row_get(changes_event, "payload")).get("reviewer")
+    return reviewer if isinstance(reviewer, str) and reviewer.strip() else False

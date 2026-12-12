@@ -33,6 +33,9 @@ __all__ = [
     "close_browse_readers_for",
     "close_browse_readers_under",
     "close_stores_under",
+    "consume_session_deltas",
+    "declared_schema_drift_gaps",
+    "deltas_gate_signature",
     "live_stores",
     "open_browse_reader",
     "open_persistence",
@@ -40,10 +43,13 @@ __all__ = [
     "open_profile_repair",
     "open_store_admin",
     "profile_scope",
+    "remove_session_deltas",
+    "session_deltas_dirty",
     "storage_health",
     "store_exists",
     "store_location",
     "store_owner_name",
+    "truncate_session_deltas",
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
@@ -412,7 +418,8 @@ def _browse_acquire(scope: ProfileScope, key: str, store_path: Path,
 
 
 @contextmanager
-def open_browse_reader(target: str | Path, *, patience_s: Optional[float] = None) -> Iterator[Persistence]:
+def open_browse_reader(target: str | Path, *, patience_s: Optional[float] = None,
+                       check_drift: bool = True) -> Iterator[Persistence]:
     """A read-only handle over one store, drawn from this module's browse pool.
 
     Same targets and same typed open errors as ``open_persistence_reader(..., check_drift=True)``,
@@ -424,13 +431,22 @@ def open_browse_reader(target: str | Path, *, patience_s: Optional[float] = None
     closes on idle TTL, replacement, schema change, pool overflow or process teardown. A borrow
     that outlives its entry's eviction keeps reading: an in-use entry is retired but never yanked,
     and closes when the last borrow returns. Use this for read-only browse surfaces that re-open
-    the same store at request rate; anything that writes or administers keeps its own door."""
+    the same store at request rate; anything that writes or administers keeps its own door.
+
+    ``check_drift=False`` (for a caller that has already classified the store's drift) bypasses
+    the pool entirely and returns a plain uncached ``open_persistence_reader`` borrow: a pooled
+    handle is keyed to a schema-verified open and must never be shared with a drift-skipped
+    read."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
     else:
         scope = profile_scope(target)
     store_path = path.expanduser().resolve(strict=False) if path is not None else _state_db(scope)
+    if not check_drift:
+        with open_persistence_reader(store_path, patience_s=patience_s, check_drift=False) as handle:
+            yield handle
+        return
     key = scope.hermes_home_key
     _register_browse_evacuation()  # before any pooled connection can exist (outside the pool lock)
     entry = _browse_acquire(scope, key, store_path, patience_s)
@@ -576,6 +592,18 @@ def store_exists(scope: ProfileScope) -> bool:
     return storage_health(scope).probe().detail != "not initialized"
 
 
+def declared_schema_drift_gaps(target: str | Path) -> Optional[frozenset[str]]:
+    """Every declared table the read probe says is missing from the store file at ``target``, or
+    ``None`` when the store is current or the probe cannot classify it (a store with a real fault
+    reports no gaps, so callers keep treating it as plain drift). A classification only: it opens
+    its own read-only connection, takes no lock, writes nothing and initializes nothing, so a
+    caller that must not repair a store can decide which drift it may serve. Reaches the probe
+    through this door so callers never name the backend."""
+    from persistence.sqlite._schema import declared_schema_drift_gaps as _probe
+
+    return _probe(Path(target).expanduser().resolve(strict=False))
+
+
 @contextmanager
 def live_stores() -> Iterator[list[Persistence]]:
     """A handle on every store this process holds open, for in-process maintenance such as the deferred search-index
@@ -611,3 +639,60 @@ def close_all_stores() -> int:
     from persistence.sqlite import _registry
 
     return _registry.close_all() + close_browse_readers()
+
+
+# ---------------------------------------------------------------------------
+# 8915 v3 session-deltas gate door. The session-list caches' invalidation gate
+# is each profile's disposable tombstone DB (``session_deltas.db``): a cache
+# signal beside ``state.db``, not storage. The gateway's poller observes it for
+# EVERY profile — including ones it never opens a store for — so it cannot
+# route through a store handle. These four functions are the sanctioned seam:
+# the backend-imports guard names only this module and ``persistence/`` as
+# allowed to reach ``persistence.sqlite``. Implementation:
+# ``persistence/sqlite/deltas.py``. Never raise on a user path: every function
+# here is signal-only and self-healing.
+# ---------------------------------------------------------------------------
+
+
+def deltas_gate_signature(state_db: str | Path) -> Optional[tuple]:
+    """``(mtime_ns, size, inode)`` of the profile's deltas DB — the invalidation
+    gate — or None when absent. ~0.02 ms; NEVER opens the DB."""
+    from persistence.sqlite import deltas
+
+    return deltas.gate_signature(state_db)
+
+
+def consume_session_deltas(state_db: str | Path) -> tuple[Optional[list[str]], bool]:
+    """Read AND clear the pending tombstones in ONE ``BEGIN IMMEDIATE``
+    transaction. Returns ``(session_ids, healthy)``; ``ids is None`` means
+    DEFERRED (locked: nothing consumed, retry next poll); ``healthy False``
+    means the file was damaged and repaired — treat as a full rebuild."""
+    from persistence.sqlite import deltas
+
+    return deltas.consume_deltas(state_db)
+
+
+def session_deltas_dirty(state_db: str | Path) -> Optional[bool]:
+    """Cheap "does the table hold ANY tombstone?" probe (no delete): True/False,
+    or None when unanswerable — callers must treat None as unknown."""
+    from persistence.sqlite import deltas
+
+    return deltas.deltas_dirty(state_db)
+
+
+def truncate_session_deltas(state_db: str | Path) -> None:
+    """Empty the deltas DB (creating it if absent). The gateway calls it per
+    profile BEFORE the cold full scan (the STARTUP ORDERING RULE)."""
+    from persistence.sqlite import deltas
+
+    return deltas.truncate_deltas(state_db)
+
+
+def remove_session_deltas(state_db: str | Path) -> None:
+    """Delete a profile's deltas DB alongside its ``state.db`` (profile deletion).
+    Also evicts this process's cached writer connection, so a profile recreated
+    under the same name cannot be ghost-written by a handle pinned to the old
+    (unlinked) inode."""
+    from persistence.sqlite import deltas
+
+    return deltas.remove_deltas(state_db)

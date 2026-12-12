@@ -1,8 +1,8 @@
 """The exit codes a Kanban worker dies with, and what each one books.
 
 Leaf module (t_fce58510): it imports nothing, so the cheap entrypoints that must quote a code —
-the managed-worker exec (``agent.managed_worker``) and the claim submitter
-(``hermes_cli.kanban_worker_client``), both spawned as a bare ``sys.executable -m`` — can read it
+the managed-worker exec (``agent.managed_worker``, still a bare ``sys.executable -m``) and
+the claim submitter (``hermes_cli.kanban_worker_client``, ``-P -m`` since t_5fb601f5) can read it
 without dragging in ``hermes_cli.kanban_db`` (whose package init costs ~1.3 s there).
 ``hermes_cli.kanban_db`` re-exports all three, which is what every existing caller already imports,
 and that file is over the FILE_LINES ratchet so the vocabulary had to move out anyway.

@@ -9,7 +9,8 @@ messages as fast as it can. Readers hammer the list, stats, detail and messages 
 Invariants while the writer runs: every read is a 200 (never a lock/busy error), the list total
 never goes backwards across sequential reads and never exceeds what the writer has committed, a
 session detail's ``message_count`` equals the messages the messages route returns for it. After the
-writer stops, the API total equals the raw row count in SQLite.
+writer stops, the API total equals the raw row count in SQLite — within the session-list cache TTL
+(8919: list reads are bounded-stale by design, settled writes invalidate sooner).
 """
 
 from __future__ import annotations
@@ -158,6 +159,18 @@ def test_session_routes_stay_consistent_under_a_concurrent_writer(env) -> None:
 
     raw = H.db_rows(p.db, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NULL")[0][0]
     final = d.ok("GET", "/api/sessions", params={"limit": 1})["total"]
+    # 8919 made list reads bounded-stale (5 s TTL, invalidated by settled writes) by
+    # design; the writer stopped moments ago and its last frames may still sit inside
+    # the racy-mtime window, so the first read after DONE can legitimately serve a
+    # pre-stop total. Poll inside the documented staleness budget (one TTL plus
+    # margin) instead of asserting an immediacy the cache deliberately removes.
+    deadline = time.monotonic() + 10.0
+    while final != raw or raw != SEEDED + w.done:
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.5)
+        raw = H.db_rows(p.db, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NULL")[0][0]
+        final = d.ok("GET", "/api/sessions", params={"limit": 1})["total"]
     assert final == raw == SEEDED + w.done, f"api total {final}, sqlite {raw}, expected {SEEDED + w.done}"
     newest = d.ok("GET", f"/api/sessions/live-{w.done - 1:05d}/messages")["messages"]
     assert [m["content"] for m in newest] == [f"live-{w.done - 1:05d} message {j}" for j in range(3)]

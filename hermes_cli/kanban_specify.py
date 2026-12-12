@@ -34,11 +34,12 @@ A user dropped a rough idea into the Triage column. Your job is to turn it
 into a concrete, actionable task spec that an autonomous worker can pick up
 and execute without further clarification.
 
-Output a single JSON object with exactly two keys:
+Output a single JSON object with these keys (``feature`` optional):
 
   {
     "title": "<tightened task title, <= 80 chars, imperative voice>",
-    "body":  "<multi-line spec, see structure below>"
+    "body":  "<multi-line spec, see structure below>",
+    "feature": "<short lowercase slug, e.g. 'changelog' — see Feature below>"
   }
 
 The body MUST include these sections, each prefixed with a bold markdown
@@ -49,6 +50,14 @@ heading, in this order:
   **Acceptance criteria** — checklist of concrete, verifiable conditions.
   **Out of scope** — short list of things NOT to touch (omit if nothing
       obvious; never invent scope creep).
+
+Feature: every card that builds one feature carries the same short slug so a
+feature's cards and PRs group together.
+  - If "Current feature" is not "(none)", return EXACTLY that tag — never
+    rename or drop it.
+  - If it is "(none)", you may propose one slug for the feature this card
+    builds (lowercase, letters/digits/._-, <= 64 chars). Reuse the tag of a
+    feature the card clearly belongs to; omit the key when unsure.
 
 Rules:
   - Keep the tightened title close in meaning to the original idea — do
@@ -63,6 +72,7 @@ Rules:
 
 _USER_TEMPLATE = """Task id: {task_id}
 Current title: {title}
+Current feature: {feature}
 Current body:
 {body}
 """
@@ -135,10 +145,13 @@ def _load_triage_task(task_id: str) -> tuple[Optional[kb.Task], str]:
 
 
 def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
-    """Bounded ``task_id``/``title``/``body`` for the user prompt templates."""
+    """Bounded ``task_id``/``title``/``feature``/``body`` for the user prompt
+    templates (specify and decompose share this shape; both show the card's
+    current feature tag so it can be kept)."""
     return {
         "task_id": task.id,
         "title": _truncate(task.title or "", 400),
+        "feature": task.feature or "(none)",
         "body": _truncate(task.body or "(no body)", 4000),
     }
 
@@ -210,6 +223,7 @@ def specify_task(
     raw = raw.strip()
 
     parsed = _extract_json_blob(raw)
+    new_feature: Optional[str] = None
     if parsed is None:
         # Whole reply becomes the body; the user can edit afterward.
         if not raw:
@@ -217,6 +231,7 @@ def specify_task(
         new_title, new_body = None, raw
     else:
         new_title, new_body = _title_body(parsed)
+        new_feature = _nonblank(parsed.get("feature"))
         if new_body is None and new_title is None:
             return SpecifyOutcome(task_id, False, "LLM response missing title and body")
 
@@ -228,6 +243,14 @@ def specify_task(
             body=new_body,
             author=author or _profile_author(),
         )
+        if ok and new_feature:
+            # Tag the card only while it has none (keep-the-tag rule). A
+            # malformed LLM slug is dropped, not a reason to fail the specify.
+            from hermes_cli.kanban_db_graph import set_feature_if_absent
+            try:
+                set_feature_if_absent(conn, task_id, new_feature)
+            except ValueError as feat_exc:
+                logger.info("specify %s: ignoring invalid feature: %s", task_id, feat_exc)
     if not ok:
         # Race: promoted/archived between our read and the write.
         return SpecifyOutcome(task_id, False, "task moved out of triage before promotion")

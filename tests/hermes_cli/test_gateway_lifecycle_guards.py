@@ -136,6 +136,31 @@ def test_stop_refuses_while_sessions_are_live_and_names_them(monkeypatch, record
     assert "--yes: stop proceeds: 2 live session(s) would be interrupted" in capsys.readouterr().out
 
 
+def test_restart_refusal_names_y_as_the_flag_that_skips_it(monkeypatch, recorded, capsys):
+    """``restart --force`` means the served-profile override, not a prompt skip, so the refusal text
+    must name ``-y`` itself — the reader's --force does nothing here (Evan, 2026-11-29)."""
+    _live_gateway(monkeypatch, _WORK)
+    monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+    monkeypatch.setattr(gw, "_installed_service_kind_for", lambda probe: "systemd")
+    service: list = []
+    monkeypatch.setattr(gw, "_service_call", lambda *a, **kw: service.append(a))
+    monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda: None)
+
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(SimpleNamespace(all=False, system=False, force=False, interrupt=False))
+
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert service == [] and recorded == []
+    assert "(--force does not skip this prompt; -y does)" in out
+
+    gw._cmd_restart(SimpleNamespace(all=False, system=False, force=False, interrupt=True))
+    proceed = capsys.readouterr().out
+    assert "--yes: restart proceeds" in proceed
+    assert "Let them finish" not in proceed  # the proceed path drops the whole refusal tail, not part of it
+    assert "(--force does not skip" not in proceed
+
+
 def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monkeypatch, recorded, capsys):
     """A gateway without the control verb still publishes ``active_agents`` in gateway_state.json."""
     from gateway import control_socket
@@ -147,7 +172,7 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda *a, **k: False)
     monkeypatch.setattr(gw, "_installed_service_kind_for", lambda probe: "systemd")
     service: list = []
-    monkeypatch.setattr(gw, "_service_call", lambda *a: service.append(a))
+    monkeypatch.setattr(gw, "_service_call", lambda *a, **kw: service.append(a))
     monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda: None)
 
     with pytest.raises(SystemExit):

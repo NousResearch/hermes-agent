@@ -121,6 +121,23 @@ async def test_get_session_projects_delegate_provenance_without_model_config(
 
 
 @pytest.mark.asyncio
+async def test_session_rows_carry_the_stored_cwd(adapter, session_db):
+    """Listing and single-fetch rows carry the session's stored cwd: the client maps chats to
+    project folders from the listing alone (vory-dev/vory#872), so the field the record holds
+    must cross both client surfaces — a row with no stored cwd reads as None, not absent."""
+    seed_session(session_db, "cwd-row", "api_server", cwd="/work/project-alpha")
+    seed_session(session_db, "no-cwd-row", "api_server")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        listed = (await (await cli.get("/api/sessions")).json())["data"]
+        single = (await (await cli.get("/api/sessions/no-cwd-row")).json())["session"]
+    rows = {row["id"]: row for row in listed}
+    assert rows["cwd-row"]["cwd"] == "/work/project-alpha"
+    assert rows["no-cwd-row"]["cwd"] is None
+    assert single["cwd"] is None
+
+
+@pytest.mark.asyncio
 async def test_session_messages_default_to_latest_bounded_page(adapter, session_db):
     session_id = seed_session(session_db, "bounded-messages", "api_server")
     session_db.messages.replace_transcript(

@@ -4,22 +4,30 @@
 leaves ``pending``; ``GET /api/providers/oauth/nous/handoff?since=&wait=`` holds it until the free
 tier's handoff record changes. Both carry the handoff as fields (``guest_handoff.wire_status``) so
 the desktop can name the apps that moved and the ones to reconnect. Driven through the real FastAPI
-routes against the fake portal ``hermes auth upgrade`` is tested with.
+routes against the fake portal ``hermes auth upgrade`` is tested with. The last tests pin the
+perf-telemetry park contract (card t_d89c2055): a ``wait > 0`` exchange declares
+``X-Hermes-Perf-Kind: long-poll`` and the perf middleware books it ``kind=stream``.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli import anon_auth, guest_handoff
 from hermes_cli.web_server import _SESSION_TOKEN, app
+# Re-exported so its pytest fixture serves the perf-contract tests below (the capture handler,
+# the ENABLED knob and the logger wiring all live with the module that owns the contract).
+from tests.unit.test_perf_telemetry import capture  # fixture reuse
+
 from tests.hermes_cli.test_anon_upgrade import EMAIL, free_account, portal
 
 client = TestClient(app)
 HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
 
-__all__ = ["free_account", "portal"]  # fixtures imported from the CLI test module
+__all__ = ["capture", "free_account", "portal"]  # fixtures re-exported for this module's tests
 
 
 def _poll(session_id: str, wait: float) -> dict:
@@ -125,3 +133,100 @@ def test_the_handoff_route_needs_the_session_token():
 def test_with_no_record_the_handoff_is_idle(portal, since):
     params = {"wait": 0} if since is None else {"since": since, "wait": 0}
     assert _handoff(**params)["state"] == "idle"
+
+
+# ── the perf-telemetry park contract (card t_d89c2055, follow-up of 8959) ────
+
+# The middleware records the NORMALIZED path as op (its scope["route"] lookup answers None behind
+# BaseHTTPMiddleware, so normalize_op is the live lane). The minted session key folds to "*"
+# (normalize_op's opaque-segment rule, cardinality card t_d3ed71a9), so every sign-in shares ONE
+# poll op series instead of minting a fresh one per session.
+_POLL_OP_PREFIX = "op=/api/providers/oauth/nous/poll/"  # era-agnostic line filter
+_POLL_OP = _POLL_OP_PREFIX + "*"  # the ONE folded op series (pinned by the cardinality test)
+
+
+def test_a_parked_poll_declares_the_perf_contract_and_a_plain_read_does_not(portal):
+    """``wait > 0`` is a deliberate park: the reply declares ``X-Hermes-Perf-Kind: long-poll``
+    so the perf middleware moves it out of the request-duration histogram. ``wait=0`` stays a
+    plain read — no declaration, no stream reclassification."""
+    anon_auth.ensure_portal_identity(explicit=True)
+    portal.token_pending = True
+    start = client.post("/api/providers/oauth/nous/start", headers=HEADERS).json()
+    try:
+        parked = client.get(f"/api/providers/oauth/nous/poll/{start['session_id']}",
+                            params={"wait": 0.3}, headers=HEADERS)
+        assert parked.status_code == 200, parked.text
+        assert parked.headers.get("x-hermes-perf-kind") == "long-poll"
+        plain = client.get(f"/api/providers/oauth/nous/poll/{start['session_id']}",
+                           params={"wait": 0}, headers=HEADERS)
+        assert plain.status_code == 200, plain.text
+        assert "x-hermes-perf-kind" not in plain.headers
+    finally:
+        client.delete(f"/api/providers/oauth/sessions/{start['session_id']}", headers=HEADERS)
+
+
+def test_a_parked_handoff_read_declares_the_perf_contract_and_a_plain_read_does_not(monkeypatch):
+    retrying = {"state": "retrying", "updated_at": "t1", "moved_toolkits": [], "dropped_toolkits": []}
+    monkeypatch.setattr(guest_handoff, "handoff_status", lambda: retrying)
+
+    parked = client.get("/api/providers/oauth/nous/handoff",
+                        params={"since": "t1", "wait": 0.2}, headers=HEADERS)
+    assert parked.status_code == 200, parked.text
+    assert parked.headers.get("x-hermes-perf-kind") == "long-poll"
+    plain = client.get("/api/providers/oauth/nous/handoff", headers=HEADERS)
+    assert plain.status_code == 200, plain.text
+    assert "x-hermes-perf-kind" not in plain.headers
+
+
+def test_parked_oauth_reads_are_booked_as_streams_not_slow_requests(portal, capture):
+    """End to end through the REAL perf middleware (TestClient drives the full app): the parked
+    poll emits ONE ``kind=stream`` record on the route's op — the park duration never joins the
+    request-duration family. The same route read with ``wait=0`` stays ``kind=request``."""
+    anon_auth.ensure_portal_identity(explicit=True)
+    portal.token_pending = True
+    start = client.post("/api/providers/oauth/nous/start", headers=HEADERS).json()
+    try:
+        assert _poll(start["session_id"], wait=0.3)["status"] == "pending"
+        assert _poll(start["session_id"], wait=0)["status"] == "pending"
+    finally:
+        client.delete(f"/api/providers/oauth/sessions/{start['session_id']}", headers=HEADERS)
+
+    lines = [ln for ln in capture.lines() if _POLL_OP_PREFIX in ln]
+    parked_lines = [ln for ln in lines if "kind=stream" in ln]
+    request_lines = [ln for ln in lines if "kind=request" in ln]
+    assert len(parked_lines) == 1, lines
+    assert " ms=" in parked_lines[0] and "status=200" in parked_lines[0], parked_lines
+    assert "frames=" not in parked_lines[0] and "ttfb_ms=" not in parked_lines[0], parked_lines
+    assert len(request_lines) == 1, lines
+
+
+def test_two_sign_ins_book_into_one_bounded_poll_op_series(portal, capture):
+    """Cardinality contract (card t_d3ed71a9): two sign-ins mint two session keys, yet every
+    exchange through the REAL middleware — parked poll, plain read, session DELETE — books the
+    ONE folded op series. A minted key appearing in any line would mint a fresh Prometheus op
+    series per interactive sign-in (unbounded cardinality on a low-traffic route)."""
+    anon_auth.ensure_portal_identity(explicit=True)
+    portal.token_pending = True
+    first = client.post("/api/providers/oauth/nous/start", headers=HEADERS).json()
+    second = client.post("/api/providers/oauth/nous/start", headers=HEADERS).json()
+    assert first["session_id"] != second["session_id"]
+    try:
+        _poll(first["session_id"], wait=0.3)  # kind=stream (the deliberate park)
+        _poll(second["session_id"], wait=0)  # kind=request (plain read)
+    finally:
+        for sid in (first["session_id"], second["session_id"]):
+            assert client.delete(f"/api/providers/oauth/sessions/{sid}",
+                                 headers=HEADERS).status_code == 200
+
+    lines = capture.lines()
+    for sid in (first["session_id"], second["session_id"]):
+        assert not any(sid in ln for ln in lines), lines
+    poll_ops = {m.group(1) for ln in lines
+                if (m := re.search(r"\bop=(\S+)", ln)) and "/oauth/nous/poll/" in m.group(1)}
+    session_ops = {m.group(1) for ln in lines
+                   if (m := re.search(r"\bop=(\S+)", ln)) and "/oauth/sessions/" in m.group(1)}
+    assert poll_ops == {"/api/providers/oauth/nous/poll/*"}, lines
+    assert session_ops == {"/api/providers/oauth/sessions/*"}, lines
+    poll_lines = [ln for ln in lines if _POLL_OP in ln]
+    assert len(poll_lines) == 2, lines
+    assert any("kind=stream" in ln for ln in poll_lines) and any("kind=request" in ln for ln in poll_lines), lines

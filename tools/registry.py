@@ -11,6 +11,7 @@ import importlib
 import inspect
 import json
 import logging
+import queue
 import sys
 import threading
 import time
@@ -267,6 +268,12 @@ _OVERRIDE_DENIED_MSG = (
 # failure persisting past the window is honored so a dead backend stops advertising tools.
 
 _CHECK_FN_TTL_SECONDS = 30.0
+# How long an EXPIRED verdict may still answer while a background refresh re-probes it
+# (stale-while-revalidate). Voice turns arrive sparser than the fresh TTL, and every miss ran its
+# probe serially on the turn's critical path: one measured turn logged 17 "returned False" probes
+# across 7.7 s before the model saw a request. Past this cap the entry is gone and the next caller
+# re-probes — a process that idled overnight must not answer from a stale verdict either.
+_CHECK_FN_STALE_MAX_SECONDS = 900.0
 # Grace window after a success in which a failure counts as a flake; kept short
 # so a genuinely-down backend is reflected within a couple of turns.
 _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
@@ -326,9 +333,10 @@ def _fn_label(fn: Callable) -> object:
 
 
 def _prune_check_fn_caches(now: float) -> None:
-    """Expire stale entries and cap profile-dimensional cache growth. Caller holds the lock."""
+    """Drop verdicts past the STALE window (expired-but-stale-usable ones stay: they are what the
+    background refresh answers from) and cap profile-dimensional cache growth. Caller holds the lock."""
     for cache, ttl, stamp in (
-        (_check_fn_cache, _CHECK_FN_TTL_SECONDS, lambda v: v[0]),
+        (_check_fn_cache, _CHECK_FN_STALE_MAX_SECONDS, lambda v: v[0]),
         (_check_fn_last_good, _CHECK_FN_FAILURE_GRACE_SECONDS, lambda v: v)):
         for key, value in list(cache.items()):
             if now - stamp(value) >= ttl:
@@ -478,8 +486,79 @@ def _run_check_fn_uncached(fn: Callable) -> bool:
     return False
 
 
+# ---- stale-while-revalidate background refresh -------------------------------
+# One serialized daemon drainer re-probes expired entries on behalf of stale-serving callers.
+# Serialized on purpose: the probes are external-state I/O and these boxes run CPU-oversubscribed
+# (the measured sweep ran at load1 57-82) — the sweep must not be re-priced as a parallel burst.
+# Each re-probe rides the existing per-probe budget; single-flight per key lives in
+# _check_fn_refreshing. A thread that cannot start is a degraded mode, not a correctness bug:
+# stale reads keep answering and every later stale read re-attempts the schedule.
+_refresh_queue: "queue.Queue" = queue.Queue()
+_check_fn_refreshing: set = set()  # keys with a refresh queued or running; guarded by the cache lock
+_refresh_worker_lock = threading.Lock()
+_refresh_worker_alive = False
+
+
+def _schedule_check_fn_refresh(fn: Callable, cache_key: tuple) -> None:
+    """Hand one re-probe to the refresh drainer, running it in the scheduling caller's context
+    so the multiplex profile identity rides along on its contextvars."""
+    global _refresh_worker_alive
+    ctx = copy_context()
+    with _refresh_worker_lock:
+        _refresh_queue.put((ctx, fn, cache_key))
+        if not _refresh_worker_alive:
+            _refresh_worker_alive = True
+            try:
+                _ProbeThread(target=_drain_check_fn_refreshes, name="check-fn-refresh", daemon=True).start()
+            except BaseException:  # health: allow BLE001 -- no thread capacity; later stale reads retry
+                _refresh_worker_alive = False
+                while True:
+                    try:
+                        _refresh_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                with _check_fn_cache_lock:
+                    _check_fn_refreshing.clear()
+
+
+def _drain_check_fn_refreshes() -> None:
+    """Run queued re-probes one at a time, then retire so idle processes hold no thread. Items
+    are taken under ``_refresh_worker_lock`` — the same lock every producer holds while
+    enqueueing — so a put that races this drainer's exit always sees (and is seen by) the
+    liveness flip. The drainer must not be killable by its task content: ``_call_check_fn``
+    re-raises BaseException from the probe on purpose (sync callers must see it), and
+    ``_probe_and_record_check_fn`` only absorbs ``Exception``, so the per-item catch below is
+    what keeps ONE poison probe from wedging every later refresh for the process lifetime."""
+    global _refresh_worker_alive
+    while True:
+        with _refresh_worker_lock:
+            try:
+                ctx, fn, cache_key = _refresh_queue.get_nowait()
+            except queue.Empty:
+                _refresh_worker_alive = False
+                return
+        try:
+            ctx.run(_probe_and_record_check_fn, fn, cache_key, True)
+        except BaseException:  # health: allow BLE001 -- backstop for BaseException re-raises; the drainer outlives any single probe
+            logger.exception(
+                "check_fn %s broke its background refresh; verdict unchanged, later stale "
+                "reads keep re-scheduling", _fn_label(fn))
+        finally:
+            with _check_fn_cache_lock:
+                _check_fn_refreshing.discard(cache_key)
+
+
 def _check_fn_cached(fn: Callable) -> bool:
-    """Return bool(fn()), TTL-cached across calls."""
+    """Return bool(fn()), TTL-cached across calls. An entry past its fresh window but inside the
+    stale window answers immediately with its recorded verdict while ONE background refresh
+    re-probes: a turn arriving sparser than the TTL must never pay the serial probe sweep on its
+    own path (voice-lane defect — 17 checks, 7.7 s, one turn-build).
+
+    Stale serving is asymmetric, mirroring the failure machinery rather than overriding it:
+    a stale False only ever keeps a tool hidden (conservative), so it always serves; a stale
+    True serves only inside ``_CHECK_FN_FAILURE_GRACE_SECONDS`` of the last success — past that
+    the caller re-probes synchronously, because the grace window is the pinned bound for how
+    long a dead backend may stay advertised."""
     now = time.monotonic()
     if fn in _NO_CACHE_CHECK_FNS:
         return _run_check_fn_uncached(fn)
@@ -487,19 +566,61 @@ def _check_fn_cached(fn: Callable) -> bool:
     if scope == CHECK_FN_CACHE_BYPASS:
         return _run_check_fn_uncached(fn)
     cache_key = (fn, scope)
+    memo_deadline = None
+    serve_stale = _UNSET
     with _check_fn_cache_lock:
-        _prune_check_fn_caches(now)  # leaves only entries within TTL
+        _prune_check_fn_caches(now)  # leaves entries usable as fresh or stale material
         cached = _check_fn_cache.get(cache_key)
         if cached is not None:
-            _note_verdict_expiry(cached[0] + _CHECK_FN_TTL_SECONDS)
-            return cached[1]
+            stamp, verdict = cached
+            if now - stamp < _CHECK_FN_TTL_SECONDS:
+                memo_deadline = stamp + _CHECK_FN_TTL_SECONDS
+            elif not verdict:
+                serve_stale = False
+            else:
+                last_good = _check_fn_last_good.get(cache_key)
+                if last_good is not None and now - last_good < _CHECK_FN_FAILURE_GRACE_SECONDS:
+                    serve_stale = True
+                    memo_deadline = min(now + _CHECK_FN_GRACE_REUSE_SECONDS,
+                                        last_good + _CHECK_FN_FAILURE_GRACE_SECONDS)
+    if memo_deadline is not None and serve_stale is _UNSET:
+        _note_verdict_expiry(memo_deadline)
+        return cached[1]
+    if serve_stale is not _UNSET:
+        return _serve_stale_check_fn(fn, cache_key, serve_stale, memo_deadline
+                                     if memo_deadline is not None
+                                     else now + _CHECK_FN_GRACE_REUSE_SECONDS)
+    return _probe_and_record_check_fn(fn, cache_key)
+
+
+def _serve_stale_check_fn(fn: Callable, cache_key: tuple, verdict: bool, memo_deadline: float) -> bool:
+    """Answer with the expired-but-recent verdict and re-probe off the caller's thread. The
+    stale answer may keep a tool list built on it alive for at most ``memo_deadline`` — the same
+    bound a grace-served True uses — so a flipped verdict reaches the catalog within one refresh
+    cycle. Single-flight: only the caller that claims the key schedules the refresh."""
+    schedule = False
+    with _check_fn_cache_lock:
+        if cache_key not in _check_fn_refreshing:
+            _check_fn_refreshing.add(cache_key)
+            schedule = True
+    if schedule:
+        _schedule_check_fn_refresh(fn, cache_key)
+    _note_verdict_expiry(memo_deadline)
+    return verdict
+
+
+def _probe_and_record_check_fn(fn: Callable, cache_key: tuple, background: bool = False) -> bool:
+    """Run the probe under its budget and record the verdict (the cache-miss body, shared by the
+    blocking path and the background refresh). On the background path no verdict window is
+    noted: the refresher runs in a COPY of some caller's context, and the window sink is a shared
+    list — mutating it from here would shorten a window another thread is still using."""
     exc_info = None
     timed_out = False
     try:
         value, outcome = _call_check_fn(fn), "returned False"
     except CheckFnTimeout as exc:
         value, outcome, timed_out = False, str(exc), True
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- traceback IS logged: kept as exc_info for the verdict log below
         # Keep the exception for the verdict log below (emitted outside this block, where
         # ``exc_info=True`` would resolve to nothing): a check_fn that raises is a bug in the probe
         # or its resolver, and a bare "raised" verdict reads as "nothing configured" (#87950).
@@ -515,12 +636,25 @@ def _check_fn_cached(fn: Callable) -> bool:
             _check_fn_last_good[cache_key] = now
             _check_fn_ever_good.add(cache_key)
             _check_fn_cache[cache_key] = (now, True)
-            _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
+            if not background:
+                _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
             return True
         last_good = _check_fn_last_good.get(cache_key)
         if last_good is not None and now - last_good < _CHECK_FN_FAILURE_GRACE_SECONDS:
             # Recent success → flake: serve last-good True, do NOT cache (next direct check re-probes).
-            _note_verdict_expiry(min(now + _CHECK_FN_GRACE_REUSE_SECONDS, last_good + _CHECK_FN_FAILURE_GRACE_SECONDS))
+            if background:
+                # Re-stamp so the entry's remaining FRESH window (and the catalog-reuse bound it
+                # gets, stamp + TTL) ends exactly where a grace-served True's reuse would:
+                # min(now + GRACE_REUSE, last_good + FAILURE_GRACE). Caching a full fresh window
+                # for a flake would advertise a flaky backend for a whole TTL past each flake.
+                # NOT last_good: a backend that stays down must still be honored the moment its
+                # grace window ends, and moving last_good on a flake would extend it forever.
+                _check_fn_cache[cache_key] = (
+                    min(now + _CHECK_FN_GRACE_REUSE_SECONDS,
+                        last_good + _CHECK_FN_FAILURE_GRACE_SECONDS) - _CHECK_FN_TTL_SECONDS,
+                    True)
+            if not background:
+                _note_verdict_expiry(min(now + _CHECK_FN_GRACE_REUSE_SECONDS, last_good + _CHECK_FN_FAILURE_GRACE_SECONDS))
             logger.warning(
                 "check_fn %s failed (%s) within %.0fs of last success; "
                 "treating as transient and keeping tool(s) available",
@@ -548,7 +682,8 @@ def _check_fn_cached(fn: Callable) -> bool:
                 "check_fn %s %s; dependent tools will be unavailable this turn", _fn_label(fn), outcome,
                 exc_info=exc_info)
         _check_fn_cache[cache_key] = (now, False)
-        _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
+        if not background:
+            _note_verdict_expiry(now + _CHECK_FN_TTL_SECONDS)
         return False
 
 
@@ -578,6 +713,9 @@ def invalidate_check_fn_cache() -> None:
         _check_fn_last_good.clear()
         _check_fn_ever_good.clear()
         _check_fn_core_drop_warned.clear()
+        # Stale material is gone; a queued refresh for a dropped verdict must not block the
+        # next stale read from scheduling its own (an already-running one just re-probes truth).
+        _check_fn_refreshing.clear()
 
 
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:

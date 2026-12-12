@@ -17,7 +17,8 @@ def _uncached_sidebar(monkeypatch):
     from hermes_cli.web_routers import profiles as profiles_routes
 
     monkeypatch.setattr(profiles_routes, "_SIDEBAR_CACHE_TTL_SECONDS", 0.0)
-    profiles_routes._sidebar_profile_cache_clear()
+    from tui_gateway import session_list_cache
+    session_list_cache.reset()  # t_15ff704c: the sidebar rides the shared caches now
     profiles_routes._profile_read_warned.clear()
 
 

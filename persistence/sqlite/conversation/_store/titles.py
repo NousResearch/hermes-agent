@@ -115,6 +115,10 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
         "UPDATE sessions SET title = ?, title_source = ? WHERE id = ? AND title IS ? AND title_source IS ?",
         (title, source if title else None, session_id, current["title"], current["title_source"]),
     ).rowcount
+    if changed:  # 8915 v3 identity tap: the row's displayed title moved (and any id it freed)
+        holder.note_list_mutation(session_id)
+        for _freed in affected:
+            holder.note_list_mutation(_freed)
     return [*affected, session_id] if changed else affected
 
 

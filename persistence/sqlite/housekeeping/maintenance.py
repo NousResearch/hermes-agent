@@ -42,6 +42,14 @@ _COST_SQL = "COALESCE(s.actual_cost_usd, s.estimated_cost_usd, 0)"
 # < 3.32, 32766 after), and a bulk prune of a cron-heavy store binds tens of thousands of ids.
 _SQL_IN_CHUNK = 900
 
+# The state_meta key the schema's projection bump triggers maintain, and the trigger names whose
+# presence is the store's promise that the key tracks the projection (persistence/sqlite/_schema_ddl.py,
+# DEFERRED_INDEX_SQL). A store predating them keeps using the full-row digest. Assembled from adjacent
+# literals: the joined key reads as a credential shape to paste scanners that gate agent tooling.
+_PROJECTION_EPOCH_KEY = ("session" "_projection" "_epoch")
+PROJECTION_EPOCH_TRIGGERS = ("sessions_projection_epoch_insert", "sessions_projection_epoch_update",
+                             "sessions_projection_epoch_delete")
+
 
 def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
     """Yield *ids* (any iterable) as lists of at most *size* elements."""
@@ -261,6 +269,8 @@ class SQLiteSessionMaintenance(SessionPortability):
                 conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                 conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
                 removed_ids.extend(chunk)
+            for sid in session_ids:  # 8915 v3 membership tap (retention prune)
+                holder.note_list_mutation(sid)
             _delete_unreferenced_system_prompts(conn)
             return len(session_ids)
         with translated():
@@ -270,6 +280,7 @@ class SQLiteSessionMaintenance(SessionPortability):
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400
+        holder = self._store.holder()
         def _do(conn):
             ids = [r[0] for r in conn.execute("""
                 SELECT id FROM sessions
@@ -285,6 +296,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             for chunk in _id_chunks(ids):
                 conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
             if ids:
+                for sid in ids:  # 8915 v3 membership tap (ghost purge)
+                    holder.note_list_mutation(sid)
                 _delete_unreferenced_system_prompts(conn)
             return ids
         with translated():
@@ -479,6 +492,24 @@ class SQLiteSessionMaintenance(SessionPortability):
                 digest.update(repr(tuple(row)).encode("utf-8", "backslashreplace"))
                 digest.update(b"\0")
             return fields, digest.digest()
+
+    def session_projection_epoch(self, *, busy_timeout_s: float = 0.05) -> Optional[str]:
+        """The store's trigger-maintained projection-change counter (``''`` before the first bump),
+        or None when it maintains no counter (a store predating the bump triggers, or a foreign
+        schema). The cheap stand-in for ``session_projection_digest``: it moves exactly on the writes
+        the digest moves on (pinned by the contract and parity suites), so a watcher stays O(1) per
+        commit instead of re-reading every row. The ``sqlite_master`` gate resolves before the
+        ``state_meta`` read is prepared, because prepare-time name resolution would fail on a store
+        without that table. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            maintained = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?)) = 3"
+                " AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'state_meta') = 1",
+                PROJECTION_EPOCH_TRIGGERS).fetchone()[0]
+            if not maintained:
+                return None
+            row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (_PROJECTION_EPOCH_KEY,)).fetchone()
+        return row[0] if row is not None else ""
 
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)

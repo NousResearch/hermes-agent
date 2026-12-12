@@ -108,8 +108,8 @@ def format_drain_report(work: Optional[list], *, remaining_s: float, home: Optio
             # approval/clarify is answered from a client, not waited out.
             lines.append("     a chat turn waiting on an approval or clarify question can be answered now: "
                          f"open it with `{_tui_command(home)}` (resume the session)")
-        lines.append("     finish or kill the work above to restart now, or `hermes update --force` "
-                     "to stop it now")
+        lines.append("     finish or kill the work above to restart now, or `hermes gateway restart "
+                     "--interrupt` to stop it now")
     return "\n".join(lines)
 
 

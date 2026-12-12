@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from hermes_cli import _startup_fast, gateway_service_owner, setup_platforms
+from hermes_cli import _startup_fast, gateway_lifecycle_guards, gateway_service_owner, setup_platforms
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -3633,7 +3633,7 @@ def systemd_stop(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service stopped")
 
 
-def systemd_restart(system: bool = False):
+def systemd_restart(system: bool = False, *, interrupt: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
     # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; its os.environ mutation
@@ -3659,7 +3659,7 @@ def systemd_restart(system: bool = False):
         _wait_for_systemd_service_restart(system=system, previous_pid=pid)
         return
     if pid is not None:
-        service_action = _systemd_graceful_restart_action(system, pid)
+        service_action = "restart" if interrupt else _systemd_graceful_restart_action(system, pid)
         if service_action:
             _systemd_reset_and_run(service_action, system=system, previous_pid=pid)
         return
@@ -4713,16 +4713,16 @@ def _service_backend(*, windows: bool = True) -> str | None:
     return None
 
 
-def _service_call(backend: str, verb: str, system: bool | None = False) -> None:
+def _service_call(backend: str, verb: str, system: bool | None = False, *, interrupt: bool = False) -> None:
     """Run ``verb`` (start/stop/restart/uninstall) on ``backend``. Names resolve at call time so tests
-    can monkeypatch them; only systemd takes a scope, and ``system=None`` omits it (wizard restart).
-    Each systemd/launchd verb refuses a definition pinning another HERMES_HOME itself."""
+    can monkeypatch them; only systemd takes a scope, ``system=None`` omits it (wizard restart); each
+    systemd/launchd verb refuses a definition pinning another HERMES_HOME itself. ``interrupt`` = live-session consent: the systemd/launchd restart takes the immediate-stop path, never wait-for-idle."""
     if backend == "windows":
-        return getattr(_gw_windows(), verb)()
+        return getattr(_gw_windows(), verb)()  # restart() is stop + force-kill: there is no wait to consent past
     if backend == "launchd":
-        return globals()[f"launchd_{verb}"]()
-    fn = globals()[f"systemd_{verb}"]
-    return fn() if system is None else fn(system=system)
+        return globals()[f"launchd_{verb}"](**gateway_lifecycle_guards.restart_consent_kwargs(verb, interrupt))
+    return globals()[f"systemd_{verb}"](**({"system": system} if system is not None else {}),
+                                         **gateway_lifecycle_guards.restart_consent_kwargs(verb, interrupt))
 
 
 
@@ -5247,8 +5247,7 @@ def _cmd_stop(args):
         print(f"    hermes {owner_flag}gateway stop      # takes every served profile offline")
         print(f"    hermes {owner_flag}gateway restart")
         sys.exit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
-    from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
-    refuse_while_sessions_live("stop", args)
+    gateway_lifecycle_guards.refuse_while_sessions_live("stop", args)
     # Under s6 a bare pkill is seen as a crash and restarted; go through the supervisor.
     if stop_all and _dispatch_all_via_service_manager_if_s6("stop"):
         return
@@ -5363,8 +5362,7 @@ def _cmd_restart(args):
     # unreachable for `-p X gateway restart --all` (it printed a bare `gateway restart` instead).
     if not restart_all:
         _guard_named_profile_under_multiplexer(force=force)
-    from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
-    refuse_while_sessions_live("restart", args)
+    gateway_lifecycle_guards.refuse_while_sessions_live("restart", args)
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):
@@ -5388,7 +5386,9 @@ def _cmd_restart(args):
     if kind is not None:
         swallow = (RuntimeError, OSError) if kind == "windows" else ()
         try:
-            _service_call(kind, "restart", system)
+            # args.interrupt is set by -y/--yes/--interrupt or by a tty "yes" at the guard above:
+            # consent means immediate stop, so the systemd/launchd restart skips the wait-for-idle drain.
+            _service_call(kind, "restart", system, interrupt=getattr(args, "interrupt", False))
             return
         except (subprocess.CalledProcessError, *swallow):
             pass

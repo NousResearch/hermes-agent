@@ -5,14 +5,17 @@ hotspots can be found after the fact ("a fuckton of small requests can tip the s
 per-caller frequency attribution is why raw records exist and why ``conn`` is required). The
 contract lives in elight/llmbox ``docs/adr/ADR-293-perf-telemetry-two-artefacts-knob-gated-log-always-on-metrics.md``;
 this module implements the raw-log half (Decisions 1-6). The always-on metrics half (Decision 7)
-hangs off the same completion points: every record funnels through :func:`emit`, which is where a
-metrics increment would join — do not widen the call sites.
+hangs off the same completion points: every record funnels through :func:`emit`, which bumps the
+``perf_metrics`` registry BEFORE the ENABLED check — the knob never gates an increment, only the
+log line. Do not widen the call sites.
 
 Gate (Decision 1, final ruling 2026-12-09): the env knob ``HERMES_PERF_TELEMETRY`` (truthy) is the
-SOLE trigger, parsed at import like ``HERMES_RPC_SLOW_MS``. ``logging.level`` plays no role in
-either direction. With the gate off the hot path costs one boolean: hooks call :func:`now` (returns
-``None`` when disabled, no clock read, no field work) and every ``finish_*`` helper no-ops on a
-``None`` stamp.
+SOLE trigger for the RAW LOG, parsed at import like ``HERMES_RPC_SLOW_MS``. ``logging.level`` plays
+no role in either direction. Decision 7 (landed 2026-12-10) rules the measurement cost itself
+always-on: :func:`now` always reads the monotonic clock and the ``finish_*`` helpers always build
+the record, so gate-off the remaining cost is the ``ENABLED`` check that drops the record line plus
+the always-on bucket increments (cost ceiling: the rpc_metrics baseline — escalate above it, never
+silently re-gate).
 
 Emission (Decision 3): single logfmt lines on the dedicated ``hermes.telemetry`` logger, routed
 through the existing hermes_logging queue listener into its OWN capped rotating file
@@ -34,6 +37,7 @@ import threading
 import time
 from typing import Any
 
+import perf_metrics
 from utils.env import env_var_enabled
 
 # Parsed at import (same convention as rpc_metrics' _SLOW_MS); tests monkeypatch this attribute.
@@ -51,6 +55,17 @@ _installed = False
 # Counts swallowed emit failures (never logged: see emit's last-resort except). Read by tests/diagnostics.
 _EMIT_FAILED = 0
 
+# ── long-poll declaration contract (card 8959) ───────────────────────────────
+# A handler that parks on purpose (long-poll: answers once work arrives, e.g. the conduit
+# plugin's /pc/next) declares it on the RESPONSE: ``X-Hermes-Perf-Kind: long-poll``. The
+# dashboard middleware then records the exchange in the stream-aggregate family
+# (finish_http's long_poll branch) instead of the request-duration histogram — a by-design
+# wait is not a slow request. The header survives the plugin-host forward (which drops only
+# Set-Cookie/content-length/transfer-encoding/connection), so hosted plugins opt in with a
+# plain ``response.headers[...]`` assignment.
+PERF_KIND_HEADER = "x-hermes-perf-kind"
+PERF_KIND_LONG_POLL = "long-poll"
+
 # ── op normalization (part of the contract) ─────────────────────────────────
 # Query strings never ride (auth/session tokens live in them); high-cardinality path segments
 # fold to "*" so route cardinality cannot eat the file's cap.
@@ -58,8 +73,15 @@ _QUERY_SPLIT = re.compile(r"[?#]")
 _PROFILE_PREFIX_RE = re.compile(r"^/p/[^/]+(?=/|$)")
 _MODEL_SLUG_RE = re.compile(r"^(/v1/models)/[^/]+")
 # Numeric ids, hex/uuid-ish tokens (>=16 chars of hex/dash), minted session keys
-# (``\d{8}_\d{6}_[0-9a-f]{6}``), and opaque relay/turn hex ids all read as dynamic.
-_DYNAMIC_SEGMENT_RE = re.compile(r"^(?:\d+|[0-9a-fA-F][0-9a-fA-F-]{15,}|\d{8}_\d{6}_[0-9a-f]{6})$")
+# (``\d{8}_\d{6}_[0-9a-f]{6}``), opaque relay/turn hex ids, and base64url-opaque tokens
+# (>=20 chars of ``[A-Za-z0-9_-]`` — the ``secrets.token_urlsafe`` alphabet, e.g. the 22-char
+# OAuth session keys riding ``/oauth/{provider}/poll/{sid}`` and ``/oauth/sessions/{sid}``)
+# all read as dynamic. The 20-char floor is above every literal route segment live on the
+# dashboard as of 2026-12-11 (route-table census: longest is 19, ``gateway-connections``),
+# so route names keep their spelling (card t_d3ed71a9).
+_DYNAMIC_SEGMENT_RE = re.compile(
+    r"^(?:\d+|[0-9a-fA-F][0-9a-fA-F-]{15,}|\d{8}_\d{6}_[0-9a-f]{6}|[A-Za-z0-9_-]{20,})$"
+)
 
 
 def normalize_op(path: str) -> str:
@@ -160,18 +182,30 @@ def install(log_dir: Any = None) -> bool:
         return True
 
 
-def now() -> float | None:
-    """Monotonic stamp for a starting exchange, or ``None`` when the gate is off.
+def now() -> float:
+    """Monotonic stamp for a starting exchange.
 
-    ``None`` must be threaded to the matching ``finish_*`` call; every helper no-ops on it, so a
-    disabled gate costs one attribute read plus a function call on the hot path.
+    ALWAYS reads the clock (ADR-293 Decision 7): the always-on metrics half bumps from
+    the same completion points, so it needs every exchange's duration whether or not the
+    raw-log knob is on. The knob now gates only the writing of the log RECORD — Decision 1
+    survives for the raw log (``emit`` still drops records when ``ENABLED`` is false); the
+    ruled-in always-on cost is this monotonic read plus the bucket increments, the same
+    order as the always-on ``rpc_metrics`` accounting. A ``None`` stamp stays the caller's
+    explicit opt-out (the helpers no-op on it), not a gate state.
     """
-    return time.monotonic() if ENABLED else None
+    return time.monotonic()
 
 
 def emit(*, proto: str, surface: str, op: str, conn: str, kind: str = "request",
          ms: float | None = None, status: Any = None, **extra: Any) -> None:
-    """Write one Decision-3 record. Never raises: telemetry must not break the reply it measures."""
+    """Record one completed exchange: ALWAYS bumps the metrics registry (Decision 7),
+    then writes the raw log record when the knob is on. Never raises: telemetry must
+    not break the reply it measures."""
+    # ADR-293 Decision 7: the always-on half joins HERE, above the ENABLED check —
+    # the knob gates the log RECORD only. observe() swallows its own errors.
+    perf_metrics.observe(kind=kind, proto=proto, surface=surface, op=op, ms=ms,
+                         status=status, ttfb_ms=extra.get("ttfb_ms"),
+                         frames=extra.get("frames"))
     if not ENABLED:
         return
     try:
@@ -296,15 +330,28 @@ def finish_pool(t0_submit: float | None, method: str, transport: Any, resp: Any)
 
 
 def finish_http(t0: float | None, *, surface: str, path: str, route: str | None,
-                conn: str, status: Any, streaming: bool = False,
+                conn: str, status: Any, streaming: bool = False, long_poll: bool = False,
                 proto: str = "http") -> None:
     """ASGI (dashboard/uvicorn) request closed. Streaming responses (SSE push lanes) are counted,
-    never timed at header time — an SSE response returning fast says nothing about the stream."""
+    never timed at header time — an SSE response returning fast says nothing about the stream.
+
+    A ``long_poll`` response (declared via :data:`PERF_KIND_HEADER`) is a deliberate park that
+    answers once work arrives: Decision-2 stream semantics apply — ONE timed aggregate at close
+    (kind=stream, duration only; a long-poll delivers one body, so ttfb_ms/frames would read
+    as noise), never a request-duration observation. Deliberate waits belong in the stream
+    family, not the request histogram (card 8959: /pc/next's by-design 25 s park was 6% of
+    gateway service-time). ``streaming`` wins: an SSE lane that also declares long-poll keeps
+    the out-of-scope rule.
+    """
     if t0 is None:
         return
     op = route if route else normalize_op(path)
     if streaming:
         emit(proto=proto, surface=surface, op=op, conn=conn, kind="event-count", status=status)
+        return
+    if long_poll:
+        emit(proto=proto, surface=surface, op=op, conn=conn, kind="stream",
+             ms=(time.monotonic() - t0) * 1000.0, status=status)
         return
     emit(proto=proto, surface=surface, op=op, conn=conn,
          ms=(time.monotonic() - t0) * 1000.0, status=status)
@@ -313,8 +360,9 @@ def finish_http(t0: float | None, *, surface: str, path: str, route: str | None,
 def finish_relay(t0: float | None, transport: Any, action: Any, status: str) -> None:
     """Relay outbound round trip settled (send stamp → future resolve / timeout / failure).
 
-    Takes the raw ``action``/transport so a disabled gate does no field work at all (Decision 1):
-    op extraction and the conn tag happen strictly after the ``t0 is None`` check.
+    Takes the raw ``action``/transport so field work (op extraction, conn tag) happens
+    strictly inside this helper — after the ``t0 is None`` opt-out — keeping the hook site
+    to one cheap call on the send path.
     """
     if t0 is None:
         return
@@ -344,8 +392,8 @@ def note_turn_stream_closed(segments: Any, sid: str, session: dict, *,
     been superseded by a newer turn's cursor — the caller only invokes this for the cursor it
     popped, so a stale cursor never reports.
     """
-    if not ENABLED:
-        return
+    # No ENABLED check here: the turn's stream aggregate is metrics fuel too (Decision 7),
+    # and finish_stream drops the raw record itself when the knob is off.
     transport = session.get("transport")
     t0_s = getattr(segments, "t0_s", None)
     first_delta_s = getattr(segments, "first_delta_s", None)

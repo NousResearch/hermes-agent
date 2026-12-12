@@ -12,7 +12,7 @@ programs that read the same module (`hermes_cli/pr_pipeline.py`) so they cannot 
 | Piece | What it is | Why it exists |
 | --- | --- | --- |
 | `.woodpecker/gate.yaml` step `rollback-plan` → `scripts/check_pr_rollback.py` | CI check that fails a PR whose GitHub body has no concrete `## Rollback` section | A prompt-only rule gets skipped by cheaper models about a third of the time (Evan, 2026-12-04), so the rule is enforced in CI, not asked politely |
-| `python -m hermes_cli.deploy_gate` | ops's pre-merge gate: exit 0 = merge-go, 2 = refused, 3 = cannot-decide (treated as refused) | The reviewer's verdict, GitHub's CI state, and the rollback rule are re-checked mechanically at merge time — a stale green does not survive a pushed fix |
+| `python -m hermes_cli.deploy_gate` | ops's pre-merge gate: exit 0 = merge-go, 2 = refused, 3 = cannot-decide (treated as refused) | The reviewer's verdict, GitHub's CI state, the rollback rule, and main-drift (origin's base tip must still be an ancestor of the PR head) are re-checked mechanically at merge time — a stale green does not survive a pushed fix, and neither does a stale base |
 
 ## The hand-off (who moves what)
 
@@ -69,10 +69,18 @@ runbook carries the fleet-specific steps around it.
 
    It checks, against the live board and GitHub: latest reviewer verdict is `go`;
    GitHub's combined status is `success` at the PR's **current** head; the PR body has
-   `## Rollback` with concrete steps. Exit 0 only when all three hold. Exit 2 refuses
-   with reasons; exit 3 (GitHub or board unreadable) is treated exactly like a refusal —
-   a gate that skips on trouble gates nothing. Paste the `[gate]` evidence lines in a
-   card comment either way.
+   `## Rollback` with concrete steps; and — probed with `git` in the checkout you run
+   from (or `--repo-dir <path>`, which must be a checkout **of the PR's repo**) — the
+   freshly fetched `origin/<base>` tip is still an **ancestor** of the PR head. Ancestor
+   means the merge product equals the reviewed bytes; a branch that already folded
+   current main passes, a branch behind main does not: the gate then refuses with
+   `[gate] main drifted <base>..<tip> since review` — fold current main into the branch,
+   re-gate CI at the new head, and return the card to the reviewer for a fresh review
+   (never merge on a stale base: two review chains were voided that way,
+   hermes-reconciler#27 and ops-scripts#23). Exit 0 only when all four hold. Exit 2
+   refuses with reasons; exit 3 (GitHub, board, or probe unreadable) is treated exactly
+   like a refusal — a gate that skips on trouble gates nothing. Paste the `[gate]`
+   evidence lines in a card comment either way.
 2. **Merge** the reviewed head to `main` (a normal merge — never force-push, never
    rewrite the reviewed branch). Record the merge commit on the card.
 3. **Deploy** following the card's `## Deploy steps`. If the card carries none, stop
@@ -91,6 +99,28 @@ runbook carries the fleet-specific steps around it.
    (`hermes kanban reassign <task> principal-engineer` from the operator shell — worker
    shells are fenced from CLI board mutations — plus a comment saying what failed). Do
    not "fix forward" on a failed deploy without a fresh review.
+
+## After a merge to main: update the stale branches (deployer + authors)
+
+Every merge to `main` moves the base out from under every other open PR. The
+Woodpecker clone holds only the PR's own ref, so an open PR whose branch predates
+the merge is **behind**: its `divergence-guard` step prints
+`note: PR branch does not contain base <sha> (behind main)` and — since card
+t_97702c9c — judges the PR's own merge-base diff instead of dying, but the branch
+still needs an update to gate against current main (the health ratchet measures
+against pins main may have moved). Deployer/author step after any main merge, for
+each open PR that must ship next:
+
+```bash
+gh pr update-branch --repo elight/hermes-agent <n>   # GitHub-side merge of main into the PR branch
+# or, from the author's worktree (never a rebase of a reviewed head):
+git merge origin/main && git push
+```
+
+Landing a guard/gate fix on `main` does NOT unstick older open PRs by itself: each
+PR runs the CI steps from **its own tree**, so the update above is what moves a
+stale PR onto the fixed bytes. The branch update moves the head, so the poller
+re-gates it on its own — no nudge needed.
 
 ## The Rollback rule (CI-enforced)
 

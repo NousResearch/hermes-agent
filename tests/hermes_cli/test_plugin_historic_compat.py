@@ -48,7 +48,15 @@ def test_candidate_member_dirs_preserves_proposed_home_order_and_extras(isolated
     if active is not None:
         expected[active == "profile"] = selected_home / "plugins" / "new"
     extra_existing = expected[0]
-    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    # PM's cross-process declaration cache (a225a13fb6) is home state a read may legitimately
+    # create, same category as the install-state dirs the transaction test below protects. The
+    # invariant here: discovery mutates no plugin selection or config file.
+    from pm.declaration_cache import CACHE_FILE_NAME
+
+    def _home_files():
+        return {p: p.read_bytes() for p in home.rglob("*") if p.is_file() and p.name != CACHE_FILE_NAME}
+
+    before = _home_files()
     # Discovery must use PM's independent manifest reader, not application config/UI.
     monkeypatch.setitem(sys.modules, "hermes_cli.config", None)
     monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", None)
@@ -59,7 +67,7 @@ def test_candidate_member_dirs_preserves_proposed_home_order_and_extras(isolated
     )
     assert isinstance(result, list)
     assert result == [*expected, extra]
-    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    assert _home_files() == before
 
 
 @pytest.fixture

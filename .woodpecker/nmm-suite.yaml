@@ -73,8 +73,21 @@ steps:
       # ripgrep is imported by tests; the rest are what scripts/run_tests.sh and
       # the suite expect from a developer box (node for the TS-side tests,
       # ca-certificates because a suite that cannot reach TLS fails for the
-      # wrong reason).
-      - apt-get install -y -qq --no-install-recommends ripgrep ca-certificates nodejs npm git
+      # wrong reason). tmux is promised by tests/fixtures/tool_gates.py: under
+      # CI a missing binary fails the gated test instead of skipping it, and
+      # the live gateway-chat tests drive tmux directly.
+      - apt-get install -y -qq --no-install-recommends ripgrep ca-certificates nodejs npm git tmux
+      # pnpm is the other gated binary (the source-build tests drive the real
+      # scripts/build/node-deps.mjs, which refuses any version but the pinned
+      # one). Install exactly pm/lock.json's pin instead of a floating npm
+      # default, so the suite and the lockfile's pnpm can never drift apart.
+      - 'PNPM_VERSION="$(node -p "require(\"./pm/lock.json\").packages.pnpm.version")"'
+      - npm install -g --no-audit --no-fund "pnpm@$PNPM_VERSION"
+      # Print both binaries here (tmux's version flag is upper-case -V): a suite
+      # RED below reads differently when this step's receipts say which tools
+      # the lane actually had.
+      - pnpm -v
+      - tmux -V
       # scripts/run_tests.sh is the only supported entry point (tests/AGENTS.md):
       # it enforces CI parity — credential vars unset, TZ=UTC, LANG=C.UTF-8,
       # HERMES_HOME pointed at a temp dir, one subprocess per test file. Bare

@@ -383,6 +383,10 @@ class SessionMaintenance(Protocol):
         """The ``SESSION_PROJECTION_FIELDS`` the store has and a 16-byte digest over those columns of every row ordered by id (tui_gateway/change_watcher.py:205-262); None when the store has no sessions table. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
         ...
 
+    def session_projection_epoch(self, *, busy_timeout_s: float = 0.05) -> Optional[str]:
+        """The store's projection-change counter as a string (``''`` before the first bump): it moves exactly when ``session_projection_digest`` would move, for a read that touches no session row. ``None`` when the backend maintains no counter (the caller falls back to digesting). Contention past ``busy_timeout_s`` raises ``StoreContention``."""
+        ...
+
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         """Whether a session whose cwd is the tree or below it has a non-terminal admission, or (without ``pending_only``) any message (hermes_cli/worktree_ops.py:886-907)."""
         ...

@@ -1643,7 +1643,8 @@ def _fault_recurrence(
 _AUTO_RELEASE_COMMENT = (
     "Auto-released by the kanban healer (card t_6e91f690): the shared "
     "cause `{cause}` ({cause_expl}) has cleared — every member assignee "
-    "profile is served again (no `gateway.parked` marker, no live update-"
+    "profile is served again (no `gateway.parked` marker, no runtime "
+    "`parked_profiles` entry, no live update-"
     "pause record) and the fingerprint has not recurred for "
     "{window:g}s. This card is closed and the crash-parked members were "
     "released on the same pass; no human action is needed. The "

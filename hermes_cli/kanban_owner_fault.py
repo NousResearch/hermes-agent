@@ -1,14 +1,20 @@
 # house: t_6e91f690 — evidence-gated owner-fault verdict, persisted at incident open
 """Owner-fault recognition for the kanban healer (card t_6e91f690).
 
-The failure family: an ASSIGNEE PROFILE that cannot serve workers. Either
-it is PARKED — a ``gateway.parked`` marker under its profile home took it
-off the gateway fleet — or the fleet is drained by an ``hermes update``
-pause (``Gateway draining: update_paused``). Every worker spawned for such
-a profile waits out its owner-attach budget and dies identically:
+Failure family: an ASSIGNEE PROFILE that cannot serve workers. Three
+live shapes carry it. The profile is PARKED by a terminal config
+decision — a ``gateway.parked`` marker under its profile home took it
+off the gateway fleet. Or the MULTIPLEXER RUNTIME-PARKED it (t_8cc4d425,
+Dec 9): a serve of the profile could not start ("an earlier serve ...
+is still stopping"), so the multiplexer publishes it under
+``parked_profiles`` in its root ``gateway_state.json`` and every
+admission gets the fast ``profile_parked`` refusal. Or the fleet is
+drained by an ``hermes update`` pause (``Gateway draining:
+update_paused``). Workers die as:
 
     Kanban owner refused: Kanban owner silent for 300s: Gateway starting: deadline
     Kanban owner refused: Kanban owner silent for 187s: Gateway draining: update_paused
+    Kanban owner refused: Gateway inaccessible: profile_parked (...)
 
 Live measurement (Dec 5-6 2026, board hermes-agent): 45 cards, 155 deaths
 in 48h. The healer grouped them correctly but retried the ladder into the
@@ -21,8 +27,9 @@ lesson). The fingerprint phrase CAN appear inside a dead worker's quoted
 tail as prose about something else (a real Dec 3 card quoted it and was
 wrongly held for a quota wall by the same class of substring guard). So
 the classifier only parks a card when the text matches AND live evidence
-exists on disk right now: the assignee's parked marker, or a paused-
-gateway record/claim whose owner pid is alive. A pause whose owner is
+exists on disk right now: the assignee's parked marker or a runtime
+``parked_profiles`` entry naming it, or a paused-gateway record/claim
+whose owner pid is alive. A pause whose owner is
 dead never holds anything (Evan/Levi ruling, Dec 6): the recovery
 consumer that would discharge it is gone.
 
@@ -73,12 +80,26 @@ _PATTERNS = (
     (re.compile(r"kanban owner silent for \d+\s*s: gateway starting"), CAUSE_PARKED),
     (re.compile(r"kanban owner silent for \d+\s*s: gateway draining: update_paused"),
      CAUSE_UPDATE_PAUSED),
+    # Fast refusal (t_8cc4d425): a runtime-parked profile answers admission at once —
+    # no owner budget is spent — so the Dec 9 storm's dying line carries the verdict
+    # itself, not a silence timeout. Same gate as the marker family: live evidence.
+    (re.compile(r"gateway inaccessible: profile_parked"), CAUSE_PARKED),
 )
 
 #: ``<record>.<pid>.<nonce>.claim`` — the pid the recovering updater wrote
 #: into the file NAME when it claimed the obligation (update_pause_record
 #: claim shape).
 _CLAIM_PID_RE = re.compile(r"\.(\d+)\.[0-9a-f]{4,}\.claim$")
+
+#: ``gateway/status.py`` writes the gateway's runtime descriptor to
+#: ``<root>/gateway_state.json``; the multiplexer publishes its runtime
+#: parks there as ``parked_profiles`` (name -> reason). This is the ONLY
+#: disk evidence a runtime park leaves — the ``gateway.parked`` marker
+#: belongs to terminal config parks and is never written for it. A fresh
+#: gateway boot re-publishes its own map (an empty map clears a dead run's
+#: entries, run_runtime.py ``initialize_gateway_runtime``), so the map is
+#: per-boot truth and needs no liveness probe of its own.
+_RUNTIME_STATE_FILE = "gateway_state.json"
 
 
 def owner_fault_cause(error_text: Optional[str]) -> Optional[str]:
@@ -163,13 +184,36 @@ def update_pause_live(*, root: Optional[Path] = None) -> bool:
     return False
 
 
+def _runtime_profile_parked(root: Path, assignee: str) -> bool:
+    """True while the multiplexer's runtime map (root ``gateway_state.json``
+    ``parked_profiles``) names *assignee* parked (t_8cc4d425, Dec 9 storm:
+    ``profile_parked`` refusals with NO marker file on disk).
+
+    Unreadable or malformed state is ABSENT evidence: the probe fails open
+    to "the owner can work". Keys are profile names; both sides normalize
+    the way ``gateway_runtime._parked_by_multiplexer`` does, so a
+    title-cased assignee still matches its lowercase map key.
+    """
+    try:
+        payload = json.loads((root / _RUNTIME_STATE_FILE).read_text(encoding="utf-8-sig"))
+        parked = payload.get("parked_profiles")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(parked, dict):
+        return False
+    from hermes_cli.profiles import normalize_profile_name
+    target = normalize_profile_name(str(assignee))
+    return any(normalize_profile_name(str(name)) == target for name in parked)
+
+
 def owner_blocked_evidence(cause: str, assignee: Optional[str],
                            *, root: Optional[Path] = None) -> bool:
     """Is *cause* LIVE for *assignee* right now?
 
-    ``CAUSE_PARKED`` gates on the assignee's own marker; ``CAUSE_UPDATE_-
-    PAUSED`` is fleet-wide and gates on a live-owner pause file. Unknown
-    causes and missing assignees answer False (fail open).
+    ``CAUSE_PARKED`` gates on the assignee's own marker OR the runtime
+    ``parked_profiles`` map naming it (two park classes, two artifacts);
+    ``CAUSE_UPDATE_PAUSED`` is fleet-wide and gates on a live-owner pause
+    file. Unknown causes and missing assignees answer False (fail open).
     """
     root = Path(root) if root is not None else _hermes_root()
     try:
@@ -177,7 +221,9 @@ def owner_blocked_evidence(cause: str, assignee: Optional[str],
             if not assignee or "/" in str(assignee) or ".." in str(assignee):
                 return False
             from hermes_cli.profiles import parked_marker_path
-            return parked_marker_path(root / "profiles" / str(assignee)).exists()
+            if parked_marker_path(root / "profiles" / str(assignee)).exists():
+                return True
+            return _runtime_profile_parked(root, str(assignee))
         if cause == CAUSE_UPDATE_PAUSED:
             return update_pause_live(root=root)
     except Exception:  # health: allow BLE001 -- evidence read failure fails open ("owner can work"); the crash ladder is the safe default
@@ -190,8 +236,9 @@ def fault_still_holding(assignees: Iterable[Optional[str]],
     """Named evidence still blocking these profiles, or None = cleared.
 
     Fleet-wide first: a live update pause holds every profile regardless
-    of per-profile markers. Auto-release calls this on the member-card
-    assignees; a profile nobody parked (or an empty roster) clears.
+    of per-profile park evidence. Auto-release calls this on the member-card
+    assignees; a profile neither marker-parked nor named by the runtime
+    ``parked_profiles`` map (or an empty roster) clears.
     """
     root = Path(root) if root is not None else _hermes_root()
     if update_pause_live(root=root):

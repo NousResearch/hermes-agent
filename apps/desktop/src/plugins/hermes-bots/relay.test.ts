@@ -17,6 +17,14 @@
  *    dialing and tearing one down per tick.
  *  - the waiter contract — a missing target connection must still post a reply,
  *    or the sending agent hangs until its own timeout.
+ *  - 8939 (follow-up card t_7ce0979c) — the catch-all used to read EVERY relay
+ *    RPC failure as "older backend without the relay RPCs". A CURRENT backend
+ *    refusing with 4001 invalid_params/profile_mismatch ran at a 93% error
+ *    rate for a day unseen. Failures are now classified (JSON-RPC -32601 =
+ *    old backend; a typed refusal = the backend answering no; the rest =
+ *    transport) and a standing refusal gets a dev-readable line per
+ *    connection+method. Retry semantics are pinned UNCHANGED by these tests:
+ *    the roster loop intentionally retries every class.
  *
  * Everything is driven through the two real lifecycle doors, `startBotRelay` /
  * `stopBotRelay`; only the SDK `host` and the attention hooks are mocked.
@@ -151,6 +159,19 @@ async function pushAndSettle(times = 1, event?: { connectionId?: string }) {
 
 const PLUGIN_DECISIONS_KEY = 'hermes.desktop.pluginDecisions.v2'
 
+/** The relay's dev-facing refusal lines (`host.traceIdentityChange('bot-relay-refusal', …)`). */
+function refusalTraces(): Array<{ key: string; value: string }> {
+  return (hostMock.traceIdentityChange as ReturnType<typeof vi.fn>).mock.calls
+    .filter(call => call[0] === 'bot-relay-refusal')
+    .map(call => ({ key: String(call[1]), value: String(call[2]) }))
+}
+
+/** The frame a CURRENT backend answers a refused relay RPC with — the shape
+ *  `@hermes/shared`'s JsonRpcGatewayError carries (code + `data.reason`). */
+function refusedFrame(reason: string): Error {
+  return Object.assign(new Error(reason), { code: 4001, data: { reason } })
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -159,6 +180,7 @@ beforeEach(() => {
   hostMock.profileRoutes = vi.fn(async () => [route('a'), route('b')])
   hostMock.requestProfile = vi.fn(async () => ({}))
   hostMock.retainProfileSocket = vi.fn(() => vi.fn())
+  hostMock.traceIdentityChange = vi.fn()
   delete hostMock.connections
 })
 
@@ -1083,6 +1105,17 @@ describe('the drain loop wires drain → deliver → reply', () => {
       'b'
     ])
 
+    // Deliberate update (8939 follow-up): the skip is still a skip, but the
+    // older-backend call is now NOTED once — the reason a connection never
+    // relays must be readable in desktop.log instead of living only in this
+    // code comment.
+    expect(refusalTraces()).toEqual([
+      {
+        key: 'a bot_relay.outbox.drain',
+        value: 'class=method-missing note=backend predates the bot_relay RPCs; relay skips this connection'
+      }
+    ])
+
     stopBotRelay()
   })
 })
@@ -1374,6 +1407,223 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
       'env-1',
       'env-3'
     ])
+
+    stopBotRelay()
+  })
+})
+
+describe('a standing refusal is not swallowed as an older backend (8939 follow-up)', () => {
+  // The two frames must read differently. A backend that PREDATES the RPC
+  // answers -32601 → skip quietly forever. A backend that REFUSES with a typed
+  // reason (4001 invalid_params / profile_mismatch) is answering no RIGHT NOW;
+  // that must surface as a dev-readable line per connection+reason and escalate
+  // when it stands. Neither class changes the retry cadence — the roster loop
+  // intentionally retries, and pinning that is part of this card.
+  const refusalError = (reason: string) => refusedFrame(reason)
+
+  it('writes one refused line on the first roster rejection, not one per retry', async () => {
+    // The roster loop retries every 60s by design; that retry must NOT turn
+    // into one log line a minute. The first refusal writes; the repeats are
+    // silent until the standing threshold.
+    const calls = respondWith(call => {
+      if (call.method === 'profiles.list') {
+        return { profiles: [{ name: call.connectionId }] }
+      }
+
+      if (call.method === 'bot_relay.roster.sync' && call.connectionId === 'a') {
+        throw refusalError('invalid_params')
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(60_000 * 5)
+
+    const refusedLines = refusalTraces().filter(line => line.value.startsWith('class=refused'))
+
+    expect(refusedLines).toEqual([
+      { key: 'a bot_relay.roster.sync', value: 'class=refused reason=invalid_params count=1' }
+    ])
+    // Retried on every tick regardless: retry semantics are unchanged.
+    expect(calls.filter(call => call.method === 'bot_relay.roster.sync' && call.connectionId === 'a')).toHaveLength(6)
+
+    stopBotRelay()
+  })
+
+  it('distinguishes a live-backend refusal from a predating one', async () => {
+    // Same relay, two connections: 'a' predates the RPC (-32601), 'b' refuses
+    // with a typed 4001. They must produce different classes — that is the
+    // whole point of the card.
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.roster.sync') {
+        if (call.connectionId === 'a') {
+          throw Object.assign(new Error('Method not found'), { code: -32601 })
+        }
+
+        throw refusalError('profile_mismatch')
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+
+    const traces = refusalTraces()
+
+    expect(traces.find(line => line.key === 'a bot_relay.roster.sync')?.value).toContain('class=method-missing')
+    expect(traces.find(line => line.key === 'b bot_relay.roster.sync')?.value).toContain('class=refused')
+    expect(traces.find(line => line.key === 'b bot_relay.roster.sync')?.value).toContain('reason=profile_mismatch')
+    expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toHaveLength(2)
+
+    stopBotRelay()
+  })
+
+  it('escalates a standing roster refusal with a visible marker', async () => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.roster.sync') {
+        throw refusalError('invalid_params')
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    // ESCALATE_AFTER is 10 and the repeat throttle is 60; drive well past the
+    // first threshold and confirm the marker lands on BOTH connections (the
+    // counters are per connection+reason, never merged).
+    await vi.advanceTimersByTimeAsync(60_000 * 75)
+
+    const standing = refusalTraces().filter(line => line.value.includes('STANDING REFUSAL'))
+
+    expect(standing.length).toBeGreaterThanOrEqual(1)
+    expect(new Set(standing.map(line => line.key))).toEqual(new Set([
+      'a bot_relay.roster.sync',
+      'b bot_relay.roster.sync'
+    ]))
+    // Throttled, not one a tick: over 75 ticks the lines are 1 + 10(escalate)
+    // + 70(one repeat) = 3 per connection, not 75.
+    const perConnection = calls.filter(c => c.method === 'bot_relay.roster.sync' && c.connectionId === 'a').length
+
+    expect(perConnection).toBeGreaterThan(60)
+    expect(refusalTraces().filter(l => l.key === 'a bot_relay.roster.sync').length).toBeLessThanOrEqual(4)
+
+    stopBotRelay()
+  })
+
+  it('resolves a connection once the roster push lands again', async () => {
+    let refusing = true
+
+    respondWith(call => {
+      if (call.method === 'bot_relay.roster.sync' && refusing) {
+        throw refusalError('invalid_params')
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(60_000 * 2)
+    refusing = false
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(refusalTraces().some(line => line.value.startsWith('resolved refused:'))).toBe(true)
+
+    stopBotRelay()
+  })
+
+  it('a typed refusal on the drain claim is visible and does not stop the loop', async () => {
+    const envelope = { id: 'env-1', message: 'status?', target_connection: 'b', target_profile: 'ops' }
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        if (call.connectionId === 'a') {
+          throw refusalError('profile_mismatch')
+        }
+
+        return { envelopes: [envelope] }
+      }
+
+      return { envelopes: [] }
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+
+    // b's drain still ran and its envelope still delivered despite a's refusal.
+    expect(calls.some(call => call.method === 'bot_relay.deliver')).toBe(true)
+    expect(refusalTraces().find(line => line.key === 'a bot_relay.outbox.drain')?.value).toContain(
+      'reason=profile_mismatch'
+    )
+
+    stopBotRelay()
+  })
+
+  it('a standing reply refusal is visible and keeps the envelope pinned for the next drain', async () => {
+    // The reply ACK is the LAST leg of the waiter contract. If the sender
+    // gateway refuses it (4001), the delivery already settled on the target —
+    // swallowing that here strands the sender's waiter on a timeout while the
+    // envelope rides every drain forever, exactly the 8939 silence. It is
+    // counted like the other relay legs; the pin logic itself is unchanged.
+    const envelope = { id: 'env-9', message: 'status?', target_connection: 'b', target_profile: 'ops' }
+    let replyFails = true
+    let drained = false
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        if (call.connectionId === 'a' && !drained) {
+          drained = true
+
+          return { envelopes: [envelope] }
+        }
+
+        return { envelopes: [] }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'settled', delivery_id: envelope.id, admission_id: 'adm-9', reply: 'ok' }
+      }
+
+      if (call.method === 'bot_relay.reply' && replyFails) {
+        throw refusalError('invalid_params')
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(1)
+    expect(refusalTraces().filter(line => line.key === 'a bot_relay.reply')).toEqual([
+      { key: 'a bot_relay.reply', value: 'class=refused reason=invalid_params count=1' }
+    ])
+
+    // The refused ACK leaves the envelope pinned: it rides the next drain.
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(2)
+
+    // Once the sender takes the reply again the ledger resolves — and the pin
+    // clears, so the envelope stops riding. (The count is the count of
+    // REFUSALS; the third attempt is the success that resolves it.)
+    replyFails = false
+    await pushAndSettle()
+    expect(refusalTraces().map(line => line.value)).toContain('resolved refused:invalid_params after 2 refusals')
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(3)
 
     stopBotRelay()
   })

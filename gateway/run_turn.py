@@ -1765,11 +1765,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     async def _run_agent_cleanup_turn_tasks(
         self, turn_ctx: TurnContext, *, progress_task: Any, log_task: Any, interrupt_monitor: asyncio.Task,
-        _notify_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any,
+        _notify_task: asyncio.Task, _silence_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any,
     ) -> None:
         """``finally`` half of a turn: cancel background tasks, flush stream, release the session slot."""
         stream_consumer_holder, session_key = turn_ctx.stream_consumer_holder, turn_ctx.session_key
-        for task in (progress_task, log_task, interrupt_monitor, _notify_task):
+        for task in (progress_task, log_task, interrupt_monitor, _notify_task, _silence_task):
             if task:
                 task.cancel()
 
@@ -1798,7 +1798,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if self._draining:
             self._update_runtime_status("draining")
 
-        for task in (progress_task, log_task, interrupt_monitor, tracking_task, _notify_task):
+        for task in (progress_task, log_task, interrupt_monitor, tracking_task, _notify_task, _silence_task):
             if task:
                 try:
                     await task
@@ -2072,12 +2072,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         tracking_task = spawn(self._run_agent_track_agent(turn_ctx))
         _interrupt_detected = asyncio.Event()  # shared with backup check
         interrupt_monitor = spawn(self._run_agent_monitor_for_interrupt(turn_ctx, _interrupt_detected))
-        # Periodic "still working" notifications so the user knows the agent hasn't died.
+        # Liveness lanes so the chat knows the agent hasn't died: periodic heartbeat + silence floor.
         _executor_task_holder: list = [None]  # bound once the executor future exists (see below)
-        _notify_task = (
-            None if (scheduled_heartbeat or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source))
-            else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
-        )
+        _notify_task, _silence_task = turn_runner.start_turn_liveness_notices(disp, turn_ctx, _executor_task_holder)
 
         try:
             # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).
@@ -2094,14 +2091,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await self._run_agent_finalize_streaming_tts(turn_ctx, adapter)
             pending_event, pending = await self._run_agent_drain_pending(result, adapter, source, session_key)
             if pending_event or pending:
-                await settle_turn_senders(progress_task, _notify_task)  # their bubble ids join this turn's cleanup
+                await settle_turn_senders(progress_task, _notify_task, _silence_task)  # bubble ids join this turn's cleanup
                 return await self._run_agent_queued_followup(
                     turn_ctx, adapter, pending, pending_event, response, result, stream_task,
                 )
         finally:
             await self._run_agent_cleanup_turn_tasks(
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,
-                _notify_task=_notify_task, tracking_task=tracking_task, stream_task=stream_task,
+                _notify_task=_notify_task, _silence_task=_silence_task, tracking_task=tracking_task, stream_task=stream_task,
             )
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)

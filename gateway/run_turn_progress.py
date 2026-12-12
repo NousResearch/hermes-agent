@@ -514,6 +514,7 @@ class GatewayTurnProgressMixin:
                 reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata, fallback_text=st.fallback_text(),
             )
             if getattr(result, "success", False):
+                self._touch_visible_text()  # a live native card lane is visible progress; the floor stays down
                 return
             # P5(b): an AUTHORIZATION decline is not a broken card lane. The
             # fallback below sends the same task text to the same chat, which
@@ -672,7 +673,10 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        return await st.adapter.edit_message(**kwargs)
+        result = await st.adapter.edit_message(**kwargs)
+        if getattr(result, "success", False):
+            self._touch_visible_text()
+        return result
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -707,6 +711,8 @@ class GatewayTurnProgressMixin:
             chat_id=ctx.source.chat_id, content=text, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
         )
         self._track_progress_result(result)
+        if getattr(result, "success", False):
+            self._touch_visible_text()
         return result
 
     @staticmethod
@@ -1141,7 +1147,9 @@ class GatewayTurnProgressMixin:
         ctx = self._ctx
         if not automatic_notices_allowed(ctx.source):
             return
-        self._schedule(ctx._status_adapter.send(ctx._status_chat_id, text, metadata=metadata), log_message)
+        fut = self._schedule(ctx._status_adapter.send(ctx._status_chat_id, text, metadata=metadata), log_message)
+        if fut is not None:
+            fut.add_done_callback(self._touch_from_future)  # delivered — not attempted — resets the silence floor
 
     def _attach_session_title_callback(self, agent, ctx) -> None:
         """Wire the platform thread-rename lane onto the agent as `_on_session_title`.
@@ -1225,10 +1233,112 @@ class GatewayTurnProgressMixin:
                 _send_or_update_status_coro(ctx._status_adapter, ctx._status_chat_id, status_key, prepared, ctx._status_thread_metadata),
                 f"status_callback ({event_type}) scheduling error",
             )
-            if fut is not None and ctx._cleanup_progress:
-                fut.add_done_callback(self._track_future_cleanup_id)
+            if fut is not None:
+                fut.add_done_callback(self._touch_from_future)  # delivered status text resets the silence floor
+                if ctx._cleanup_progress:
+                    fut.add_done_callback(self._track_future_cleanup_id)
         render_notification(present, platform=ctx.source.platform, user_config=ctx.user_config,
                             diagnostic=is_warning_status(event_type, message))
+
+    # ── visible-silence floor (one-shot "still working" backstop) ───────────────────────────
+
+    def _touch_visible_text(self) -> None:
+        """Record that this turn just put visible text on the chat: resets the silence-floor clock."""
+        self._ctx.visible_text_at[0] = time.monotonic()
+
+    def _touch_from_future(self, fut) -> None:
+        """Touch only when a scheduled status send actually landed (delivered, not attempted)."""
+        try:
+            result = fut.result()
+        except Exception:  # health: allow BLE001 -- a failed/raised status future is not a touch; the send lane already logged its own error
+            return
+        if getattr(result, "success", False):
+            self._touch_visible_text()
+
+    def start_turn_liveness_notices(self, disp, turn_ctx: TurnContext, executor_holder: list) -> tuple[Any, Any]:
+        """Spawn the turn's two liveness lanes: the periodic "still working" heartbeat and the
+        one-shot visible-silence floor (``_watch_visible_silence``). Returns
+        ``(heartbeat_task, silence_task)``; both None for the quiet turn shapes that must not ping
+        the chat at all (scheduled heartbeat, muted diagnostic wake, bot peer)."""
+        from gateway.bot_peer_notices import automatic_notices_allowed
+        if (turn_ctx.scheduled_heartbeat or turn_ctx.mute_notification_reply
+                or not automatic_notices_allowed(turn_ctx.source)):
+            return None, None
+        heartbeat = asyncio.create_task(
+            self._runner._run_agent_notify_long_running(disp, turn_ctx, executor_holder))
+        silence = asyncio.create_task(self._watch_visible_silence(disp, turn_ctx, executor_holder))
+        return heartbeat, silence
+
+    async def _watch_visible_silence(self, disp, turn_ctx: TurnContext, executor_holder: list) -> None:
+        """Visible-silence floor: at most ONE lightweight "still working" bubble per turn, fired
+        when the chat has received no text from this still-live turn for
+        ``display.visible_silence_notice_seconds`` (default 300s; 0 disables).
+
+        Backstop for the all-lanes-off config class (t_ff9c6e49): tool progress, interim messages
+        and the periodic heartbeat are all operator-off, and a long live turn leaves the chat
+        bare-silent for tens of minutes. Armed only when the periodic heartbeat lane is off — with
+        the heartbeat on, its own cadence bounds the silence and this floor stays out of the way.
+        Delivered text (progress bubble, task-card update, interim message, status update) resets
+        the clock but cannot re-arm: one signal per turn, ever.
+        """
+        from gateway.run import _float_env, _interim_metadata, _non_conversational_metadata
+        try:
+            threshold = float(disp.resolve_display_setting(
+                disp.user_config, disp.platform_key, "visible_silence_notice_seconds", 300))
+        except (TypeError, ValueError):
+            return
+        if threshold <= 0:
+            return
+        _hb_mode = disp._display_surface_mode("long_running_notifications", default=True, allow_generic=True)
+        if _hb_mode != "off" and _float_env("HERMES_AGENT_NOTIFY_INTERVAL", 180) > 0:
+            return  # the periodic heartbeat lane owns this chat's silence cadence
+        started_mono, started_wall = time.monotonic(), time.time()
+        while True:
+            _agent = turn_ctx.agent_holder[0]
+            if _agent is None:
+                # Binding lag: this task is created at spawn, but run_sync binds the agent a
+                # moment later (run_turn.py:2077 spawns, run_turn_runner.py:610 binds). An
+                # unbound agent is a WAIT, not a stop — the heartbeat can sleep through the
+                # lag (first tick is 180 s in) but this threshold is configurable and shorter.
+                # Verdicts valid pre-bind still stop the floor: executor finished, or the
+                # drain/restart notice already told the chat (#10990). The full guard below
+                # owns everything agent-bound, /new rebinds included.
+                _exec = executor_holder[0]
+                if ((_exec is not None and _exec.done())
+                        or getattr(self._runner, "_draining", False)
+                        or getattr(self._runner, "_restart_requested", False)):
+                    return
+            elif not self._runner._should_emit_long_running_notification(
+                    turn_ctx.session_key, _agent, executor_holder[0]):
+                return
+            anchor = turn_ctx.visible_text_at[0] or started_mono
+            remaining = anchor + threshold - time.monotonic()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(5.0, remaining))
+        adapter = self._runner._delivery_adapter_for(turn_ctx.source)
+        if adapter is None:
+            return
+        if _hb_mode == "generic":
+            text = disp._generic_status_phrase("status")
+        else:
+            detail = ""
+            with suppress(Exception):
+                _a = self._runner._agent_activity_summary(turn_ctx.agent_holder[0])
+                _action = _a and (_a.get("current_tool") or _a.get("last_activity_desc"))
+                if _action:
+                    detail = " — " + str(_action)
+            text = t("gateway.progress.working_heartbeat", minutes=int((time.time() - started_wall) // 60), detail=detail)
+        try:
+            result = await adapter.send(
+                turn_ctx.source.chat_id, text,
+                metadata=_interim_metadata(_non_conversational_metadata(
+                    turn_ctx._status_thread_metadata, platform=turn_ctx.source.platform)),
+            )
+            if getattr(result, "success", False) and getattr(result, "message_id", None) and turn_ctx._cleanup_progress:
+                turn_ctx._cleanup_msg_ids.append(str(result.message_id))
+        except Exception as notice_err:
+            logger.debug("Visible-silence notice failed: %s", notice_err, exc_info=True)
 
 
 def local_viewer_turn(runner) -> bool:

@@ -190,6 +190,8 @@ class InMemoryMaintenance:
 
     def __init__(self, backend: InMemoryBackend) -> None:
         self._backend = backend
+        self._epoch_seq = 0
+        self._epoch_digest: Optional[tuple] = None  # the digest the counter last reflected
 
     # ── storage plumbing ──────────────────────────────────────────────────
 
@@ -645,6 +647,15 @@ class InMemoryMaintenance:
             digest.update(repr(tuple(values[field] for field in SESSION_PROJECTION_FIELDS)).encode("utf-8", "backslashreplace"))
             digest.update(b"\0")
         return SESSION_PROJECTION_FIELDS, digest.digest()
+
+    def session_projection_epoch(self, *, busy_timeout_s: float = 0.05) -> Optional[str]:
+        # The reference backend has no trigger machinery: this is a bridge over its own digest,
+        # bumping the counter whenever the digest moved, so the contract's "the epoch moves exactly
+        # when the digest moves" holds here identically to the trigger-maintained SQLite epoch.
+        digest = self.session_projection_digest(busy_timeout_s=busy_timeout_s)
+        if digest != self._epoch_digest:
+            self._epoch_digest, self._epoch_seq = digest, self._epoch_seq + 1
+        return str(self._epoch_seq)
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

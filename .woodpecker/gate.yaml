@@ -118,6 +118,14 @@ steps:
   # scripts/check an argument list with a hole in it (build 1 died that way).
   - name: check
     image: python:3.14-bookworm
+    # Same fail-closed GitHub rules as rollback-plan/divergence-guard (see their
+    # comments): the secret must be handed to THIS step too — Woodpecker injects
+    # secrets only where the yaml names them with `from_secret`. The check step
+    # needs it for base-target resolution (scripts/ci_gate_target.py maps the
+    # commit under build back to its open PR).
+    environment:
+      GH_TOKEN:
+        from_secret: GH_TOKEN
     commands:
       - apt-get update -qq
       # node + npm: scripts/code_health/ts_measure.py measures the TypeScript files in the
@@ -146,5 +154,20 @@ steps:
       # single-branch and lacks it, leaving just FETCH_HEAD. Never depend on
       # that subtlety in the gate.
       - git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-      - 'base="$(git merge-base HEAD origin/main || true)"; if [ -z "$base" ]; then echo "FATAL: git merge-base HEAD origin/main returned nothing: this clone has no usable history shared with main (shallow clone whose recovery failed, or unrelated history), so a diff-based gate would judge nothing. Check the clone: section still says depth 0 and partial false." >&2; exit 1; fi; echo "judging the diff against base $base"'
+      # house: t_d1ee6fe9 — the diff base is the PR's base branch, not always main.
+      # Fork-sync PRs target nmm: judged against main their diff is the whole
+      # nmm-vs-main payload and the health ratchet false-fails code that is green on
+      # every nmm-based lane (PR #205 pipeline 378; PR #202 pipelines 368/376).
+      # scripts/ci_gate_target.py prints the branch to judge against: the base of the
+      # open PR at this commit (via hermes_cli/pr_pipeline — the same lookup
+      # rollback-plan uses; this server has no webhook, every build is a manual
+      # poller event, and CI_TARGET_BRANCH never describes a PR base here), or a real
+      # pull_request event's CI_TARGET_BRANCH when one exists. Unresolvable -> main:
+      # a GitHub hiccup may false-red an nmm PR but can never ungate a build.
+      - 'echo "base target: CI_EVENT=${CI_EVENT:-unset} CI_TARGET_BRANCH=${CI_TARGET_BRANCH:-unset}"'
+      - 'target="$(python scripts/ci_gate_target.py)"'
+      # The chosen target needs the same explicit-refspec fetch as main: it may be
+      # no local ref in a single-branch clone. main itself is already fetched above.
+      - 'if [ "$target" != main ]; then git fetch --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target"; fi'
+      - 'base="$(git merge-base HEAD "origin/$target" || true)"; if [ -z "$base" ]; then echo "FATAL: git merge-base HEAD origin/$target returned nothing: this clone has no usable history shared with $target (shallow clone whose recovery failed, unrelated history, or the base branch gone from origin), so a diff-based gate would judge nothing. Check the clone: section still says depth 0 and partial false." >&2; exit 1; fi; echo "judging the diff against base $base (target $target)"'
       - .venv/bin/python scripts/check --base "$base"

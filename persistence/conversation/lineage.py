@@ -96,6 +96,10 @@ class LineageRepository(Protocol):
         """The live end of the session's compression chain, preferring at each step a continuation that compressed again, then an open one, then the most recently active; the input when nothing continued it."""
         ...
 
+    def tips(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, SessionId]:
+        """``{id: its live tip}`` for every id in one read snapshot: the batched ``tip`` with the same walk, for readers that resolve a fan-out of hits at once. Ids with no session row map to themselves."""
+        ...
+
     def lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
         """The compression lineage holding the session, root first through its oldest continuations; ``()`` for an unknown id, ``(session_id,)`` for a fork child or when the session is off the walked chain."""
         ...

@@ -37,7 +37,12 @@ verdict. The nightly timer runs the same gate: an unattended squatter makes
 the track red instead of silently green.
 
 Once this directory is deployed on a VM (`tests/smoke/` with `npm ci` done),
-the runner scripts prefer it over `~/staging-smoke/`.
+the runner scripts prefer it over `~/staging-smoke/`. `package-lock.json` is
+tracked, so `npm ci` is the pinned provisioning command: every checkout
+resolves the identical tree (`@playwright/test` 1.65.2, exact pin). Never run
+`npm install` in a deployed checkout — rewriting the lock dirties the tree
+and the deploy scripts' dirty-guard refuses it; if deps change, update the
+lock in a PR and let the deploy land it.
 
 ## Track isolation
 

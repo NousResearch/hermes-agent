@@ -682,7 +682,8 @@ def run_memory_guard(
 def build_unit_argv(config: MemoryGuardConfig, *, python_executable: str = sys.executable,
                     hermes_home: Optional[str] = None, gateway_pid: Optional[int] = None,
                     cgroup_path: Optional[str] = None,
-                    repo_root: Optional[str] = None) -> list[str]:
+                    repo_root: Optional[str] = None,
+                    unit_name: str = GUARD_UNIT_NAME) -> list[str]:
     """``systemd-run --user`` argv spawning the guard as its OWN transient unit.
 
     The unit is a sibling of ``hermes-gateway.service`` under the user manager:
@@ -694,11 +695,16 @@ def build_unit_argv(config: MemoryGuardConfig, *, python_executable: str = sys.e
     ``Restart=always``: a crashed guard must come back without waiting for the
     next gateway boot. A transient service runs under the user manager, NOT as a
     child of this process, so everything it needs travels in ``--setenv``.
+
+    ``unit_name`` defaults to the machine-singleton production name. It exists
+    for tests: a unit with ``Restart=always`` that a test stops by name would
+    stop a live production guard too, so a test spawns (and therefore owns) a
+    distinct name. Production never passes it.
     """
     from hermes_cli._startup_fast import project_root_str
 
     argv = [
-        "systemd-run", "--user", "--unit=" + GUARD_UNIT_NAME, "--collect",
+        "systemd-run", "--user", "--unit=" + unit_name, "--collect",
         "--property=Restart=always",
         "--property=RestartSec=5",
         f"--property=MemoryLow={config.scope_memory_low_mb}M",

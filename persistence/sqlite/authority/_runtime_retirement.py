@@ -75,6 +75,10 @@ def delete_in_transaction(holder, conn, session_id, payload, *, media_root, owne
         conn.execute('DELETE FROM messages WHERE session_id=?', (sid,))
     conn.executemany('DELETE FROM sessions WHERE id=?', [(sid,) for sid in targets])
     _delete_unreferenced_system_prompts(conn)
+    # 8915 v3 membership taps: an authority-family delete removes exactly these rows
+    # from the list. The declaration rides this transaction (flushed after its commit).
+    for sid in targets:
+        holder.note_list_mutation(sid)
     return set(), {'deleted_ids': targets}
 
 

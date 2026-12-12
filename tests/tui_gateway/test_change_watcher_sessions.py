@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 
-from tui_gateway import server
+from tui_gateway import change_watcher, server
 
 
 def _seed_store(path):
@@ -79,3 +80,52 @@ def test_sessions_signature_sees_a_commit_inside_the_same_mtime_tick(tmp_path, m
     conn.close()
 
     assert server._sessions_sig() != before
+
+
+# ── the epoch fast path vs the digest fallback ───────────────────────────────
+# The raw stores above carry no bump triggers, so they keep exercising the digest
+# fallback. The reader seam below pins which probe the watcher trusts when.
+
+class _FakeMaintenance:
+    def __init__(self, epoch, digest):
+        self._epoch, self._digest = epoch, digest
+
+    def session_projection_epoch(self, *, busy_timeout_s=0.05):
+        return self._epoch
+
+    def session_projection_digest(self, *, busy_timeout_s=0.05):
+        if self._digest is None:
+            return None
+        return (("id", "title"), self._digest)
+
+
+def _fake_reader(monkeypatch, maintenance):
+    import persistence_assembly
+
+    class _Persistence:
+        def __init__(self, maintenance):
+            self.maintenance = maintenance
+
+    @contextlib.contextmanager
+    def _reader(path, **kwargs):
+        yield _Persistence(maintenance)
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", _reader)
+
+
+def test_session_rows_sig_prefers_the_projection_epoch(tmp_path, monkeypatch):
+    _fake_reader(monkeypatch, _FakeMaintenance("17", b"never read"))
+    sig, is_fallback = change_watcher._session_rows_sig(tmp_path / "state.db", 1)
+    assert sig == (change_watcher._SESSION_PROJECTION_EPOCH, "17") and not is_fallback
+
+
+def test_session_rows_sig_falls_back_to_the_digest(tmp_path, monkeypatch):
+    _fake_reader(monkeypatch, _FakeMaintenance(None, b"digestbytes"))
+    sig, is_fallback = change_watcher._session_rows_sig(tmp_path / "state.db", 1)
+    assert sig == (("id", "title"), b"digestbytes") and not is_fallback
+
+
+def test_session_rows_sig_falls_back_to_mtime_without_either(tmp_path, monkeypatch):
+    _fake_reader(monkeypatch, _FakeMaintenance(None, None))
+    sig, is_fallback = change_watcher._session_rows_sig(tmp_path / "state.db", 77)
+    assert sig == (change_watcher._MTIME_FALLBACK, 77) and is_fallback

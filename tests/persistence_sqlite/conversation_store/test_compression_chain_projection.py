@@ -425,3 +425,54 @@ class TestCompressionChainProjection:
         # No tip means no projection — row stays raw.
         assert "_lineage_root_id" not in row
         assert row["end_reason"] == "compression"
+
+
+class TestBatchedLineageReads:
+    """``get_compression_tips`` and ``get_sessions`` answer the per-id verbs from ONE read
+    each (t_eb749f12): the search endpoint resolves a fan-out of hits per lane, not per hit."""
+
+    def _chain(self, db, t0):
+        """P ends by compression; C continues it; D is a delegate fork of P (a separate
+        conversation the chain must not swallow)."""
+        create_session(db, "P", "cli")
+        create_session(db, "C", "cli", parent_session_id="P")
+        create_session(db, "D", "cli", parent_session_id="P")
+        db._conn.execute("UPDATE sessions SET started_at=?, ended_at=?, end_reason=? WHERE id=?",
+                         (t0, t0 + 100, "compression", "P"))
+        db._conn.execute("UPDATE sessions SET started_at=? WHERE id=?", (t0 + 100, "C"))
+        db._conn.execute("UPDATE sessions SET started_at=?, ended_at=? WHERE id=?",
+                         (t0 + 50, t0 + 60, "D"))
+        db._conn.commit()
+
+    def test_tips_answer_the_per_id_walk_for_every_id_in_one_call(self, db):
+        from persistence.sqlite.conversation._store.compression import get_compression_tips
+        self._chain(db, time.time() - 10000)
+        tips = get_compression_tips(db, ["P", "C", "D", "ghost"])
+        assert tips == {sid: get_compression_tip(db, sid) for sid in ("P", "C", "D", "ghost")}
+        assert tips["P"] == "C" and tips["ghost"] == "ghost"
+
+    def test_tips_of_an_empty_batch_read_nothing(self, db):
+        from persistence.sqlite.conversation._store.compression import get_compression_tips
+        assert get_compression_tips(db, []) == {}
+
+    def test_get_sessions_batches_the_row_reads(self, db):
+        from persistence.sqlite.conversation._store.sessions import get_sessions
+        self._chain(db, time.time() - 10000)
+        rows = get_sessions(db, ["P", "C", "ghost"])
+        assert set(rows) == {"P", "C"}  # ids with no row are absent
+        single = get_session(db, "C")
+        assert {k: rows["C"][k] for k in ("id", "parent_session_id", "started_at",
+                                          "ended_at", "end_reason")} == \
+               {k: single[k] for k in ("id", "parent_session_id", "started_at",
+                                       "ended_at", "end_reason")}
+
+    def test_the_repository_verbs_agree_with_the_per_id_verbs(self, store, db):
+        from persistence import SessionId
+        self._chain(db, time.time() - 10000)
+        ids = [SessionId(sid) for sid in ("P", "C", "ghost")]
+        assert dict(store.lineage.tips(ids)) == {
+            sid: store.lineage.tip(sid) for sid in ids}
+        many = store.sessions.get_many(ids)
+        assert set(many) == {"P", "C"}
+        assert many["C"].parent_session_id == "P"
+        assert many["C"].started_at == store.sessions.get(SessionId("C")).started_at

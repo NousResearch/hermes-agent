@@ -20,6 +20,7 @@ from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import later_tool_copy_ids, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
+from persistence.sqlite.conversation._store.list_taps import _bump_session_counters
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
     _tool_call_uids_json, _uid_list,
@@ -310,19 +311,6 @@ def _decoded_repair_row(holder: StoreHolder, row) -> dict[str, Any]:
     return msg
 
 
-def _bump_session_counters(conn, session_id: str, inserted: int, tool_calls: int, *, unit: bool) -> None:
-    """Bump sessions.* counters after an insert; *unit* bakes the ``+ 1`` literal into the SQL."""
-    inc, params = ("1", ()) if unit else ("?", (inserted,))
-    if tool_calls > 0:
-        conn.execute(
-            f"""UPDATE sessions SET message_count = message_count + {inc},
-                       tool_call_count = tool_call_count + ? WHERE id = ?""",
-            (*params, tool_calls, session_id))
-    elif inserted > 0:
-        conn.execute(
-            f"UPDATE sessions SET message_count = message_count + {inc} WHERE id = ?", (*params, session_id))
-
-
 def append_message(
     holder: StoreHolder, session_id: str, role: str, content: str | None = None, tool_name: str | None = None, tool_calls: Any = None,
     tool_call_id: str | None = None, token_count: int | None = None, finish_reason: str | None = None, reasoning: str | None = None,
@@ -351,7 +339,7 @@ def append_message(
         _check_transcript_write_guards(holder, conn, session_id, compression_lock_holder,
             turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, params).lastrowid
-        _bump_session_counters(conn, session_id, 1, _tool_calls_count(tool_calls), unit=True)
+        _bump_session_counters(conn, session_id, 1, _tool_calls_count(tool_calls), unit=True, holder=holder)
         return msg_id
     # THE critical write (failure aborts the turn): long patience so a sibling legitimately
     # holding the lock for seconds (VACUUM, checkpoint) can't kill it.
@@ -397,7 +385,7 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
         decode_row_fn=partial(_decoded_repair_row, holder),
     )
     inserted, tool_calls_total = _insert_message_rows(holder, conn, session_id, inserted_rows)
-    _bump_session_counters(conn, session_id, inserted, tool_calls_total, unit=False)
+    _bump_session_counters(conn, session_id, inserted, tool_calls_total, unit=False, holder=holder)
     return inserted
 
 
@@ -1102,7 +1090,8 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
-                                first_ids: Optional[dict] = None):
+                                first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
+                                members: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
     into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
     the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
@@ -1112,7 +1101,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     compression child never brings back the parent's copy. Copies share the display key or ``message_uid``
     (a micro-compaction merge also stands for the rows it absorbed). *first_ids* gets each kept row's id ->
     its message's first durable row id, a removed copy's included (a carried tail's superseded original):
-    the key no compaction or rotation moves."""
+    the key no compaction or rotation moves. *members* gets, per logical message (a hidden one included),
+    the ids of every row folded into it; *sort_positions* each kept row's id -> its message's first row."""
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
@@ -1150,6 +1140,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         # Only the summary carrier folds by uid: other rewritten copies (a pruned tool stub) must keep
         # their archived original visible.
         key = _fold_summary_carrier(row, key, uid_key)
+        if members is not None:
+            members.setdefault(key, []).append(row["id"])
         cur = seen.get(key)
         if cur is None or (row["active"], row["id"]) > (cur["active"], cur["id"]):
             seen[key] = row
@@ -1163,6 +1155,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     if first_ids is not None:
         first_ids.update((seen[key]["id"], min([first_id[key], *(
             removed_first[copy] for copy in identities[key] or () if copy in removed_first)])) for key in keys)
+    if sort_positions is not None:
+        sort_positions.update((seen[key]["id"], first_id[key]) for key in keys)
     return [seen[key] for key in keys]
 
 
@@ -1367,15 +1361,15 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
     # Ancestor expansion uses the resume lineage (explicit /branch copies stay single-session).
     session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
     if len(session_ids) > 1:
-        # Multi-segment lineage: dedupe-then-page on the merged display set, matching the
-        # canonical multi-segment projection in get_messages_as_conversation(include_ancestors=True).
-        # (display_order is per-segment and not comparable across segments, so the per-segment
-        # display_order paging below does not apply across a lineage.)
-        display = include_compacted and not include_inactive  # removed rows too: see drop_removed
-        sql = f"SELECT * FROM messages WHERE session_id IN ({_placeholders(session_ids)}){active_clause} ORDER BY id ASC"
-        rows = _dedupe_display_generations(holder, _display_set(holder, sql, session_ids) if display
-                                           else holder._read_all(sql, session_ids), drop_removed=display)
-        rows = rows[::-1][offset:][:limit][::-1] if latest else rows[offset:][:limit]
+        # Multi-segment lineage: the newest page from the newest segments when no earlier segment can
+        # change it, else dedupe-then-page on the merged display set — the canonical multi-segment
+        # projection of get_messages_as_conversation(include_ancestors=True). (display_order is
+        # per-segment and not comparable across segments, so the per-segment display_order paging
+        # below does not apply across a lineage.)
+        from persistence.sqlite.conversation._store import lineage_tail  # late: lineage_tail calls back here
+        rows = lineage_tail.read_merged_display_page(holder, session_ids,
+            display=include_compacted and not include_inactive,  # removed rows too: see drop_removed
+            active_clause=active_clause, limit=limit, offset=offset, latest=latest)
     elif include_compacted and not include_inactive and _ensure_display_order(holder, session_id):
         # _read_retrying_ioerr: mode=ro pooled readers see a transient IOERR mid-checkpoint (#100871).
         rows = holder._read_retrying_ioerr(

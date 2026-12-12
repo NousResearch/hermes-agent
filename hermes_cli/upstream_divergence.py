@@ -9,12 +9,15 @@ the house intent dies silently and lands in production unreviewed.
 The ledger (``.upstream/divergence.yaml``) names every region of divergence with the
 reason it differs (``intent``) and the card that made it (``card``). Each entry carries a
 ``house: <card-id>`` marker comment at the divergence point in the code itself, so the
-ledger and the tree must agree or the gate fails (drift check).
+ledger and the tree must agree or the gate fails (drift check). Entries with
+``status: house-deleted`` invert the promise: the house deleted the path on purpose, so
+no marker is required — the guard instead refuses any tree where the path reappears.
 
-This module answers three questions and nothing else:
+This module answers four questions and nothing else:
 
 * which ledger entries are in a change's blast radius (``intersect``),
 * do markers and ledger entries still match (``drift_problems``),
+* is a ``house-deleted`` path back in the tree (``deleted_path_problems``),
 * may a merge of ``ref`` proceed without review (``premerge_verdict`` — only when it
   touches ZERO ledger paths).
 
@@ -47,11 +50,24 @@ ANNOTATION_BODY_RE = re.compile(
     rf"^\s*(?:annotation\s*:\s*)?{re.escape(ANNOTATION)}\s*$", re.IGNORECASE | re.MULTILINE
 )
 
+#: Local git is sub-second on every call this module makes; a fetch negotiates
+#: with the remote and can legitimately take minutes on a large pack. The fetch
+#: budget is separate because a timed-out fetch fails the gate CLOSED, so the
+#: timer must not be armed too tight (card t_97702c9c).
 GIT_TIMEOUT_S = 120
+GIT_FETCH_TIMEOUT_S = 300
 
 
 class LedgerError(ValueError):
     """The ledger is missing required shape. A broken ledger must fail the gate closed."""
+
+
+#: ``Entry.status`` values. ``""`` is the normal class: a path the house keeps, marked
+#: in-tree. ``house-deleted`` is the inverse class (card t_f19ab9cf): a path the house
+#: DELETED on purpose — it carries no marker (a deleted path cannot hold one) and the
+#: guard refuses any tree where the path reappears (``deleted_path_problems``).
+ENTRY_STATUSES = frozenset({"", "house-deleted"})
+HOUSE_DELETED = "house-deleted"
 
 
 @dataclass(frozen=True)
@@ -63,6 +79,7 @@ class Entry:
     intent: str
     area: str = ""
     date: str = ""
+    status: str = ""
 
     def covers(self, rel_path: str) -> bool:
         """True when ``rel_path`` is this entry's file, or lives under its directory."""
@@ -134,12 +151,19 @@ def _entry_from(fields: dict[str, str]) -> Entry:
         raise LedgerError(f"ledger entry missing field(s): {', '.join(missing)}")
     if not re.fullmatch(r"t_[0-9a-f]{8}", fields["card"]):
         raise LedgerError(f"ledger entry card is not a card id: {fields['card']!r}")
+    status = fields.get("status", "")
+    if status not in ENTRY_STATUSES:
+        raise LedgerError(
+            f"ledger entry {fields['path']} has unknown status {status!r} "
+            f"(allowed: '', 'house-deleted')"
+        )
     return Entry(
         path=fields["path"],
         card=fields["card"],
         intent=fields["intent"],
         area=fields.get("area", ""),
         date=fields.get("date", ""),
+        status=status,
     )
 
 
@@ -182,9 +206,15 @@ def scan_markers(
 
 def drift_problems(ledger: list[Entry], markers: dict[tuple[str, str], list[int]]) -> list[str]:
     """Marker/ledger disagreements. Either direction fails: a marker nobody promised to
-    keep (it will be deleted without a thought), or a promise the code no longer keeps."""
+    keep (it will be deleted without a thought), or a promise the code no longer keeps.
+
+    ``house-deleted`` entries are exempt from the forward requirement: a deleted path
+    cannot carry a marker, and their anti-resurrection check is ``deleted_path_problems``.
+    The reverse direction (a marker with no entry) stays unconditional."""
     problems: list[str] = []
     for entry in ledger:
+        if entry.status == HOUSE_DELETED:
+            continue
         if not any(file == entry.path or _under(file, entry) for (file, card) in markers
                    if card == entry.card):
             problems.append(
@@ -202,6 +232,33 @@ def drift_problems(ledger: list[Entry], markers: dict[tuple[str, str], list[int]
 
 def _under(file: str, entry: Entry) -> bool:
     return entry.path.endswith("/") and file.startswith(entry.path)
+
+
+def deleted_path_problems(
+    ledger: list[Entry], root: Path | str, *, git_cmd: Sequence[str] = ("git",)
+) -> list[str]:
+    """``house-deleted`` entries whose path is back in the tracked tree (card t_f19ab9cf).
+
+    The counterpart of the marker check for the inverse class: upstream must not
+    resurrect what the house deliberately deleted (GitHub Actions, after the fork moved
+    its CI to Woodpecker). Tracked files are the right census — a clean merge re-adds
+    files INTO the index, so ``git ls-files`` sees the resurrection the moment it is
+    committed, with no dependency on the working tree being dirty. A git failure raises
+    (fail closed): a guard that cannot look must not report a clean tree.
+    """
+    problems: list[str] = []
+    for entry in ledger:
+        if entry.status != HOUSE_DELETED:
+            continue
+        files = _git_lines([*git_cmd, "ls-files", "--", entry.path], root)
+        if files:
+            problems.append(
+                f"{entry.path} is house-deleted [{entry.card}] but "
+                f"{len(files)} file(s) are tracked under it again "
+                f"(intent: {entry.intent}) — delete the resurrected files; "
+                f"never annotate-and-ship a house-deleted path"
+            )
+    return problems
 
 
 def intersect(ledger: list[Entry], files: list[str]) -> dict[str, list[Entry]]:
@@ -244,6 +301,92 @@ def pr_changed_files(
     head that rewrites a ledger path in its own diff still trips the annotation gate.
     """
     return _git_lines([*git_cmd, "diff", "--name-only", f"{base}...{head}"], root)
+
+
+def _git_result(
+    argv: list[str], root: Path | str, *, timeout: int = GIT_TIMEOUT_S
+) -> subprocess.CompletedProcess[str]:
+    """Run git and hand back the result. Raises LedgerError only when git could
+    not run at all; the caller judges the return code."""
+    try:
+        return subprocess.run(
+            argv, cwd=str(root), capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LedgerError(f"{argv[1]} failed: {exc}") from exc
+
+
+def has_revision(root: Path | str, revision: str, *, git_cmd: Sequence[str] = ("git",)) -> bool:
+    """Is ``revision`` resolvable to a commit object in this checkout?"""
+    proc = _git_result([*git_cmd, "cat-file", "-e", f"{revision}^{{commit}}"], root)
+    if proc.returncode == 0:
+        return True
+    if proc.returncode in (1, 128):  # the honest "not a valid object name" answers
+        return False
+    raise LedgerError(f"cat-file failed: {proc.stderr.strip()}")
+
+
+def ensure_revision(
+    root: Path | str, revision: str, *, remote: str = "origin",
+    git_cmd: Sequence[str] = ("git",),
+) -> None:
+    """Make ``revision`` resolvable in this checkout, fetching it when absent.
+
+    Why this exists (card t_97702c9c): the CI clone carries the PR ref plus its
+    history and never main's newer tip, yet GitHub's PR record reports that tip
+    as the base. Any ``git diff base...head`` then died ``fatal: Invalid revision
+    range`` and the guard failed closed on clean PRs — every open PR went red at
+    once when main merged (pipelines 480/481/482, PR #252 in 513/532). The base is
+    fetchable: GitHub serves fetch-by-sha for commits reachable from a ref
+    (``uploadpack.allowReachableSHA1InWant``), and hosts that refuse sha-want are
+    covered by fetching main's ref, which carries the tip whenever GitHub has
+    re-synced ``base.sha``. When neither route brings the object, raise: a
+    measurement that cannot be made stays fail closed.
+    """
+    if has_revision(root, revision, git_cmd=git_cmd):
+        return
+    detail = ""
+    for argv in (
+        [*git_cmd, "fetch", "--no-tags", remote, revision],
+        [*git_cmd, "fetch", "--no-tags", remote,
+         "+refs/heads/main:refs/remotes/origin/main"],
+    ):
+        proc = _git_result(argv, root, timeout=GIT_FETCH_TIMEOUT_S)
+        if has_revision(root, revision, git_cmd=git_cmd):
+            return
+        detail = proc.stderr.strip() or detail
+    raise LedgerError(
+        f"cannot resolve base {revision[:10]} in this clone: it is not part of the "
+        f"PR branch history and `git fetch {remote} {revision[:10]}` did not bring "
+        f"it ({detail or 'the fetch produced no error text'}). A branch behind "
+        f"main is normal (the diff is judged from the merge base); a base that "
+        f"cannot be fetched is not — check CI network/credentials, or update the "
+        f"branch (gh pr update-branch) so the PR contains the base"
+    )
+
+
+def base_position_note(
+    root: Path | str, base: str, head: str, *, git_cmd: Sequence[str] = ("git",)
+) -> str:
+    """Advisory one-liner when the PR branch does not contain ``base``.
+
+    Never a verdict — it cannot change the exit code. ``pr_changed_files`` answers
+    the ledger question from the merge base regardless, which is exactly GitHub's
+    own "Files changed" view for the PR. The note exists because devs could not
+    reproduce CI locally: their full clone has the base object, CI's single-ref
+    clone did not (card t_97702c9c) — silence would hide that the branch is
+    behind. Measurement trouble returns ``""``: an advisory line must never
+    create a red.
+    """
+    proc = _git_result([*git_cmd, "merge-base", "--is-ancestor", base, head], root)
+    if proc.returncode == 1:  # 0 = contained; 1 = resolved but not an ancestor; >1 = cannot say
+        return (
+            f"note: PR branch does not contain base {base[:10]} (behind main); "
+            f"judging the PR's own changes since the merge base (GitHub's Files "
+            f"changed view). Clear this with a branch update: gh pr update-branch"
+        )
+    return ""
 
 
 def merge_side_files(

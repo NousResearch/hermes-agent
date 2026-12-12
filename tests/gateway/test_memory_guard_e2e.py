@@ -26,8 +26,10 @@ from gateway.agent_cache_pressure import read_cgroup_pressure
 from gateway.memory_guard import (
     ACTION_KILL,
     ACTION_WARN,
+    GUARD_UNIT_NAME,
     MemoryGuard,
     act_on_decision,
+    build_unit_argv,
     read_cgroup_procs,
     resolve_memory_guard_config,
     sample_cgroup_processes,
@@ -267,3 +269,156 @@ def _is_dead_or_zombie(pid: int) -> bool:
 
 def _alive(pid: int) -> bool:
     return not _is_dead_or_zombie(pid)
+
+
+# ---------------------------------------------------------------------------
+# the guard's OWN transient unit must not outlive the test (card t_aebdf250)
+# ---------------------------------------------------------------------------
+#
+# ``build_unit_argv`` spawns a transient SERVICE with ``Restart=always`` /
+# ``RestartSec=5``: systemd keeps that unit alive forever, so a test which
+# spawns one and only *assumes* its stop worked can leave a guard running on
+# the developer's box. One did — found ACTIVE on a real machine, journal
+# "Scheduled restart job, restart counter is at 1", ``HERMES_HOME`` pointing at
+# a pytest tmp dir that had already been deleted: a kill-rung guard whose
+# gateway was long dead, with nothing in its protected set.
+#
+# Teardown here therefore VERIFIES disappearance (``list-units --all`` empty for
+# the unit, then quiet for a full RestartSec) instead of trusting a stop, and
+# retries once if the unit comes back.
+#
+# These tests spawn under their own name and never name ``GUARD_UNIT_NAME``:
+# on a box where a real gateway is running, that name is the production
+# singleton, and a test stop aimed at it would take the production backstop
+# down (measured here: a live production guard was up while these tests ran).
+GUARD_E2E_PREFIX = "hg-e2e-guard"
+#: ``build_unit_argv`` pins RestartSec=5; the settle window must exceed it, or
+#: a restart queued before the stop could fire after we stopped looking.
+_RESTART_SEC = 5.0
+_GONE_GRACE_S = 12.0
+
+
+def _systemctl(*args: str) -> str:
+    run = subprocess.run(["systemctl", "--user", *args], capture_output=True,
+                         text=True, timeout=20, check=False)
+    return run.stdout
+
+
+def _listed_units(pattern: str) -> list[str]:
+    """Names systemd still knows about for ``pattern`` — including an inactive
+    transient unit that ``--collect`` has not finished dropping."""
+    out = _systemctl("list-units", "--all", "--full", "--no-legend", "--no-pager", pattern)
+    return [line.split()[0] for line in out.splitlines() if line.strip()]
+
+
+def _active_state(unit: str) -> str:
+    return _systemctl("show", "-p", "ActiveState", "--value", unit).strip()
+
+
+def _main_pid(unit: str) -> int:
+    return int(_systemctl("show", "-p", "MainPID", "--value", unit).strip() or 0)
+
+
+def _guard_unit_argv(unit: str, tmp_path: Path) -> list[str]:
+    """Production's argv builder, with the payload swapped for a sleeper.
+
+    The unit SHAPE is what is under test — transient user service,
+    ``Restart=always``, ``RestartSec=5``, ``--collect`` — and that comes from
+    ``build_unit_argv`` unchanged. Only the process inside is a stand-in, so a
+    running guard can never act on a live cgroup while the test is in flight.
+    """
+    argv = build_unit_argv(
+        resolve_memory_guard_config({"gateway": {"memory_guard": {"enabled": True}}}),
+        hermes_home=str(tmp_path),
+        gateway_pid=os.getpid(),
+        repo_root=str(Path(__file__).resolve().parents[2]),
+        unit_name=unit,
+    )
+    assert argv[-3:] == [sys.executable, "-m", "gateway.memory_guard"], argv[-3:]
+    return argv[:-3] + [sys.executable, "-c", "import time; time.sleep(600)"]
+
+
+def _stop_and_verify_gone(unit: str) -> None:
+    """Stop the unit and prove it is gone; raise if it survives.
+
+    Measured on this box (scratch probe, three kill-window timings 0.1 s / 2 s /
+    5.5 s after SIGKILLing the main pid): the stop cancels the queued restart
+    and the unit leaves ``list-units --all`` in ~0.05 s and stays away. That is
+    the expected path, not an assumption to lean on: the unit is re-listed
+    inside one RestartSec, we stop once more after that window, and only then
+    declare the leak.
+    """
+    for attempt in (1, 2):
+        # rc != 0 when the unit is already unloaded: absence is the goal, not an error.
+        subprocess.run(["systemctl", "--user", "stop", unit],
+                       capture_output=True, text=True, timeout=30, check=False)
+        deadline = time.time() + _GONE_GRACE_S
+        while _listed_units(unit) and time.time() < deadline:
+            time.sleep(0.2)
+        if not _listed_units(unit):
+            time.sleep(_RESTART_SEC + 1.0)  # health: allow HX013 -- the real RestartSec restart window IS the behaviour under test
+            if not _listed_units(unit):
+                return
+        if attempt == 1:
+            time.sleep(_RESTART_SEC)  # health: allow HX013 -- one RestartSec before the retry stop, per the crash-restart window
+    raise AssertionError(
+        f"{unit} survived teardown (state={_active_state(unit)!r}, "
+        f"listed={_listed_units(unit)}): a leftover guard unit is a live "
+        "kill-rung watching a dead gateway")
+
+
+@pytest.fixture
+def guard_unit(tmp_path):
+    """Spawn a guard-shaped transient unit; teardown stops it and VERIFIES it
+    left. Any survivor fails red — in the teardown itself, and again via the
+    leftover sweep for the whole e2e prefix."""
+    spawned: list[str] = []
+
+    def _spawn() -> str:
+        unit = f"{GUARD_E2E_PREFIX}-{os.getpid()}-{int(time.time() * 1000)}.service"
+        assert unit != GUARD_UNIT_NAME, "a test must never own the production guard unit name"
+        run = subprocess.run(_guard_unit_argv(unit, tmp_path), capture_output=True,
+                             text=True, timeout=30, check=False)
+        assert run.returncode == 0, f"systemd-run failed to spawn the guard unit: {run.stderr.strip()[:300]}"
+        spawned.append(unit)
+        return unit
+
+    yield _spawn
+
+    for unit in spawned:
+        _stop_and_verify_gone(unit)
+    leftovers = _listed_units(GUARD_E2E_PREFIX + "*")
+    if leftovers:
+        pytest.fail(f"guard e2e units survived teardown: {leftovers}")
+
+
+@pytest.mark.real_memory_guard_unit
+def test_guard_unit_does_not_survive_teardown(guard_unit):
+    """The plain path: spawn, confirm it really runs, verified stop, then prove
+    systemd has forgotten the unit entirely."""
+    unit = guard_unit()
+    deadline = time.time() + 15
+    while _active_state(unit) != "active" and time.time() < deadline:
+        time.sleep(0.2)
+    assert _active_state(unit) == "active", f"{unit} never went active"
+
+    _stop_and_verify_gone(unit)
+    assert _listed_units(unit) == [], f"{unit} survived a verified stop"
+
+
+@pytest.mark.real_memory_guard_unit
+def test_stop_during_the_restart_window_removes_the_unit(guard_unit):
+    """SIGKILL the main pid and stop immediately: the crash-restart job systemd
+    queues on exit is the window the December survivor was sitting in ("restart
+    counter is at 1"). The stop must cancel it and the unit must not reappear
+    within one RestartSec."""
+    unit = guard_unit()
+    deadline = time.time() + 15
+    while _main_pid(unit) == 0 and time.time() < deadline:
+        time.sleep(0.2)
+    pid = _main_pid(unit)
+    assert pid, f"{unit} has no main pid to kill"
+
+    os.kill(pid, 9)
+    _stop_and_verify_gone(unit)
+    assert _listed_units(unit) == [], f"{unit} came back from the restart window"

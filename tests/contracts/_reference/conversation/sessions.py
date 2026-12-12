@@ -15,7 +15,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import (
     JsonValue,
@@ -629,6 +629,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         scope = self._backend.scope
         row = self._table(scope).get(session_id)
         return None if row is None else self._record(scope, row)
+
+    def get_many(self, session_ids: Sequence[SessionId]) -> dict[SessionId, SessionRecord]:
+        scope = self._backend.scope
+        table = self._table(scope)
+        return {sid: self._record(scope, table[sid])
+                for sid in dict.fromkeys(session_ids) if sid in table}
 
     def records_created_surface(self) -> bool:
         return True

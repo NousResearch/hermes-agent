@@ -148,6 +148,9 @@ class InMemoryLineageRepository:
         walked = self.chain(session_id)
         return walked[-1] if walked else session_id
 
+    def tips(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, SessionId]:
+        return {sid: self.tip(sid) for sid in dict.fromkeys(session_ids)}
+
     def lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
         scope = self._backend.scope
         table = _sessions_table(self._backend, scope)

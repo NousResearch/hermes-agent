@@ -554,6 +554,11 @@ class TestPersistence:
             "role": "assistant",
             "content": "hello",
             "reasoning": "step-by-step",
+            # Dedup at rest (PR #283, symmetrized in 201c60dedd): an assistant row with non-empty
+            # reasoning and no carrier column is column-identical to the dedup marker, so the
+            # reader re-derives the carrier — a restored row carries reasoning_content even when
+            # the dict that was stored had no such key.
+            "reasoning_content": "step-by-step",
             "reasoning_details": [
                 {"type": "thinking", "thinking": "first thought"},
             ],

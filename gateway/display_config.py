@@ -32,6 +32,11 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     # Delete tool-progress / "⏳ Working" bubbles after a SUCCESSFUL final response where deletion is
     # supported (Telegram); failed runs keep them as breadcrumbs.
     "cleanup_progress": False,
+    # Visible-silence floor: at most ONE one-shot "still working" bubble per turn once the chat has
+    # seen no text from a live turn for this many seconds (0 disables; per-platform overrideable).
+    # Backstop for the all-lanes-off config class (t_ff9c6e49); the periodic heartbeat lane, when on,
+    # owns the silence cadence instead and this floor stays disarmed.
+    "visible_silence_notice_seconds": 300.0,
     # Working-state text on text-rendering indicators (Slack assistant status): "full"/true = verb +
     # argument preview, "verb" = verb only (keeps paths out of shared channels), "off"/false = static.
     "live_status": "full",
@@ -54,8 +59,9 @@ _TIER_MINIMAL = {**_TIER_LOW, "tool_preview_length": 0}
 # Core-only surfaces. A plugin platform declares ``display_tier`` (+ optional ``display_overrides``)
 # on its ``PlatformEntry``; _platform_defaults() reads it from the registry.
 _PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
-    "webhook": _TIER_MINIMAL,
-    "api_server": {**_TIER_HIGH, "tool_preview_length": 0},
+    # No human waits on a webhook/API chat live: the silence floor has no audience there.
+    "webhook": {**_TIER_MINIMAL, "visible_silence_notice_seconds": 0.0},
+    "api_server": {**_TIER_HIGH, "tool_preview_length": 0, "visible_silence_notice_seconds": 0.0},
 }
 
 _TIERS = {"high": _TIER_HIGH, "medium": _TIER_MEDIUM, "low": _TIER_LOW, "minimal": _TIER_MINIMAL}
@@ -197,6 +203,18 @@ def _norm_int(value: Any) -> int:
         return 0
 
 
+def _norm_seconds(value: Any) -> float | None:
+    """Seconds knob: numeric strings/ints/floats → non-negative float. A non-numeric (or bool)
+    value → None so the resolver skips it and falls through to the default: a typo must not
+    disable the floor."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 _NORMALISERS: dict[str, Any] = {
     "tool_progress": _norm_tristate("all", "off", {"off", "new", "all", "verbose", "log"}),
     "show_reasoning": _norm_bool,
@@ -212,6 +230,7 @@ _NORMALISERS: dict[str, Any] = {
     "tool_progress_grouping": _norm_choice(("accumulate", "separate")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),
     "tool_preview_length": _norm_int,
+    "visible_silence_notice_seconds": _norm_seconds,
 }
 
 

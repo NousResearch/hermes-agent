@@ -110,7 +110,7 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
         _epoch(conn, epoch)
         moved = {owner: (target, source) for owner, (target, source) in moved_receipts(conn).items()
                  if source in lanes}
-        return hand_off_conversations(conn, moved)
+        return hand_off_conversations(holder, conn, moved)
     return holder._execute_write(write)
 
 
@@ -367,6 +367,10 @@ def reset_local_target(holder, *, epoch, parent_session_id, entry):
             cwd=policy['cwd'], profile_name=parent['profile_name'])
         conn.execute("UPDATE sessions SET ended_at=?,end_reason='session_reset' WHERE id=?",
                      (time.time(), parent_session_id))
+        # 8915 v3 membership tap: local /new's reset boundary re-groups listed segments
+        # (same rule as promote_to_session_reset; the child ROW is declared inside
+        # _publish_child_session_row).
+        holder.note_list_mutation(parent_session_id)
         _bump_conversation_generation(holder, conn, parent_session_id, 'session_reset')
         advance_local_target(conn, parent_session_id, entry['session_id'], entry=entry)
         conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (logical_id,))

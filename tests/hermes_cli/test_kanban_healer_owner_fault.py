@@ -24,6 +24,7 @@ card's attempt metadata (Dec 5-6 2026), verbatim shapes, not invented.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -52,6 +53,16 @@ ERR_DRAINING = (
     "pid 123435 exited with code 130 [owner admission settled interrupted] "
     "Worker's last output: 'Kanban owner refused: Kanban owner silent for "
     "187s: Gateway draining: update_paused'"
+)
+
+# Live Dec 9 18:20Z row (ops park cluster, board hermes-agent): the multiplexer
+# RUNTIME-parked ops — no gateway.parked marker was ever written; the park lives
+# only in the root gateway_state.json's parked_profiles map (t_8cc4d425).
+ERR_FAST_PARKED = (
+    "pid 4001221 exited with code 1 Worker's last output: 'Kanban owner refused: "
+    "Gateway inaccessible: profile_parked (an earlier serve of "
+    "/home/claude/.hermes/profiles/ops is still stopping); a turn outlived its "
+    "Stop, ownership retained)'"
 )
 
 _BOARD = "test-board"
@@ -98,6 +109,17 @@ def park_profile(home: Path, name: str) -> Path:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("parked by test\n", encoding="utf-8")
     return marker
+
+
+def runtime_park_map(home: Path, **reasons: str) -> Path:
+    """The multiplexer's runtime park (t_8cc4d425): the root gateway_state.json
+    carries ``parked_profiles`` (name -> reason). This park class has NO
+    gateway.parked marker — the Dec 9 ops park left only this map behind.
+    Calling with no kwargs re-publishes an EMPTY map (a rescan served
+    everyone again)."""
+    state = home / "gateway_state.json"
+    state.write_text(json.dumps({"parked_profiles": dict(reasons)}), encoding="utf-8")
+    return state
 
 
 def make_claim(home: Path, pid: int) -> Path:
@@ -413,3 +435,69 @@ def test_evidence_probes_fail_open(conn, healer_home) -> None:
     assert ofault.owner_blocked_evidence(ofault.CAUSE_PARKED, None) is False
     assert ofault.owner_blocked_evidence(ofault.CAUSE_PARKED, "no/such/profile") is False
     assert ofault.fault_still_holding([]) is None
+
+
+# ---------------------------------------------------------------------------
+# Fast profile_parked refusal family — multiplexer RUNTIME parks (t_8cc4d425,
+# Dec 9 crash-park storm). No gateway.parked marker exists for this class; the
+# live evidence is the root gateway_state.json's ``parked_profiles`` map.
+# ---------------------------------------------------------------------------
+
+def test_fast_parked_fingerprint_names_the_parked_cause() -> None:
+    """Dec 9's fast refusal classified as CAUSE_PARKED. Pre-fix this text
+    matched neither silence pattern, so the storm was invisible to the
+    healer and every crash-parked member waited on a human."""
+    assert ofault.owner_fault_cause(ERR_FAST_PARKED) == ofault.CAUSE_PARKED
+
+
+def test_fast_parked_fingerprint_without_evidence_is_plain_crash(conn, healer_home) -> None:
+    """The new fingerprint obeys the t_69607cbc doctrine too: text match with
+    NO live evidence holds nothing — the card rides the ordinary ladder."""
+    tid = new_task(conn, assignee="ops")
+    crash_park(conn, tid, ERR_FAST_PARKED)
+    task = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
+    assert heal.classify_blocked(conn, task)[0] == "crash"
+    res = heal.heal_board(conn, board=_BOARD, now=time.time(), config=cfg())
+    assert res.owner_hold == []
+    assert [r["task_id"] for r in res.scheduled] == [tid]
+
+
+def test_runtime_park_map_holds_the_card_without_a_marker(conn, healer_home, caplog) -> None:
+    """The Dec 9 shape end-to-end: runtime-parked ``ops`` (no marker file, only
+    the map) -> owner_fault hold, no ladder burn; the map clearing (a rescan
+    serves ops) returns the card to the crash ladder."""
+    tid = new_task(conn, assignee="ops")
+    crash_park(conn, tid, ERR_FAST_PARKED)
+    runtime_park_map(healer_home, ops="an earlier serve is still stopping")
+    task = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
+    assert heal.classify_blocked(conn, task)[0] == "owner_fault"
+
+    now = time.time()
+    res = heal.heal_board(conn, board=_BOARD, now=now, config=cfg())
+    assert [r["task_id"] for r in res.owner_hold] == [tid]
+    st = conn.execute("SELECT phase, attempts, next_retry_at FROM healer_task_state"
+                      " WHERE task_id = ?", (tid,)).fetchone()
+    assert (st["phase"], st["attempts"], st["next_retry_at"]) == ("owner_hold", 0, None)
+    assert any("heal_owner_hold" in l and "cause=parked" in l for l in lines(caplog))
+
+    runtime_park_map(healer_home)  # the map cleared: ops is served again
+    res = heal.heal_board(conn, board=_BOARD, now=now + 90, config=cfg())
+    assert [r["task_id"] for r in res.scheduled] == [tid]
+
+
+def test_fault_still_holding_tracks_the_runtime_map(healer_home) -> None:
+    """Auto-release's probe reads the map: named there -> held; map empty,
+    malformed, or naming another profile -> cleared (fail open)."""
+    root = healer_home
+    assert ofault.fault_still_holding(["ops"], root=root) is None
+    state = runtime_park_map(root, ops="an earlier serve is still stopping")
+    assert ofault.fault_still_holding(["ops"], root=root) == ofault.CAUSE_PARKED
+    assert ofault.fault_still_holding(["worker2"], root=root) is None
+    assert ofault.fault_still_holding(["ops", "worker2"], root=root) == ofault.CAUSE_PARKED
+    runtime_park_map(root)
+    assert ofault.fault_still_holding(["ops"], root=root) is None
+    # A torn state file is ABSENT evidence, never a hold.
+    state.write_text("{not json", encoding="utf-8")
+    assert ofault.fault_still_holding(["ops"], root=root) is None
+    state.write_text('{"parked_profiles": "ops"}', encoding="utf-8")
+    assert ofault.fault_still_holding(["ops"], root=root) is None

@@ -5,6 +5,7 @@
 import atexit
 import concurrent.futures
 import threading
+from pathlib import Path
 
 from .method_ctx import HandlerRegistry, bind_module
 from ._env import env_int
@@ -123,6 +124,10 @@ def _(rid, params: dict) -> dict:
             pdb.clear_discovered_repos(conn, policy_key=policy_key)
     with _profile_db(params) as db:
         repos = _discover_repos_payload(db, include_cached=policy["enabled"])
+        if accepted:
+            # The recorded tier IS tree content (zero-session repos): visible on the
+            # next poll, not one TTL later (t_2e52e27b #2).
+            _bust_tree_cache(params)
         return _ok(rid, {"repos": repos, "accepted": accepted, "discovery_policy": policy})
 
 
@@ -139,14 +144,74 @@ def _(rid, params: dict) -> dict:
     """Project -> repo -> lane overview with counts + a few preview sessions per project, plus the
     flat set of session ids claimed by any project (excluded from flat Recents). Lanes carry no
     session rows; drill-in uses ``projects.project_sessions``."""
-    with _profile_db(params) as db:
-        if db is None:
-            return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
-        tree, active_id = _stamped_project_tree(
-            db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
-            session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
-        return _ok(rid, {"projects": tree["projects"], "active_id": active_id,
-                         "scoped_session_ids": tree["scoped_session_ids"]})
+    # Bounded-staleness response cache (8919): the build scans up to session_limit rows and
+    # resolves every cwd; the GIL makes that seconds per poll. A hit copies and returns.
+    # The tree reads BOTH stores — sessions from the profile's state.db, projects/discovered
+    # repos from projects.db — so the signature covers both; the discovery-policy key rides in
+    # the cache key because a policy flip only reveals itself inside a rebuild.
+    from tui_gateway import session_list_cache
+
+    from hermes_cli import projects_db as pdb
+    profile = (params.get("profile") or "").strip() or None
+    home = _profile_home(profile) or _launch_home()
+    preview_limit = int(params.get("preview_limit") or 3)
+    session_limit = int(params.get("session_limit") or 2000)
+    key = (str(home), preview_limit, session_limit,
+           _repo_discovery_policy_key(_repo_discovery_policy()))
+    # Captured under this handler's profile scope: a background SWR refresh runs
+    # without the request's scope contextvar, and the projects path must not
+    # silently drift to the launch profile's store.
+    projects_path = pdb.projects_db_path()
+
+    def _signature() -> tuple:
+        # 8915 v3: sessions are gated by the profile's deltas DB (the tree reads
+        # state.db through the same holder taps); the projects sidecar keeps its
+        # file signature — project association lives there and message traffic
+        # never moves it.
+        return (session_list_cache.observe_gate(Path(home) / "state.db"),
+                session_list_cache.file_signature(projects_path))
+
+    signature = _signature()
+    opened = {"store": False}
+
+    def _build() -> dict:
+        # The rebuild reads through the pooled browse reader (8909's seam): a fresh
+        # read-only open per rebuild cost 0.23-0.30 s against the pooled 0.07-0.08 s
+        # measured on the fleet's worst profile, and rebuilds are now background legs.
+        # The scope override makes this closure safe to run on ANY thread (the SWR
+        # refresh has no request context): projects.db, config and discovery all
+        # resolve through the profile home this entry is keyed on.
+        from agent.runtime_scope import bind_profile_scope
+        from persistence_assembly import open_browse_reader
+        # The replacement seam for a bare home override (HX016). hydrate_secrets=False:
+        # this leg reads two stores and no credential; session_reaper's reader threads
+        # set the precedent that a non-turn profile bind does not hydrate secrets.
+        with bind_profile_scope(home, hydrate_secrets=False):
+            stack = contextlib.ExitStack()
+            try:
+                reader = stack.enter_context(open_browse_reader(home))
+            except Exception as exc:  # health: allow BLE001 -- parity with the old `_profile_db` seam: ANY open failure (typed StoreUnavailable, OS, lock) is the transient empty-tree shape, logged, never an RPC error; only the OPEN is swallowed — a failing query still propagates exactly as it did on the yielded old handle
+                logger.warning("TUI projects.tree store unavailable for %s: %s", home, exc)
+                # An unavailable store is a transient error shape, not an answer — and
+                # a profile with no store has nothing to key on (roster doctrine: never
+                # cache what the signatures cannot vouch for: `opened["store"]` stays
+                # False and `cacheable` refuses the entry).
+                return {"projects": [], "active_id": None, "scoped_session_ids": []}
+            try:
+                opened["store"] = True
+                tree, active_id = _stamped_project_tree(
+                    None, params, preview_limit=preview_limit, hydrate=False,
+                    session_limit=session_limit, include_discovered=True,
+                    persistence=reader)
+            finally:
+                stack.close()
+        return {"projects": tree["projects"], "active_id": active_id,
+                "scoped_session_ids": tree["scoped_session_ids"]}
+
+    payload = session_list_cache.PROJECTS_TREE.get_or_compute(
+        key, signature, _build, cacheable=lambda _payload: opened["store"],
+        signature_fn=_signature)
+    return _ok(rid, payload)
 
 
 @_projects_handler("projects.project_sessions")

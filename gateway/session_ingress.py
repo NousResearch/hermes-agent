@@ -40,6 +40,10 @@ QUEUE_FULL_REPLY = ('⏳ Too many messages are already waiting in this conversat
 # Nothing new was committed: the message id is already admitted with other content.
 ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message under this message id, so this '
                           'version was not saved. Send it again as a new message to continue.')
+# The turn ran and died (provider 429/503, crashed handler): the chat is told, never left with
+# only its status line hanging. Details stay in gateway.log and the viewer's error card.
+TURN_FAILED_NOTICE = ('⚠️ Hermes could not finish this reply: the turn failed partway. '
+                      'Send your message again to try once more.')
 
 
 async def admit_message(authority, event):
@@ -296,6 +300,30 @@ def row_turn_author(policy, row):
     return forward_author(policy)
 
 
+def _register_failure_notice(authority, row, event, route, home, native, is_api):
+    """A turn that died mid-flight (the observed provider 429/503 class, a crashed handler) must
+    not leave its chat in bare silence behind a status line: register the short failure notice
+    exactly as a settled reply registers its send, so the drain delivers it when the delivery
+    waiter registered too late to be resolved (the ``test_native_reply_delivered_once`` race,
+    failed side). The caller re-raises: the ``failed`` settlement, error card and traceback stay.
+    """
+    if is_api:
+        return  # an API caller's failure receipt is the error payload, never a chat send
+    from gateway.bot_peer_notices import automatic_notices_allowed
+    if not automatic_notices_allowed(event.source):
+        # #137027: a notice to a bot peer starts a turn there whose reply starts one here.
+        # The failure stays in gateway.log and the error card, never in that chat.
+        return
+    adapter = authority.runner._adapter_for_source(event.source)
+    if adapter is None:
+        return  # cron/CLI turns have no chat to notice; their ledgers already account for them
+    failure = (adapter, event, route, TURN_FAILED_NOTICE, home)
+    if native:
+        waiter_replies(authority)[row['admission_id']] = failure
+    else:
+        authority.pending_deliveries[row['admission_id']] = failure
+
+
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
     from gateway.session_completion_notes import note_if_unviewed
@@ -408,6 +436,11 @@ async def execute_admission(authority, ref, row):
             handed = True
             await _hand_over_turn_marker(authority, row['admission_id'], event)
             return response
+    except Exception:
+        # Register the mid-turn death's notice for delivery before re-raising (see
+        # ``_register_failure_notice``): a chat never keeps only its status line.
+        _register_failure_notice(authority, row, event, route, home, native, is_api)
+        raise
     finally:
         if not native:
             # No adapter task awaits this turn to run its post-delivery callbacks: the drain runs them

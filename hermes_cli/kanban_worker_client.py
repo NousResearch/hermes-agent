@@ -16,7 +16,7 @@ import sys
 import time
 from typing import Optional
 
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, GatewayUnavailableError
 # Leaf module (4 ms): the owner-wire-loss marker every reader shares. The exit-code constant is NOT
 # imported here — it lives under ``hermes_cli.kanban_db``, whose package init costs ~1.3 s in this
 # bare ``-m`` spawn, so the one handler that needs it imports it lazily.
@@ -194,6 +194,18 @@ def _submit():
         from hermes_cli.worker_exit_codes import KANBAN_OWNER_WIRE_LOSS_EXIT_CODE
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return KANBAN_OWNER_WIRE_LOSS_EXIT_CODE
+    except GatewayUnavailableError as exc:
+        # A runtime-parked profile (t_8cc4d425, Dec 9 crash-park storm): the multiplexer retired
+        # this profile's owner, so ``connect_gateway`` answers at once with the fast
+        # ``profile_parked`` verdict and nothing was ever admitted. That is the host's fault, not
+        # the card's, and the booking the card needs is exactly the wire-loss booking above: the
+        # card rides the same exit-79 infra channel (requeued without spending a failure, respawn
+        # spaced by the cooldown) for as long as the park holds, and a rescan that serves the
+        # profile admits the next attempt normally. Any other final unavailable verdict (a refused
+        # authorization, a runtime that exited) keeps the old exit 1 and the same visible line.
+        from hermes_cli.worker_exit_codes import KANBAN_OWNER_WIRE_LOSS_EXIT_CODE
+        print(f'Kanban owner refused: {exc}', file=sys.stderr)
+        return KANBAN_OWNER_WIRE_LOSS_EXIT_CODE if exc.reason_code == 'profile_parked' else 1
     except (KeyError, ValueError, OSError) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1

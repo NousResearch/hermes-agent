@@ -1484,3 +1484,51 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+# ---------------------------------------------------------------------------
+# Feature tag (card t_50207eb5): create arg, parent inheritance, show surface
+# ---------------------------------------------------------------------------
+
+def test_create_feature_arg_and_show(worker_env):
+    from tools import kanban_tools as kt
+    out = json.loads(kt._handle_create({
+        "title": "tagged child", "assignee": "peer",
+        "parents": [worker_env], "feature": "Changelog",
+    }))
+    assert out["ok"] is True
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, out["task_id"]).feature == "changelog"
+    finally:
+        conn.close()
+    shown = json.loads(kt._handle_show({"task_id": out["task_id"]}))
+    assert shown["task"]["feature"] == "changelog"
+
+
+def test_create_feature_inherited_and_conflict(worker_env):
+    from tools import kanban_tools as kt
+    # Tag the worker's own card, then a tool child inherits it.
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        conn.execute("UPDATE tasks SET feature = 'changelog' WHERE id = ?", (worker_env,))
+        conn.commit()
+    finally:
+        conn.close()
+    out = json.loads(kt._handle_create({"title": "child", "assignee": "peer",
+                                        "parents": [worker_env]}))
+    assert out["ok"] is True
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, out["task_id"]).feature == "changelog"
+    finally:
+        conn.close()
+    bad = json.loads(kt._handle_create({
+        "title": "child", "assignee": "peer", "parents": [worker_env, "t_nonexistent"],
+        "feature": "two words!",
+    }))
+    assert "feature" in bad["error"]

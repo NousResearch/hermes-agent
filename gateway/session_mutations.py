@@ -16,6 +16,10 @@ from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 _METADATA = frozenset({'rename', 'archive', 'sidebar'})
+
+# Operations whose commit changes what the projects.tree shows (membership, project
+# assignment, previews): the write-side bust of t_2e52e27b fires for these.
+_TREE_SHAPE_OPS = _METADATA | frozenset({'delete', 'workspace', 'branch', 'import'})
 # Prepared off the commit like model, then published as a new frozen policy.
 _POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'})
 # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
@@ -304,6 +308,15 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             if operation == 'compress' and applied and (prepared or {}).get('post_compaction'):
                 from gateway.session_mutation_compress import fire_post_compaction_hook
                 await fire_post_compaction_hook(authority, prepared, result)
+    if applied and operation in _TREE_SHAPE_OPS:
+        # t_2e52e27b hard requirement #2: a tree-shape write this process committed
+        # busts the owning profile's ``projects.tree`` cache entries in this same
+        # request — pin returns success and the very next tree render shows the pin,
+        # or the user fights a ghost. Exact retries (applied=False) skip: the first
+        # commit already busted. (session_list_cache imports neither this module nor
+        # the server, so the lazy import is only for module-load weight.)
+        from tui_gateway.session_list_cache import bust_profile_tree
+        bust_profile_tree(store.scope.profile_dir)
     if operation == 'delete':
         # After the synchronous projections (no yield before retirement), off the loop: the
         # retired-media owner check is a messages-table pass (exact retries repeat it too).

@@ -433,3 +433,48 @@ def test_approved_pm_blocks_sha256_pinned() -> None:
             block = _pinned_block(text, EVAN_WORDS_BEGIN, EVAN_WORDS_END)
         actual = hashlib.sha256(block.encode("utf-8")).hexdigest()
         assert actual == digest, f"{key}: drifted from the Evan-approved words"
+
+
+# Verification worktree placement (card t_6eac3308, 2026-12-11): the 2026-12-09 ship
+# runs carved two `vt-<sha>` verification worktrees INSIDE the runtime checkout
+# ~/.hermes/hermes-agent — the tree the gateway runs from — ~330 MB each, untracked
+# by git so the prod tree read clean. Every executing seat carries the placement +
+# refusal rule below; this gate keeps a future prompt rewrite from silently dropping
+# it. PM seats stay out: they never run a tree at a SHA.
+WORKTREE_RULE_MARKERS = (
+    "Verification worktree placement",
+    "/home/claude/repos/elight/hermes-agent",
+    "worktree add --detach",
+    "/home/claude/.hermes/hermes-agent",
+    "Refuse the placement",
+)
+
+
+@pytest.mark.parametrize("name", sorted(PROMPT_FILES))
+def test_seat_prompts_carry_worktree_placement_rule(name: str) -> None:
+    text = (PROMPT_DIR / name).read_text(encoding="utf-8")
+    for marker in WORKTREE_RULE_MARKERS:
+        assert marker in text, (
+            f"{name} lost the verification-worktree placement rule ({marker!r})"
+        )
+
+
+# The no-mid-step CI-agent restart rule (card t_33578d23, 2026-12-11): a
+# deployer run restarted `woodpecker-agent` while gate pipeline 1032 was
+# mid-step; the orphaned workflow held a build slot for 9.5 hours and parked
+# the fleet's CI gates (card t_6f65b046). The prose rule lives in the
+# deployer prompt; this gate keeps a prompt rewrite from silently dropping it.
+CI_RESTART_RULE_MARKERS = (
+    "CI agent containers",
+    "docker restart",
+    "woodpecker*",
+    "block card",
+)
+
+
+def test_deployer_prompt_carries_the_ci_agent_restart_rule() -> None:
+    text = (PROMPT_DIR / "deployer.md").read_text(encoding="utf-8")
+    for marker in CI_RESTART_RULE_MARKERS:
+        assert marker in text, (
+            f"deployer.md lost the no-mid-step CI-agent restart rule ({marker!r})"
+        )

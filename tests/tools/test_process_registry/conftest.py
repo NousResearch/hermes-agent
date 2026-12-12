@@ -34,28 +34,27 @@ def _reset_systemd_scope_cache():
 
 @pytest.fixture(autouse=True)
 def _hermetic_payload_probe(tmp_path, monkeypatch):
-    """Keep the spawn-path payload probe out of the real Hermes home (t_f96e9788).
+    """Keep the spawn-path payload/store probes out of the real Hermes home
+    (t_f96e9788; the PYTHONPATH axis is t_fe06c6ec).
 
     Every ``spawn_local`` sanitizes the child env, and the PATH step asks pm
-    for the sealed-payload manifest sitting BESIDE the project root
-    (``<root>/../manifest.json``, tools/environments/local.py
-    ``_resolve_hermes_bin_dir``). When pytest runs from a checkout inside
-    ``~/.hermes`` — kanban dispatcher worktrees, any gateway-hosted session,
-    none of which CI reproduces — that sibling lives inside the guarded home,
-    and tests/home_io_guard.py turns the probe's tolerated OSError miss into a
-    fatal AssertionError on every spawn. Resolve the project root from a
-    tempdir instead: the probe misses exactly as it does from a neutral
-    checkout and falls through to the same ``which hermes`` fallback. The
-    module cache is pinned to unset per test so an ambient resolution can
-    never leak in or out. ``pm``'s own resolver is ``__file__``-based (an
-    editable install puts it inside the checkout) and cannot be redirected
-    that way: ``HERMES_RUNTIME_DIR`` pins ``pm.environments.store_root``
-    through its documented override, and ``pm.paths.store_root`` is patched
-    too because some tests spawn under ``patch.dict(os.environ, ...,
-    clear=True)`` where only the attribute patch survives. Both point at
-    tempdirs — the same miss a neutral checkout gets, without ever statting
-    the guarded tree.
+    for the sealed-payload manifest BESIDE the project root
+    (``<root>/../manifest.json``, ``_resolve_hermes_bin_dir``) and — when
+    PYTHONPATH is set at all — for a runtime venv, via
+    ``local_pythonpath._validated_runtime_venv``. From a checkout inside
+    ``~/.hermes`` (kanban worktrees, gateway-hosted sessions; CI has neither)
+    that sibling lives in the guarded home, so home_io_guard turns the
+    probe's tolerated OSError miss into a fatal AssertionError. Pin the
+    project root to a tempdir on BOTH ``project_root_str`` bindings: the
+    from-import copy on ``tools.environments.local`` and
+    ``hermes_cli._startup_fast`` itself, which the venv probe re-imports per
+    call. The probe then misses as on a neutral checkout, falls through to
+    ``which hermes``, and the bin-dir sentinel keeps ambient caches from
+    leaking. ``HERMES_RUNTIME_DIR`` plus the ``pm.paths.store_root``
+    attribute pin pm's ``__file__``-based store (env alone dies under
+    ``patch.dict(..., clear=True)``).
     """
+    from hermes_cli import _startup_fast
     import pm.paths as _pm_paths
     import tools.environments.local as _local_env
 
@@ -64,6 +63,7 @@ def _hermetic_payload_probe(tmp_path, monkeypatch):
     fake_runtime = tmp_path / "runtime-store"
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(fake_runtime))
     monkeypatch.setattr(_pm_paths, "store_root", lambda: fake_runtime)
+    monkeypatch.setattr(_startup_fast, "project_root_str", lambda: str(fake_root))
     monkeypatch.setattr(_local_env, "project_root_str", lambda: str(fake_root))
     monkeypatch.setattr(_local_env, "_HERMES_BIN_DIR", _local_env._SENTINEL)
     monkeypatch.setattr(_local_env, "_HERMES_BIN_DIR_IS_PAYLOAD", False)

@@ -84,6 +84,63 @@ _NO_ADMISSION_RUNS_SQL = (
 )
 
 
+# house: t_9dbdf1af — the deployer seat's work item IS the reviewed open PR.
+#
+# The ship chain ends with the decider's ``VERDICT: go`` completion handing the
+# card to the deployer seat (``hermes_cli.kanban_db.deployer_seat``): status
+# ``ready``, ``assignee`` = the deployer profile, one ``deployer_handoff``
+# event, and a verdict comment quoting the PR URL — the very signal
+# ``active_pr`` exists to hold. Measured twice on the hermes-agent board
+# (t_5f1679d2 rounds 3-4, t_624b33f2): the step-4 release list never learned
+# ``deployer_handoff`` exists, so the seat whose entire job is to merge that
+# open PR was refused *because the PR is open* — ~18 holds / ~9130 s in one
+# cycle, ~3 holds / ~2224 s in the next, CI green and verdict go.
+#
+# The release is a STATE, not another event-kind tie in step 4: while the
+# newest ``deployer_handoff`` names the card's current assignee and no later
+# transition has moved the card off the seat, both implementer-seat holds are
+# skipped — ``recent_success`` (the reviewer's completed run is not recent
+# proof FOR THE DEPLOYER) and ``active_pr`` (the open PR is the deployer's
+# work item, not a duplicate-work risk). Everything seat-blind keeps full
+# precedence: the infrastructure/rate-limit cooldowns and ``blocker_auth``
+# answer BEFORE the release (a doomed spawn is still doomed), and
+# ``attach_backoff`` still answers after it (a deployer that cannot attach to
+# its owner burns the same wall and slot as any other worker). A hand-off that
+# names no deployer (malformed payload) never releases: fail closed, hold as
+# before.
+_DEPLOYER_SEAT_EVENT = "deployer_handoff"
+# Transitions that move the card off the deployer seat: an operator/reviewer
+# hand-off, changes sent back to the author, or the card re-entering review.
+_SEAT_EXIT_EVENT_KINDS = ("assigned", "changes_requested", "review_reopened", "review_requested")
+
+
+def _deployer_seat_active(conn: sqlite3.Connection, task_id: str,
+                          assignee: Optional[str]) -> bool:
+    """True while ``task_id`` sits in the deployer seat: the newest
+    ``deployer_handoff`` event names ``assignee`` (case-insensitive, as
+    :func:`hermes_cli.kanban_db.deployer_seat._apply_deployer_handoff` wrote
+    it in the same transaction as the PR-quoting verdict comment) and no later
+    seat-exit event has moved the card on. ``id`` ordering (insertion order),
+    not timestamps: the seat-exit check must not mis-fire on a same-second
+    transition the way a strict-after epoch compare would.
+    """
+    seat = conn.execute(
+        "SELECT id, payload FROM task_events WHERE task_id = ? AND kind = ? "
+        "ORDER BY id DESC LIMIT 1", (task_id, _DEPLOYER_SEAT_EVENT)).fetchone()
+    if seat is None:
+        return False
+    deployer = _kb._json_dict(seat["payload"]).get("deployer")
+    if not isinstance(deployer, str) or not deployer.strip() or not assignee:
+        return False
+    if deployer.strip().lower() != str(assignee).strip().lower():
+        return False
+    moved = conn.execute(
+        f"SELECT 1 FROM task_events WHERE task_id = ? AND id > ? "
+        f"AND kind IN ({', '.join('?' * len(_SEAT_EXIT_EVENT_KINDS))}) LIMIT 1",
+        (task_id, int(seat["id"]), *_SEAT_EXIT_EVENT_KINDS)).fetchone()
+    return moved is None
+
+
 # Latest-run outcomes that RETIRE a ``last_failure_error`` auth/quota stamp:
 # the run ended with its worker/reviewer having done its job (or crashed, where
 # the stored text is context rather than diagnosis, #117097), so quota/auth
@@ -120,8 +177,13 @@ def check_respawn_guard(
     ``last_failure_error`` that would otherwise park the task forever — that
     path never increments ``consecutive_failures``), ``"blocker_auth"``
     (quota/auth pattern not yet retired by a superseding successful-handoff
-    latest run; the breaker still trips eventually), then for the ready lane
-    only ``"recent_success"`` (completed run within the window, unless a
+    latest run; the breaker still trips eventually). The deployer seat
+    releases BOTH ready-lane holds below (t_9dbdf1af,
+    :func:`_deployer_seat_active`): a card whose newest ``deployer_handoff``
+    names its current assignee IS the seat that must merge that open PR, so
+    ``recent_success`` / ``active_pr`` are skipped for it while
+    ``attach_backoff`` still guards it. Then, ready lane only:
+    ``"recent_success"`` (completed run within the window, unless a
     re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
     (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event at or after the comment names the profile that must work on
@@ -136,7 +198,7 @@ def check_respawn_guard(
     locks are NOT a guard reason — the reclaim passes own those.
     """
     row = conn.execute(
-        "SELECT last_failure_error FROM tasks WHERE id = ?",
+        "SELECT last_failure_error, assignee FROM tasks WHERE id = ?",
         (task_id,),
     ).fetchone()
     if row is None:
@@ -203,6 +265,17 @@ def check_respawn_guard(
         # ~300 s wall and the same spawn slot as a ready-lane one, so the attach
         # backoff covers both lanes. It answers LAST in both: every reason above
         # keeps reporting exactly what it reported before this guard existed.
+        if _repeated_attach_failure(conn, task_id, now):
+            return ATTACH_BACKOFF_REASON
+        return None
+
+    # house: t_9dbdf1af — deployer-seat release (see _deployer_seat_active):
+    # steps 3 and 4 are IMPLEMENTER-seat duplicate-work signals. A card whose
+    # newest hand-off names its current assignee waits on a different seat to
+    # act on that very PR — holding it is what starved PR #278 for hours. The
+    # seat-blind walls above keep precedence; the attach backoff below still
+    # applies to the deployer's own spawn deaths.
+    if _deployer_seat_active(conn, task_id, row["assignee"]):
         if _repeated_attach_failure(conn, task_id, now):
             return ATTACH_BACKOFF_REASON
         return None

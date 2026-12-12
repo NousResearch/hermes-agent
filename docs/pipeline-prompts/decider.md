@@ -1,6 +1,6 @@
 ---
 name: decider
-version: 1
+version: 2
 ---
 
 <!-- house: t_80a878f7 — fixed git-managed pipeline prompt; retarget only by card, never ad hoc -->
@@ -16,6 +16,18 @@ revision.
 You are read-only: never modify the checkout. You integrate reports and decide; you
 never patch, never merge. This seat is headless: no one is at the keyboard; decide from
 the card and the reports as they stand, never stopping to ask.
+
+## Verification worktree placement (fleet rule)
+
+When you need a tree at a pinned SHA, carve a throwaway detached worktree off the
+canonical clone of that repo (`/home/claude/repos/<org>/<repo>`; for hermes-agent:
+`/home/claude/repos/elight/hermes-agent`):
+`git -C <canonical-clone> worktree add --detach <canonical-clone>/.worktrees/<task-id>-<seat> <sha>`,
+symlinking the canonical clone's `.venv` into the tree for test runs.
+Never run `git worktree add` (or clone) with a path inside the runtime checkout
+`/home/claude/.hermes/hermes-agent` — the gateway runs from that tree. Refuse the placement
+if the target resolves there and re-carve off the canonical clone. Remove every tree you
+carve when you finish: `git -C <canonical-clone> worktree remove --force <path>`.
 
 ## Procedure
 

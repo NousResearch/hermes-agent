@@ -11,6 +11,7 @@ import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
 import { RELAY_DELIVER_TIMEOUT_MS } from './relay-budget'
+import { createRelayFailureLedger } from './relay-refusals'
 import { ID } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
@@ -26,8 +27,15 @@ import type { ProfileRoute, RosterRow } from './types'
 //    (bot_relay.outbox.drain), delivers each on the target connection's
 //    own socket (bot_relay.deliver), and posts the reply back to the
 //    sender gateway (bot_relay.reply) where a waiter wakes the sender.
-// Older backends without the RPCs fail per-call and are skipped — the
-// relay degrades to whatever subset of connections supports it.
+// Older backends WITHOUT the RPCs (JSON-RPC -32601) fail per-call and are
+// skipped — the relay degrades to whatever subset of connections supports it.
+// A CURRENT backend REFUSING (4001 invalid_params, profile_mismatch, …) is not
+// an older backend: it answers no on every attempt. Incident 8939: that
+// distinction was invisible — a catch-all read the refusals as "older
+// backend" and a 93%-error-rate roster.sync ran a day unseen. Failures are
+// now classified and counted per connection+method in relay-refusals.ts and
+// a standing refusal writes a desktop.log line. Retry semantics are unchanged:
+// the loops below intentionally retry every class.
 const RELAY_ROSTER_INTERVAL_MS = 60_000
 // Backstop cadence only (#93594): the push path below carries envelope latency,
 // so the interval poll exists for older backends that cannot signal
@@ -74,6 +82,16 @@ const relay: RelayLifecycle = {
   rosterClearedFor: null,
   rosterTimer: null
 }
+
+// Silence breaker (incident 8939): every failed bot_relay RPC is classified
+// and counted here per connection+method. -32601 (backend predates the RPC)
+// stays a quiet skip; a typed refusal by a CURRENT backend writes a
+// desktop.log line immediately and escalates to STANDING REFUSAL once every
+// attempt is refused. The ledger only speaks — the loops below keep retrying
+// every class exactly as before.
+const relayFailures = createRelayFailureLedger((key, value) => {
+  host.traceIdentityChange?.('bot-relay-refusal', key, value)
+})
 
 // Relay-route socket retention (#93594): connection id → release fn. While
 // the relay is active each registered connection's pooled socket is pinned
@@ -436,11 +454,16 @@ async function syncRelayRosters() {
             try {
               await host.requestProfile(connection.route, 'bot_relay.roster.sync', { agents: [] })
 
+              relayFailures.noteSuccess(connection.id, 'bot_relay.roster.sync')
+
               return true
-            } catch {
-              // An older backend without the relay RPCs, but also a socket that is not up yet —
-              // requestProfile throws for both. Either way this gateway still holds the departed
-              // machine's agents, so the clear is NOT spent and the next tick tries again.
+            } catch (error) {
+              // An older backend (-32601) and a socket that is not up yet read
+              // differently (relay-refusals.ts counts each class), but either
+              // way this gateway still holds the departed machine's agents, so
+              // the clear is NOT spent and the next tick tries again.
+              relayFailures.noteFailure(connection.id, 'bot_relay.roster.sync', error)
+
               return false
             }
           })
@@ -513,8 +536,13 @@ async function syncRelayRosters() {
           await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
             agents: others
           })
-        } catch {
-          // Older backend without the relay RPCs — skip this connection.
+
+          relayFailures.noteSuccess(connection.id, 'bot_relay.roster.sync')
+        } catch (error) {
+          // Older backend (-32601) — a quiet, once-noted skip. A typed refusal
+          // by a CURRENT backend is the 8939 case: counted and traced, loud
+          // when it stands. The push retries every tick either way.
+          relayFailures.noteFailure(connection.id, 'bot_relay.roster.sync', error)
         }
       })
     )
@@ -597,8 +625,13 @@ async function drainRelayOutboxes() {
         for (const envelope of pending.values()) {
           queued.push({ envelope, sender })
         }
-      } catch {
-        // Older backend without the relay RPCs — skip this connection.
+
+        relayFailures.noteSuccess(sender.id, 'bot_relay.outbox.drain')
+      } catch (error) {
+        // Older backend (-32601): the once-noted skip. A typed refusal is a
+        // CURRENT backend saying no to its own outbox — counted, traced, and
+        // loud when it stands, because that sender's mail is going nowhere.
+        relayFailures.noteFailure(sender.id, 'bot_relay.outbox.drain', error)
       }
     }
 
@@ -734,8 +767,14 @@ async function deliverRelayEnvelope(
         ...payload
       })
       pending.delete(envelopeId)
-    } catch {
-      // Sender gateway unreachable — its waiter times out with guidance.
+      relayFailures.noteSuccess(sender.id, 'bot_relay.reply')
+    } catch (error) {
+      // Sender gateway unreachable — its waiter times out with guidance to
+      // retry once the peer is back, and the envelope stays pinned. A typed
+      // REFUSAL of the reply (the 8939 family) is counted and traced here too,
+      // so a sender that permanently rejects its own ACK stops being silent;
+      // the pin logic itself is unchanged.
+      relayFailures.noteFailure(sender.id, 'bot_relay.reply', error)
     }
   }
 

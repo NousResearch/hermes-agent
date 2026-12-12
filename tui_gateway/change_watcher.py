@@ -195,6 +195,7 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
 
 _MTIME_FALLBACK = "mtime-fallback"
+_SESSION_PROJECTION_EPOCH = "projection-epoch"
 
 
 def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: None):
@@ -224,7 +225,13 @@ def _session_rows_sig(db_path: Path, mtime):
     from persistence_assembly import open_persistence_reader
 
     with open_persistence_reader(db_path) as persistence:
-        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
+        maintenance = persistence.maintenance
+        epoch = maintenance.session_projection_epoch(busy_timeout_s=0.05)
+        if epoch is not None:
+            # The writer bumped this counter inside the commit that moved the projection (the schema's
+            # bump triggers): one indexed read, moving exactly when the full-row digest below moves.
+            return (_SESSION_PROJECTION_EPOCH, epoch), False
+        projection = maintenance.session_projection_digest(busy_timeout_s=0.05)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
         # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.
@@ -233,14 +240,16 @@ def _session_rows_sig(db_path: Path, mtime):
 
 
 def _session_db_content_sig(db_path: Path):
-    """Digest list/transcript-relevant session rows, excluding unrelated tables.
+    """Track list/transcript-relevant session rows, excluding unrelated tables.
 
     ``gateway_heartbeats`` shares state.db and writes every minute. Using the
     database mtime directly therefore emits sessions.changed while no session
     changed (#98005). Cache behind the DB/WAL mtime, then inspect only the
-    sessions columns that drive Desktop projections. Legacy stores safely use
-    the subset of columns they have. A failed read after a good digest keeps it:
-    digest -> mtime -> digest would broadcast twice.
+    sessions columns that drive Desktop projections: the trigger-maintained
+    projection epoch where the store has it, the full-row digest on stores that
+    predate it (legacy column subsets digest the columns they have). A failed
+    read after a good digest keeps it: digest -> mtime -> digest would broadcast
+    twice.
     """
     return _db_content_sig(
         db_path, _sessions_db_sig_cache, _session_rows_sig, fallback=lambda mtime: (_MTIME_FALLBACK, mtime))

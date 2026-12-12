@@ -39,6 +39,25 @@ deliberately NOT dropped by these seams: a session write changes no column of th
 (name/path/model/liveness), only this profile's derived fields, so dropping it would re-walk every
 profile to update one row.
 
+**Stale-while-revalidate for untrustworthy signatures** (t_defe0b51). The floor alone still paid
+the recompute ON the request path once it expired, and on the Dec-11 telemetry window a hot store's
+re-read costs 0.7 s warm and tens of seconds cold (multi-GB ``state.db`` + WAL replay under write
+churn) — with single-flight waiters piling behind it, ``profiles.list`` mean sat at 11.9 s with p95
+pinned at the 30 s histogram ceiling. So when the entry EXISTS but the store's CURRENT signature
+is VOLATILE (churning out-of-process, unmatchable to any value), the previous value is served
+immediately and the recompute runs on a background thread — at most one per key is ever IN
+FLIGHT (every expired read kicks a thread; the losers bounce off the per-key non-blocking
+lock, so that is a concurrency bound, not a rate);
+that is the same serve-last-known/refresh-off-request shape ``lazy_skill_count`` uses. Freshness for
+a churning store is now bounded by one floor PLUS one in-flight recompute instead of requiring a
+request to pay for one. A settled (trustworthy) signature that changed still recomputes
+synchronously — including the churn-to-settled transition, so a settled store's new data shows on
+the very next poll — and a missing entry, including every entry dropped by the invalidation seams,
+still computes synchronously, so a write THIS process made is
+never hidden behind a background refresh. A floor <= 0 opts OUT of stale serving entirely
+(synchronous recompute, immediate freshness) — the same contract ttl <= 0 gives the whole-roster
+cache, and what the zero-floor test fixtures rely on.
+
 Only DERIVED values live here. The raw readers keep their uncached contract: ``_read_profile_yaml``
 is also used by the ui_meta CAS writer, which reads that document, mutates it and writes it back, and
 a stale read there would overwrite a newer file.
@@ -86,6 +105,12 @@ VOLATILE = ("volatile",)
 _FLIGHT_LOCKS: dict[int, dict] = {}
 _FLIGHT_LOCKS_LOCK = threading.Lock()
 
+# Bumped by every invalidate(): a background refresh that STARTED before an invalidation holds
+# pre-write data and must not re-cache it over the entry the invalidation just dropped (the t_bd031f52
+# seam contract: a write THIS process made is visible on the next poll). Guarding the refresh's
+# store — not the sync path's — keeps the pre-existing sync semantics byte-identical.
+_INVALIDATION_GEN = 0
+
 
 def _flight_lock(cache: dict, key) -> threading.Lock:
     with _FLIGHT_LOCKS_LOCK:
@@ -117,22 +142,91 @@ def _usable(hit, signature, floor: float, now: float) -> bool:
     return floor > 0 and (now - at) < floor
 
 
+def _refresh_value(cache: dict, key, sig_fn, compute: Callable[[], dict],
+                   copier: Callable[[dict], dict], signature, gen: int) -> None:
+    """Recompute *key* off the request path (stale-while-revalidate, see module docstring). Shares
+    the per-key in-flight lock with the synchronous path: if a request is computing right now, or
+    another refresh holds the lock, this one yields — that writer populates the entry anyway. The
+    signature is re-probed at refresh time; the caller's snapshot is already stale."""
+    lock = _flight_lock(cache, key)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        sig = sig_fn() if sig_fn is not None else signature
+        fields = compute()
+        if _INVALIDATION_GEN != gen:  # a mutation landed mid-refresh: the next read re-syncs, don't re-cache stale
+            return
+        if sig is None:  # the store vanished: an entry keyed on nothing must not linger
+            cache.pop(key, None)
+            return
+        if len(cache) >= _MAX_ENTRIES:
+            cache.clear()
+        entry = (sig, copier(fields), time.monotonic())
+        cache[key] = entry
+        if _INVALIDATION_GEN != gen and cache.get(key) is entry:
+            # The check above and this store are NOT atomic against invalidate() (a different
+            # lock): an invalidation landing between them just dropped, as stale, an entry our
+            # pre-write copy would silently re-create. Re-check after the store and undo our own
+            # write. Identity-guarded: if a fresher compute already replaced the entry, that one
+            # is post-write and stays; a spurious pop of OUR entry costs one recompute, keeping
+            # it would hide this process's write behind the floor (docstring claim).
+            cache.pop(key, None)
+    except Exception:  # health: allow BLE001 -- a failed refresh keeps serving the previous value; the next expired read retries
+        _log.debug("roster cache background refresh failed for %s", key, exc_info=True)
+    finally:
+        lock.release()
+
+
+def _schedule_refresh(cache: dict, key, sig_fn, compute: Callable[[], dict],
+                      copier: Callable[[dict], dict], signature) -> None:
+    """At most one recompute per key is ever IN FLIGHT (the non-blocking lock inside: every
+    expired read kicks a thread, the losers bounce off that lock — a concurrency bound, not a
+    rate). Thread-per-kick matches the off-request refresh precedent in ``hermes_cli.profiles``
+    (lazy skill counts); spawn_context_thread so the refresh keeps the caller's profile scope
+    (ContextVars do not cross a bare Thread) — same seam the tui_gateway off-request threads use.
+    A launch that fails (thread/memory pressure) is swallowed here, never raised into the poll
+    that kicked it: the caller serves the previous value and the next expired read re-kicks."""
+    try:
+        from agent.memory_provider import spawn_context_thread  # late import: roster-path boot closure
+        spawn_context_thread(_refresh_value, name="roster-cache-refresh",
+                             args=(cache, key, sig_fn, compute, copier, signature,
+                                   _INVALIDATION_GEN)).start()
+    except Exception:  # health: allow BLE001 -- a kick that cannot launch must degrade to serving the previous value; failing the poll would make the refresh path the outage this cache exists to end
+        _log.debug("roster cache refresh could not start for %s; serving the previous value "
+                   "and re-kicking on the next expired read", key, exc_info=True)
+
+
 def _cached(cache: dict, key, signature: Optional[tuple], compute: Callable[[], dict],
-            copier: Callable[[dict], dict], floor: Optional[float] = None) -> dict[str, Any]:
+            copier: Callable[[dict], dict], floor: Optional[float] = None,
+            sig_fn: Optional[Callable[[], Optional[tuple]]] = None) -> dict[str, Any]:
     """``compute()``'s fields, reused while *signature* holds or (for a store that keeps
     moving) for up to *floor* seconds. No signature — no store to key on — means no cache:
-    the read is nearly free and a store created later must not hide behind the floor."""
+    the read is nearly free and a store created later must not hide behind the floor.
+
+    Stale-while-revalidate: a VOLATILE signature with an existing entry serves the previous value
+    and refreshes in the background (a poll never waits on a churning store); a settled signature
+    that changed, or a missing entry, still recomputes on this thread. A floor <= 0 opts OUT of
+    stale serving (synchronous recompute, the zero-floor fixtures' immediate-freshness contract) —
+    same shape as ttl<=0 disabling the roster cache."""
     if signature is None:
         return compute()
     fl = _MIN_RECOMPUTE_SECONDS if floor is None else floor
     hit = cache.get(key)
-    if hit is not None and _usable(hit, signature, fl, time.monotonic()):
-        return copier(hit[1])
+    if hit is not None:
+        if _usable(hit, signature, fl, time.monotonic()):
+            return copier(hit[1])
+        if signature == VOLATILE and fl > 0:
+            _schedule_refresh(cache, key, sig_fn, compute, copier, signature)
+            return copier(hit[1])
     with _flight_lock(cache, key):
         # Double-check: the flight we waited on may have just produced this entry.
         hit = cache.get(key)
-        if hit is not None and _usable(hit, signature, fl, time.monotonic()):
-            return copier(hit[1])
+        if hit is not None:
+            if _usable(hit, signature, fl, time.monotonic()):
+                return copier(hit[1])
+            if signature == VOLATILE and fl > 0:
+                _schedule_refresh(cache, key, sig_fn, compute, copier, signature)
+                return copier(hit[1])
         fields = compute()
         if len(cache) >= _MAX_ENTRIES:
             cache.clear()
@@ -171,14 +265,15 @@ def cached_session_fields(profile_path: str | Path, compute: Callable[[], dict],
     """``compute()``'s fields, reused while the profile's session store has not moved (plus the
     recompute floor for a store that keeps moving). *signature* is a test seam."""
     sig = store_signature(profile_path) if signature is None else signature
-    return _cached(_SESSION_CACHE, str(profile_path), sig, compute, dict)
+    return _cached(_SESSION_CACHE, str(profile_path), sig, compute, dict,
+                   sig_fn=lambda: store_signature(profile_path))
 
 
 def cached_reader_session_fields(profile_path: str | Path, reader: tuple,
                                  compute: Callable[[], dict]) -> dict[str, Any]:
     """``cached_session_fields`` for fields that also depend on *reader*, a hashable principal key."""
     return _cached(_READER_SESSION_CACHE, (str(profile_path), reader), store_signature(profile_path),
-                   compute, dict)
+                   compute, dict, sig_fn=lambda: store_signature(profile_path))
 
 
 def cached_ui_meta_fields(profile_dir: str | Path, compute: Callable[[], dict]) -> dict[str, Any]:
@@ -200,6 +295,9 @@ def invalidate(profile_path: str | Path | None = None) -> None:
     A path is dropped under its GIVEN spelling AND its resolved spelling: callers derive the same
     home different ways (roster row path, ``ProfileScope.profile_dir``, ``HERMES_HOME``), and a
     symlinked home must not silently turn targeted invalidation into a no-op."""
+    global _INVALIDATION_GEN
+    with _FLIGHT_LOCKS_LOCK:
+        _INVALIDATION_GEN += 1  # after this, in-flight background refreshes must not re-cache
     if profile_path is None:
         for cache in (_SESSION_CACHE, _UI_META_CACHE):
             cache.clear()

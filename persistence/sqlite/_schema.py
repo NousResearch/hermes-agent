@@ -248,6 +248,53 @@ def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]
     return None
 
 
+_MISSING_OBJECT_RE = re.compile(r"no such (?:table|column):\s*(.+)", re.IGNORECASE)
+
+
+def _missing_object_name(message: str) -> Optional[str]:
+    """The bare object name from a ``no such table: x`` / ``no such column: t.c`` probe error."""
+    match = _MISSING_OBJECT_RE.search(message)
+    if match is None:
+        return None
+    return match.group(1).strip().strip('"').split(".")[-1].strip('"')
+
+
+def declared_schema_drift_gaps(db_path: Path) -> Optional[frozenset[str]]:
+    """Every declared table this store's read probe reports missing, or None when the store is
+    current. None is also returned when any probe fails for a reason other than a missing
+    object: a store with a real fault reports no gaps rather than a partial list, and callers
+    keep treating it as plain drift. Opens its own read-only connection (no lock, no init) so
+    callers that could not open the store for drift have a probe path."""
+    from contextlib import closing
+
+    from persistence.sqlite._state.dbfile import _connect_tracked_db
+    from persistence.sqlite._state.repair import _schema_not_built
+
+    gaps: set[str] = set()
+    try:
+        with closing(_connect_tracked_db(
+            db_path.resolve().as_uri() + "?mode=ro", uri=True, tracking_path=db_path
+        )) as conn:
+            for statement in schema_read_probe_statements(db_path.parent):
+                try:
+                    conn.execute(statement).fetchone()
+                except sqlite3.OperationalError as exc:
+                    if not _schema_not_built(exc):
+                        return None
+                    name = _missing_object_name(str(exc))
+                    if name is None:
+                        logger.debug("drift-gap probe on %s: unclassified probe error %s", db_path, exc)
+                        return None
+                    gaps.add(name)
+    except (sqlite3.Error, OSError) as exc:
+        # Only the probe's own failure modes: the read-only connect/execute can raise a sqlite
+        # error (locked, malformed, unreadable schema) and an OSError (the file vanished, EIO).
+        # Anything else is a bug and must surface rather than be swallowed as 'no gaps'.
+        logger.debug("drift-gap probe on %s failed outright: %r", db_path, exc, exc_info=True)
+        return None
+    return frozenset(gaps) if gaps else None
+
+
 # Title provenance, lowest to highest authority: auto-titling may only replace a
 # strictly lower-authority title (``derived`` -> ``llm`` once; never a user-typed name).
 TITLE_SOURCE_DERIVED = _TITLE_SOURCE_DERIVED

@@ -8,12 +8,15 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 
 import asyncio
 import contextlib
+import contextvars
+import functools
 import json
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -57,6 +60,23 @@ _NOT_FOUND = "Session not found"
 # Stream-safe import: FastAPI otherwise buffers an arbitrarily large JSON body
 # before the store can enforce its own per-session and transaction limits.
 _SESSION_IMPORT_MAX_BYTES = 25 * 1024 * 1024
+
+# Transcript reads on their own pool (#164919, upstream 32ca0c45): opening a chat with
+# GET /api/sessions/{id}/messages runs the lineage display read (bounded to the newest
+# segments when that is provably whole — lineage_tail.py); a long chat can still take
+# seconds, and a burst of opens (plus the client's retries after its 30 s timeout) held
+# every worker of the loop's default executor, parking /api/config, /api/profiles and
+# every other endpoint's asyncio.to_thread call behind them. 4 workers cap the pool's
+# share of the box; one slow read then costs latency, not the whole API.
+_TRANSCRIPT_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="transcript-read")
+
+
+async def _on_transcript_pool(fn: Callable, *args, **kwargs) -> Any:
+    """``fn(*args, **kwargs)`` on ``_TRANSCRIPT_POOL``, in this task's context — the context
+    copy is what ``asyncio.to_thread`` does, so logging and request context survive."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _TRANSCRIPT_POOL, functools.partial(context.run, fn, *args, **kwargs))
 
 
 async def _read_session_import_body(request: Request) -> bytes:
@@ -220,10 +240,39 @@ def get_sessions(
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
     profile_name = _cron_profile_home(profile)[0] if profile else None
+    db_path = _session_db_path_for_profile(profile)
+
+    # Bounded-staleness response cache (8919): a repeat poll inside the TTL with a
+    # provably-unchanged store signature copies the assembled response and opens no
+    # store; a settled write invalidates immediately; a racy write serves bounded-stale
+    # until the crossing. Errors never reach the cache: _api_sessions_scan raises past
+    # it (validation raised above before any entry existed).
+    from tui_gateway import session_list_cache
+    key = (limit, offset, min_messages, archived, order, source, sources,
+           exclude_sources, cwd_prefix, full, profile, str(db_path))
+    # 8915 v3: the gate is the profile's deltas-DB observation, never state.db's stat;
+    # is_active is wall-clock, so it is restamped on every response below — which is
+    # what lets the settled-gate entry serve across the minutes-long backstop TTL.
+    signature = (session_list_cache.observe_gate(db_path),)
+    data = session_list_cache.API_SESSIONS.get_or_compute(
+        key, signature,
+        lambda: _api_sessions_scan(
+            db_path, profile=profile, profile_name=profile_name, limit=limit,
+            offset=offset, min_messages=min_messages, archived=archived, order=order,
+            source=source, sources=sources, exclude_sources=exclude_sources,
+            cwd_prefix=cwd_prefix, full=full))
+    for s in data.get("sessions") or []:
+        s["is_active"] = _is_active(s, time.time())
+    return data
+
+
+def _api_sessions_scan(db_path, *, profile, profile_name, limit, offset, min_messages,
+                       archived, order, source, sources, exclude_sources, cwd_prefix, full):
+    """The uncached read behind the cache: open the store, project rows, map failures."""
     try:
         store = _open_session_db_for_profile(profile, read_only=True)
         try:
-            home = _session_db_path_for_profile(profile).parent
+            home = db_path.parent
             min_message_count = max(0, min_messages)
             archived_only = archived == "only"
             include_archived = archived == "include"
@@ -272,7 +321,7 @@ def get_sessions(
         raise
     except StoreReplaced as exc:
         # RuntimeError family, not sqlite3: same 503 payload as the analytics reads (#110054).
-        raise corrupt_store_status(_session_db_path_for_profile(profile), exc) from exc
+        raise corrupt_store_status(db_path, exc) from exc
     except PersistenceError as exc:
         cause = exc.__cause__ if isinstance(exc.__cause__, sqlite3.Error) else None
         if is_transient_store_error(exc) or isinstance(cause, sqlite3.OperationalError):
@@ -289,14 +338,13 @@ def get_sessions(
             ) from exc
         # A damaged store is unavailable, not empty and not an internal error (#72046). Damage SQLite scopes to
         # the search index counts only when it reads as a malformed image.
-        db_path = _session_db_path_for_profile(profile)
         if not (isinstance(exc, CorruptStoreError) and (
                 cause is None or not isinstance(exc, SearchIndexCorrupt) or is_malformed_db_error(cause))):
             _log.exception("GET /api/sessions failed")
             raise HTTPException(status_code=500, detail="Internal server error") from exc
         _log.error("GET /api/sessions: state.db at %s is corrupt: %s", db_path, exc)
         raise HTTPException(status_code=503, detail=dict(CORRUPT_STORE_DETAIL)) from exc
-    except Exception:
+    except Exception:  # health: allow BLE001 -- dashboard boundary: any unmapped read failure becomes a logged 500, never a raw traceback (#72046 shape)
         _log.exception("GET /api/sessions failed")
         raise HTTPException(status_code=500, detail="Internal server error")
 
@@ -311,6 +359,157 @@ def _is_compression_edge(child, parent) -> bool:
         and started_at >= parent_ended_at)
 
 
+# Wall-clock budget for one /api/sessions/search (t_eb749f12). A 25-minute synchronous request
+# is not a design: the endpoint batches its lineage reads and answers inside the budget, stating
+# it in the response. A lane already in flight can overshoot by at most one statement (measured
+# worst single lane on the 3.5 GB prod store: 5.3 s, a cold CJK trigram); everything between
+# statements is cut at the deadline with ``truncated: true``.
+_SEARCH_BUDGET_S = 4.0
+
+_ROOT_WALK_CAP = 256  # measured compression chains run ~180 deep; cycles still stop via ``visited``
+
+
+def _rows_wave(store, todo):
+    """The session rows for ``todo`` in one read where the store has the batch verb; per-id
+    ``get`` (the pre-batch shape, faults swallowed per row as it did) otherwise or on failure."""
+    get_many = getattr(store.sessions, "get_many", None)
+    if get_many is not None:
+        try:
+            return {str(sid): row for sid, row in get_many(todo).items()}
+        except Exception:  # health: allow BLE001 -- an old/odd store facade answers per-id reads
+            _log.debug("sessions search: batched get_many failed; using per-id reads", exc_info=True)
+    found = {}
+    for sid in todo:
+        try:
+            row = store.sessions.get(sid)
+        except Exception:  # health: allow BLE001 -- a per-row fault reads as no row, as the pre-batch path did
+            row = None
+        if row is not None:
+            found[str(sid)] = row
+    return found
+
+
+def _lineage_roots(store, session_ids, deadline):
+    """``({id: compression lineage root}, complete)`` — the same ``_is_compression_edge`` walk up
+    the compression chain that each search hit used to run for itself, but one batched row read
+    per hop for ALL ids (t_eb749f12: ~120 single-statement acquisitions per search request
+    multiplied into ~25-minute calls once the shared read path queued). Stops at branch/delegate
+    edges (those stay searchable), as the per-hit walk did. Every id answers; ``complete`` is
+    False when the budget or ``_ROOT_WALK_CAP`` cut a walk, and an id still walking resolves to
+    the deepest node visited — what a shorter walk would have reported."""
+    cursors = {sid: sid for sid in dict.fromkeys(str(sid) for sid in session_ids if sid)}
+    visited = {sid: {sid} for sid in cursors}
+    rows, absent, roots = {}, set(), {}
+    pending, waves = list(cursors), 0
+    while pending:
+        # A wave fetches every node a walk is about to consult: each cursor, and the
+        # parent each held cursor is about to test — fetching only cursors can never
+        # learn a parent exists, which would park every walk forever.
+        need = []
+        for sid in pending:
+            cur = cursors[sid]
+            if cur in rows or cur in absent:
+                if cur in rows and rows[cur].parent_session_id:
+                    parent = str(rows[cur].parent_session_id)
+                    if parent not in rows and parent not in absent:
+                        need.append(parent)
+            else:
+                need.append(cur)
+        if need:
+            waves += 1
+            if time.monotonic() >= deadline or waves > _ROOT_WALK_CAP:
+                roots.update({sid: cursors[sid] for sid in pending})
+                return roots, False
+            got = _rows_wave(store, dict.fromkeys(need))
+            rows.update(got)
+            absent.update(sid for sid in dict.fromkeys(need) if sid not in got)
+        still = []
+        for sid in pending:
+            cur = cursors[sid]
+            row = rows.get(cur)
+            if row is None:
+                roots[sid] = cur  # no row at the cursor: the walk ends here, as the per-hop path did
+                continue
+            parent_id = str(row.parent_session_id) if row.parent_session_id else None
+            if not parent_id or parent_id in absent:
+                roots[sid] = cur  # no parent, or a parent with no row: same ending as the per-hop path
+                continue
+            if parent_id not in rows:
+                still.append(sid)  # the cursor's row arrived this wave; its parent row arrives next wave
+                continue
+            if not _is_compression_edge(row, rows[parent_id]):
+                roots[sid] = cur
+                continue
+            if parent_id in visited[sid]:
+                roots[sid] = parent_id  # cycle: the revisited ancestor is the root, as the pre-batch walk answered
+                continue
+            visited[sid].add(cur)
+            cursors[sid] = parent_id
+            still.append(sid)
+        pending = still
+    return roots, True
+
+
+def _lineage_tips(store, session_ids):
+    """``{id: live tip}`` for every id in one read snapshot where the store has the batch verb;
+    per-id ``tip`` otherwise (a fault answers the id itself, as the endpoint always did). Tips
+    resolve from the MATCHED id, never the lineage root: the forward chain walk is defensively
+    bounded, so a lineage deeper than the bound truncates to a stale mid id when started at the
+    root (#125041)."""
+    ids = [str(sid) for sid in dict.fromkeys(session_ids) if sid]
+    tips = getattr(store.lineage, "tips", None)
+    if tips is not None:
+        try:
+            return {str(sid): str(tip) for sid, tip in tips(ids).items()}
+        except Exception:  # health: allow BLE001 -- an old/odd store facade answers per-id tips
+            _log.debug("sessions search: batched tips failed; using per-id tips", exc_info=True)
+    found = {}
+    for sid in ids:
+        try:
+            found[sid] = str(store.lineage.tip(sid))
+        except Exception:  # health: allow BLE001 -- a tip read that faults reports the id itself
+            found[sid] = sid
+    return found
+
+
+def _lineage_payload(store, base: dict, tip, root, row_profile, now) -> dict:
+    """One accepted hit's row: the lane's base payload re-stamped to the lineage tip, then
+    enriched from the tip's fresh summary row when one exists (the pre-batch shape)."""
+    payload = dict(base)
+    payload["session_id"] = tip
+    payload["lineage_root"] = root
+    payload["profile"] = row_profile
+    payload["is_default_profile"] = row_profile == "default"
+    try:
+        entry = store.sessions.summary(tip)
+    except Exception:  # health: allow BLE001 -- a summary that faults leaves the lane's base row, as before
+        entry = None
+    if entry:
+        row = entry.session
+        last_active = entry.last_active or row.started_at
+        payload.update({
+            "id": row.session_id or tip,
+            "source": row.source,
+            "model": row.model,
+            "title": row.title,
+            "started_at": row.started_at,
+            "ended_at": row.ended_at,
+            "last_active": last_active,
+            "is_active": (
+                row.ended_at is None and (now - (last_active or 0)) < 300),
+            "message_count": row.message_count or 0,
+            "tool_call_count": row.tool_call_count or 0,
+            "input_tokens": row.input_tokens or 0,
+            "output_tokens": row.output_tokens or 0,
+            "preview": entry.preview or None,
+            "parent_session_id": row.parent_session_id,
+            "profile": row_profile,
+            "archived": row.archived})
+    else:
+        payload["id"] = tip
+    return payload
+
+
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
@@ -321,6 +520,11 @@ async def search_sessions(
     auto-compression rotates a chat onto a fresh id and leaves the old segment
     in the FTS index.  Branches also use ``parent_session_id`` but are real
     alternate conversations — they are NOT collapsed into the parent.
+
+    The response carries ``budget_ms`` and ``truncated``: the search runs inside
+    a wall-clock budget and stops adding work (with its partial results) when it
+    spends it, so no call is open-ended (t_eb749f12). Lane reads are batched per
+    lineage hop for all hits at once, not per hit.
     """
     if not q or not q.strip():
         return {"results": []}
@@ -334,94 +538,49 @@ async def search_sessions(
             include_sources = [source_filter] if source_filter else (source_list or None)
             exclude_list = _csv(exclude_sources)
             now = time.time()
+            deadline = time.monotonic() + _SEARCH_BUDGET_S
+            truncated = False
 
-            def get_session(sid):
-                try:
-                    return store.sessions.get(sid)
-                except Exception:
-                    return None
+            def budget_hit() -> bool:
+                nonlocal truncated
+                if time.monotonic() >= deadline:
+                    truncated = True
+                    return True
+                return False
 
-            # Walk parent_session_id to the compression root, memoized per
-            # chain; stops at branch/delegate edges (those stay searchable).
-            root_cache: dict = {}
+            # One keyspace for id-hits, content-hits and title-hits, keyed by lineage
+            # root; first hit wins, and ID matches run first. Roots and tips are read
+            # in batches per lane (t_eb749f12): one statement per chain hop for ALL
+            # hits of a lane, replacing one acquisition per hop per hit that turned
+            # into ~120 hand-offs per request behind the shared read path.
+            candidates: list = []   # (raw_sid, base payload) as the lane produced them
+            accepted: list = []     # (root, raw_sid, base payload), first hit wins
+            accepted_roots: set = set()
+            roots_by_id: dict = {}
 
-            def compression_root(session_id: str) -> str:
-                chain, cur, root = [], session_id, session_id
-                while cur and cur not in chain:  # ``not in chain`` guards parent cycles
-                    if cur in root_cache:
-                        root = root_cache[cur]
-                        break
-                    chain.append(cur)
-                    s = get_session(cur)
-                    parent = s.parent_session_id if s is not None else None
-                    parent_session = get_session(parent) if parent else None
-                    if not parent_session or not _is_compression_edge(s, parent_session):
-                        root = cur
-                        break
-                    cur = parent
-                for node in chain:
-                    root_cache[node] = root
-                return root
-
-            tip_cache: dict = {}
-
-            def lineage_tip(session_id: str) -> str:
-                # Resolve the tip from the MATCHED id, never from the lineage
-                # root: the forward chain walk is defensively bounded, so a
-                # lineage deeper than the bound truncates to a stale mid id
-                # when started at the root. Resuming from the matched id is
-                # what the CLI does and always reaches the live tip (#125041).
-                if session_id not in tip_cache:
-                    try:
-                        tip_cache[session_id] = store.lineage.tip(session_id)
-                    except Exception:
-                        tip_cache[session_id] = session_id
-                return tip_cache[session_id]
-
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
-            seen: dict = {}
-
-            def add_lineage_result(raw_sid: str, payload: dict) -> None:
-                if not raw_sid:
+            def take_roots(ids) -> None:
+                nonlocal truncated
+                todo = [str(sid) for sid in ids if sid and str(sid) not in roots_by_id]
+                if not todo or budget_hit():
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
-                sid = lineage_tip(raw_sid)
-                payload["session_id"] = sid
-                payload["lineage_root"] = root
-                payload["profile"] = row_profile
-                payload["is_default_profile"] = row_profile == "default"
-                try:
-                    entry = store.sessions.summary(sid)
-                except Exception:
-                    entry = None
-                if entry:
-                    row = entry.session
-                    last_active = entry.last_active or row.started_at
-                    payload.update({
-                        "id": row.session_id or sid,
-                        "source": row.source,
-                        "model": row.model,
-                        "title": row.title,
-                        "started_at": row.started_at,
-                        "ended_at": row.ended_at,
-                        "last_active": last_active,
-                        "is_active": (
-                            row.ended_at is None and (now - (last_active or 0)) < 300),
-                        "message_count": row.message_count or 0,
-                        "tool_call_count": row.tool_call_count or 0,
-                        "input_tokens": row.input_tokens or 0,
-                        "output_tokens": row.output_tokens or 0,
-                        "preview": entry.preview or None,
-                        "parent_session_id": row.parent_session_id,
-                        "profile": _serving_profile(profile),
-                        "archived": row.archived})
-                else:
-                    payload["id"] = sid
-                seen[root] = payload
+                roots, complete = _lineage_roots(store, todo, deadline)
+                roots_by_id.update(roots)
+                if not complete:
+                    truncated = True
+
+            def accept_lane() -> None:
+                # Dedup walks the lane's candidates in order; the batched read already
+                # landed, so only the budget can cut here.
+                nonlocal truncated
+                for raw_sid, base in candidates:
+                    if len(accepted) >= safe_limit or budget_hit():
+                        break
+                    root = roots_by_id.get(raw_sid, raw_sid)
+                    if root in accepted_roots:
+                        continue
+                    accepted_roots.add(root)
+                    accepted.append((root, raw_sid, base))
+                candidates.clear()
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS
@@ -438,10 +597,14 @@ async def search_sessions(
                 exclude_sources=exclude_list):
                 row = entry.session
                 sid = row.session_id
+                if not sid:
+                    continue
                 preview = entry.preview.strip()
                 snippet = preview or f"Session ID: {sid}"
-                add_lineage_result(sid, hit_payload(
-                    snippet, None, row.source, row.model, row.started_at, entry.last_active))
+                candidates.append((str(sid), hit_payload(
+                    snippet, None, row.source, row.model, row.started_at, entry.last_active)))
+            take_roots([sid for sid, _ in candidates])
+            accept_lane()
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
             # quoted phrases and existing wildcards are kept as-is.
@@ -450,16 +613,18 @@ async def search_sessions(
                 for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
-            matches = store.search.search_messages(
-                prefix_query, source_filter=include_sources,
-                exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
-            for m in matches:
-                if len(seen) >= safe_limit:
-                    break
-                add_lineage_result(
-                    m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+            if not budget_hit():
+                matches = store.search.search_messages(
+                    prefix_query, source_filter=include_sources,
+                    exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
+                    fields=("session_id", "role", "snippet", "source", "model", "session_started"))
+                for m in matches:
+                    if not m.session_id:
+                        continue
+                    candidates.append((str(m.session_id), hit_payload(
+                        m.snippet, m.role, m.source, m.model, m.session_started)))
+                take_roots([sid for sid, _ in candidates])
+                accept_lane()
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
@@ -469,7 +634,7 @@ async def search_sessions(
             # helper the sidebar listing uses), so reuse it rather than adding
             # a second title query path here. Best-effort: an old/odd store
             # that rejects the call just skips the lane.
-            if len(seen) < safe_limit:
+            if len(accepted) < safe_limit and not budget_hit():
                 try:
                     title_rows = store.sessions.list_sessions(
                         SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
@@ -480,23 +645,59 @@ async def search_sessions(
                     _log.debug("Title-match supplement skipped for %r", q[: 200])
                     title_rows = []
                 for entry in title_rows:
-                    if len(seen) >= safe_limit:
-                        break
-                    row = entry.session
-                    sid = row.session_id
+                    sid = entry.session.session_id
                     if not sid:
                         continue
                     preview = entry.preview.strip()
-                    add_lineage_result(
-                        sid, hit_payload(preview or f"Session title matched: {q.strip()}",
-                                         None, row.source, row.model, row.started_at, entry.last_active))
-            return {"results": list(seen.values())}
+                    candidates.append((str(sid), hit_payload(
+                        preview or f"Session title matched: {q.strip()}",
+                        None, entry.session.source, entry.session.model, entry.session.started_at,
+                        entry.last_active)))
+                take_roots([sid for sid, _ in candidates])
+                accept_lane()
+
+            # Tips resolve from the MATCHED ids, never the lineage root: the forward
+            # chain walk is defensively bounded, so a lineage deeper than the bound
+            # truncates to a stale mid id when started at the root. Resuming from the
+            # matched id is what the CLI does and always reaches the live tip (#125041).
+            tips = {}
+            if accepted and not budget_hit():
+                tips = _lineage_tips(store, [raw_sid for _, raw_sid, _ in accepted])
+            results = []
+            for root, raw_sid, base in accepted:
+                if budget_hit():
+                    break
+                results.append(_lineage_payload(
+                    store, base, tips.get(raw_sid, raw_sid), root, row_profile, now))
+            # The cap is part of the contract: the response states its budget and
+            # whether it spent it (t_eb749f12 acceptance — a 25-minute synchronous
+            # request is not a design).
+            return {"results": results, "budget_ms": int(_SEARCH_BUDGET_S * 1000),
+                    "truncated": truncated}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
         return await asyncio.to_thread(_with_db, profile, _search, read_only=True)
 
 
+def _invalidates_session_lists(fn):
+    """Decorator for every session-MUTATING dashboard endpoint (8919).
+
+    A user's own write must be visible on their next read: bounded staleness would
+    otherwise hide a rename/archive/delete until the TTL crossing. Drop the whole
+    cache on success — mutations are rare next to the poll storm, so one recompute
+    per mutation is the whole cost. A raised mutation leaves no partial assumption
+    to serve (the moved store signature invalidates within the freshness rules)."""
+    @functools.wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        result = await fn(*args, **kwargs)
+        from tui_gateway import session_list_cache
+        session_list_cache.reset()
+        return result
+    return _wrapped
+
+
 @manage_router.post("/api/sessions/bulk-delete")
+@_invalidates_session_lists
 async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
     """Delete every session in ``body.ids`` in one transaction (POST: many
     clients refuse a DELETE body).
@@ -534,6 +735,7 @@ async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
 
 
 @manage_router.post("/api/sessions/import")
+@_invalidates_session_lists
 async def import_sessions_endpoint(request: Request):
     """Import sessions exported from the dashboard or CLI (session rows only —
     ``/api/ops/import`` restores a whole backup archive)."""
@@ -561,6 +763,7 @@ async def count_empty_sessions_endpoint(profile: Optional[str] = None):
 
 
 @manage_router.delete("/api/sessions/empty")
+@_invalidates_session_lists
 async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
     """Delete every empty, ended, non-archived session in one transaction.
 
@@ -829,11 +1032,11 @@ async def get_session_messages(
             offset=offset, latest=latest_page, include_lineage=True))
         return sid, _limit, [row.as_wire_row() for row in rows]
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     sid, _limit, messages = result
-    projected_messages = await asyncio.to_thread(
+    projected_messages = await _on_transcript_pool(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
     return {
@@ -885,7 +1088,7 @@ async def get_session_timeline(
                                "returned": timeline.returned, "total": timeline.total,
                                "has_more": timeline.has_more, "next_cursor": timeline.next_cursor}}
 
-    return await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    return await _on_transcript_pool(_with_db, profile, _read, read_only=True)
 
 
 @manage_router.get("/api/sessions/{session_id}/messages/around")
@@ -907,13 +1110,14 @@ async def get_session_messages_around(
                                "order": "oldest", "offset": page.offset, "total": page.total,
                                "has_older": page.has_older, "has_newer": page.has_newer}}
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
-    result["messages"] = await asyncio.to_thread(
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    result["messages"] = await _on_transcript_pool(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
 
 
 @manage_router.delete("/api/sessions/{session_id}")
+@_invalidates_session_lists
 async def delete_session_endpoint(session_id: str, request: Request, profile: Optional[str] = None,
                                   request_id: Optional[str] = None, expected_revision: Optional[int] = None,
                                   expected_generation: Optional[int] = None):
@@ -958,6 +1162,7 @@ def _owner_store_for(request: Request, profile: Optional[str]):
 
 
 @manage_router.post("/api/sessions/owner-backfill")
+@_invalidates_session_lists
 async def backfill_session_owner_profiles(body: SessionOwnerBackfill, request: Request):
     """Stamp legacy ``profile_name = NULL`` rows with the serving-profile identity.
 
@@ -994,6 +1199,7 @@ async def backfill_session_owner_profiles(body: SessionOwnerBackfill, request: R
 
 
 @manage_router.patch("/api/sessions/{session_id}")
+@_invalidates_session_lists
 async def rename_session_endpoint(session_id: str, body: SessionRename, request: Request):
     """Title and sidebar flags share one authoritative revision and receipt."""
     from hermes_cli.web_server_sessions import _mutate_session_request
@@ -1044,6 +1250,7 @@ async def export_session_endpoint(session_id: str, profile: Optional[str] = None
 
 
 @manage_router.post("/api/sessions/prune")
+@_invalidates_session_lists
 async def prune_sessions_endpoint(body: SessionPrune):
     """Delete ended sessions matching filters without blocking the event loop."""
     if body.dry_run:

@@ -461,6 +461,36 @@ def test_session_projection_digest_tracks_the_listed_columns_only(backend, scope
     assert store_a.maintenance.session_projection_digest()[1] != first
 
 
+def test_session_projection_epoch_moves_exactly_when_the_digest_moves(backend, scope_a):
+    store_a = backend.open(scope_a)
+    sid = _live(backend, scope_a, "pe-one")
+    maintenance = store_a.maintenance
+    # CONTRACT: a backend either maintains the projection epoch (a str, cheap) or says None (the
+    # caller keeps digesting); the contract fixture maintains it.
+    epoch, digest = maintenance.session_projection_epoch(), maintenance.session_projection_digest()[1]
+    assert isinstance(epoch, str)
+
+    def moved(act):
+        nonlocal epoch, digest
+        act()
+        next_epoch, next_digest = maintenance.session_projection_epoch(), maintenance.session_projection_digest()[1]
+        changed = next_epoch != epoch
+        # CONTRACT: the cheap epoch moves on exactly the writes the full digest moves on — the fast
+        # path a watcher takes instead of digesting must neither go stale nor flap.
+        assert changed == (next_digest != digest)
+        epoch, digest = next_epoch, next_digest
+        return changed
+
+    # CONTRACT: the heartbeat restamps activity columns; neither signature moves.
+    assert not moved(lambda: store_a.sessions.touch_activity(sid, time.time(), description="busy", provenance="agent"))
+    # CONTRACT: a projected rename moves both; a rewrite that changes nothing moves neither.
+    assert moved(lambda: store_a.sessions.set_title(sid, "renamed"))
+    assert not moved(lambda: store_a.sessions.set_title(sid, "renamed"))
+    # CONTRACT: a row added by import (a projection change) moves both.
+    assert moved(lambda: store_a.maintenance.import_sessions(
+        [_payload("pe-imported", messages=[])], ))
+
+
 def test_retained_tree_is_live_reads_sessions_inside_the_tree(backend, scope_a, tmp_path):
     store_a = backend.open(scope_a)
     tree = tmp_path / "wt"

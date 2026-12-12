@@ -112,7 +112,7 @@ def start_cold_refine(runner, source, session_key, session_id, history, focus):
     loop = asyncio.get_running_loop()
     adapter = runner._delivery_adapter_for(source)
     metadata = _interim_metadata(_non_conversational_metadata(
-        runner._thread_metadata_for_source(source), platform=source.platform))
+        runner._thread_metadata_for_source(source), platform=source.platform, lifecycle=True))
     started = concurrent.futures.Future()
 
     def deliver(message):

@@ -14,6 +14,15 @@ from gateway.config import PlatformConfig
 # needing real mautrix APIs mock them individually.
 
 
+# The adapter reads MATRIX_* gating vars from the real environment, and fleet runners carry them
+# (e.g. MATRIX_THREAD_REQUIRE_MENTION=true in ~/.hermes/.env). Start every test from the code
+# defaults; a test's own monkeypatch.setenv runs after this fixture and still wins.
+@pytest.fixture(autouse=True)
+def _hermetic_matrix_env(monkeypatch):
+    for _var in ("MATRIX_REQUIRE_MENTION", "MATRIX_THREAD_REQUIRE_MENTION", "MATRIX_ROOM_MENTION_WAKE"):
+        monkeypatch.delenv(_var, raising=False)
+
+
 def _make_adapter(tmp_path=None):
     """Create a MatrixAdapter with mocked config."""
     from plugins.platforms.matrix.adapter import MatrixAdapter
@@ -94,9 +103,11 @@ class TestIsBotMentioned:
     def test_full_user_id_in_body(self):
         assert self.adapter._is_bot_mentioned("hey @hermes:example.org help")
 
-    def test_localpart_in_body(self):
-        assert self.adapter._is_bot_mentioned("hermes can you help?")
-
+    def test_localpart_in_body_is_not_a_mention(self):
+        """Strict mentions (946b982013, Evan's storm fix): bare words and bare @name tokens
+        wake nobody. Addresses are exactly: full MXID, m.mentions.user_ids, matrix.to pill, @room."""
+        assert not self.adapter._is_bot_mentioned("hermes can you help?")
+        assert not self.adapter._is_bot_mentioned("@hermes can you help?")
 
     def test_matrix_pill_in_formatted_body(self):
         html = '<a href="https://matrix.to/#/@hermes:example.org">Hermes</a> help'

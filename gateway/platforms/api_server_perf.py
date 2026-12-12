@@ -10,8 +10,9 @@ measured ``frames=0`` with that shape. Instead the middleware parks a per-reques
 ``request``, and ``build_api_app`` registers :func:`_on_prepare` on ``app.on_response_prepare``
 — the hook aiohttp fires inside ``StreamResponse._start``, after the head is prepared and
 before any byte reaches the wire — where ``write``/``write_eof`` are wrapped in time to count
-every frame. With the knob off there is no state box, no wrap, and the hook is not even
-registered: the cost stays the single boolean inside ``perf_telemetry.now()``.
+every frame. The surface is ALWAYS installed (ADR-293 Decision 7, always-on stream metrics):
+the state box and wrap exist whether or not the raw-log knob is on; the knob drops only the
+log record, inside ``perf_telemetry.emit``.
 
 Lives in its own module because ``api_server.py`` sits above the FILE_LINES cap and may not
 grow; the ``on_response_prepare`` signal freezes at app startup, so the registration rides the
@@ -58,11 +59,12 @@ def build_api_app(**kwargs: Any) -> web.Application:
 
     Called from ``ApiServerAdapter.connect()`` in place of ``web.Application(...)`` (that file
     may not grow). ``on_response_prepare`` freezes at startup, so this is the only moment the
-    hook can attach. Knob off → plain Application, zero telemetry surface.
+    hook can attach. Registered UNCONDITIONALLY (ADR-293 Decision 7, always-on metrics): the
+    stream families need ttfb/frames regardless of the raw-log knob; the knob drops only the
+    log line, inside ``perf_telemetry.emit``.
     """
     app = web.Application(**kwargs)
-    if perf_telemetry.ENABLED:
-        app.on_response_prepare.append(_on_prepare)
+    app.on_response_prepare.append(_on_prepare)
     return app
 
 
@@ -108,10 +110,13 @@ async def _on_prepare(request: web.Request, response: web.StreamResponse) -> Non
 @web.middleware
 async def api_perf_middleware(request: web.Request, handler):
     """One record per completed exchange on the api_server listener; a stream → one aggregate
-    at its ``write_eof`` (emitted by the prepare-time wrapper, never here)."""
+    at its ``write_eof`` (emitted by the prepare-time wrapper, never here).
+
+    The wrap is ALWAYS installed (ADR-293 Decision 7): the state box and frame counter are
+    the metrics half's only window into a stream, and the always-on half does not consult
+    the raw-log knob. The knob still drops the log record itself (inside ``emit``).
+    """
     t0 = perf_telemetry.now()
-    if t0 is None:
-        return await handler(request)
 
     state = {"t0": t0, "first_s": None, "frames": 0, "wrapped": False, "done": False,
              "op": _op_of(request), "conn": _conn_of(request)}

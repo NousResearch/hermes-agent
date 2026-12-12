@@ -122,7 +122,7 @@ class GatewayRestartNoticeMixin:
                     metadata[field] = str(data[field])
         result = await transport.send(
             platform, str(chat_id), t("gateway.startup.restarted"),
-            metadata=_non_conversational_metadata(metadata, platform=platform),
+            metadata=_non_conversational_metadata(metadata, platform=platform, lifecycle=True),
         )
         # adapter.send() catches provider errors (e.g. "Chat not found") and returns
         # SendResult(success=False) rather than raising, so inspect the result before claiming success.

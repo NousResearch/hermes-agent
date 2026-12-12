@@ -275,14 +275,32 @@ fi
 # windows-deps.ps1 (PM's ARM64 build tools) also resolves vcpkg under SYSTEMDRIVE.
 # These are location variables, not
 # credentials, so forwarding them keeps the isolation intent intact. Each is
-# only forwarded when actually set, so POSIX runs are byte-for-byte unchanged.
+# only forwarded when actually set.
 WIN_ENV=()
-for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT SYSTEMDRIVE TEMP TMP \
+for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT SYSTEMDRIVE \
     ComSpec COMSPEC PATHEXT PROGRAMFILES ProgramFiles PROGRAMDATA ProgramData PSModuleAnalysisCachePath; do
   if [ -n "${!_win_var:-}" ]; then
     WIN_ENV+=("$_win_var=${!_win_var}")
   fi
 done
+# TEMP/TMP are the exception to "POSIX runs are byte-for-byte unchanged": a
+# POSIX shell may export them too (Hermes gateway/worker shells point them at
+# a root-disk scratch dir), and CPython's tempfile.gettempdir() consults
+# TMPDIR, TEMP, TMP in that order on EVERY platform. env -i strips TMPDIR, so
+# forwarding the pair on POSIX hijacks temp resolution onto the root disk and
+# silently defeats scripts/suite_scratch.py's tmpfs arm — GB-class root-disk
+# scratch churn and below-floor launch refusals on space-tight hosts
+# (t_37713c97). On POSIX the child falls back to the system temp, which
+# suite_scratch vets for tmpfs; only Windows CPython needs the pair.
+case "$(uname -s 2>/dev/null)" in
+  MINGW* | MSYS* | CYGWIN*)
+    for _win_var in TEMP TMP; do
+      if [ -n "${!_win_var:-}" ]; then
+        WIN_ENV+=("$_win_var=${!_win_var}")
+      fi
+    done
+    ;;
+esac
 # Native build toolchain (Windows arm64 has no wheels for every pinned C extension, so
 # `uv sync` inside a PM test compiles ruamel-yaml-clib and friends). The MSVC developer
 # environment is exported by scripts/build/windows-deps.ps1 into the job env; without
@@ -341,6 +359,11 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 #     tests/tools/test_docker_backend_real.py); remote-backends.yml points them at
 #     a throwaway sshd container and a small public image. The key is a
 #     per-run throwaway, never a credential.
+#   * HERMES_TEST_SCRATCH_ROOT / _POLICY / _MIN_FREE_MB are scripts/suite_scratch.py's
+#     documented host-operator knobs (pin the suite scratch root, pin the
+#     tmpfs/disk arm, set the disk free-space floor). Stripped, the documented
+#     "host operator override" was a silent no-op through this sanctioned
+#     entrypoint (t_37713c97).
 #
 # These are test-infrastructure knobs, not credentials — same class as the
 # HERMES_RUN_SLOW_PET_TESTS / HERMES_E2E_BROWSER / HERMES_RUN_E2E opt-ins
@@ -358,7 +381,8 @@ for _test_var in HERMES_TEST_IMAGE HERMES_TEST_WORKERS HERMES_TEST_PATHS \
   HERMES_E2E_STRICT_ACCEPTANCE HERMES_E2E_UPGRADE_BASE HERMES_E2E_N1_REF \
   HERMES_E2E_INSTALL_REF HERMES_E2E_GIT_OBJECTS HERMES_E2E_KEEP_ROOT \
   HERMES_TEST_SSH_HOST HERMES_TEST_SSH_USER HERMES_TEST_SSH_PORT \
-  HERMES_TEST_SSH_KEY HERMES_TEST_DOCKER_IMAGE; do
+  HERMES_TEST_SSH_KEY HERMES_TEST_DOCKER_IMAGE \
+  HERMES_TEST_SCRATCH_ROOT HERMES_TEST_SCRATCH_POLICY HERMES_TEST_SCRATCH_MIN_FREE_MB; do
   if [ -n "${!_test_var:-}" ]; then
     TEST_ENV+=("$_test_var=${!_test_var}")
   fi

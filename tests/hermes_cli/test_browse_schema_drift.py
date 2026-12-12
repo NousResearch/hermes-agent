@@ -145,6 +145,34 @@ def test_missing_history_table_is_refused_not_recreated(tmp_path):
     assert path.read_bytes() == before
 
 
+def test_legacy_store_without_the_analytics_table_browses_without_reconcile(tmp_path):
+    """A store from before session_model_usage must stay browsable (#71778).
+
+    #71778 added session_model_usage for per-API-call attribution, and the analytics read path
+    already treats the missing table as "no per-call rows" and answers from the sessions
+    aggregation instead. The browse open must agree with that: the table is analytics-only, its
+    absence loses no user history, and the drift probe must not turn every read surface into a
+    503 for a legacy store. A browse read also does not reconcile this gap — the owner adds the
+    table on its next writable open, exactly like the pre-table release did.
+    """
+    home = _profile_home(tmp_path)
+    path = home / "state.db"
+    with open_persistence(profile_scope(home=home)) as store:
+        seed_session(store, "kept", "cli")
+        seed_messages(store, "kept", {"role": "user", "content": "history survives"})
+        raw_holder(store)._execute_write(lambda conn: conn.execute("DROP TABLE session_model_usage"))
+    assert "session_model_usage" not in _tables(path)
+
+    store = _open_session_db_at_path(path, read_only=True)
+    try:
+        entries = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10), compact_rows=True)
+        assert [e.as_list_row()["id"] for e in entries] == ["kept"]
+        assert [row.as_wire_row()["content"] for row in store.messages.read_transcript("kept")] == ["history survives"]
+    finally:
+        store.close()
+    assert "session_model_usage" not in _tables(path)
+
+
 def test_version_bump_migration_is_additive_and_idempotent(tmp_path):
     path = _pre_merge_store(tmp_path / "state.db")
     assert schema_version() > 31

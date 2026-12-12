@@ -1018,6 +1018,29 @@ display:
       long_running_notifications: false
 ```
 
+### The visible-silence floor
+
+Turning off the recurring lanes must not mean a live turn can leave a chat silent
+for tens of minutes. As a backstop, when a chat has received no text at all from
+a still-running turn for `display.visible_silence_notice_seconds` (default
+`300`; `0` turns the floor off; per-platform overrideable), Hermes sends at
+most ONE lightweight "⏳ Working — N min" bubble for that turn. Details:
+
+- It only arms while `long_running_notifications` is **off** for the chat. With
+  the heartbeat on, its own cadence already breaks the silence, so the floor
+  stays out of the way.
+- Any delivered text from the turn (tool-progress bubble, mid-turn message,
+  status update) resets its clock; the cap is one signal per turn either way.
+- Proactive scheduled wakes, muted diagnostic wakes and bot-peer chats get
+  nothing, same as the heartbeat lane.
+- Webhook and API-server surfaces default the knob to `0` — nobody is watching
+  those chats live.
+
+```yaml
+display:
+  visible_silence_notice_seconds: 0  # off: accept bare silence on long quiet turns
+```
+
 ### Warning and error notifications (opt-in suppression)
 
 Automatic warning and error notifications are shown by default. To suppress

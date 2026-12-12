@@ -497,6 +497,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
+        holder.note_list_mutation(session_id)  # 8915 v3 restore tap (membership)
         # Resuming re-activates the chat: drop the idle sweep's archive (never a manual one).
         _unarchive_auto_archived_lineage(conn, session_id)
     holder._execute_write(_do)
@@ -517,11 +518,15 @@ def promote_to_session_reset(holder: StoreHolder, session_id: str, reason: str =
     # /new and policy auto-resets promote rather than end_session, so the
     # generation advances here too — same transaction, only when written.
     try:
-        return bool(holder._execute_write(lambda conn: _end_and_bump(holder,
-            conn, "UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND (ended_at IS NULL "
-            f"OR end_reason IN ({_RECOVERABLE_END_REASONS_SQL}))",
-            (now, reason, session_id), session_id, reason,
-        )))
+        def _do(conn):
+            bumped = _end_and_bump(holder, conn,
+                "UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND (ended_at IS NULL "
+                f"OR end_reason IN ({_RECOVERABLE_END_REASONS_SQL}))",
+                (now, reason, session_id), session_id, reason)
+            if bumped:  # 8915 v3 membership tap: the reset boundary re-groups listed segments
+                holder.note_list_mutation(session_id)
+            return bumped
+        return bool(holder._execute_write(_do))
     except Exception:  # health: allow BLE001 -- a failed end answers False
         return False
 
@@ -556,6 +561,7 @@ def update_session_cwd(
         row = conn.execute(
             "SELECT git_metadata_generation FROM sessions WHERE id = ?", (session_id,),
         ).fetchone()
+        holder.note_list_mutation(session_id)  # 8915 v3 identity tap: cwd moves project lanes
         return None if row is None else int(row[0])
     return holder._execute_write(_do)
 
@@ -575,11 +581,16 @@ def publish_session_git_metadata(
     ]
     if not fields:
         return False
-    return holder._write_rowcount(
-        f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
-        "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, cwd, generation],
-    ) == 1
+    def _do(conn):
+        changed = conn.execute(
+            f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
+            "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
+            [val for _, val in fields] + [session_id, cwd, generation],
+        ).rowcount == 1
+        if changed:  # 8915 v3 identity tap: repo root moves project lanes
+            holder.note_list_mutation(session_id)
+        return changed
+    return bool(holder._execute_write(_do))
 
 
 def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> None:
@@ -809,6 +820,20 @@ def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]
     return _session_row_dict(row) if row else None
 
 
+def get_sessions(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Raw session rows for many ids in ONE read: the batched ``get_session`` minus the
+    prompt-resolution joins and the token-delta flush — lineage-walk readers (search's
+    compression-root dedup, t_eb749f12) read only the lineage columns, and one acquisition
+    per wave replaced one per id behind a shared read-only holder. Ids with no row are absent.
+    Callers that cost-read must keep using ``get_session`` (it drains queued token deltas)."""
+    ids = list(dict.fromkeys(sid for sid in session_ids if sid))
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = holder._read_all(f"SELECT * FROM sessions WHERE id IN ({marks})", tuple(ids))
+    return {row["id"]: _session_row_dict(row) for row in rows}
+
+
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
     """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
     row = holder._read_one(
@@ -894,6 +919,12 @@ def backfill_acp_session_cwd(holder: StoreHolder) -> int:
     ) or 0)
 
 
+# 8915 v3: lineage-set columns whose change moves list membership/identity (archive,
+# pin, hide, unread watermark) — declared to the deltas DB inside the same transaction.
+# Columns outside this set (token accounting etc.) never move the gate.
+_LIST_VISIBLE_LINEAGE_COLUMNS = frozenset({"archived", "pinned", "hidden", "last_read_at"})
+
+
 def _set_lineage_column(holder: StoreHolder, column: str, session_id: str, value: Any, *,
                         extra_set_sql: str = "") -> bool:
     """Set one ``sessions`` column across a whole compression lineage: Desktop projects roots
@@ -912,7 +943,7 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     the idle sweep's ``auto_archived`` provenance, same as :meth:`set_session_archived`."""
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
-    return [row[0] for row in conn.execute(
+    ids = [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""
             UPDATE sessions
             SET {column} = ?{extra_set_sql}
@@ -921,6 +952,10 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
             """,
         (session_id, session_id, value),
     ).fetchall()]
+    if column in _LIST_VISIBLE_LINEAGE_COLUMNS:  # 8915 v3 membership/identity tap
+        for _sid in ids:
+            holder.note_list_mutation(_sid)
+    return ids
 
 
 def set_session_archived(holder: StoreHolder, session_id: str, archived: bool, *, notify: bool = True) -> tuple[bool, tuple[str, ...]]:
@@ -1001,6 +1036,7 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # The accidental stamp lives on the live TIP; judge recoverability there.
     tip = row
+    tip_id = session_id
     try:
         tip_id = get_compression_tip(holder, session_id) or session_id
         if tip_id != session_id:
@@ -1013,9 +1049,11 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # Clear the accidental end stamp, or a LATER deliberate archive (which never
     # writes end_reason) would auto-resurrect on the next lookup.
-    holder._write_sql(
-        "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],),
-    )
+    def _clear_stamps(conn):
+        conn.execute(
+            "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip_id,))
+        holder.note_list_mutation(tip_id)  # 8915 v3: second leg of the restore (membership)
+    holder._execute_write(_clear_stamps)
     return True
 
 
@@ -1731,6 +1769,8 @@ def delete_session(
         conn.executemany("DELETE FROM sessions WHERE id = ?", [(sid,) for sid in scope])
         _delete_unreferenced_system_prompts(conn)
         removed_ids.extend([session_id, *sorted(set(scope) - {session_id}), *sorted(delegate_ids)])
+        for _rid in removed_ids:  # 8915 v3 membership tap: rows leave the list
+            holder.note_list_mutation(_rid)
         return True
     holder._execute_write(_do)
     return tuple(removed_ids)
@@ -1748,7 +1788,10 @@ def discard_unadmitted_session(holder: StoreHolder, session_id: str, *, media_ro
             return None
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        return (session_id,) if cur.rowcount > 0 else ()
+        if cur.rowcount > 0:
+            holder.note_list_mutation(session_id)  # 8915 v3 membership tap (create compensation)
+            return (session_id,)
+        return ()
     result = holder._execute_write(_do)
     if result is None:
         return delete_session(holder, session_id, media_root=media_root)
@@ -1789,6 +1832,7 @@ def delete_session_if_empty(holder: StoreHolder, session_id: str, sessions_dir: 
         retire_sessions(conn, [session_id], expiring=[session_id], media_root=media_root)
         conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         _delete_unreferenced_system_prompts(conn)
+        holder.note_list_mutation(session_id)  # 8915 v3 membership tap (housekeeping purge)
         return True
     return (session_id,) if holder._execute_write(_do) else ()
 
@@ -1869,6 +1913,8 @@ def delete_sessions(
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
         _delete_unreferenced_system_prompts(conn)
         removed_ids.extend([*expanded, *delegate_ids])
+        for _rid in removed_ids:  # 8915 v3 membership tap: rows leave the list
+            holder.note_list_mutation(_rid)
         # Count the ids the CALLER asked for, not the expanded chain links —
         # the dashboard toast should say "3 deleted" when the user selected
         # 3 rows, however many physical links those rows had.
@@ -1908,6 +1954,8 @@ def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = No
             conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
             removed_ids.extend(chunk)
+            for _rid in chunk:  # 8915 v3 membership tap: housekeeping empty-sweep purge
+                holder.note_list_mutation(_rid)
         _delete_unreferenced_system_prompts(conn)
         return len(session_ids)
     holder._execute_write(_do)

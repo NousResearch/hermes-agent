@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 355
+   "undecided": 357
   },
   "rpc": {
    "authority": 113,
@@ -158,6 +158,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_desktop_overlay", "decision": "undecided", "handler": "GET /api/profiles/{name}/desktop-overlay", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_setup_command", "decision": "undecided", "handler": "GET /api/profiles/{name}/setup-command", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_soul", "decision": "undecided", "handler": "GET /api/profiles/{name}/soul", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.provider_locks:get_provider_locks", "decision": "undecided", "handler": "GET /api/provider-locks", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:list_custom_endpoints", "decision": "undecided", "handler": "GET /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:list_oauth_providers", "decision": "undecided", "handler": "GET /api/providers/oauth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:nous_handoff_status", "decision": "undecided", "handler": "GET /api/providers/oauth/nous/handoff", "kind": "http", "ref": ""},
@@ -318,6 +319,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:describe_profile_auto_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/describe-auto", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:export_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/export", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:open_profile_terminal_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/open-terminal", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.provider_locks:post_provider_lock_reopen", "decision": "undecided", "handler": "POST /api/provider-locks/reopen", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:upsert_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:validate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/validate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:activate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/{endpoint_id}/activate", "kind": "http", "ref": ""},

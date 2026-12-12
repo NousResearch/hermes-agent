@@ -271,3 +271,55 @@ class TestCleanupProgress:
                 }
             }
             assert resolve_display_setting(config, "telegram", "cleanup_progress") is True, val
+
+# ---------------------------------------------------------------------------
+# visible_silence_notice_seconds — one-shot floor for live-but-silent turns
+# ---------------------------------------------------------------------------
+
+class TestVisibleSilenceNoticeSeconds:
+    """``display.visible_silence_notice_seconds``: default 300s, 0 disables, per-platform."""
+
+    def test_default_is_five_minutes(self):
+        from gateway.display_config import resolve_display_setting
+
+        assert resolve_display_setting({}, "matrix", "visible_silence_notice_seconds") == 300.0
+
+    def test_global_and_platform_override(self):
+        from gateway.display_config import resolve_display_setting
+
+        config = {
+            "display": {
+                "visible_silence_notice_seconds": 120,
+                "platforms": {"matrix": {"visible_silence_notice_seconds": 0}},
+            }
+        }
+        assert resolve_display_setting(config, "telegram", "visible_silence_notice_seconds") == 120.0
+        # 0 is a real value (the off switch), not a missing one: it must win over the global.
+        assert resolve_display_setting(config, "matrix", "visible_silence_notice_seconds") == 0.0
+
+    def test_numeric_strings_normalise_floats(self):
+        from gateway.display_config import resolve_display_setting
+
+        for val in ("90", 90, 90.0):
+            assert resolve_display_setting(
+                {"display": {"visible_silence_notice_seconds": val}}, "telegram",
+                "visible_silence_notice_seconds") == 90.0, val
+
+    def test_non_numeric_value_falls_through_to_default(self):
+        """A typo must not disable the floor (no fail-open into silence)."""
+        from gateway.display_config import resolve_display_setting
+
+        config = {"display": {"visible_silence_notice_seconds": True}}
+        assert resolve_display_setting(config, "telegram", "visible_silence_notice_seconds") == 300.0
+
+    def test_programmatic_surfaces_default_off(self):
+        """Webhook/API chats have no human waiting on a live bubble; floor off by default."""
+        from gateway.display_config import resolve_display_setting
+
+        assert resolve_display_setting({}, "webhook", "visible_silence_notice_seconds") == 0.0
+        assert resolve_display_setting({}, "api_server", "visible_silence_notice_seconds") == 0.0
+
+    def test_human_chats_keep_the_floor(self):
+        from gateway.display_config import resolve_display_setting
+
+        assert resolve_display_setting({}, "telegram", "visible_silence_notice_seconds") == 300.0

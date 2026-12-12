@@ -715,9 +715,24 @@ def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Qu
 
 
 @router.delete("/tasks/{task_id}")
-def delete_task(task_id: str, board: Optional[str] = Query(None)):
+def delete_task(task_id: str, board: Optional[str] = Query(None),
+                actor: Optional[str] = Query(None, description="Who is deleting (audit; default 'dashboard')")):
+    """Permanent delete, ARCHIVED tasks only — same two-step guard as the CLI
+    (``archive`` first, then ``archive --rm``). A non-archived card gets 409;
+    data loss must take two deliberate actions from either surface. Every
+    accepted delete leaves one durable ``task_deletions`` audit row naming the
+    actor and via=dashboard (t_d7366009)."""
     with _board_conn(board) as (board, conn):
-        if not kanban_db.delete_task(conn, task_id):
+        task = kanban_db.get_task(conn, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"task {task_id} not found")
+        if task.status != "archived":
+            raise HTTPException(
+                status_code=409,
+                detail=(f"task {task_id} is '{task.status}', not archived — "
+                        "archive it first; permanent delete only accepts archived tasks"),
+            )
+        if not kanban_db.delete_archived_task(conn, task_id, actor=actor or "dashboard", via="dashboard"):
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
         return {"deleted": True, "task_id": task_id}
 

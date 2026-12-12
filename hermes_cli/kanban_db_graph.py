@@ -1,9 +1,74 @@
 """Task graph initialization and atomic decomposition persistence."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from typing import Any, Optional
+
+# Feature tag: a short slug (``changelog``) naming the feature a card builds, so
+# code can group a feature's cards and PRs (card t_50207eb5).
+_FEATURE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def normalize_feature(value: Optional[str]) -> Optional[str]:
+    """Trim + lowercase a feature slug; ``None``/blank -> ``None``. Raises
+    ``ValueError`` on anything outside ``[a-z0-9._-]`` or longer than 64."""
+    if value is None:
+        return None
+    slug = str(value).strip().lower()
+    if not slug:
+        return None
+    if not _FEATURE_SLUG_RE.match(slug):
+        raise ValueError(
+            "feature must be a short slug like 'changelog': lowercase letters, "
+            f"digits, '.', '_', '-' (max 64 chars); got {value!r}"
+        )
+    return slug
+
+
+def resolve_feature(
+    conn: sqlite3.Connection, parents: tuple[str, ...], feature: Optional[str],
+) -> Optional[str]:
+    """Feature a new task carries: the explicit slug when given, else the tag
+    every parent agrees on (untagged parents are no objection).
+
+    Two parents on different features make the child's feature ambiguous —
+    rejected with both parent ids and tags so the caller unifies the parents or
+    rethinks the link. The ambiguity is an error even when ``feature`` is set
+    explicitly: parents disagreeing is a wiring mistake, not something an
+    override hides. Runs before the write txn so a refusal leaves no row.
+    """
+    feature = normalize_feature(feature)
+    if not parents:
+        return feature
+    rows = conn.execute(
+        "SELECT id, feature FROM tasks WHERE id IN "
+        "(" + ",".join("?" * len(parents)) + ")", parents,
+    ).fetchall()
+    tagged = {row["id"]: row["feature"] for row in rows if row["feature"]}
+    if len(set(tagged.values())) > 1:
+        disagree = ", ".join(f"{tid}={feat}" for tid, feat in sorted(tagged.items()))
+        raise ValueError(
+            f"parents disagree on feature ({disagree}); finish one feature or "
+            "give both parents the same tag before linking them into one child"
+        )
+    return feature or (next(iter(tagged.values()), None))
+
+
+def set_feature_if_absent(
+    conn: sqlite3.Connection, task_id: str, feature: Optional[str],
+) -> bool:
+    """Tag a card only while it has no feature (the specifier's keep-the-tag
+    rule: an existing tag is never overwritten). True when the row was tagged."""
+    slug = normalize_feature(feature)
+    if slug is None:
+        return False
+    cur = conn.execute(
+        "UPDATE tasks SET feature = ? WHERE id = ? AND feature IS NULL", (slug, task_id),
+    )
+    return cur.rowcount == 1
+
 
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,
@@ -115,7 +180,7 @@ def decompose_triage_task(
     now = int(time.time())
     with write_txn(conn):
         root_row = conn.execute(
-            "SELECT id, status, tenant, workspace_kind, workspace_path "
+            "SELECT id, status, tenant, workspace_kind, workspace_path, feature "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if root_row is None or root_row["status"] != "triage":
@@ -179,6 +244,8 @@ def _insert_decomposed_child(
     and one shared checkout would put them all on the first sibling's branch
     with no lock; leaving it unset makes dispatch materialize a fresh
     ``<repo>/.worktrees/<child-id>`` per child from the board anchor.
+    Feature: per-child override wins, else the root's tag — every card that
+    builds the feature carries the same slug (card t_50207eb5).
     """
     from hermes_cli.kanban_db import (
         _new_task_id, _canonical_assignee, _append_event,
@@ -194,17 +261,21 @@ def _insert_decomposed_child(
         child_ws_path = root_row["workspace_path"]
     else:
         child_ws_path = None
+    feature = (
+        normalize_feature(child["feature"]) if child.get("feature") is not None
+        else root_row["feature"]
+    )
     new_id = _new_task_id()
     body = child.get("body")
     conn.execute(
         "INSERT INTO tasks "
         "(id, title, body, assignee, status, workspace_kind, "
-        " workspace_path, tenant, created_at, created_by) "
-        "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)",
+        " workspace_path, tenant, feature, created_at, created_by) "
+        "VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)",
         (
             new_id, child["title"].strip(), body if isinstance(body, str) else None,
             _canonical_assignee(child.get("assignee")), child_ws_kind, child_ws_path,
-            root_row["tenant"], now, (author or "decomposer"),
+            root_row["tenant"], feature, now, (author or "decomposer"),
         ),
     )
     _append_event(

@@ -11,9 +11,13 @@ Two rules, one per failure that took a production gateway down:
   ``refuse_foreign_launchd_plist``.
 * **Live sessions.** ``gateway stop``/``restart`` name the turns, cron jobs or background delegations the
   gateway is running and ask y/N before interrupting them; ``-y``/``--yes`` (alias ``--interrupt``)
-  skips the question, and with no terminal to ask on they refuse. The in-band restart
-  drains turns, but its stop still interrupts every async delegation (``interrupt_all``), and a stop
-  ends the sessions outright.
+  skips the question, and with no terminal to ask on they refuse. Consent IS the interrupt: an
+  accepted answer (flag or tty "yes") sets ``args.interrupt``, and every downstream verb must honour
+  it — a consented host stop/restart goes straight to the supervisor's immediate stop (SIGTERM's
+  meaning, see ``gateway/restart_when_idle.py``) and never enters the wait-for-idle drain, which on
+  a never-idle fleet host parks the restart forever. Without consent the in-band restart waits for
+  idle; the stop that eventually happens still interrupts every async delegation (``interrupt_all``)
+  and ends the sessions outright.
 """
 
 from __future__ import annotations
@@ -23,6 +27,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 INTERRUPT_FLAG = "--yes"
+
+
+def restart_consent_kwargs(verb: str, interrupt: bool) -> dict:
+    """``_service_call`` kwargs carrying live-session interrupt consent to a restart verb.
+
+    With consent (``-y``/``--yes``/``--interrupt``, or a tty "yes" — see
+    :func:`refuse_while_sessions_live`) the service restart must take the immediate-stop path and
+    never the wait-for-idle drain; ``systemd_restart``/``launchd_restart`` honour ``interrupt``.
+    ``stop`` has no wait to skip and every other verb ignores it, so the dict stays empty.
+    """
+    return {"interrupt": True} if interrupt and verb == "restart" else {}
 
 
 def _live_work_from_state(home: Path) -> Optional[dict[str, Any]]:
@@ -90,7 +105,8 @@ def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> 
     if not units:
         lines.append(f"  • {count} active agent run(s) (this gateway does not name them)")
     lines += ["  Let them finish, or interrupt them deliberately:",
-              f"    {flag_hint.format(verb=verb)}   # interrupts {count} live session(s)"]
+              f"    {flag_hint.format(verb=verb)}   # interrupts {count} live session(s)",
+              "    (--force does not skip this prompt; -y does)"]
     return lines
 
 
@@ -110,16 +126,17 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
 
     if getattr(args, "interrupt", False):
         print_warning(lines[0].replace(f"Refusing to {verb} the gateway", f"--yes: {verb} proceeds"))
-        for line in lines[1:-2]:
+        for line in lines[1:-3]:
             print(line)
         return
     if sys.stdin.isatty() and sys.stdout.isatty():
         from hermes_cli.cli_output import prompt_yes_no
 
         print_warning(lines[0].replace(f"Refusing to {verb} the gateway", f"{verb.capitalize()} the gateway"))
-        for line in lines[1:-2]:
+        for line in lines[1:-3]:
             print(line)
         if prompt_yes_no(f"Interrupt them and {verb} the gateway?", default=False):
+            args.interrupt = True  # a tty "yes" IS interrupt consent: downstream verbs take the immediate-stop path
             return
         print(f"  Cancelled: the gateway was not {'stopped' if verb == 'stop' else 'restarted'}.")
         sys.exit(1)

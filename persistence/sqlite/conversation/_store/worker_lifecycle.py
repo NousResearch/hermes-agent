@@ -94,6 +94,9 @@ def insert_session_row_in_transaction(
         _delete_unreferenced_system_prompts(conn)
     if parent_session_id:
         _inherit_parent_session_metadata(conn, session_id)
+    # 8915 v3 membership tap: a session row born (create / branch / import / worker
+    # first-birth / rotation child) changes which rows a list shows.
+    holder.note_list_mutation(session_id)
     # The upsert may have just filled a compression tip's created_source (update_token_counts).
     from persistence.sqlite.conversation._store.compression import stamp_compression_ancestors
     stamp_compression_ancestors(conn, session_id)

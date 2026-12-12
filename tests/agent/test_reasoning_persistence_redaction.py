@@ -86,7 +86,12 @@ def test_reasoning_fields_persist_redacted_and_signed_details_stay_exact(tmp_pat
 
     reasoning, reasoning_content, details_json = rows[0]
     assert _SECRET not in reasoning
-    assert _SECRET not in reasoning_content
+    # Dedup at rest (PR #283): an equal (reasoning, reasoning_content) pair is stored once — the raw
+    # column is NULL and every reader re-derives it. The redaction property is asserted on the
+    # surviving raw text AND on the decoded consumer dict, which always carries the full pair.
+    assert reasoning_content is None or _SECRET not in reasoning_content
+    assert _SECRET not in stored["reasoning"]
+    assert _SECRET not in stored["reasoning_content"]
     unsigned_summary, signed, encrypted, unsigned_thinking, signed_thinking = stored["reasoning_details"]
     assert _SECRET not in unsigned_summary["summary"]
     assert _SECRET not in unsigned_thinking["thinking"]

@@ -65,6 +65,7 @@ def _register_project_mutator(suffix: str, fn_name: str, takes_path: bool, kwarg
         proj = _require_project(pdb, conn, params)
         args = (str(params.get("path") or ""),) if takes_path else ()
         getattr(pdb, fn_name)(conn, proj.id, *args, **kwargs_of(params))
+        _bust_tree_cache(params)  # folders/name move sessions between tree nodes (t_2e52e27b #2)
         return _ok(rid, {"project": pdb.get_project(conn, proj.id).to_dict()})
 
 
@@ -97,6 +98,7 @@ def _(rid, params, pdb, conn) -> dict:
         pdb.set_active(conn, pid)
     from hermes_cli.observability.shared_metrics_signals import record_feature_used
     record_feature_used("projects")
+    _bust_tree_cache(params)  # a new/active project is tree shape (t_2e52e27b #2)
     proj = pdb.get_project(conn, pid)
     return _ok(rid, {"project": proj.to_dict() if proj else None})
 
@@ -105,18 +107,21 @@ def _(rid, params, pdb, conn) -> dict:
 def _(rid, params, pdb, conn) -> dict:
     proj = _require_project(pdb, conn, params)
     (pdb.restore_project if params.get("restore") else pdb.archive_project)(conn, proj.id)
+    _bust_tree_cache(params)
     return _ok(rid, _projects_payload(conn))
 
 
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
     pdb.delete_project(conn, _require_project(pdb, conn, params).id)
+    _bust_tree_cache(params)
     return _ok(rid, _projects_payload(conn))
 
 
 @_projects_method("projects.set_active")
 def _(rid, params, pdb, conn) -> dict:
     pdb.set_active(conn, _require_project(pdb, conn, params).id if params.get("id") else None)
+    _bust_tree_cache(params)
     return _ok(rid, {"active_id": pdb.get_active_id(conn)})
 
 

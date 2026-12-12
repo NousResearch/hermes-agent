@@ -19,6 +19,7 @@ _TASK_DICT_FIELDS = (
     "created_by", "created_at", "started_at", "completed_at", "result",
     "skills", "max_runtime_seconds", "max_retries", "model_override", "provider_override",
     "session_id", "workflow_template_id", "current_step_key", "completion_contract", "last_failure_error",
+    "feature",
 )
 _SHOW_RUN_FIELDS = (
     "id", "profile", "step_key", "status", "outcome", "summary", "error",
@@ -74,6 +75,14 @@ def _fmt_task_line(t: kb.Task) -> str:
     assignee = t.assignee or "(unassigned)"
     tenant = f" [{t.tenant}]" if t.tenant else ""
     return f"{icon} {t.id}  {t.status:8s}  {assignee:20s}{tenant}  {t.title}"
+
+
+def _print_tag_fields(t: kb.Task, field: Callable[[str, Any], None]) -> None:
+    """Print a task's optional identity tags (tenant, feature) on ``kanban show``.
+    A table loop keeps ``_cmd_show``'s branch count inside its complexity cap."""
+    for label, value in (("tenant", t.tenant), ("feature", t.feature)):
+        if value:
+            field(label, value)
 
 
 def _obj_dict(obj: Any, fields: tuple[str, ...]) -> dict[str, Any]:

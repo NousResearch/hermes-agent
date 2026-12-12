@@ -37,6 +37,7 @@ from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profiles.roster_cache import (  # re-export: mutation sites + polled callers keep this path
     invalidate_profile_list_cache, list_profiles_cached)
 from hermes_cli.profiles.standalone import profile_is_standalone  # re-export: existing callers keep this import path
+from hermes_cli.profiles.store_release import release_profile_store_handles
 
 logger = logging.getLogger(__name__)
 
@@ -1681,11 +1682,9 @@ def delete_profile(name: str, yes: bool = False) -> Path:
         _released = import_provider_module("holographic", "store").MemoryStore.release_all_under(profile_dir)
         if _released:
             print(f"✓ Released {_released} memory-store connection(s) held by this process")
-    with contextlib.suppress(Exception):
-        from persistence_assembly import close_stores_under
-        _closed = close_stores_under(profile_dir)
-        if _closed:
-            print(f"✓ Released {_closed} session database connection(s) held by this process")
+    _released_stores = release_profile_store_handles(profile_dir)
+    if _released_stores:
+        print(f"✓ Released {_released_stores} session database connection(s) held by this process")
 
     # The Desktop serve process routes its agent/errors logs for every profile through one
     # QueueListener. On Windows those ConcurrentRotatingFileHandler instances retain their

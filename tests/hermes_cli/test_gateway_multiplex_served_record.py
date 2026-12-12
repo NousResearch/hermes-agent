@@ -158,7 +158,7 @@ def test_service_verbs_do_not_start_a_second_gateway(served_root, monkeypatch, v
     import hermes_cli.gateway as gw
     calls: list = []
     monkeypatch.setattr(gw, "_service_backend", lambda: "systemd")
-    monkeypatch.setattr(gw, "_service_call", lambda backend, v, system: calls.append(v))
+    monkeypatch.setattr(gw, "_service_call", lambda backend, v, system, **kw: calls.append(v))
     monkeypatch.setattr(gw, "_install_systemd_from_cli", lambda *a, **k: calls.append("install"))
     monkeypatch.setattr(gw, "_dispatch_via_service_manager_if_s6", lambda v: False)
     monkeypatch.setattr(gw, "_installed_service_kind_for", lambda *a, **k: "systemd")
@@ -268,8 +268,11 @@ def test_cli_stop_parks_when_host_control_socket_is_unavailable(served_root, mon
     monkeypatch.setattr(gw, "_refuse_from_inside_gateway", lambda *a, **k: None)
     monkeypatch.setattr(control_socket, "request_unserve_profile", lambda home, name: None)
     output = io.StringIO()
-    with contextlib.redirect_stdout(output):
+    with pytest.raises(SystemExit) as exc, contextlib.redirect_stdout(output):
+        # The park marker is written and the host retries on rescan, but this request was NOT
+        # confirmed — the exit code says so (an unconfirmed ack never leaves the CLI at 0).
         gw._cmd_stop(argparse.Namespace(system=False, all=False))
+    assert exc.value.code == 1
     assert (served_root / "profiles" / "coder" / "gateway.parked").exists()
     assert "immediate stop was not confirmed" in output.getvalue()
     assert "next rescan (within 30s)" in output.getvalue()

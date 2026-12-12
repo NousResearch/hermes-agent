@@ -71,6 +71,7 @@ node_modules
 !/website/package-lock.json
 !/scripts/whatsapp-bridge/package-lock.json
 !/plugins/platforms/photon/sidecar/package-lock.json
+!/tests/smoke/package-lock.json
 browser-use/
 agent-browser/
 # Private keys

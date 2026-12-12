@@ -48,7 +48,8 @@ from ._store.sessions import (
     backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
-    get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
+    get_session_delete_targets, get_session_list_row, get_session_model_config_value, get_sessions,
+    list_recent_sessions_bounded,
     list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
     reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
     session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
@@ -448,6 +449,10 @@ class SQLiteSessionRepository:
                 ) VALUES (?, ?, ?, ?, ?, ?)""",
                 (session_id, source, model, json.dumps(model_config) if model_config else None,
                  system_prompt, time.time()))
+            # 8915 v3 membership tap: a row is born (the API server's create path).
+            # A title-collision undo below leaves one stray tombstone beside a row
+            # that no longer exists — harmless: the consume refetch finds nothing.
+            holder.note_list_mutation(session_id)
             if title is not None:
                 clean_title = sanitize_title(str(title))
                 if clean_title:
@@ -680,6 +685,14 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = get_session(holder, session_id)
         return session_record(row) if row else None
+
+    def get_many(self, session_ids: Sequence[SessionId]) -> dict[SessionId, SessionRecord]:
+        """Batched row reads for lineage-walk readers: one read per call, no token-delta drain
+        and no prompt-join (walkers read lineage columns only); cost readers keep ``get``."""
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = get_sessions(holder, [str(sid) for sid in session_ids])
+        return {SessionId(row["id"]): session_record(row) for row in rows.values()}
 
     def owns_session(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

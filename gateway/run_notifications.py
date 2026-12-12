@@ -464,8 +464,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     continue
                 yield profile, platform, platform_cfg, home, transport
 
-    async def _send_home_channel_message(self, platform, home, transport, message: str, failure_fmt: str) -> bool:
-        """Best-effort send to one home channel; True on success, failures logged with ``failure_fmt``."""
+    async def _send_home_channel_message(self, platform, home, transport, message: str, failure_fmt: str,
+                                         lifecycle: bool = False) -> bool:
+        """Best-effort send to one home channel; True on success, failures logged with ``failure_fmt``.
+
+        ``lifecycle=True`` marks the notice as gateway-lifecycle status (the ♻️ online bump), which
+        platforms like Matrix drop by default. Operational warnings (state.db failures) must NOT
+        pass it: they are precisely what the operator needs to see.
+        """
         from gateway.run import _non_conversational_metadata
         try:
             metadata = self._thread_metadata_for_target(platform, home.chat_id, home.thread_id, adapter=transport.adapter)
@@ -475,7 +481,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     metadata["user_id"] = home.user_id
                 if home.scope_id:
                     metadata["scope_id"] = home.scope_id
-            send_metadata = _non_conversational_metadata(metadata, platform=platform)
+            send_metadata = _non_conversational_metadata(metadata, platform=platform, lifecycle=lifecycle)
             if send_metadata is not None or transport.is_relay:
                 result = await transport.send(platform, str(home.chat_id), message, metadata=send_metadata)
             else:
@@ -567,6 +573,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 continue
             if await self._send_home_channel_message(
                 platform, home, transport, message, "Home-channel startup notification failed for %s:%s: %s",
+                lifecycle=True,
             ):
                 notified_chats.add(chat)
                 delivered.add(target)

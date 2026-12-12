@@ -256,3 +256,54 @@ async def test_a_refused_ticket_reads_like_a_refusing_owner(monkeypatch, _worker
         async with gateway_client.connect_gateway():
             pass
     assert (raised.value.state, raised.value.reason_code) == ("inaccessible", "invalid_control_response")
+
+
+# ---------------------------------------------------------------------------
+# What the worker EXITS with when the owner is a runtime-parked profile
+# (t_8cc4d425, Dec 9 crash-park storm). ``_submit`` maps the death onto the
+# dispatcher's exit-code vocabulary: the infra channel (KANBAN_OWNER_WIRE_LOSS_
+# EXIT_CODE, requeued without spending a failure) for the host's refusals, 1
+# only for deaths that are genuinely the card's.
+# ---------------------------------------------------------------------------
+
+def _submit_env(monkeypatch):
+    for key, value in {"HERMES_KANBAN_BOARD": "b", "HERMES_KANBAN_TASK": "t1",
+                       "HERMES_KANBAN_RUN_ID": "7", "HERMES_KANBAN_CLAIM_LOCK": "l",
+                       "HERMES_KANBAN_DB": "board.db"}.items():
+        monkeypatch.setenv(key, value)
+
+
+def test_a_parked_profile_rides_the_infra_exit_not_the_crash_ladder(monkeypatch, capsys):
+    """The multiplexer retired the profile: ``connect_gateway`` answers the admission
+    at once with the fast ``profile_parked`` verdict. That is the host's fault, not
+    the card's — exit 79 requeues the card with no failure spent (Dec 9 booked 10+
+    cards as crashes on this exact refusal and crash-parked them)."""
+    from hermes_cli.worker_exit_codes import KANBAN_OWNER_WIRE_LOSS_EXIT_CODE
+    _submit_env(monkeypatch)
+    refusal = GUE("Gateway inaccessible: profile_parked (an earlier serve of "
+                  "/home/claude/.hermes/profiles/ops is still stopping)", "inaccessible", "profile_parked")
+
+    def refuse(*_, **__):
+        raise refusal
+    monkeypatch.setattr(gateway_client, "connect_gateway", refuse)
+
+    assert kanban_worker_client._submit() == KANBAN_OWNER_WIRE_LOSS_EXIT_CODE
+    # The visible line keeps its exact old shape (the board quotes it; the healer's
+    # owner-fault classifier fingerprints on it).
+    assert "Kanban owner refused: Gateway inaccessible: profile_parked" in capsys.readouterr().err
+
+
+def test_a_final_owner_verdict_still_costs_the_card_a_failure(monkeypatch, capsys):
+    """Only the park verdict moved to the infra channel. Another final
+    ``inaccessible`` answer (a refused authorization) keeps the old exit 1: a card
+    cannot retry past it either, but it is not a transient host park, and the
+    breaker parking it blocked is the honest booking."""
+    _submit_env(monkeypatch)
+    refusal = GUE("Gateway inaccessible: authorization", "inaccessible", "authorization")
+
+    def refuse(*_, **__):
+        raise refusal
+    monkeypatch.setattr(gateway_client, "connect_gateway", refuse)
+
+    assert kanban_worker_client._submit() == 1
+    assert "Kanban owner refused: Gateway inaccessible: authorization" in capsys.readouterr().err

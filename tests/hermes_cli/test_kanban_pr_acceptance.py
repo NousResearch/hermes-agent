@@ -333,6 +333,139 @@ def test_gh_env_empty_transport_var_in_assignee_env_clears_the_inherited_one(tmp
     assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"] == str(assignee_home / "gh")
 
 
+# --- pr-merged builder→transport seam (t_3c111494, ops deployer run 1909) ---
+# Everything above this line answers any argv the test process happens to
+# build (mocked _api or a shim that never looks at the query), so a fifth
+# closing brace in the pr-merged GraphQL literal sat in main while every
+# suite was green: GitHub answers that with a parse error, gh exits 1, and
+# the arm classified every pr-merged completion `infra` — "check gh
+# authentication", merged PRs and unmerged PRs alike. These tests put a
+# *validating* stub gh on PATH, so the generated query is parsed the way
+# GitHub parses it: unbalanced braces exit 1, balanced ones get merge facts.
+
+PR_MERGED_URL = "https://github.com/acme/repo/pull/999"
+
+# String-aware brace scanner + canned response, as a standalone script.
+_STUB_GH_SRC = r'''
+import json, sys
+argv = sys.argv[1:]
+query = next((a[6:] for a in argv if a.startswith("query=")), "")
+depth = 0
+in_string = False
+escaped = False
+bad_at = 0
+for index, char in enumerate(query):
+    if in_string:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            in_string = False
+    elif char == '"':
+        in_string = True
+    elif char == "{":
+        depth += 1
+    elif char == "}":
+        depth -= 1
+        if depth < 0:
+            bad_at = index + 1
+            break
+if REJECT or bad_at or depth != 0:
+    column = bad_at or len(query) + 1
+    # Verbatim shape captured 2026-12-09 from `gh api graphql` against the
+    # five-brace query (t_3c111494 comment 2282): gh prints the GraphQL
+    # parser's message with an [line, column] location and exits 1.
+    sys.stderr.write('gh: Expected one of SCHEMA, SCALAR, TYPE, ENUM, INPUT, '
+                     'UNION, INTERFACE, actual: RCURLY ("}") at [1, %d]\n' % column)
+    sys.exit(1)
+print(json.dumps({"data": {"repository": {"pullRequest": {
+    "state": "MERGED", "mergedAt": "2026-12-07T15:13:36Z",
+    "mergeCommit": {"oid": "e" * 40}}}}}))
+'''
+
+
+def _stub_gh(tmp_path, monkeypatch, *, mode="validate"):
+    """Put a stub ``gh`` first on PATH. mode=validate parses the query's
+    braces like GitHub's parser and answers merge facts; mode=reject always
+    fails with the live parse-error stderr regardless of the query."""
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    gh = shim / "gh"
+    gh.write_text("#!" + sys.executable + "\nREJECT = " + repr(mode == "reject")
+                  + "\n" + _STUB_GH_SRC, encoding="utf-8")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
+
+
+@pytest.mark.platforms("posix")
+def test_pr_merged_query_passes_a_validating_gh_stub(tmp_path, monkeypatch):
+    """The seam this suite was missing: the real ``_api`` subprocess transport
+    carries the generated pr-merged query to a gh that rejects malformed
+    GraphQL. This CANNOT pass on an unbalanced query — that is the point
+    (ops comment 2282: mocking the transport is what let the brace bug
+    through twice)."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    _stub_gh(tmp_path, monkeypatch)
+    receipt = collect_acceptance("pr-merged", PR_MERGED_URL)
+    assert receipt["ok"] is True, receipt
+    assert receipt["classification"] == "merged"
+    assert receipt["merged_at"] == "2026-12-07T15:13:36Z"
+    assert receipt["merge_commit"] == "e" * 40
+
+
+@pytest.mark.platforms("posix")
+def test_graphql_parse_failure_is_bad_query_not_auth_advice(tmp_path, monkeypatch):
+    """A gh refusal of OUR query text must diagnose as `bad_query` naming the
+    module. The old fall-through to `infra` told agents to "check gh
+    authentication" — a dead end that burned a deployer hop (event #67887)
+    while the real defect was one brace in the builder."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    _stub_gh(tmp_path, monkeypatch, mode="reject")
+    receipt = collect_acceptance("pr-merged", PR_MERGED_URL)
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "bad_query", receipt
+    assert "kanban_pr_acceptance.py" in receipt["detail"]
+    assert "Do not retry completion" in receipt["recovery"]
+    assert "gh authentication" not in receipt["detail"].replace(
+        "gh authentication and GitHub availability are fine", "")
+
+
+def test_pr_merged_query_builder_is_brace_balanced():
+    """Exact-literal plus string-aware depth pin on the builder (the minimum
+    ops comment 2282 asked for; the stub-gh test above is the transport
+    half). A hand-balanced GraphQL literal with no seam test is how the
+    fifth brace reached main twice-checked-green."""
+    from hermes_cli.kanban_pr_acceptance import _pr_merged_query
+
+    query = _pr_merged_query("elight", "hermes-agent", 183)
+    assert query == ('{repository(owner:"elight",name:"hermes-agent")'
+                     '{pullRequest(number:183){state mergedAt mergeCommit{oid}}}}')
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in query:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            assert depth >= 0, f"unopened closing brace at {char!r}: {query}"
+    assert depth == 0, f"query does not close: depth {depth}: {query}"
+    # Owner/name are JSON-quoted, so apostrophes cannot unbalance the scan.
+    assert _pr_merged_query("o'neil", 'na"me', 7).count("{") == 4
+
+
 def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, monkeypatch):
     """A card assigned to a profile that no longer exists must not run gh as the completing
     process's ambient login: classification `auth` naming the profile, gh never invoked."""

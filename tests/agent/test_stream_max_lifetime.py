@@ -68,7 +68,15 @@ def drip_wire():
 
 def test_cap_cuts_a_stream_that_never_goes_quiet(drip_wire, monkeypatch, tmp_path):
     _set_cap(monkeypatch, tmp_path, 1.5)
-    monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "1.0")
+    # The stale timer is the timer that must NOT fire here, and the effective lifetime is
+    # max(cap, stale) (resolve_stream_max_lifetime never undercuts the stale timeout). The
+    # original 1.0s stale floor sat under observed first-byte stalls on loaded machines
+    # (ttfb up to 1.5s measured), so the stale kill (correctly) beat the 1.5s cap at
+    # 2p/3f over 5 runs — wrong error class, flaky. 3.0s keeps stale clear of connection
+    # establishment; the cap cuts the 8s drip at ~3s, still inside the 5s assertion.
+    # The copy assertions prove WHICH killer fired: a stale kill raises TimeoutError
+    # ("Provider stream stalled..."), not StreamLifetimeExceeded.
+    monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "3.0")
     monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
     monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "2")
     agent = run_agent.AIAgent(

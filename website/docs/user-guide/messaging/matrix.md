@@ -103,6 +103,9 @@ matrix:
   auto_thread: true               # Auto-create threads for responses (default: true)
   dm_mention_threads: false       # Create thread when @mentioned in DM (default: false)
   max_message_length: 15000       # Outbound chunk size in UTF-8 bytes (default and max: 15000)
+  deliver_non_conversational: false  # Post gateway status bumps (💾 review, update, restart) in chat (default: false)
+  # reaction_triggers: "👍"        # Opt-in: route human emoji reactions into the agent (default: off)
+  # reaction_trigger_target: "!room:server|$event"  # Optional handoff room/thread for those turns
 ```
 
 Or via environment variables:
@@ -118,7 +121,10 @@ MATRIX_SESSION_SCOPE=room       # recommended for stable project-room context
 MATRIX_AUTO_THREAD=true
 MATRIX_DM_MENTION_THREADS=false
 MATRIX_REACTIONS=true          # default: true — emoji reactions during processing
+MATRIX_REACTION_TRIGGERS=👍     # opt-in: route human reactions as messages (default: empty = off)
+MATRIX_REACTION_TRIGGER_TARGET='!room:server|$event'  # optional handoff for reaction-triggered turns
 MATRIX_ALLOW_ROOM_MENTIONS=false
+MATRIX_DELIVER_NON_CONVERSATIONAL=false
 ```
 
 :::tip Disabling reactions
@@ -127,6 +133,10 @@ MATRIX_ALLOW_ROOM_MENTIONS=false
 
 :::tip Room-wide mentions
 Hermes sends structured Matrix user mentions for explicit Matrix IDs such as `@alice:example.org`. A whole-room `@room` from someone else (`m.mentions.room=true`, MSC3952) counts as a mention of the bot and wakes it wherever the room's mention rules would otherwise require one; set `MATRIX_ROOM_MENTION_WAKE=false` to ignore the room flag inbound. Outbound room-wide `@room` notifications are disabled by default; set `MATRIX_ALLOW_ROOM_MENTIONS=true` only in rooms where the bot is allowed to notify everyone.
+:::
+
+:::tip Lifecycle status messages
+Gateway lifecycle bumps — background self-improvement reviews (`💾 Self-improvement review: …`), update results (`✅ Hermes update finished …`), and restart/online notices (`♻️ Gateway restarted …`) — are not conversation, so they are **not posted** to Matrix rooms by default; shared rooms stay free of machine chatter. Set `deliver_non_conversational: true` (or `MATRIX_DELIVER_NON_CONVERSATIONAL=true`) to see them. The gate never touches anything another switch already governs: a turn's final answer always arrives; tool progress and the `⏳ Working — N min` heartbeat follow `display.tool_progress` / `display.long_running_notifications`; background-process completions follow `display.background_process_notifications`; streamed update output and interactive update prompts still post, as do storage-failure warnings. `gateway_restart_notification: false` keeps suppressing the restart/online notice itself, upstream of this gate.
 :::
 
 :::note
@@ -428,12 +438,57 @@ If `MATRIX_ALLOWED_ROOMS` is set, Hermes only responds in those rooms (DMs are e
 
 Reaction controls use:
 
-- ✅ approve once
+- ✅ or 👍 approve once
+- 🌀 approve for session
 - ♾️ approve always
-- ❌ deny
+- ❌ or 👎 deny
 - number reactions for `/model` choices
 
+👍/👎 are accepted aliases — the card still seeds only ✅/🌀/♾️/❌, and every guard
+(requester binding, `approvals.approvers`, expiry, the offered-tier check that keeps a
+Deny-only card live) applies to them unchanged.
+
 Set `MATRIX_APPROVAL_REQUIRE_SENDER=false` if you intentionally want any authorized Matrix user in the room to operate an approval/model picker prompt. The default is requester-bound when Hermes knows who requested the action.
+
+### Reaction Triggers (`reaction_triggers`)
+
+By default, a human emoji reaction outside an approval/picker prompt is logged and dropped.
+Set `matrix.reaction_triggers` to route reactions into the agent loop, mirroring
+[Slack's reaction triggers](slack.md#reaction-triggers-reaction_triggers):
+
+```yaml
+matrix:
+  # Opt-in. false/absent (default) = reactions are logged and dropped.
+  # true/all = every emoji, but only ON THE BOT'S OWN messages.
+  reaction_triggers: true
+  # Or an explicit emoji allowlist — these emoji may target ANY message:
+  # reaction_triggers: ["👍", "🎉"]
+  # Optional handoff: deliver reaction-triggered turns to this room
+  # ("!room:server") or thread ("!room:server|$threadRootEvent") instead
+  # of the reacted-to message's thread.
+  # reaction_trigger_target: "!project:example.org"
+```
+
+Environment equivalents: `MATRIX_REACTION_TRIGGERS` (`true`/`all` or a comma-separated
+emoji list — Matrix keys are unicode emoji, unlike Slack's `:names:`) and
+`MATRIX_REACTION_TRIGGER_TARGET`.
+
+Behavior:
+
+- The reaction arrives as a normal agent turn with text `reaction:added:👍`, threaded under
+  the reacted-to message's thread root, so the agent sees what was reacted to. The synthetic
+  event is built in-process — nothing is posted to the room, so no other bot is woken.
+- It rides the normal inbound gates: startup-backfill grace, bridge/system senders,
+  `ignore_user_patterns`, `allowed_rooms`, mention policy, and (in the REQUESTS room) the
+  strict authority rule — a stranger's 👍 stays deaf there; only the requests authority's
+  reaction on a thread this bot participates in (or addressed to it) is heard.
+- Anti-echo: the bot's own reactions never trigger, and lifecycle markers — 👀 processing,
+  ✅/❌ completion, ❓ open-ask — never trigger even if explicitly allowlisted, so agents
+  can't talk to each other through reaction echoes. 👍/👎 on a live approval or picker
+  card are consumed by that card and never double as messages.
+- If the reacted-to message can't be read back from the homeserver, its author is treated
+  as unknown: an emoji-allowlist entry still routes (the reacted-to message becomes the
+  thread parent), and the REQUESTS room stays deaf rather than guess.
 
 ### Media Limits
 

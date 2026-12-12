@@ -8,23 +8,24 @@ bare handle against the target room's joined members and emits both.
 import pytest
 
 
-class _Members:
-    def __init__(self, members):
-        self.members = {m: None for m in members}
-
-
 class _Client:
+    """Duck-type the REAL mautrix API: ``await get_joined_members(room_id)`` -> ``dict[UserID, Member]``.
+
+    The old stub's fictional ``joined_members()`` -> ``.members`` surface kept CI green while
+    the hasattr-gated resolver shipped inert against mautrix 0.21.2 (t_5c67e78f).
+    """
+
     def __init__(self, members, mxid="@bot:example.org", fail=False):
         self._members = members
         self.mxid = mxid
         self.calls = 0
         self._fail = fail
 
-    async def joined_members(self, room_id):
+    async def get_joined_members(self, room_id):
         self.calls += 1
         if self._fail:
             raise RuntimeError("boom")
-        return _Members(self._members)
+        return {m: None for m in self._members}
 
 
 def _adapter(members, mxid="@bot:example.org", fail=False):

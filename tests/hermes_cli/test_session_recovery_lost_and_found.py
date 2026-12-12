@@ -241,6 +241,11 @@ def test_unreadable_schema_without_cli_names_the_sqlite3_requirement(
     from persistence.sqlite.admin import _lost_and_found as laf
 
     monkeypatch.setattr(laf, "find_sqlite3_cli", lambda: None)
+    # Patching only find_sqlite3_cli leaves the real refusal probe answering: on a host whose
+    # sqlite3 is WAL-refused, an earlier real probe in this process leaks its record into
+    # find_sqlite3_cli_refusal and the refusal takes the wrong branch (the "this CLI is unsafe"
+    # message, which names no .recover). A machine with no sqlite3 CLI ever probed records none.
+    monkeypatch.setattr(laf, "find_sqlite3_cli_refusal", dict)
     with pytest.raises(SessionRecoverySourceError) as excinfo:
         recover_session_database(
             source,

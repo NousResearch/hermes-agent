@@ -549,19 +549,25 @@ class SQLiteHostedRoomRepository:
 
     # Titles and hides a room session; a title another session holds raises ``TitleConflict``.
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:
+        holder = self._store.holder()
+
         def label(conn: sqlite3.Connection) -> None:
             _epoch(conn, epoch)
             try:
                 conn.execute('UPDATE sessions SET title=?, hidden=1 WHERE id=?',
                              (title, session_id))
+                # 8915 v3 identity tap: the label renames the row AND hides it — both
+                # list-visible. A TitleConflict aborts the write and the declaration
+                # with it.
+                holder.note_list_mutation(session_id)
             except sqlite3.IntegrityError as exc:
                 # The unique title index refused the update: report the session that holds the title.
-                holder = conn.execute('SELECT id FROM sessions WHERE title=? AND id!=?', (title, session_id)).fetchone()
-                if holder is None:
+                taker = conn.execute('SELECT id FROM sessions WHERE title=? AND id!=?', (title, session_id)).fetchone()
+                if taker is None:
                     raise
-                raise TitleConflict(title, SessionId(holder[0])) from exc
+                raise TitleConflict(title, SessionId(taker[0])) from exc
         with translated():
-            self._store.holder()._execute_write(label)
+            holder._execute_write(label)
 
     # Creates the hidden ``bot_room`` session of a room member, or accepts the one there with the same title.
     def ensure_room_member_session(self, *, session_id: str, title: str) -> str:

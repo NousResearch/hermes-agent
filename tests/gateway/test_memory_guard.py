@@ -480,6 +480,50 @@ class TestSpawnGating:
         monkeypatch.setattr("gateway.memory_guard.start_memory_guard", boom)
         assert start_memory_guard_for_runner(_Runner()) is None
 
+    def test_boot_leg_never_spawns_under_pytest(self, monkeypatch):
+        """Containment pin (card t_aebdf250): the boot leg must not reach
+        ``systemd-run`` while tests run.
+
+        ``start_gateway`` runs this leg for real. With a systemd user manager
+        present and its own cgroup capped, it spawns ``hermes-memory-guard.service``
+        — a machine-singleton transient unit carrying ``Restart=always``. A test
+        that drives the real bootstrap (the ``start_gateway`` order suites do)
+        therefore leaves a kill-rung guard behind forever, pointed at a deleted
+        pytest home; one was found ACTIVE on a real box. The absence of the
+        ``systemd-run`` call is the containment, and this test is its pin: it is
+        green by construction and goes red if
+        ``tests/conftest.py::_neutralize_gateway_guard_spawn`` is removed.
+
+        Nothing here can create a unit even in the red state: both the argv
+        builder and the subprocess module are stubbed, so the failure is a
+        recorded call, never a live spawn.
+        """
+        self._capped(monkeypatch)
+        built = []
+
+        def fake_build_argv(_cfg, **kwargs):
+            built.append(kwargs)
+            return ["/usr/bin/true"]
+
+        class _NoSubprocess:
+            """Module stand-in: a red run must not be able to touch systemd."""
+
+            TimeoutExpired = subprocess.TimeoutExpired
+            CompletedProcess = subprocess.CompletedProcess
+
+            @staticmethod
+            def run(argv, **_kwargs):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+        monkeypatch.setattr("gateway.memory_guard.build_unit_argv", fake_build_argv)
+        monkeypatch.setattr("gateway.memory_guard.subprocess", _NoSubprocess)
+        monkeypatch.setattr("gateway.memory_guard._load_raw_config", lambda: dict(self.RAW_ON))
+
+        assert start_memory_guard_for_runner(object()) is None
+        assert built == [], (
+            "the gateway boot leg built a systemd-run argv under pytest; it would "
+            f"spawn {GUARD_UNIT_NAME} with Restart=always in the developer's user manager")
+
 
 # ---------------------------------------------------------------------------
 # docs drift (card t_fd4b6abb: docs are part of the change, not an afterthought)

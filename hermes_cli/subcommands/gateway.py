@@ -12,7 +12,8 @@ from hermes_cli.subcommands._shared import add_accept_hooks_flag
 # would double-bind its platforms); `gateway run` carries its own broader --force text.
 _FORCE_SERVED_PROFILE_HELP = (
     "Start a separate gateway for this profile even when the default multiplexer already serves it "
-    "(not recommended: two pollers on one bot token, port conflicts)")
+    "(not recommended: two pollers on one bot token, port conflicts). "
+    "Does not skip the live-session prompt before stop/restart: -y does")
 
 # `stop`/`restart` ask before interrupting live turns, cron jobs or background delegations.
 _INTERRUPT_HELP = (

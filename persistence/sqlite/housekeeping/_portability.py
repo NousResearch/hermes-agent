@@ -351,6 +351,7 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
     }
     params["auto_archived"] &= params["archived"]  # only the sweep sets it, and only on rows it archives
     conn.execute(_IMPORT_SESSION_INSERT_SQL, params)
+    holder.note_list_mutation(session_id)  # 8915 v3 membership tap: an import births a row
     def _json_value(value: Any) -> Any:
         return safe_json_loads(value, default=value) if isinstance(value, str) else value
     sanitized_messages = [
@@ -552,6 +553,7 @@ class SessionPortability:
             if conn.execute("SELECT 1 FROM sessions WHERE title = ?", (title,)).fetchone():
                 item["session"]["title"] = f"{title} ({session_id[-12:]})"
             _import_session_row(holder, conn, item["session"], item["messages"], session_id)
+            holder.note_list_mutation(session_id)  # 8915 v3 membership tap: import births a row
             conn.execute("UPDATE sessions SET origin_json = ?, profile_name = ? WHERE id = ?",
                          (json.dumps({"imported_from": origin_dict}), profile, session_id))
             return ForeignImportResult(session_id=SessionId(session_id), already_imported=False)

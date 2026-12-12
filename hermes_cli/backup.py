@@ -1622,6 +1622,7 @@ def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
             _get_default_hermes_home,
             _get_profiles_root,
             _PROFILE_ID_RE,
+            named_profile_is_live,
         )
 
         invoking = invoking_home.resolve()
@@ -1636,6 +1637,10 @@ def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
                     and entry.name != "default"
                     and _PROFILE_ID_RE.match(entry.name)
                     and entry.resolve() != invoking
+                    # Same liveness gate as the profile roster: a tombstoned ghost shell or a
+                    # marker-less stray dir must never be snapshot-touched — the snapshot's lock
+                    # + state-snapshots/ mkdir rebuilds the tree under the tombstone (t_15099569).
+                    and named_profile_is_live(entry)
                 ):
                     homes.append((entry.name, entry))
     except Exception as exc:

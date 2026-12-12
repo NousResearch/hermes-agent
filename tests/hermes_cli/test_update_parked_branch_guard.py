@@ -31,6 +31,7 @@ from hermes_cli import main as hermes_main
 from hermes_cli import main_web_build
 from hermes_cli import main_install_repair
 from hermes_cli import update_cmd
+from hermes_cli import update_cmd_check
 
 
 GIT = ["git"]
@@ -709,3 +710,107 @@ def test_update_on_main_fast_path_unchanged(repo_pair, monkeypatch, capsys):
     head = _git(repo_pair, "rev-parse", "HEAD").stdout.strip()
     remote = _git(repo_pair, "rev-parse", "origin/main").stdout.strip()
     assert head == remote
+
+
+# ---------------------------------------------------------------------------
+# A guaranteed-SKIP run must not fence the fleet through the heavy phases
+# (t_3c31b07e). The full guard fires only after the pre-update snapshot and
+# the fetch; on the 2026-12-10 production fleet a checkout that could only SKIP
+# held the fleet-wide checkout fence 4m15s in the 14-profile snapshot phase
+# (01:50Z run) and 41m in the fetch phase (00:55Z run), refusing every kanban
+# and cron spawn as "Gateway draining: update_paused" the whole time. The skip
+# verdict is decidable read-only plus one bounded fetch, so
+# update_cmd_check.early_parked_branch_skip decides it before those phases —
+# and a skip exit must leave no fence behind.
+# ---------------------------------------------------------------------------
+
+def _count_backup_phase(monkeypatch):
+    """Count pre-update backup calls: the fenced work a skipped run must never pay."""
+    calls: list = []
+    monkeypatch.setattr(hermes_main, "_run_pre_update_backup", lambda *a, **k: calls.append(1))
+    return calls
+
+
+def _dirty_parked(repo_pair):
+    (repo_pair / "a.txt").write_text("local edit\n", encoding="utf-8")
+
+
+def test_parked_branch_skip_exits_before_the_fenced_heavy_phase(repo_pair, monkeypatch, capsys):
+    """A dirty parked checkout exits with the SKIP banner before the fenced
+    pre-update snapshot phase ever runs (t_3c31b07e: exactly this run spent
+    4m15s inside that phase holding the fence before skipping)."""
+    _dirty_parked(repo_pair)
+    _patch_update_flow(monkeypatch, repo_pair)
+    backup_calls = _count_backup_phase(monkeypatch)
+    args = SimpleNamespace(branch=None, yes=False, force=False, force_venv=False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        hermes_main.cmd_update(args)
+
+    assert exc_info.value.code == 1
+    assert "CODE UPDATE SKIPPED" in capsys.readouterr().out
+    assert backup_calls == []
+
+
+def test_parked_branch_skip_leaves_no_fence_behind(repo_pair, monkeypatch, capsys):
+    """The skip exit releases the update fence: the checkout kernel lock is
+    free and no update marker remains. Either left behind keeps answering
+    "Gateway draining: update_paused" to every spawn until a human sweeps it
+    (the t_3c31b07e incident symptom)."""
+    from hermes_cli import update_lock
+
+    _dirty_parked(repo_pair)
+    _patch_update_flow(monkeypatch, repo_pair)
+    args = SimpleNamespace(branch=None, yes=False, force=False, force_venv=False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        hermes_main.cmd_update(args)
+
+    assert exc_info.value.code == 1  # the real SKIP exit, not a refusal at the boundary
+    assert update_lock.checkout_lock_held(repo_pair) is False
+    assert update_lock.update_marker_path().exists() is False
+
+
+def test_clean_parked_run_still_reaches_the_backup_phase(repo_pair, monkeypatch, capsys):
+    """A clean parked branch is switchable: the pre-check must not skip it,
+    and the normal pipeline (backup phase first) runs unchanged."""
+    _patch_update_flow(monkeypatch, repo_pair)
+    backup_calls = _count_backup_phase(monkeypatch)
+
+    class _StopFlow(Exception):
+        pass
+
+    monkeypatch.setattr(
+        update_cmd,
+        "_complete_source_update",
+        lambda *a, **k: (_ for _ in ()).throw(_StopFlow()),
+    )
+    args = SimpleNamespace(branch=None, yes=False, force=False, force_venv=False)
+
+    with pytest.raises(_StopFlow):
+        hermes_main.cmd_update(args)
+
+    assert "CODE UPDATE SKIPPED" not in capsys.readouterr().out
+    assert len(backup_calls) == 1
+
+
+def test_parked_branch_precheck_defers_when_channel_is_not_the_branch(repo_pair, monkeypatch):
+    """A release-channel run's target can be a tag commit, which the guard does
+    not apply to: the pre-check must stay out of the way when the resolved
+    channel differs from the branch name — dirty parked tree and all."""
+    _dirty_parked(repo_pair)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo_pair)
+    monkeypatch.setattr(hermes_main, "_resolve_update_branch", lambda args: "main")
+    monkeypatch.setattr(update_cmd, "_update_run_channel", lambda args: "stable")
+    args = SimpleNamespace(branch=None, yes=False, force=False, force_venv=False)
+
+    update_cmd_check.early_parked_branch_skip(args)  # returns: no print, no SystemExit
+
+
+def test_parked_branch_precheck_defers_on_explicit_branch(repo_pair, monkeypatch):
+    """``--branch <ref>`` can name a tag: the pre-check never runs for it."""
+    _dirty_parked(repo_pair)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo_pair)
+    args = SimpleNamespace(branch="v9.9.9", yes=False, force=False, force_venv=False)
+
+    update_cmd_check.early_parked_branch_skip(args)  # returns: no print, no SystemExit

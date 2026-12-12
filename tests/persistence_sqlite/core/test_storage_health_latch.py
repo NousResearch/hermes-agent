@@ -182,6 +182,10 @@ def client(monkeypatch, _isolate_hermes_home):
     from hermes_constants import get_hermes_home
 
     monkeypatch.setattr(profiles_routes, "_SIDEBAR_CACHE_TTL_SECONDS", 0.0)
+    # This file asserts IMMEDIATE publication of corruption; the 8919 response caches
+    # bound staleness at one TTL by design — same opt-out as the sidebar cache above.
+    from tui_gateway import session_list_cache
+    monkeypatch.setattr(session_list_cache, "_CACHE_TTL_SECONDS", 0.0)
     (get_hermes_home() / "config.yaml").write_text("{}\n", encoding="utf-8")
     c = TestClient(app)
     c.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN

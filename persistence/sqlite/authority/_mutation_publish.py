@@ -179,6 +179,10 @@ def reset_in_transaction(holder, conn, session_id, payload):
         model_config={'_reset_from': target}, system_prompt=None,
         cwd=policy['cwd'], profile_name=parent['profile_name'])
     conn.execute("UPDATE sessions SET ended_at=?,end_reason='session_reset' WHERE id=?", (time.time(), target))
+    # 8915 v3 membership tap: the reset boundary re-groups listed segments (the same
+    # rule the store-level promote_to_session_reset declares; the child ROW is
+    # declared by _publish_child_session_row).
+    holder.note_list_mutation(target)
     _bump_conversation_generation(holder, conn, target, 'session_reset')
     advance_local_target(conn, target, child_id, entry=entry.to_dict())
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))

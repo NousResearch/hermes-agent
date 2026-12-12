@@ -137,7 +137,8 @@ def _host_verb(*outcomes):
 def test_a_pending_serve_reports_the_host_operations_outcome(homes, monkeypatch, capsys):
     """The verb answers ``pending`` after 5 s and keeps working: the CLI follows THAT operation, so a
     slow serve is confirmed and a serve that ends parked is reported, whatever the served list says
-    meanwhile (the host lists a profile before its adapter setup can still park it)."""
+    meanwhile (the host lists a profile before its adapter setup can still park it). An unconfirmed
+    ack exits 1 — an operator told "not confirmed" must never see success."""
     from hermes_cli import gateway as gw
     from gateway import control_socket
     root, secondary = homes
@@ -151,19 +152,26 @@ def test_a_pending_serve_reports_the_host_operations_outcome(homes, monkeypatch,
     listed = {'served_profiles': [{'profile_id': str(h), 'home': str(h)} for h in (root, secondary)]}
     monkeypatch.setattr(control_socket, 'identify_gateway', lambda home, **kw: listed)
 
-    for outcome, said in (({'served': 'worker'}, "Profile 'worker' served by the host gateway."),
-                          ({'error': "profile 'worker' was removed or parked during startup"}, 'not confirmed')):
-        (secondary / 'gateway.parked').touch()
-        monkeypatch.setattr(control_socket, 'request_serve_profile_hot', _host_verb({'pending': True, 'follow': True}, outcome))
+    (secondary / 'gateway.parked').touch()
+    monkeypatch.setattr(control_socket, 'request_serve_profile_hot',
+                        _host_verb({'pending': True, 'follow': True}, {'served': 'worker'}))
+    gw._cmd_restart(SimpleNamespace())
+    assert "Profile 'worker' served by the host gateway." in capsys.readouterr().out
+
+    (secondary / 'gateway.parked').touch()
+    monkeypatch.setattr(control_socket, 'request_serve_profile_hot', _host_verb(
+        {'pending': True, 'follow': True}, {'error': "profile 'worker' was removed or parked during startup"}))
+    with pytest.raises(SystemExit) as exc:
         gw._cmd_restart(SimpleNamespace())
-        out = capsys.readouterr().out
-        assert said in out, out
+    out = capsys.readouterr().out
+    assert exc.value.code == 1 and 'not confirmed' in out, out
     assert "served by the host gateway" not in out
 
 
 def test_a_pending_stop_is_confirmed_only_by_the_host_teardown(homes, monkeypatch, capsys):
     """``stop`` answers ``pending``: the served list drops the profile before its bots are torn down,
-    so only the unserve's own outcome may report the bots and cron stopped."""
+    so only the unserve's own outcome may report the bots and cron stopped. An unconfirmed ack exits
+    1 — the parked marker stands, but the caller is told the truth in its exit code."""
     from hermes_cli import gateway as gw, gateway_lifecycle_guards
     from gateway import control_socket
     root, secondary = homes
@@ -178,13 +186,19 @@ def test_a_pending_stop_is_confirmed_only_by_the_host_teardown(homes, monkeypatc
     unlisted = {'served_profiles': [{'profile_id': str(root), 'home': str(root)}]}
     monkeypatch.setattr(control_socket, 'identify_gateway', lambda home, **kw: unlisted)
 
-    for outcome, said in (({'unserved': 'worker'}, 'its bots and cron are stopped'),
-                          ({'error': 'TimeoutError: adapter teardown'}, 'immediate stop was not confirmed')):
-        (secondary / 'gateway.parked').unlink(missing_ok=True)
-        monkeypatch.setattr(control_socket, 'request_unserve_profile', _host_verb({'pending': True, 'follow': True}, outcome))
+    (secondary / 'gateway.parked').unlink(missing_ok=True)
+    monkeypatch.setattr(control_socket, 'request_unserve_profile',
+                        _host_verb({'pending': True, 'follow': True}, {'unserved': 'worker'}))
+    gw._cmd_stop(SimpleNamespace())
+    assert 'its bots and cron are stopped' in capsys.readouterr().out
+
+    (secondary / 'gateway.parked').unlink(missing_ok=True)
+    monkeypatch.setattr(control_socket, 'request_unserve_profile', _host_verb(
+        {'pending': True, 'follow': True}, {'error': 'TimeoutError: adapter teardown'}))
+    with pytest.raises(SystemExit) as exc:
         gw._cmd_stop(SimpleNamespace())
-        out = capsys.readouterr().out
-        assert said in out, out
+    out = capsys.readouterr().out
+    assert exc.value.code == 1 and 'immediate stop was not confirmed' in out, out
     assert 'bots and cron are stopped' not in out
 
 

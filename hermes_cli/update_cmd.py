@@ -1825,6 +1825,12 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
     _pre_update_plan = _begin_update_receipt_and_plan(args)
 
+    # A run that can only SKIP the code update (parked + dirty/unverifiable, branch-tip
+    # target) is decided here, before the snapshot/fetch phases would hold the fleet-wide
+    # checkout fence paying for work that cannot happen (t_3c31b07e: 4m15s and 41m fenced
+    # on 2026-12-10, every kanban and cron spawn inside those minutes refused).
+    _check.early_parked_branch_skip(args)
+
     # Backup before any git/file mutation; the snapshot id (None if disabled/failed) feeds
     # the post-update cron-jobs safety net. A deliberate opt-out is recorded as a skip with its
     # reason, not as a failed step (see _record_pre_update_backup_outcome).

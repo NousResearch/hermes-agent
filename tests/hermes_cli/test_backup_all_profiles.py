@@ -127,3 +127,47 @@ class TestPerProfileCronRestore:
 
     def test_empty_map_is_noop(self, profiles):
         assert backup.restore_cron_jobs_all_profiles({}) == []
+
+
+class TestTombstonedAndStrayHomesSkipped:
+    """Deleted profiles must never be snapshot-touched (t_15099569).
+
+    The sibling scan was a raw ``iterdir()``; on the live fleet it re-created
+    ``.backup.lock`` + ``state-snapshots/`` inside every ghost home — e.g. the
+    tombstoned ``qa-rate429``, which the updater resurrected on every run.
+    Enumeration must use the same liveness gate as the profile roster
+    (identity marker + no tombstone, ``named_profile_is_live``).
+    """
+
+    @staticmethod
+    def _mk_ghost(root: Path, name: str, *, tombstone: bool) -> Path:
+        ghost = root / name
+        ghost.mkdir(parents=True)
+        if tombstone:
+            deleted = root / ".deleted"
+            deleted.mkdir(exist_ok=True)
+            (deleted / name).write_bytes(b"deleted\n")
+        return ghost
+
+    def test_tombstoned_ghost_shell_not_enumerated(self, profiles):
+        self._mk_ghost(profiles["work"].parent, "qa-rate429", tombstone=True)
+        names = [n for n, _ in backup._sibling_profile_homes(profiles["default"])]
+        assert names == ["sparks", "work"]
+
+    def test_marker_less_stray_dir_not_enumerated(self, profiles):
+        stray = self._mk_ghost(
+            profiles["work"].parent, "straytools", tombstone=False
+        )
+        (stray / "cache").mkdir()
+        names = [n for n, _ in backup._sibling_profile_homes(profiles["default"])]
+        assert names == ["sparks", "work"]
+
+    def test_snapshot_creates_nothing_in_tombstoned_home(self, profiles):
+        ghost = self._mk_ghost(
+            profiles["work"].parent, "qa-rate429", tombstone=True
+        )
+        snaps = backup.create_pre_update_snapshots_all_profiles(
+            invoking_home=profiles["default"], keep=1
+        )
+        assert "qa-rate429" not in snaps
+        assert list(ghost.iterdir()) == []

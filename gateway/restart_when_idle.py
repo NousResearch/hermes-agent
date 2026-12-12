@@ -10,8 +10,11 @@ whole wait, then lost them.
 Now the restart is "restart when idle": nothing is refused while work is in flight, the restart
 happens at the first moment no work is (background delegations, notify-watched background
 processes and queued completion notices count, since each delivers a new turn later), and the cap
-only means "warn and name what is still running". Only an explicit force (``pause-for-update`` with
-``{"force": true}``) stops live work; SIGTERM keeps its immediate-stop meaning.
+only means "warn and name what is still running". Only an explicit decision to interrupt stops live
+work: the in-gateway force (``pause-for-update`` with ``{"force": true}`` → ``force_restart()``),
+or CLI interrupt consent (``hermes gateway stop|restart`` with ``-y``/``--yes``/``--interrupt``, or
+the tty "yes") — a consented verb takes that same immediate stop via the service restart and never
+enters this wait. SIGTERM keeps its immediate-stop meaning.
 """
 from __future__ import annotations
 

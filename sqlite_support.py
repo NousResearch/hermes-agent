@@ -80,6 +80,13 @@ def _on_disk_journal_mode(conn: sqlite3.Connection) -> Optional[str]:
             last_exc = exc
             time.sleep(0.05)
             continue
+        except UnicodeDecodeError:
+            # A corrupted store (poisoned FTS shadow pages) can surface decode errors
+            # from statement execution itself. "Undeterminable" is exactly this
+            # function's documented fail-closed answer — never let the probe abort an
+            # open (t_61a77c18 hit this on a read-only attach whose new WAL
+            # confirmation called the PRAGMA before anything else ran).
+            return None
         mode = row[0] if row else None
         if isinstance(mode, bytes):  # defensive: sqlite3 occasionally returns bytes
             try:

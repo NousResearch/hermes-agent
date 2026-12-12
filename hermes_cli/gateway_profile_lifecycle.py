@@ -102,7 +102,12 @@ def restart_all_verb_scope(owner):
 
 
 def profile_lifecycle(command: str, args) -> bool:
-    """True when a named-profile command was handled (including an unconfirmed request)."""
+    """True when a named-profile command was handled and confirmed.
+
+    An unconfirmed host ack raises SystemExit(1): an operator told "was not confirmed" must never
+    see exit 0. Never ``return False`` there instead — False means "not handled", and the caller
+    falls through to the standalone/service lifecycle: a second gateway under the multiplexer.
+    """
     from hermes_cli import gateway as gw
 
     name = gw._current_profile_name()
@@ -135,6 +140,7 @@ def profile_lifecycle(command: str, args) -> bool:
         else:
             print(f"Profile '{name}' unparked, but serving was not confirmed: {ack_failure(answer)}.")
             print("The host retries on its next rescan (within 30s). Check gateway status.")
+            raise SystemExit(1)
         return True
 
     # A separate --force gateway still owns its normal process/service lifecycle.
@@ -157,18 +163,20 @@ def profile_lifecycle(command: str, args) -> bool:
         else:
             print(f"Profile '{name}' parked, but immediate stop was not confirmed: {ack_failure(answer)}.")
             print("The host drops it on its next rescan (within 30s).")
+            raise SystemExit(1)
         return True
 
     answer = unserve_profile(host_home, name)
     if not ack_confirmed(answer, "unserved", name):
         print(f"Profile '{name}' restart was not confirmed: {ack_failure(answer)}.")
-        return True
+        raise SystemExit(1)
     answer = serve_profile_hot(host_home, name)
     if ack_confirmed(answer, "served", name):
         print(f"Profile '{name}' restarted by the host gateway.")
     else:
         print(f"Profile '{name}' stopped, but serving was not confirmed: {ack_failure(answer)}.")
         print("The host retries on its next rescan (within 30s). Check gateway status.")
+        raise SystemExit(1)
     return True
 
 

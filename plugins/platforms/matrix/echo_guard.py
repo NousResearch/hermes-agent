@@ -115,12 +115,12 @@ async def _room_members(adapter: Any, room_id: str) -> Optional[frozenset[str]]:
             if got is not None:
                 members = frozenset(str(m).lower() for m in got)
     if members is None:
-        client = getattr(adapter, "_client", None)
-        if client is not None and hasattr(client, "joined_members"):
+        method = (getattr(client, "get_joined_members", None) or getattr(client, "joined_members", None)) if (client := getattr(adapter, "_client", None)) is not None else None
+        if method is not None:
             with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    members = frozenset(str(m).lower() for m in resp.members)
+                resp = await method(room_id)
+                resp = resp if isinstance(resp, dict) else getattr(resp, "joined", getattr(resp, "members", None))
+                members = frozenset(str(m).lower() for m in resp) if resp is not None else None
     if len(cache) > _MEMBERSHIP_CACHE_MAX:
         cache.clear()
     cache[room_id] = (now, members)

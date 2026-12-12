@@ -461,13 +461,13 @@ def _gateway_platform_value(platform: Any) -> str:
 
 
 def _non_conversational_metadata(
-    metadata: Optional[dict[str, Any]] = None, *, platform: Any = None) -> Optional[dict[str, Any]]:
-    """Mark Discord lifecycle/status sends without changing other platforms."""
-    if _gateway_platform_value(platform) != "discord":
-        return metadata
-    merged = dict(metadata or {})
-    merged["non_conversational"] = True
-    return merged
+    metadata: Optional[dict[str, Any]] = None, *, platform: Any = None, lifecycle: bool = False) -> Optional[dict[str, Any]]:
+    """Tag gated sends. Discord broadly (its gate only trims history); Matrix only the lifecycle family its adapter drops at send time -- knob-governed lanes must keep lifecycle=False there or their display.* knobs go inert (t_01d82e41)."""
+    name = _gateway_platform_value(platform)
+    if name == "discord" or (name == "matrix" and lifecycle):
+        merged = dict(metadata or {}, non_conversational=True)
+        return {**merged, "non_conversational_family": "lifecycle"} if name == "matrix" else merged
+    return metadata
 
 
 def _interim_metadata(metadata: Optional[dict[str, Any]] = None) -> dict[str, Any]:

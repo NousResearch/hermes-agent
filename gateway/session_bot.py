@@ -692,11 +692,17 @@ def relay_operation(connection, operation, params):
     require_serving(authority)  # the outbox/roster/replies belong to the home's next owner
     home = authority_persistence(authority).scope.profile_dir
     name = served_profile_name(home)
-    _home(authority, actor, name)
+    # The ``profile`` envelope (ProfileParams: profile-routed Desktop calls carry it on the
+    # shared primary socket) validates exactly like deliver/settle in ``_delivery_params`` —
+    # a foreign name is ``profile_mismatch``; absent or null means this home. It is routing,
+    # never payload, so the whitelist below exempts it (8939: counting it as a foreign key
+    # failed every routed roster.sync — ~800 error results/4 h, silent behind the Desktop's
+    # per-connection catch-all).
+    _home(authority, actor, params.get('profile') or name)
     if 'session:control' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     fields = {'roster': {'agents'}, 'outbox': set(), 'reply': {'id', 'reply', 'error', 'reason'}}
-    if set(params) - fields[operation]:
+    if set(params) - (fields[operation] | {'profile'}):
         raise AuthorityRefusal('invalid_params')
     from tools.bot_relay import write_remote_roster, claim_pending_envelopes, write_reply
     if operation == 'roster':

@@ -245,6 +245,28 @@ def test_explanation_persistence_unknown_cause_is_neutral():
         assert "again" in lower
 
 
+def test_explanation_persistence_owner_unavailable_names_the_owner_not_the_disk():
+    """The owner-wire-loss cause must render its own text (t_0b7dcbe7): the death
+    is the owning gateway restarting or crashing, the storage is healthy, and the
+    dispatcher retries/requeues the run. It must never fall back to the default
+    explainer, whose "the drive is out of room ... run doctor" prose sent
+    investigators chasing a disk that was never full."""
+    out = AIAgent._format_turn_completion_explanation(
+        "session_persistence_failed", "owner_unavailable"
+    )
+    lower = out.lower()
+    assert out.strip() != ""
+    assert out != AIAgent._format_turn_completion_explanation(
+        "session_persistence_failed", "unknown"
+    ), "owner_unavailable must not share the default explainer"
+    assert "gateway" in lower  # names the owner that went away
+    assert "healthy" in lower  # storage is fine — no repair hunt
+    assert "requeue" in lower or "retr" in lower  # the dispatcher retries it
+    for disk_blame in ("room", "space", "disk", "free", "doctor"):
+        assert disk_blame not in lower, disk_blame
+    assert "another hermes process" not in lower
+
+
 def test_explanation_persistence_one_arg_backward_compat():
     """Existing one-arg callers must keep working (optional second param)."""
     out = AIAgent._format_turn_completion_explanation("session_persistence_failed")
@@ -370,6 +392,34 @@ def test_classify_persistence_error_turn_lease_lost_is_distinct():
     ) == "turn_lease"
 
 
+def test_classify_persistence_error_owner_wire_loss_is_its_own_cause():
+    """An owner-wire-loss death must classify as 'owner_unavailable', never fall
+    through to 'unknown' (t_0b7dcbe7). The 2026-12-12 gateway-restart deaths
+    (runs 3144/3145/3152/3153/3173/3186/3284/3292) classified 'owner_unavailable'
+    as unknown and printed the disk-blaming default explainer; investigators burned
+    ~2 h and a whole disk-census card chasing an ENOSPC that did not exist.
+    The machine strings ARE the taxonomy (hermes_cli/owner_wire_loss.py), so the
+    agent-side exception and the bare string classify identically."""
+    from agent.runtime_session_store import (
+        OwnerReceiptTimeout,
+        OwnerUnavailable,
+        WorkerPersistenceError,
+    )
+    from storage_errors import classify_persistence_error
+
+    for probe in (
+        "owner_unavailable",
+        "worker_receipt_timeout",
+        OwnerUnavailable("owner_unavailable"),
+        WorkerPersistenceError("owner_unavailable"),
+        OwnerReceiptTimeout("worker_receipt_timeout"),
+    ):
+        assert classify_persistence_error(probe) == "owner_unavailable", probe
+    # The genuine storage buckets the same scan serves stay intact.
+    assert classify_persistence_error("database is locked") == "locked"
+    assert classify_persistence_error("no space left on device") == "disk"
+
+
 def test_persistence_error_causes_tuple_matches_classifier():
     """PERSISTENCE_ERROR_CAUSES must cover every value the classifier can
     return (consumers like cron suppression iterate it)."""
@@ -377,6 +427,8 @@ def test_persistence_error_causes_tuple_matches_classifier():
 
     probes = (
         "database is locked",
+        "owner_unavailable",
+        "worker_receipt_timeout",
         "Session 'abc' is being compressed by another writer",
         "Session turn lease lost; refusing transcript write for 'abc'",
         "database disk image is malformed",

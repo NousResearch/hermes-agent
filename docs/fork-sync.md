@@ -258,6 +258,24 @@ Note what is *not* automated here on purpose: nothing in the cron set picks the
 step size or performs a partial merge. Choosing where to cut is an engineering
 decision, and the automation must not be trusted to make it.
 
+## Standing rule: `.github/**` conflicts resolve KEEP-DELETED
+
+One exception to "never resolve a conflict by deleting one side" (which
+`docs/upstream-roll-forward.md` requires everywhere else): the fork deleted
+`.github/workflows/` and `.github/actions/` because house CI is Woodpecker, so
+any upstream-sync merge conflict under `.github/**` resolves **KEEP-DELETED** —
+the delete side wins, and the fork never restores Actions files (card
+`t_f19ab9cf`).
+
+A **clean re-add** of those paths (no text conflict) is not a conflict but is
+equally forbidden: the divergence ledger's `house-deleted` rows turn the
+Woodpecker divergence guard (`scripts/check_upstream_divergence.py`) red on any
+tree that tracks `.github/workflows/` or `.github/actions/` again. The
+resolution is to delete the resurrected files — never to annotate the ledger row
+and ship. The kept `.github/` files (`CODEOWNERS`, issue/PR templates,
+`actionlint.yaml`, `blob-size-allowlist.txt`, `dependabot.yml`, `scripts/`)
+remain upstream-owned and follow the normal rules.
+
 ## Reading the log
 
 One logfmt line per decision, so `grep event=merge` answers "what moved".

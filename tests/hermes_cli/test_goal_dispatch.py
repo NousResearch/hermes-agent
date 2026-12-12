@@ -6,9 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import goals
-
-
+from hermes_cli.goals import manager as goals
 def _surface(surface, mgr, monkeypatch, prompts=None):
     prompts = prompts if prompts is not None else []
     if surface == "cli":
@@ -64,7 +62,7 @@ def _surface(surface, mgr, monkeypatch, prompts=None):
     'build it\nverify: test passes', 'status', '',
 ])
 def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
-    monkeypatch.setattr(goals, 'draft_contract', lambda objective: goals.GoalContract())
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', lambda objective: goals.GoalContract())
     goals._DB_CACHE.clear()
     command = command.format(pid=os.getpid())
     snapshots = []
@@ -97,7 +95,7 @@ def test_drafts_start_work_but_inspection_and_literal_prefixes_do_not_draft(
         if draft_result == 'error':
             raise RuntimeError('aux offline')
         return goals.GoalContract(verification='tests pass') if draft_result == 'contract' else None
-    monkeypatch.setattr(goals, 'draft_contract', draft)
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', draft)
     goals._DB_CACHE.clear()
     mgr = goals.GoalManager(session_id='draft-' + surface)
     prompts = []

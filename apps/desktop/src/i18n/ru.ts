@@ -180,6 +180,7 @@ export const ruOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'Для STT ElevenLabs нужен ELEVENLABS_API_KEY.',
+      noSttProvider: 'Для этого агента нет готового провайдера распознавания речи. Выберите его в Настройки → Голос.',
       elevenLabsRejectedKey: 'ElevenLabs отклонил API-ключ (401).',
       diskFull: 'Диск заполнен — освободите место и повторите.',
       gatewayAuthFailed: 'Аутентификация шлюза не удалась — проверьте API_SERVER_KEY.',
@@ -196,6 +197,11 @@ export const ruOverrides = {
     voice: {
       configureSpeechToText: 'Настройте распознавание речи, чтобы использовать голосовой режим.',
       couldNotStartSession: 'Не удалось начать голосовой сеанс',
+      autoFallback: (engine, vendor, next) => `${engine} не запустился с вашим аккаунтом ${vendor}, поэтому Auto использует для этого звонка ${next}.`,
+      authFallbackQuota: (engine, account, vendor) => `Голосовой лимит ${account} исчерпан, поэтому этот звонок ${engine} идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
+      authFallbackRefused: (engine, account, vendor) => `План ${account} отклонил ${engine}, поэтому этот звонок идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Переключите ${engine} на API-ключ ${vendor}, чтобы продолжить.` : `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Добавьте API-ключ ${vendor}, чтобы продолжить.`,
+      useApiKey: vendor => `Использовать API-ключ ${vendor}`,
       microphoneAccessDenied: 'Доступ к микрофону запрещён.',
       microphoneConstraintsUnsupported: 'Ограничения микрофона не поддерживаются этим устройством.',
       microphoneFailed: 'Ошибка микрофона',
@@ -208,6 +214,24 @@ export const ruOverrides = {
       noMicrophone: 'Микрофон не найден.',
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
+      ackCode: 'Уже работаю.',
+      ackDefault: 'Секунду.',
+      ackSteer: 'Понял, добавлю.',
+      ackWeb: 'Сейчас проверю.',
+      promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
+      promptChoices: list => `Варианты: ${list}.`,
+      fullAnswerInChat: 'Полный ответ — в чате.',
+      progressCode: 'Всё ещё работаю, разбираюсь в деталях.',
+      progressCodeLater: 'Всё ещё работаю, собираю всё вместе.',
+      progressDefault: 'Всё ещё работаю над этим.',
+      progressDefaultLater: 'Всё ещё работаю, это займёт немного времени.',
+      progressRead: 'Всё ещё изучаю, читаю подробности.',
+      progressReadLater: 'Всё ещё читаю, выбираю главное.',
+      progressSearch: 'Всё ещё изучаю, просматриваю источники.',
+      progressSearchLater: 'Всё ещё изучаю, сравниваю найденное.',
+      speechFailed: p => `Не удаётся озвучить ответы: ошибка ${p}. Ответы остаются в чате; проверьте Настройки > Голос.`,
+      speechKeyRejected: p => `Не удаётся озвучить ответы: ${p} отклонил ключ. Исправьте в Настройки > Голос.`,
+      speechProviderUnknown: 'голосовой провайдер',
       recordingFailed: 'Не удалось записать голос',
       sayStopToEnd: phrase => `Скажите «${phrase}», чтобы закончить голосовой чат.`,
       transcriptionFailed: 'Не удалось расшифровать речь',
@@ -763,10 +787,31 @@ export const ruOverrides = {
         maxSnapshots: 'Лимит чекпоинтов'
       },
       voice: {
+        instructions: 'Голосовые инструкции',
+        conciseResponses: 'Короткие устные ответы',
         maxRecordingSeconds: 'Макс. длительность записи',
-        autoTts: 'Зачитывать ответы вслух'
+        autoTts: 'Зачитывать ответы вслух',
+        greeting: 'Приветствовать при подключении',
+        grokLive: {
+          model: 'Модель Grok Voice',
+          voice: 'Голос Grok Voice',
+          instructions: 'Персона Grok Voice'
+        },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime',
+          voice: 'Голос ElevenLabs Realtime',
+          instructions: 'Персона ElevenLabs Realtime'
+        },
+        geminiLive: {
+          model: 'Модель Gemini Live',
+          voice: 'Голос Gemini Live',
+          instructions: 'Персона Gemini Live',
+          googleSearch: 'Поиск Google в Gemini Live',
+          turnDetection: 'Определение реплик Gemini Live'
+        }
       },
       stt: {
+        language: 'Язык речи',
         enabled: 'Распознавание речи',
         echoTranscripts: 'Повторять расшифровки',
         provider: 'Провайдер распознавания речи',
@@ -934,7 +979,28 @@ export const ruOverrides = {
         }
       },
       voice: {
-        autoTts: 'Автоматически зачитывать ответы ассистента.'
+        instructions: 'Как Hermes должен говорить с вами в каждом голосовом разговоре, вашими словами (язык, подробность, произношение). Отправляются с каждой голосовой репликой и добавляются к персоне GPT-Live; набранные сообщения их не видят.',
+        conciseResponses: 'Просит отвечать несколькими короткими фразами, удобными для озвучивания (без таблиц и блоков кода), когда ответ будет прочитан вслух. Выключите, чтобы диктовка обрабатывалась как набранный текст.',
+        autoTts: 'Автоматически зачитывать ответы ассистента.',
+        greeting: 'Живой голос коротко здоровается («Привет, чем помочь?»), как только звонок подключён.',
+        grokLive: {
+          model: 'Голосовая модель реального времени от xAI для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Grok Voice.',
+          instructions: 'Дополнительные фразы для голосовой персоны Grok Voice (тон, темп, язык). Hermes сохраняет свой системный промпт.'
+        },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime: Mini — самая быстрая и дешёвая, Max рассуждает перед ответом.',
+          voice: 'Голос для режима ElevenLabs Realtime (имя голоса ElevenLabs Realtime).',
+          instructions: 'Дополнительные фразы для голосовой персоны ElevenLabs (тон, темп, язык). Hermes сохраняет собственный системный промпт.'
+        },
+        geminiLive: {
+          model: 'Нативная аудиомодель Gemini Live для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Gemini Live.',
+          instructions:
+            'Дополнительные фразы для голосовой персоны Gemini Live (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+          googleSearch: 'Разрешить Gemini Live использовать Поиск Google для быстрых голосовых ответов.',
+          turnDetection: 'Чувствительность определения голосовой активности для реплик Gemini Live.'
+        }
       },
       tts: {
         xai: {
@@ -953,6 +1019,7 @@ export const ruOverrides = {
         }
       },
       stt: {
+        language: 'Язык, на котором вы говорите; передаётся каждому провайдеру распознавания как подсказка (en, es, …). Оставьте пустым для автоопределения.',
         enabled: 'Включать локальное или провайдерное распознавание речи.',
         echoTranscripts: 'Возвращать в чат «сырую» 🎙️ расшифровку голосовых сообщений.',
         elevenlabs: {
@@ -979,6 +1046,7 @@ export const ruOverrides = {
         'Системный трей недоступен. Окна будут сворачиваться и закрываться как обычно. Выключите и снова включите настройку, чтобы повторить попытку.',
       none: 'Нет',
       noneParen: '(нет)',
+      builtinEngine: 'Встроенный',
       builtinOnly: 'Только встроенные',
       notSet: 'Не задано',
       commaSeparated: 'значения через запятую',
@@ -1888,15 +1956,25 @@ export const ruOverrides = {
       backup: 'Создать резервную копию',
       backupDesc: 'Сжатие конфигурации, памяти, навыков и сеансов в zip',
       debugShare: 'Поделиться отладкой',
-      debugShareDesc: 'Загрузка сводки (версии, ключи конфигурации, счётчики ошибок; без текста журналов), получение ссылки (автоудаление через 6 ч)',
-      debugShareConfirm: 'Загрузить отладочный отчёт в публичный paste-сервис?',
+      debugShareDesc:
+        'Отправить отладочный пакет с полными журналами команде Nous в закрытом режиме (не публичный paste; автоудаление через 14 дней)',
+      debugShareConfirm: 'Отправить отладочный отчёт команде Nous в закрытом режиме?',
       debugShareConfirmDesc:
-        'Загружает сводку в публичный paste-сервис: версии Hermes, Python и ОС, имена подключённых платформ и наборов инструментов, ключи конфигурации (без значений) и счётчики предупреждений/ошибок. Строк журналов и текста сообщений в ней нет. Пасты автоматически удаляются через 6 часов; если paste.rs недоступен, резервный dpaste.com хранит их публично 1 день, и удалить их раньше нельзя.',
-      debugShareRunning: 'Загрузка отладочного отчёта...',
-      debugShareLinks: 'Ссылки для шаринга',
+        'Загружает отладочный пакет во внутреннее хранилище Nous, а не в публичный paste-сервис. В него входят сведения о системе (ОС, версии Python и Hermes, провайдер, какие API-ключи настроены, но не сами ключи) и полные журналы агента, службы Hermes и настольного приложения (до 512 КБ каждый, а также журналы обновлений, если они есть), которые, скорее всего, содержат фрагменты разговоров, вывод инструментов и пути к файлам. Секреты скрываются перед загрузкой. Просматривать пакет могут только сотрудники Nous и допущенные модераторы Discord; он автоматически удаляется через 14 дней.',
+      debugShareSend: 'Отправить в Nous',
+      debugShareRunning: 'Отправка в Nous...',
+      debugShareSent: 'Отправлено команде Nous в закрытом режиме',
+      debugShareSentDesc:
+        'Открыть эту ссылку могут только сотрудники Nous. Поделитесь ею или идентификатором в своей ветке поддержки. Пакет автоматически удаляется через 14 дней.',
+      debugShareViewLink: 'Ссылка для сотрудников',
+      debugShareReference: 'Идентификатор',
       debugShareFailed: 'Ошибка шаринга отладки',
+      debugShareBackendTooOld:
+        'Не отправлено: Hermes, к которому подключено приложение, слишком старый для закрытой отправки отладки. Обновите Hermes на той машине и повторите попытку.',
       copyLink: 'Скопировать ссылку',
       linkCopied: 'Ссылка скопирована',
+      copyId: 'Скопировать ID',
+      idCopied: 'Идентификатор скопирован',
       curator: 'Курир навыков',
       curatorDesc: 'Фоновый обзор, архивирующий устаревшие навыки, созданные агентом',
       curatorPaused: 'Приостановлен',
@@ -2794,6 +2872,35 @@ export const ruOverrides = {
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
     sessionControls: 'Управление сеансом',
+    voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
+    voiceEngineLiveNeedsKey: 'GPT-Live: войдите или добавьте API-ключ OpenAI',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
+    voiceEngineNotInNous: 'Живые голоса работают через ваш собственный аккаунт OpenAI, xAI или Google, а не через подписку Nous. Распознавание речи + голос Hermes работает с Nous.',
+    voiceAccessDescription: 'Живые голоса работают по входу в подписку или по вашему API-ключу. Если есть оба, сначала используется подписка, а API-ключ подключается, когда голосовой лимит плана исчерпан.',
+    voiceAccessUse: engine => `${engine} работает через`,
+    voiceAccessAuto: 'Сначала подписка, потом API-ключ',
+    voiceAccessSubscriptionOnly: 'Только подписка',
+    voiceAccessApiKeyOnly: vendor => `Только API-ключ ${vendor}`,
+    voiceAccessSignedIn: account => `Вход ${account}: подключён`,
+    voiceAccessNotSignedIn: account => `Вход ${account}: не подключён`,
+    voiceAccessNoSubscription: 'Ни одна подписка не включает Gemini Live: нужен API-ключ Gemini.',
+    voiceAccessKeyAdded: vendor => `API-ключ ${vendor}: добавлен`,
+    voiceAccessKeyMissing: vendor => `API-ключ ${vendor}: не добавлен`,
+    voiceAccessAddKey: 'Добавить API-ключ',
+    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Следующий звонок: план ${account}, затем API-ключ, если лимит закончится` : `Следующий звонок: план ${account}`),
+    voiceAccessNextApiKey: vendor => `Следующий звонок: ваш API-ключ ${vendor} (поминутная оплата)`,
+    voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
+    voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Авто (лучший живой голос с ключом)',
+    voiceEngineAutoPicked: name => `Авто — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (полнодуплексный, делегирует Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: войдите или добавьте API-ключ xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (полнодуплексный, делегирует Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: добавьте API-ключ ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Войти через ${account}`,
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',
@@ -2970,6 +3077,7 @@ export const ruOverrides = {
     subagent: 'Субагент',
     goalActive: 'Цель активна',
     goalBlocked: 'Цель заблокирована',
+    goalNeedsYou: 'Цель ждёт вас',
     goalDone: 'Цель выполнена',
     goalPaused: 'Цель на паузе',
     goalWaiting: 'Цель ожидает',
@@ -3100,6 +3208,8 @@ export const ruOverrides = {
       scopeUncommitted: 'Незакоммиченные',
       scopeBranch: 'Ветка',
       scopeLastTurn: 'Последний ход',
+      pinnedTo: title => `Закреплено за чатом «${title}»`,
+      pinnedToOtherChat: 'Закреплено за другим чатом',
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,
@@ -3350,6 +3460,7 @@ export const ruOverrides = {
     customModel: 'Своя модель',
     addCustomModelAction: 'Добавить свою модель…',
     customModelPlaceholder: 'Введите id модели, например openai/gpt-5',
+    customModelUse: (model, provider) => `Использовать «${model}» как свою модель в ${provider}`,
     today: 'Сегодня',
     week: 'Неделя',
     month: 'Месяц',
@@ -3465,7 +3576,9 @@ export const ruOverrides = {
       smart: 'Умный',
       smartDescription: 'Автоматически оценивать действия и спрашивать при необходимости',
       off: 'Выкл',
-      offDescription: 'Выполнять без запросов подтверждения'
+      offDescription: 'Выполнять без запросов подтверждения',
+      unread: 'Неизвестно',
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
     },
     statusbar: {
       unknown: 'неизвестно',
@@ -3520,6 +3633,7 @@ export const ruOverrides = {
       toggleTokensPerSecond: 'Токенов в секунду',
       toggleVersion: 'Версия и обновления',
       toggleWorkspace: 'Рабочее пространство',
+      moreProjects: 'Другие проекты',
       cacheHitRateTitle: 'Доля попаданий в кэш промпта за сеанс — кэшированные токены дешевле, чем выше, тем дешевле',
       tokensPerSecondTitle: 'Выходных токенов в секунду, среднее за последние 10 вызовов модели',
       agents: 'Агенты',
@@ -3831,6 +3945,7 @@ export const ruOverrides = {
       worked: 'Работал',
       workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
+      reviewGroup: count => `${count} ${RU_PLURAL(count, 'проверка', 'проверки', 'проверок')} самоулучшения`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
       copy: 'Копировать',
@@ -3843,6 +3958,8 @@ export const ruOverrides = {
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',
       readAloudFailed: 'Не удалось зачитать вслух',
+      saidAloud: 'Сказано вслух',
+      youSaid: 'Вы сказали:',
       preparingAudio: 'Подготовка аудио...',
       stopReading: 'Остановить чтение',
       readAloud: 'Зачитать вслух',
@@ -4113,6 +4230,9 @@ export const ruOverrides = {
     sessionBusy: 'Сеанс занят',
     branchStopCurrent: 'Остановите текущий ход перед ветвлением этого чата.',
     branchNoText: 'В этом сообщении нет текста, от которого можно ответвить.',
+    branchHistoryMissing: 'Этого хода больше нет в сохранённой истории чата, поэтому ответвить нечего.',
+    branchHistoryTooLarge: 'Этот чат слишком большой, чтобы загрузить его целиком, поэтому ход из ранней истории нельзя ответвить. Ответвите более поздний ход.',
+    branchHistoryUnreadable: 'Не удалось прочитать сохранённую историю чата, поэтому этот ход не был ответвлён. Попробуйте ещё раз.',
     branchTitle: n => `Черновик: Ветка #${n}`,
     branchFailed: 'Ветвление не удалось',
     deleteFailed: 'Удаление не удалось',

@@ -21,6 +21,9 @@ interface VoiceRecorderOptions {
   /** Stop-and-send: the settled transcript goes straight out as the turn (empty text sends the
    *  draft the user already typed). */
   onTranscriptAndSend?: (text: string) => void
+  /** Session owner for a surface outside every composer scope (a plugin's room bound to its own
+   *  connection and profile); a composer leaves it unset and its scope supplies the owner. */
+  owner?: { connectionId: null | string; profile: null | string }
 }
 
 /**
@@ -41,14 +44,16 @@ export function useVoiceRecorder({
   onTranscribeAudio,
   focusInput,
   onTranscript,
-  onTranscriptAndSend
+  onTranscriptAndSend,
+  owner
 }: VoiceRecorderOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const { handle, levelStore, recording } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot tile's own connection + profile); the
   // main composer leaves it unset and the ambient scope fills it at mic-open.
-  const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  const scope = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')

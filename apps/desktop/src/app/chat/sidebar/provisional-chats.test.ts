@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   $sessions,
@@ -298,5 +299,26 @@ describe('deleting a provisional row', () => {
     })
 
     expect(result.current.map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
+  })
+})
+
+describe('a draft tab row is filed by the folder the tab was asked to use (HADESK-705)', () => {
+  it("does not take the gateway's fallback folder for a Home tab", () => {
+    const opened = (id: string, cwd: string) => {
+      setUnlistedSessionOwnerRows([
+        ...$unlistedSessionOwnerRows.get(),
+        makeSessionInfo({ cwd: '/work/atlas/launch-dir', id, profile: 'default' })
+      ])
+      $sessionTiles.set([...$sessionTiles.get(), { runtimeId: `rt-${id}`, storedSessionId: id }])
+      noteDraftTabFolder(`rt-${id}`, cwd)
+    }
+
+    opened('home-tab', '')
+    opened('project-tab', '/work/atlas')
+
+    const cwdOf = (id: string) => collectCurrentProvisionalChats(LABEL).find(row => row.id === id)?.cwd
+
+    expect(cwdOf('home-tab')).toBe('')
+    expect(cwdOf('project-tab')).toBe('/work/atlas')
   })
 })

@@ -10,14 +10,23 @@ Division of labour (the Live API has no tools of its own in client mode):
 * the desktop renderer holds the WebRTC media session (mic in, speech out) and the data channel;
 * this module resolves WHICH credentials/voice/persona to use and performs the one server-side
   step the API requires — exchanging the browser's SDP offer for an answer with the project key
-  (``POST /v1/live/sessions``), so the key never reaches the client;
+  (``POST /v1/live/sessions``), or on a ChatGPT subscription with the ``openai-codex`` sign-in
+  (``POST chatgpt.com/backend-api/codex/realtime/calls``), so the credential never reaches the client.
+  ``voice.gpt_live.auth`` picks between them (``speech.voice.live_auth``: the sign-in first by
+  default, the key when the plan refuses or its voice allowance is spent);
 * the renderer turns each ``session.delegation.created`` into a normal ``prompt.submit`` on the
   active session (surface ``voice-live``) and streams the reply back as
   ``session.commentary.append`` — Hermes' answer is what the voice speaks.
 
+One row of the engine table in ``speech.voice.live_engines``; the persona and delegation policy
+every engine shares are in ``speech.voice.live_policy``.
+
 Vendor contract: https://developers.openai.com/api/docs/guides/live (+ live-delegation,
-voice-webrtc). Billing is $0.05/min of session time on the OpenAI key, separate from the
-Hermes turn.
+voice-webrtc). On an OpenAI key billing is $0.05/min of session time, separate from the Hermes
+turn; on the ChatGPT sign-in it counts against the plan's voice allowance instead. The
+subscription call shape is OpenAI Codex's (``codex-rs/codex-api/src/endpoint/realtime_call.rs``),
+first mapped for Hermes by dr3007 in #166296 (the API's ``/v1/live/sessions`` refuses the sign-in:
+403 "Session access denied").
 """
 
 from __future__ import annotations
@@ -26,15 +35,25 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Optional
+import uuid
+
+import httpx
+from typing import Any, Optional
+
+from agent.codex_headers import codex_cloudflare_headers
+from agent.voice_turn_route import voice_instructions
+from hermes_cli import auth_codex
+from hermes_cli.auth_constants import AuthError
 from hermes_cli.urllib_security import open_credentialed_url
+from speech.voice import live_auth
+from speech.voice.live_auth import LiveCredential
+from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_section
+from tools import tool_backend_helpers
 
 logger = logging.getLogger(__name__)
 
-GPT_LIVE_MODE = "gpt-live"
-CHAINED_MODE = "chained"
 DEFAULT_LIVE_MODEL = "gpt-live-1"
-DEFAULT_LIVE_VOICE = "marin"
+DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
 # Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
@@ -43,115 +62,96 @@ GPT_LIVE_VOICES = (
     "bossa", "tempo", "beacon", "delta", "cinder",
 )
 
-# Persona for the voice layer. Short on purpose: the live model has a small context window and
-# the vendor guide asks for role + style + a labelled delegation policy, nothing more. The
-# backend (Hermes) carries the real instructions, tools and memory.
-LIVE_PERSONA = (
-    "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
-    "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
-    "and focus on the next helpful step.\n\n"
-    "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with "
-    "the main response.\n\n"
-    "Interruption policy: Stop speaking when the user interrupts. Listen to what they say.\n\n"
-    "Delegation policy:\n"
-    "Backend tools:\n"
-    "- Hermes agent: a full AI agent with tools — it can run commands, read and edit files, "
-    "browse the web, search, remember things across sessions, schedule tasks, and reason "
-    "carefully about anything. It is the one who actually does work and knows facts.\n\n"
-    "Delegate to the backend when:\n"
-    "- The user asks a question that needs facts, current information, or careful reasoning.\n"
-    "- The user asks you to do, check, find, make, fix, run or remember anything.\n"
-    "- A correction changes work already requested.\n\n"
-    "Do not delegate to the backend when:\n"
-    "- The user greets you, makes small talk, or asks you to repeat a result already provided.\n"
-    "- You need a brief clarification to understand the request.\n\n"
-    "Delegate before giving an answer that depends on backend work. Do not guess the result "
-    "while waiting; say briefly that you are checking, then wait for the result."
-)
-
-# Per-turn note prepended to the MODEL INPUT (never the byte-stable system prompt) when a turn
-# arrives from the live voice layer. Same seam as the HUD note.
-VOICE_LIVE_TURN_NOTE = (
-    "[Note: this message is a delegation from a live spoken conversation. The text is a voice "
-    "transcript (it may contain mis-hearings, hesitations and later corrections; use the latest "
-    "intent). Your reply will be spoken aloud by a voice model that paraphrases it: answer in plain "
-    "conversational sentences, keep it short (a few sentences unless the user asked for detail), no "
-    "markdown, no lists, no code blocks, no URLs read out character by character. Do the work with "
-    "your tools as usual; only the final facts need to be spoken. Do not claim an action succeeded "
-    "before it actually did.]"
-)
-
-
-def voice_live_turn_note(context: str = "") -> str:
-    """The per-turn note plus, when the client sent one, the recent spoken exchange the delegation
-    refers to (the user's last words alone are often "yes" or "Thursday, not Friday")."""
-    context = context.strip()
-    if not context:
-        return VOICE_LIVE_TURN_NOTE
-    return f"{VOICE_LIVE_TURN_NOTE}\n[Recent spoken conversation, newest last:\n{context}]"
-
-
-def _voice_section() -> dict[str, Any]:
-    try:
-        from hermes_cli.config import load_config
-        voice = load_config().get("voice")
-    except Exception:
-        return {}
-    return voice if isinstance(voice, dict) else {}
-
-
 def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    section = (voice if voice is not None else _voice_section()).get("gpt_live")
+    section = (voice if voice is not None else voice_section()).get("gpt_live")
     return section if isinstance(section, dict) else {}
 
 
-def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default) or ``gpt-live``. Accepts the underscore spelling too."""
-    raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
-    mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
-    return GPT_LIVE_MODE if mode in {GPT_LIVE_MODE, "gptlive", "live"} else CHAINED_MODE
+# The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
+CHATGPT_LIVE_MODEL = "gpt-live-1-codex"
+CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
+_CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
+_SDP_ANSWER_LIMIT = 256 * 1024
+
+SOURCE_CONFIG = "voice.gpt_live.api_key"
+SOURCE_API_KEY = "OpenAI API key"
+SOURCE_CHATGPT = "ChatGPT subscription"
+NO_CREDENTIAL_REASON = ("Sign in with ChatGPT or add an OpenAI API key "
+                        "(hermes auth add openai-codex, OPENAI_API_KEY or voice.gpt_live.api_key)")
+ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="OpenAI",
+                                config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex")
 
 
-def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
-    """``(api_key, base_url)`` — ``voice.gpt_live.api_key`` first, else the same OpenAI audio
-    chain the STT/TTS providers use (``VOICE_TOOLS_OPENAI_KEY`` → ``OPENAI_API_KEY`` → pool).
+def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
+    """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
+    try:
+        creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
+    except (AuthError, httpx.HTTPError, OSError) as exc:
+        # A refresh the login server cannot answer must not block a working API key (auto).
+        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        return None
+    token = str(creds.get("api_key") or "").strip()
+    base = str(creds.get("base_url") or "").strip().rstrip("/")
+    return LiveCredential(token, base, live_auth.KIND_SUBSCRIPTION, SOURCE_CHATGPT) if token and base else None
 
-    The Nous-managed audio proxy does not carry ``/live/sessions``; this mode is direct-key only.
-    """
-    from tools.tool_backend_helpers import resolve_openai_audio_api_key
-    api_key = str(live.get("api_key") or "").strip() or resolve_openai_audio_api_key()
+
+def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
+    """``voice.gpt_live.api_key``, else the OpenAI audio chain the STT/TTS providers use
+    (``VOICE_TOOLS_OPENAI_KEY`` → ``OPENAI_API_KEY`` → pool). The Nous-managed audio proxy does
+    not carry ``/live/sessions``."""
     base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
-    return api_key, base_url
+    explicit = str(live.get("api_key") or "").strip()
+    if explicit:
+        return LiveCredential(explicit, base_url, live_auth.KIND_API_KEY, SOURCE_CONFIG)
+    key = tool_backend_helpers.resolve_openai_audio_api_key()
+    return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY) if key else None
 
 
-def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
-    extra = str((live if live is not None else _live_section()).get("instructions") or "").strip()
-    return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
+def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False
+                         ) -> tuple[str, list[LiveCredential], Optional[LiveCredential], Optional[LiveCredential]]:
+    """``(preference, candidates in order, sign-in, key)`` under ``voice.gpt_live.auth``
+    (``speech.voice.live_auth``). ``read_only`` (status) never refreshes or adopts a sign-in."""
+    preference = live_auth.auth_preference(live)
+    sign_in = None if preference == live_auth.AUTH_API_KEY and not read_only else _chatgpt_sign_in(read_only)
+    key = _api_key(live)
+    return preference, live_auth.ordered(preference, sign_in, key), sign_in, key
 
 
-def resolve_gpt_live_status() -> dict[str, Any]:
-    """Non-secret readiness verdict for the client: which mode is selected and whether GPT-Live
-    can start (a key resolves). Never returns the key."""
-    voice = _voice_section()
-    mode = voice_chat_mode(voice)
+def _chatgpt_voice(live: dict[str, Any]) -> str:
+    """The configured voice when the ChatGPT catalog has it, else ``""`` (the vendor default)."""
+    voice = str(live.get("voice") or "").strip().lower()
+    return voice if voice in CHATGPT_LIVE_VOICES else ""
+
+
+def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
+    """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
+    ``voice.gpt_live.instructions`` (this mode only)."""
+    voice = voice if voice is not None else voice_section()
+    live = live if live is not None else _live_section(voice)
+    extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]
+    return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
+
+
+def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
+    """Non-secret readiness of the GPT-Live engine for this profile. Never returns the key."""
     live = _live_section(voice)
-    api_key, _base = _resolve_credentials(live)
+    preference, candidates, sign_in, key = _resolve_credentials(live, read_only=True)
+    subscription = bool(candidates) and candidates[0].kind == live_auth.KIND_SUBSCRIPTION
     return {
-        "mode": mode,
-        "available": bool(api_key),
-        "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
-        "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "voice": str(live.get("voice") or DEFAULT_LIVE_VOICE),
+        **live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
+        "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
+        "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
     }
 
 
 def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
     transport negotiates the audio format, so none is set)."""
-    live = _live_section()
+    voice = voice_section()
+    live = _live_section(voice)
     config: dict[str, Any] = {
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "instructions": live_instructions(live),
+        "instructions": live_instructions(live, voice),
         "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
         "delegation": {"type": "client"},
     }
@@ -160,28 +160,79 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     return config
 
 
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
-    """Exchange the renderer's SDP offer for the Live session answer.
+def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+    """The subscription call: a JSON offer in, the SDP answer as the body, the call id in
+    ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
+    session = build_session_config(history)
+    session["model"] = CHATGPT_LIVE_MODEL
+    voice = _chatgpt_voice(_live_section())
+    if voice:
+        session["audio"]["output"]["voice"] = voice
+    else:
+        session.pop("audio")
+    if "input" in session:
+        session["initial_items"] = session.pop("input")
+    call_id = str(uuid.uuid4())
+    req = urllib.request.Request(
+        f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",
+        data=json.dumps({"sdp": sdp_offer, "session": session}).encode("utf-8"),
+        headers={**codex_cloudflare_headers(cred.bearer, base_url=cred.base_url),
+                 "Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json",
+                 "OpenAI-Alpha": "quicksilver=v2", "session-id": call_id, "thread-id": call_id,
+                 "x-session-id": call_id})
+    with open_credentialed_url(req, timeout=30) as resp:
+        answer = resp.read(_SDP_ANSWER_LIMIT + 1).decode("utf-8", "replace")
+        location = str(resp.headers.get("Location") or "")
+    if not answer.startswith("v=0") or len(answer) > _SDP_ANSWER_LIMIT:
+        raise RuntimeError("GPT-Live session creation failed: the ChatGPT call returned no SDP answer")
+    return {"session": {"id": location.rstrip("/").rsplit("/", 1)[-1] or call_id},
+            "transport": {"type": "webrtc", "sdp": answer}}
 
-    Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
-    "sdp": ...}}``. Raises ``ValueError`` for a missing key and ``RuntimeError`` (with the vendor
-    status/detail) for a rejected request.
-    """
-    live = _live_section()
-    api_key, base_url = _resolve_credentials(live)
-    if not api_key:
-        raise ValueError("GPT-Live needs an OpenAI API key (OPENAI_API_KEY or voice.gpt_live.api_key)")
+
+def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
     body = json.dumps({
         "session": build_session_config(history),
         "transport": {"type": "webrtc", "sdp": sdp_offer},
     }).encode("utf-8")
     req = urllib.request.Request(
-        f"{base_url}/live/sessions", data=body, method="POST",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+        f"{cred.base_url}/live/sessions", data=body, method="POST",
+        headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
+    with open_credentialed_url(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _vendor_detail(raw: str) -> str:
+    """The sentence a person can act on: ChatGPT's voice-limit notice (e.g. "Voice is unavailable
+    until usage resets in 6 hours.") when the subscription call carries one, else the raw body."""
     try:
-        with open_credentialed_url(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        notice = (json.loads(raw).get("voice_limit_message") or {}).get("description_markdown")
+    except (ValueError, AttributeError):
+        notice = None
+    return notice.strip() if isinstance(notice, str) and notice.strip() else raw[:600]
+
+
+def _open(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:
+    try:
+        if cred.kind == live_auth.KIND_SUBSCRIPTION:
+            return _chatgpt_call(cred, sdp_offer, history)
+        return _api_session(cred, sdp_offer, history)
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:600]
-        logger.warning("GPT-Live session creation failed: %s %s", exc.code, detail)
-        raise RuntimeError(f"GPT-Live session creation failed ({exc.code}): {detail}") from exc
+        raise live_auth.VendorRefusal(exc.code, _vendor_detail(exc.read(8192).decode("utf-8", "replace"))) from exc
+
+
+def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
+    """Exchange the renderer's SDP offer for the Live session answer.
+
+    Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
+    "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
+    ChatGPT plan refused or had spent its voice allowance and the call moved to the API key.
+    Raises ``MissingLiveCredential`` for a missing credential and ``RuntimeError`` (with the
+    vendor status/detail and the way out) for a rejected request.
+    """
+    preference, candidates, _sign_in, key = _resolve_credentials(_live_section())
+    if not candidates:
+        status = live_auth.access_status(ACCESS, preference, _sign_in, key, NO_CREDENTIAL_REASON)
+        raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
+    result, fallback = live_auth.open_with_fallback(
+        ACCESS, preference, candidates, lambda cred: _open(cred, sdp_offer, history), api_key_exists=key is not None)
+    return {**result, **({"auth_fallback": fallback} if fallback else {})}

@@ -1315,3 +1315,27 @@ test('a local apply refuses, without spawning anything, while a managed operatio
     null
   )
 })
+
+test('a blocked gateway migration names its own fix, not a rerun of hermes update', async () => {
+  const reason = 'Two profiles share TELEGRAM_BOT_TOKEN. After fixing the above, run:  hermes gateway migrate --multiplex'
+
+  const result = await runManagedSshUpdate({
+    connectionId: 'home',
+    correlationId: CORRELATION,
+    scopes: [{ key: 'conn:home::default', profile: 'default' }],
+    preflightRemote: async () => {},
+    drainScope: async () => {},
+    updateRemote: async () => ({
+      exitCode: 0,
+      receipt: { correlationId: CORRELATION, outcome: 'success', followups: [{ step: 'gateway_migration', reason }] }
+    }),
+    awaitRestoreClearance: async () => {},
+    closeTransports: async () => {},
+    restoreScope: async () => {},
+    releaseGate: () => {}
+  })
+
+  assert.equal(result.ok, true)
+  assert.ok((result.message || '').includes(reason), result.message)
+  assert.doesNotMatch(result.message || '', /Re-run `hermes update`/)
+})

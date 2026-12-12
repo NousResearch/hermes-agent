@@ -624,6 +624,8 @@ gateway:
     channel_deps_missing: "Hiányoznak a hangfüggőségek (PyNaCl / davey). Futtasd: `{hint}`"
     channel_join_permissions: "Nem sikerült csatlakozni a hangcsatornához. Ellenőrizd a bot jogosultságait (Connect + Speak)."
     channel_joined: "Csatlakoztam a(z) **{name}** hangcsatornához.\nFelolvasom a válaszaimat, és hallgatlak. Kilépéshez használd a /voice leave parancsot."
+    channel_pipeline_supervisor: "Hangfeldolgozás: **valós idejű felügyelő (grok)** — azonnali válaszok, a tényleges munkát a Hermes végzi."
+    channel_pipeline_classic: "Hangfeldolgozás: **klasszikus átírás** (felvétel → STT → ügynök → TTS)."
     channel_not_joined: "Nem vagyok hangcsatornában."
     channel_left: "Kiléptem a hangcsatornából."
     transcript_echo: "**[Hang]** <@{user}>: {text}"
@@ -1238,6 +1240,7 @@ platform:
       ack_4: "Adj egy másodpercet."
       ack_5: "Rajta vagyok."
       left_inactivity: "Kiléptem a hangcsatornából (inaktivitási időtúllépés)."
+      realtime_lost: "*A valós idejű hang megszakadt — visszaváltás a klasszikus átírásra.*"
     security:
       unauthorized_slash_alert: "⚠️ Jogosulatlan Discord slash-parancs kísérlet\nFelhasználó: {user_name} ({user_id})\nCsatorna: {chan_id} (szerver: {guild_id})\nParancs: {command_text}\nOk: {reason}"
     thread:
@@ -2266,6 +2269,31 @@ cli:
     label_recording: "  Felvétel:  {value}"
     label_record_key: "  Felvétel gomb: {shortcut}"
     label_requirements: "Követelmények:"
+    realtime:
+      enabled_suffix: " — valós idejű (grok)"
+      auto_listen_hint: "A figyelés automatikusan indul — csak beszélj"
+      record_key_hint: "{shortcut} a figyelés szüneteltetéséhez/folytatásához"
+      start_failed: "A valós idejű hang nem indult el: {error}"
+      connecting: "Valós idejű hang (grok) csatlakoztatása..."
+      input_unavailable: "A hangbemenet nem érhető el: {error}"
+      paused: "A valós idejű figyelés szünetel — {shortcut} a folytatáshoz."
+      idle_paused: "Egy ideje nincs beszéd — a valós idejű figyelés szünetel ({shortcut} a folytatáshoz)."
+      unsaid: "Nem hangzott el (a hangcsevegés szünet közben ért véget): {text}"
+      ready: "🎙 A valós idejű hang kész — csak beszélj."
+      ready_hint: "({shortcut} szüneteltet)"
+      reconnecting: "A valós idejű hang újracsatlakozik…"
+      unavailable: "A valós idejű hang nem érhető el ({detail})."
+      configured_unavailable: "A valós idejű hang be van állítva, de nem érhető el: {detail}"
+      approval_spoken: "A Hermesnek szüksége van a jóváhagyásodra a terminálban."
+      status_line: "  Valós idejű: {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "csatlakozva"
+      state_connecting: "csatlakozás"
+      state_listening: "figyel"
+      state_paused: "szünetel"
+      state_failed: "sikertelen (klasszikus tartalék aktív)"
+      state_idle: "engedélyezve (nem aktív)"
+      brain_supervisor: "supervisor (a grok beszélget, a Hermestől kér segítséget)"
   render:
     response_transformed: "[A válasz a streamelés után átalakult]"
     banner_tagline: "{name} - AI-ügynök keretrendszer"
@@ -2321,6 +2349,7 @@ cli:
     process_goal_label: "háttérfolyamat"
     last_output: "utolsó: {detail}"
     starting: "indul"
+    running: "fut"
     exit_code: "kilépés {code}"
     verdict_killed: "leállítva"
     verdict_lost: "elveszett"
@@ -3974,6 +4003,13 @@ tips:
     p11: "Írj / jelet a parancsokhoz, vagy nyomj Ctrl+P-t a palettához"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% felhasználva ({remaining}% maradt)"
+    reset: "Visszaáll: {time}"
+    shares: "Használat megoszlása modellenként:"
+    unavailable: "A használat átmenetileg nem elérhető"
+
 plan_usage:
   level_free: "Ingyenes"
   basis_line: "1× = {model} ára"

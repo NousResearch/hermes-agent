@@ -26,6 +26,7 @@ import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { reconnectSecondaryGateways } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
@@ -190,6 +191,11 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       void reconnectGateway().catch(() => undefined)
 
       return
+    }
+
+    // Another machine's kept socket may be parked: re-arm it as a focus/wake nudge does.
+    if (machineOffline === 'other') {
+      reconnectSecondaryGateways()
     }
 
     refetchAllRows()
@@ -362,7 +368,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'actions' })),
             onRetry: !tools.data && tools.isError ? () => void tools.refetch() : undefined,
             reason: setupReason,
-            value: values.tools?.tools === undefined ? undefined : copy.actionsValue(values.tools.tools)
+            value: values.actions && copy.actionsValue(values.actions.on, values.actions.total)
           })}
           {row(copy.plugins, {
             description: copy.pluginsDescription,
@@ -410,9 +416,12 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
         {advanced && (
           <Section title={copy.advanced}>
+            {/* The Workspace page edits terminal.cwd (Working directory), so the row reads that
+                value, not the profile's home folder. */}
             {row(copy.workspace, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'workspace' })),
-              value: profile?.path
+              onRetry: retryConfig,
+              value: value(workspaceCwdLabel(configValue('terminal.cwd'), t.settings.config.notSet))
             })}
             {row(copy.runtimeLimits, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'limits' }))
@@ -777,4 +786,11 @@ function useMachineSwitchProfiles(owner: AgentRouteOwner): Pick<ProfileInfo, 'bo
   }
 
   return remote.length ? remote : [{ name: owner.profile }]
+}
+
+/** The Workspace row's folder. The config read includes defaults, and terminal.cwd defaults to
+ *  "." (the launch folder), so "." and empty both mean the agent never chose one; the row then
+ *  reads like the Working directory field's empty state ("Not set"), never a bare ".". */
+function workspaceCwdLabel(cwd: string, notSet: string): string {
+  return cwd && cwd !== '.' ? cwd : notSet
 }

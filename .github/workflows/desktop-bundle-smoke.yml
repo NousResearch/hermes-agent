@@ -181,8 +181,11 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || (inputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && inputs.controller-sha || inputs.sha }}
           persist-credentials: false
 
+      # Healthy setup takes under a minute and the fetch under two; a stalled download fails
+      # its step here instead of holding the job to its 30-45 minute limit.
       - name: Set up driver tools only
         id: tools
+        timeout-minutes: 15
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
@@ -193,11 +196,13 @@ jobs:
 
       - name: Install locked chat driver dependencies
         id: dependencies
+        timeout-minutes: 10
         shell: bash
         run: just js-install-tests
 
       - name: Fetch one exact downloadable artifact
         id: artifact
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
@@ -256,11 +261,12 @@ jobs:
 
       - name: Install Linux desktop runtime libraries
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
             fuse3 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64 \
             libsecret-1-0 libatomic1 dbus-x11

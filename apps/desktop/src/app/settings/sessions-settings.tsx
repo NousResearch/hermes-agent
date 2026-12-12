@@ -72,32 +72,51 @@ function archivedSessionKey(session: Pick<SessionInfo, 'connection_id' | 'id' | 
   return `${(session.connection_id ?? '').trim()}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
 }
 
+/** Every profile's archived chats, read once the first time `wanted` is true. Latched: Hide while
+ *  the read runs keeps it going, so the next View shows its rows; only an unmount drops them. */
+function useArchivedSessions(wanted: boolean, failedLoad: string) {
+  const [sessions, setLocalSessions] = useState<SessionInfo[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [requested, setRequested] = useState(false)
+
+  if (wanted && !requested) {
+    setRequested(true)
+  }
+
+  useEffect(() => {
+    if (!requested || loaded) {
+      return
+    }
+
+    let live = true
+
+    listEveryArchivedSession()
+      .then(rows => live && setLocalSessions(rows))
+      .catch(err => live && notifyError(err, failedLoad))
+      .finally(() => live && setLoaded(true))
+
+    return () => {
+      live = false
+    }
+  }, [failedLoad, loaded, requested])
+
+  return { loaded, sessions, setLocalSessions }
+}
+
 function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
   const { t, locale } = useI18n()
   const pages = settingsPagesCopy(locale)
   const s = t.settings.sessions
   const redesign = usePortalShell()
-  const [sessions, setLocalSessions] = useState<SessionInfo[]>([])
-  const [loading, setLoading] = useState(true)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const archiveListId = useId()
-
-  const load = useCallback(async () => {
-    setLoading(true)
-
-    try {
-      setLocalSessions(await listEveryArchivedSession())
-    } catch (err) {
-      notifyError(err, s.failedLoad)
-    } finally {
-      setLoading(false)
-    }
-  }, [s.failedLoad])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  // The redesign lists the archive inside a card that View archive (or a link to one of its rows)
+  // opens, so it reads every profile's archive only then: a deep archive is thousands of rows the
+  // closed page never shows. Classic counts the archive in its fold's heading, so it reads on mount.
+  const wantsList = archiveOpen || !redesign
+  const { loaded, sessions, setLocalSessions } = useArchivedSessions(wantsList, s.failedLoad)
+  const loading = wantsList && !loaded
 
   const unarchive = useCallback(
     async (session: SessionInfo) => {
@@ -119,7 +138,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s]
+    [s, setLocalSessions]
   )
 
   const remove = useCallback(
@@ -156,7 +175,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s]
+    [s, setLocalSessions]
   )
 
   const linkedSession = useDeepLinkHighlight({
@@ -224,7 +243,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       </div>
     )
 
-  if (loading) {
+  if (loading && !redesign) {
     return <SettingsSkeleton sections={[{ rows: 1 }, { heading: true, rows: 4 }]} />
   }
 
@@ -254,7 +273,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
                   title={pages.archiveChats.archived}
                 />
               </SettingsCard>
-              {archiveOpen && <SettingsCard id={archiveListId}>{archivedList}</SettingsCard>}
+              {archiveOpen && (
+                <SettingsCard aria-busy={loading || undefined} id={archiveListId}>
+                  {loading ? <SettingsSkeleton inline sections={[{ rows: 3 }]} /> : archivedList}
+                </SettingsCard>
+              )}
             </>
           ) : (
             <>

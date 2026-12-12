@@ -347,7 +347,7 @@ def test_a_wedged_exit_flush_is_bounded_and_runs_after_the_clean_exit_stamp(metr
     leaves within the flush bound, and the clean-exit sentinel is already written, so a supervisor
     killing the process during the flush never records a graceful stop as an unclean death."""
     import gateway.run as gateway_run
-    from agent import relay_tools
+    from agent import memory_provider, relay_tools
     from gateway.lifecycle_ledger import get_lifecycle_sentinel_path
 
     home, _ = metrics_home
@@ -360,11 +360,25 @@ def test_a_wedged_exit_flush_is_bounded_and_runs_after_the_clean_exit_stamp(metr
         release.wait(30)
         return "late"
 
-    threading.Thread(
+    tool_call = threading.Thread(
         target=relay_tools.execute, args=("terminal", {"command": "x"}, wedged_tool),
         kwargs={"session_id": "other-session"}, daemon=True,
-    ).start()
+    )
+    tool_call.start()
     assert entered.wait(10)
+    # The flush this exit gives up on keeps running once the tool is released, and its remaining
+    # steps close every Relay host in the process registry; it must end before the next test opens
+    # its own host, or it closes that one too.
+    flush_workers = []
+    real_spawn = memory_provider.spawn_context_thread
+
+    def spawn_tracked(*args, **kwargs):
+        thread = real_spawn(*args, **kwargs)
+        if thread.name == "hermes-shared-metrics-exit-flush":
+            flush_workers.append(thread)
+        return thread
+
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", spawn_tracked)
     phase_at_flush, finished_in_time = [], []
     bounded_flush = functools.partial(process_metrics.flush_before_hard_exit, timeout_s=0.5)
 
@@ -379,12 +393,18 @@ def test_a_wedged_exit_flush_is_bounded_and_runs_after_the_clean_exit_stamp(metr
     try:
         with pytest.raises(_Exited):
             gateway_run._exit_after_graceful_shutdown(0)
+        exit_elapsed = time.monotonic() - started
     finally:
         release.set()
+        tool_call.join(10)
+        for worker in flush_workers:
+            worker.join(10)
 
+    assert not tool_call.is_alive()
+    assert len(flush_workers) == 1 and not flush_workers[0].is_alive()
     assert finished_in_time == [False]  # the barrier really was wedged
     assert phase_at_flush == ["exited"]
-    assert time.monotonic() - started < 5
+    assert exit_elapsed < 5
 
 
 def test_exit_flush_waits_on_a_held_operation_lease_only_until_its_bound(metrics_home):

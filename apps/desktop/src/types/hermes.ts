@@ -833,6 +833,10 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
+  active?: boolean | number
+  compacted?: boolean | number
+  session_id?: string
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string
@@ -1306,6 +1310,14 @@ export interface ToolProvider {
    *  provider's voice/model settings (tts.<key>.*). Absent on other toolsets
    *  and older backends. */
   tts_provider?: string
+  /** STT toolset only: the provider key written to stt.provider when this row is selected ('nous'
+   *  for the managed row instead), doubling as its stt.<key>.* section. Plugin rows carry their
+   *  registered name. Absent on other toolsets and older backends. */
+  stt_provider?: string
+  /** A credential the runtime also accepts instead of this row's sign-in (xAI's XAI_API_KEY). */
+  alt_env_vars?: ToolEnvVar[]
+  /** Managed (Nous) rows that need auth: signed out, or signed in on a plan without this feature. */
+  auth_detail?: 'signed_out' | 'not_entitled'
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]
@@ -1333,6 +1345,13 @@ export interface ToolsetConfig {
    *  Tool Gateway (billed to the subscription) instead of the user's own key. */
   search_via_nous?: boolean
   extract_via_nous?: boolean
+  /** STT toolset only: what an unset stt.provider runs right now, as a row's selection value
+   *  ('nous' when OpenAI rides the managed gateway; 'none' when nothing can; 'disabled' when
+   *  speech-to-text is off), null for an explicit pick. Absent on older backends. */
+  stt_auto_provider?: string | null
+  /** The config keys a pick writes through `PUT .../provider` (e.g. `stt.provider`): the page
+   *  saves them only through that route. Absent on older backends. */
+  selection_keys?: string[]
 }
 
 /** Health status of a terminal execution backend row.
@@ -1948,13 +1967,15 @@ export interface CuratorStatusResponse {
   archive_after_days: number | null
 }
 
-/** `POST /api/ops/debug-share` — shareable diagnostics upload result. */
+/** `POST /api/ops/debug-share` — `hermes debug share --nous`: the bundle went privately to Nous
+ *  storage; support finds it by the staff-only view URL or, failing that, the reference id. */
 export interface DebugShareResponse {
   ok: boolean
-  urls: Record<string, string>
-  failures: Record<string, string>
+  destination: 'nous'
+  view_url: null | string
+  upload_id: null | string
+  expires_at: null | string
   redacted: boolean
-  auto_delete_seconds: number | null
 }
 
 export interface ModelAssignmentResponse {

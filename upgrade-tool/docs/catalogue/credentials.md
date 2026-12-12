@@ -433,7 +433,7 @@ Left for Hermes (A17): Preserve the original mtime of every unchanged relative-o
 
 Left for Hermes (A20): Preserve file key, ciphertext and reference. The reader prefers the file and may repoint a moved keychain vault only after successful adoption.
 - datum / scope: `vault/vault.key` / each-home; POSIX permission bits of the existing key only.
-- trigger: use of existing encrypted vault that reaches the file-key reader; not mere existence of the home. Introduced: 0.21.2. Last carried: 1.0.2.
+- trigger: a modeled START reaching the file-key reader of an existing encrypted vault. Mere presence or request-time use is insufficient. Introduced: 0.21.2. Last carried: 1.0.2.
 - needed: known eligible file-key access, existing readable regular key and effective mode differs from 0600; never create a vault just to exercise the reader. A broken link/unreadable file or unknown target mode is not authorization to create a key. On a non-POSIX installation whose effective mode semantics are not established report, do not project Linux bits.
 - completion marker: same key bytes and effective 0600 where supported; not a release marker.
 
@@ -451,17 +451,17 @@ Left for Hermes (A20): Preserve file key, ciphertext and reference. The reader p
 
 ### proxy-directory-mode
 
-Fresh branch (FRESH.md §3, Files and directories): Create the private directory on actual state-helper access, not on a status probe or merely because it is absent.
-- datum / scope: `proxy/` directory metadata / each-home; trigger: Iron Proxy state opened via the state-directory helper (including reading existing mappings); not a status-only probe. Introduced: before 0.20.0. Last carried: 1.0.2.
+Fresh branch (FRESH.md §3, Files and directories): Create the private directory offline only when a modeled START reaches the writable state helper. A request or status probe does not authorize creation.
+- datum / scope: `proxy/` directory metadata / each-home; trigger: a modeled START that reaches the writable Iron Proxy state-directory helper, not a request or status-only probe. Introduced: before 0.20.0. Last carried: 1.0.2.
 - needed: missing directory on eligible helper access, or an extant eligible proxy directory on a target with POSIX mode semantics and actual mode other than 0700. Completion marker: directory mode 0700; neither its existence nor the mode dates the installation.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
 |0.20.0|1.0.2|Best-effort chmod 0700 on the actual directory; the read-only path resolver does not tighten. No recursive chmod.|`v2026.8.3:agent/proxy_sources/iron_proxy.py:365–395,1423–1426`; `v1.0.2` same `:149–160,526–528`|
 
-1. Enumerate existing H `proxy/` without reading secret values. Where used and target policy/physical target are established, compare original directory mode. Preserve every child and the directory identity; do not generate CA, edit the mapping or start the proxy.
+1. Enumerate existing H `proxy/` without reading secret values. Where a modeled START reaches the helper and target policy/physical target are established, compare original directory mode. Preserve every child and the directory identity; do not generate CA, edit the mapping or start the proxy.
 2. Apply the eligible directory creation or mode effect through transaction metadata support. Unsupported or unauthorized chmod is tolerated by the real helper; report unresolved protection without marking it complete.
-- order: before proxy mapping access; independent of .env normalization. Stopped-means-stale: none. Never-guess: if mode/link/OS semantics cannot be represented, leave/report. Non-determinism: none. Markers: no release marker. Absorbs: no directly named spec entry found. Verified: `git grep -nF 'd.chmod(0o700)' TAG -- agent/proxy_sources/iron_proxy.py` across the chain; pre-floor `v2026.7.30:agent/proxy_sources/iron_proxy.py:377–389`. Fixtures: existing 0755 proxy directory containing untouched mapping → 0700, identical content; 0700 → no-op; absent on helper access → create private directory; absent on probe → no change. Membership: 0.20.0 in all 32 target cells. Same engine metadata gap as the vault entry.
+- order: before proxy mapping access; independent of .env normalization. Stopped-means-stale: none. Never-guess: if mode/link/OS semantics cannot be represented, leave/report. Non-determinism: none. Markers: no release marker. Absorbs: no directly named spec entry found. Verified: `git grep -nF 'd.chmod(0o700)' TAG -- agent/proxy_sources/iron_proxy.py` across the chain; pre-floor `v2026.7.30:agent/proxy_sources/iron_proxy.py:377–389`. Fixtures: existing 0755 proxy directory containing untouched mapping → 0700, identical content; 0700 → no-op; absent on modeled START reaching helper → create private directory; absent on probe → no change. Membership: 0.20.0 in all 32 target cells. Same engine metadata gap as the vault entry.
 
 ## 4. Order within the area
 

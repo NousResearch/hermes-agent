@@ -16,7 +16,7 @@ Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger
 
 ### state-file-mode
 
-- Introduced 0.21.3. Needed: POSIX regular main, `-wal` or `-shm` with permission bits not exactly `0600`; link admission is a separate preflight, not a reason to chmod its target. Marker: those regular files private, **not** release evidence.
+- Introduced 0.21.3. Needed on a modeled START reaching this operation (irrespective of content delta): POSIX regular main, `-wal` or `-shm` with permission bits not exactly `0600`; link admission is a separate preflight, not a reason to chmod its target. Marker: those regular files private, **not** release evidence.
 
 |first|last|behaviour delta|source|
 |---|---|---|---|

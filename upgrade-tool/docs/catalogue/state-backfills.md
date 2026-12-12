@@ -256,7 +256,7 @@ Damaged input (S09): the release handles “Duplicate or coercion-colliding IDs�
 
 **Inputs (S09).** Installation data: message IDs. Release constants: by-ID SQL. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/conversation/_store/messages.py:1258` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_refusal.py:160` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_display.py:12`. If the target cannot resolve the affected input, preserve it and report the scoped S09 error, not a §4 notice.
 
-- Trigger class (b), no offline write. A real writable compacted-history or paged display read selects its own session; compaction can also reconcile that session where carried. The release checks for either missing slot on an active/compacted row in that session and never treats other sessions as pending work. Read-only legacy projection does not write. The §4 residual predicate is independent of step execution.
+- Current no-write slot pending the [EAGER](EAGER.md) follow-up. A real writable compacted-history or paged display read selects its own session; compaction can also reconcile that session where carried. The release checks for either missing slot on an active/compacted row in that session and never treats other sessions as pending work. Read-only legacy projection does not write. The §4 residual predicate is independent of step execution.
 
 | First | Last | Behaviour | Source |
 |---|---|---|---|

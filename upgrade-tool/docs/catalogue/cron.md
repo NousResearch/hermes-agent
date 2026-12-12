@@ -57,9 +57,9 @@ Damaged input (J19): the release handles a declaration without literal `'missed'
 
 Declared deviation (J23): Where the authorized live writer would refuse writes to a readable read-only SQLite original, upgrade it on a private copy and publish with the original mode kept. The release opens the actual path and runs its initializer, closing and propagating a failed write (`v1.0.2:hermes_cli/sqlite_util.py:42–66`); there is no staged write fallback. This does not authorize an otherwise unproved open.
 
-**INTERIM LAUNCH PREMISE — pending the project owner's confirmation.** The offline passes follow this interim rule today: use the shared launch-scope resolver and represent a scheduler-owning boot only where this home's existing execution ledger establishes one. Unknown or absent evidence means no start-triggered write and no store created from nothing; do not infer a scheduler launch from a bare home, job list, incidental file or supervisor child marker. This scopes offline `executions-open`: the release can create an empty ledger on reached recovery; incident storage has a separate owner and idle recovery does not open it. See [gateway §3](gateway.md#delivery-create-base) for the corresponding gateway premise.
+**Launch premise — decided 2026-12-12.** Use the shared launch-scope resolver and represent a scheduler-owning boot only where this home's existing execution ledger establishes one. Unknown or absent evidence means no start-triggered write and no store created from nothing; do not infer a scheduler launch from a bare home, job list, incidental file or supervisor child marker. This scopes offline `executions-open`: the release can create an empty ledger on reached recovery; incident storage has a separate owner and idle recovery does not open it. See [gateway §3](gateway.md#delivery-create-base) for the corresponding gateway premise.
 
-`cron/executions.db`, open of executions and **separate** open of incidents. Release declaration: reached recovery open initializes or completes the table/indexes; a separately reached incident open can declare `alerted_at`. Offline authorize execution-ledger writes only under the interim premise and do not initiate an incident open from bare scheduler idle recovery. For already-existing execution tables the alterations below have their own predicates; don't run two row migrations. No fresh historical incidents, outcomes or receipts.
+`cron/executions.db`, open of executions and **separate** open of incidents. Release declaration: reached recovery open initializes or completes the table/indexes; a separately reached incident open can declare `alerted_at`. Offline authorize execution-ledger writes only under the launch premise and do not initiate an incident open from bare scheduler idle recovery. For already-existing execution tables the alterations below have their own predicates; don't run two row migrations. No fresh historical incidents, outcomes or receipts.
 
 **Incident declaration only — class (c).** On an existing admitted execution ledger, from 0.20.6, pull in only the tagged DDL/index declaration, never the incident opener's journal, header or mode changes. Eligible: no object named `cron_incidents`, or an ordinary rowid table matching a carried tagged declaration (base shape through 0.21.3; from 0.21.4 also the target shape with nullable `alerted_at`, whether fresh or appended). Only the named stock indexes may be ensured when absent; an incompatible object under a required table/index name, missing stock column, or foreign declaration is untouched, without a hold or report, and does not block execution work. A failure during eligible declaration keeps the tagged committed prefix and reports the rest owed. Idle execution recovery selects executions only; incident readers initialize before first query, so absence and empty declaration behave the same until reached use (empty list, missing ID, zero count). Invalid filter shortcuts do not inspect either shape. `v2026.8.27:cron/incidents.py:81–128,262–301`; `v2026.9.21:cron/incidents.py:75–98`; `v1.0.2:cron/incidents.py:63–111,281–310`, `cron/executions.py:503–519`.
 
@@ -160,7 +160,7 @@ Declared deviation (J23): Upgrade a readable read-only original on a private cop
 
 Left for Hermes (J18): Preserve delivering rows, job JSON, execution identity and tombstones. Real drain, not DDL, fences an abandoned holder as unknown without resend and attempts applicable write-back. This is not a legacy suppression.
 
-Fresh branch (FRESH.md §3, Other store opens): A real transaction initializes an absent store through the same complete schema and index path. An idle drain alone does not. A proved J15 lookup qualifies even on a miss.
+Fresh branch (FRESH.md §3, Other store opens): The release initializes an absent store at a live transaction. Offline, no request-only creation or chmod; the fixed declaration in an admitted existing store is tracked in EAGER. A proved J15 lookup qualifies even on a miss.
 
 `cron/deliveries.db`, queue open. Needed: fresh queue transaction or existing queue DB missing either table or `deliveries.for_failure`.
 
@@ -176,7 +176,7 @@ Fresh branch (FRESH.md §3, Other store opens): A real transaction initializes a
 
 ### notepad-declared-schema
 
-Fresh branch (FRESH.md §3, Other store opens): A real transaction initializes an absent store through the same complete schema and index path. An idle drain alone does not.
+Fresh branch (FRESH.md §3, Other store opens): The release initializes an absent store at a live transaction. Offline, no request-only creation or chmod; the fixed declaration in an admitted existing store is tracked in EAGER.
 
 `cron/notepad.db`, open of notepad; needed: a fresh notes transaction or an existing DB lacking `cron_notepad`.
 

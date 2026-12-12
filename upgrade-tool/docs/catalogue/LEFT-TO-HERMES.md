@@ -952,13 +952,13 @@ Evidence: `v1.0.2:apps/desktop/src/store/keep-awake.ts:27` · `v1.0.2:apps/deskt
 
 ### D09 — Desktop metrics split
 
-**STILL-WORKS-IF** · `home-layout.md:336; R369` · Z; same-path witness 0.23.4 · Desktop / original client. Needs: renderer.
+**STILL-WORKS-IF** · `home-layout.md:336; R369` · 1.0.0+ · Desktop / original client. Needs: renderer and current UTC day.
 
 Keep today/pending and existing day keys. Client preserves modern days and removes aggregate only after day/meta readback. Separate from home metrics-counter-resource-key.
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
-Evidence: `v1.0.2:apps/desktop/src/store/desktop-metrics.ts:837` · `v0.23.4:apps/desktop/src/store/desktop-metrics.ts:1258` · `v1.0.2:apps/desktop/src/store/desktop-metrics.ts:875`.
+Evidence: `v1.0.2:apps/desktop/src/store/desktop-metrics.ts:837` · `v1.0.0:apps/desktop/src/store/desktop-metrics.ts:834–867` · `v1.0.2:apps/desktop/src/store/desktop-metrics.ts:875`.
 
 ### D10 — Synced preferences
 
@@ -1230,7 +1230,7 @@ Evidence: `v1.0.2:gateway/session_recovery.py:160` · `v1.0.2:gateway/session_re
 
 **STILL-WORKS-IF** · live feature request/read; no offline write.
 
-`telegram-open` is no-write. In 1.0.2 a real enable/bind/preparation or missing-`profile_name` feature read still rebuilds stock v1/v2 tables; an already profiled table with a non-canonical or missing FK is not rebuilt. Missing tables read empty. No notice. See [gateway §3](gateway.md#telegram-topics-v2).
+`telegram-open` is no-write in this round’s plan; see [EAGER](EAGER.md) for existing topic families. In 1.0.2 a real enable/bind/preparation or missing-`profile_name` feature read still rebuilds stock v1/v2 tables; an already profiled table with a non-canonical or missing FK is not rebuilt. Missing tables read empty. No notice. See [gateway §3](gateway.md#telegram-topics-v2).
 
 ### G09 — Unresolved handoff lane
 
@@ -1606,7 +1606,7 @@ Evidence: `v1.0.2:persistence/sqlite/conversation/_store/rules.py:41` · `v1.0.2
 
 **STILL-WORKS** · `state-backfills.md:292` · Z; same-path witness 1.0.0 · CLI, TUI or first feature use. Needs: actual read.
 
-Legacy paging and dedup project without slots. No conversion consumes a rendered result; writable repair separate.
+Legacy paging and dedup can project without slots. No conversion consumes a rendered result. The separate deterministic writable repair is eligible under [EAGER](EAGER.md); no fallback read is replayed.
 
 Evidence: `v1.0.2:persistence/sqlite/conversation/_store/legacy_display.py:12` · `v1.0.2:persistence/sqlite/conversation/_store/messages.py:1669` · `v1.0.0:persistence/sqlite/conversation/_store/legacy_display.py:11`.
 
@@ -1788,7 +1788,7 @@ Evidence: `v1.0.2:gateway/platforms/api_server_run_idempotency.py:139` · `v1.0.
 
 **STILL-WORKS-IF** · `other-stores.md:112–116,242; P1104` · F+ · CLI, TUI or first feature use. Needs: enabled and permitted host.
 
-Keep gated store or absence. Off since 0.21.2 or denied hosted artifacts since 0.23.2 can skip even open. Real permitted use initializes schema and reads prior events; no migration needs fresh evidence.
+Do not seed an absent store or synthesize evidence. The [EAGER](EAGER.md) audit separates recognizable partial-store declarations from the current no-write slot. Off since 0.21.2 or denied hosted artifacts since 0.23.2 can skip even open. Real permitted use initializes schema and reads prior events; no migration needs fresh evidence.
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 

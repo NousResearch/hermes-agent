@@ -6,7 +6,7 @@ Normative input: the ten **current** catalogue membership tables (§5), not hist
 
 Read this list together with the linked §3 entries: their variant-specific inputs, outputs, guards, external input policy and completion tests are part of each pass contract. For a single slot retain its original file/row plus that variant’s working state. For a group retain all first-add flags, original stamp and current staged rows until the entire group finishes. Ordinary passes finish when the single tagged traversal/initializer returns and its eligible output predicates hold. No commit for an unchanged image. For families, finish **each eligible member**, not just the first; missing evidence is owed, not successful conversion. Use installation data, the target’s tagged constants and the conversion-time machine facts it actually reads on the installation host. Do not substitute ambient launch settings, another machine’s facts or historical guesses. No network, servers, keychains, peers, notifier/worker claims or model calls. Multiple files participate only if each path and level can be admitted to the same engine transaction: preflight all, stage all, verify all, commit or recover as one migration. Otherwise leave all dependent writes owed. The only external participant here is the explicitly authorized Hermes OS-user marker for `welcome-guest` (§6). Enumerate missing eligible destinations as well as existing files. Complete each required empty initializer, including parents, persistent headers, modes, seed rows and settlement; a touched path is not a completed store. Freeze the original live roster, identity, modes and legacy evidence before staging parents or markers. Apply FRESH.md §6 independently in each admitted home.
 
-**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass)): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards; a past successful run is not one of those guards. (b) LIVE REQUEST — if a live caller chooses the object or content, register the variant but make no offline write. (c) LAZY — pull across all eligible stored data only if the write depends solely on stored inputs and release constants, **and** early execution leaves the target's treatment of not-yet-touched data unchanged. Trace readers both at TO and 1.0.2. Live Git, out-of-installation filesystem state, a network peer, a connected adapter or a live object choice is not a deterministic lazy input; failing either test means (b). A suboperation of a reproduced START uses the actual selected object within that pass, not an independent sweep. See [other-stores §3](other-stores.md#3-routines) for the mode and tolerated declaration boundaries.
+**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass), decided 2026-12-12): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards. A gateway or scheduler start must be established by installation data; never assume a default-home boot. (b) LIVE REQUEST — do not reproduce the caller’s action, selection, acknowledgement or claim, or substitute unavailable facts. (c) LAZY → EAGER — convert every eligible stored subject to the exact tagged result when it depends only on stored inputs and release constants, even if early conversion changes what a target reader sees. A request that merely reaches a deterministic conversion is not an input to it. Trace readers at TO and 1.0.2. File mode changes belong only to a modeled START that reaches them, even on complete stores; no request-only store creation. See [EAGER](EAGER.md) for the ruling crosswalk and pending implementation changes, and [other-stores §3](other-stores.md#3-routines) for declaration boundaries.
 
 The `Datum:` line identifies a fixed home-relative path, a family enumeration rule or a tree directory. Family and tree bindings enumerate independently level-checked members. For a fixed primary with companion writes, check all participant levels before applying the pass.
 
@@ -240,7 +240,7 @@ Datum: family mcp-tokens/<safe>.json; enumerate actual enabled configured server
 ### Pass `vault-key`
 Datum: fixed vault/vault.key
 **each-home** · file tree · vault/vault.key  
-**Trigger:** existing encrypted vault key read. 
+**Trigger:** Class (a) only for mode repair: a modeled START reaches the existing encrypted vault file-key reader. Mere vault use or file presence does not authorize chmod or creation.
 
 **Operations / exact per-variant input, side effects and termination:** [vault-file-key-mode](credentials.md#vault-file-key-mode).
 
@@ -249,7 +249,7 @@ Datum: fixed vault/vault.key
 ### Pass `proxy-mode`
 Datum: fixed proxy
 **each-home** · file tree · proxy/  
-**Trigger:** proxy state-directory access. 
+**Trigger:** Class (a) only for mode repair and provisioning: a modeled START reaches the writable proxy state-directory helper. No status-only or request-only create/chmod.
 
 **Operations / exact per-variant input, side effects and termination:** [proxy-directory-mode](credentials.md#proxy-directory-mode).
 
@@ -285,7 +285,7 @@ Datum: fixed projects.db
 ### Pass `executions-open`
 Datum: fixed cron/executions.db
 **each-home** · sqlite connection · cron/executions.db  
-**Trigger:** Class (a), established scheduler-owning boot only under the cron §3 interim premise; existing execution ledger required. Incident DDL alone is class (c), on that ledger and only for an absent or tagged shape, independently of idle recovery. Apply J22/J23 on authorized work.
+**Trigger:** Class (a), established scheduler-owning boot only under the cron §3 launch premise; existing execution ledger required. Incident DDL alone is class (c), on that ledger and only for an absent or tagged shape, independently of idle recovery. Apply J22/J23 on authorized work.
 
 **Operations / exact per-variant input, side effects and termination:** [executions-declared-schema](cron.md#executions-declared-schema), [executions-widen-status](cron.md#executions-widen-status), [executions-handoff-columns](cron.md#executions-handoff-columns), [executions-delivery-outcome](cron.md#executions-delivery-outcome), [executions-occurrence-column](cron.md#executions-occurrence-column), [executions-progress-column](cron.md#executions-progress-column).
 
@@ -294,7 +294,7 @@ Datum: fixed cron/executions.db
 ### Pass `deliveries-open`
 Datum: fixed cron/deliveries.db
 **each-home** · sqlite connection · cron/deliveries.db  
-**Trigger:** delivery queue open. An idle start alone does not create this family. Include the nested J15 transaction from 1.0.0, not a speculative queue creation before disposition.
+**Trigger:** delivery queue open. An idle start does not create this family. From 1.0.0 a modeled scheduler START that actually reaches the nested J15 lookup follows the tagged queue opener, including its creation or mode branch when reached. Outside a modeled START, no request-only creation or chmod. See EAGER for separate existing-store declarations.
 
 **Operations / exact per-variant input, side effects and termination:** [deliveries-widen-status](cron.md#deliveries-widen-status), [delivery-tombstones-widen-status](cron.md#delivery-tombstones-widen-status), [deliveries-declared-schema](cron.md#deliveries-declared-schema).
 
@@ -303,7 +303,7 @@ Datum: fixed cron/deliveries.db
 ### Pass `notepad-open`
 Datum: fixed cron/notepad.db
 **each-home** · sqlite connection · cron/notepad.db  
-**Trigger:** cron notepad open. An idle start alone does not create this family.
+**Trigger:** cron notepad open; fixed declarations in an admitted existing store (EAGER). No offline request-only creation or mode change.
 
 **Operations / exact per-variant input, side effects and termination:** [notepad-declared-schema](cron.md#notepad-declared-schema).
 
@@ -321,7 +321,7 @@ Datum: fixed state.db
 ### Pass `responses-open`
 Datum: fixed response_store.db
 **each-home** · sqlite connection · response_store.db  
-**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no response-store constructor writes and no API payload sweep. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement, not on all existing stores.
+**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no response-store constructor group or API payload sweep; see EAGER for separate existing-store declarations. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement, not on all existing stores.
 
 **Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement).
 
@@ -339,7 +339,7 @@ Datum: fixed runs_idempotency.db
 ### Pass `verification-open`
 Datum: fixed verification_evidence.db
 **each-home** · sqlite connection · verification_evidence.db  
-**Trigger:** Class (b), permitted live evidence/status use only. No offline open or mutation and no idle seed. Generic updater snapshot copy of an existing ledger is a separate, unassigned operation (WRITERS §2).
+**Trigger:** current variant stays no-write this round; see EAGER for existing partial-ledger declarations. Permitted live evidence/status use does not authorize absent seed or repeated opener effects. Generic updater snapshot copy of an existing ledger is a separate, unassigned operation (WRITERS §2).
 
 **Operations / exact per-variant input, side effects and termination:** [verification-schema](other-stores.md#verification-schema).
 
@@ -411,7 +411,7 @@ Datum: family the authorized OS-user Hermes marker and the bound current, root a
 ### Pass `resume-import`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** TUI resume miss on known request. Read donor session graph and destination lookup; copy only proven requested lineage, destination projects.db if required, stage donor retirement fences in same transaction. Read-only if recipient or original caller unknown.
+**Trigger:** TUI resume miss on known request. Read donor session graph and destination lookup; the tagged live request copies only the proven requested lineage and retires the donor in the same operation. D1 does not synthesize the request; D2 does not create its request-only Projects registry offline.
 
 **Operations / exact per-variant input, side effects and termination:** [sessions-stranded-lineage](state-backfills.md#sessions-stranded-lineage).
 
@@ -456,7 +456,7 @@ Datum: fixed state.db
 ### Pass `native-adoption`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** proven native actor access. 
+**Trigger:** Class (b), live native actor selects the legacy session and claims authority. No offline write by D1.
 
 **Operations / exact per-variant input, side effects and termination:** [local-adopt-legacy-session](gateway.md#local-adopt-legacy-session).
 
@@ -465,7 +465,7 @@ Datum: fixed state.db
 ### Pass `telegram-open`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** Class (b), no offline write at any target. Live enable/bind/preparation or qualifying active-feature read only; table existence or idle start proves neither.
+**Trigger:** current variant stays no-write this round; see EAGER for existing-topic conversion. Actual enable/bind and absent family creation remain class (b).
 
 **Operations / exact per-variant input, side effects and termination:** [telegram-topics-v2](gateway.md#telegram-topics-v2), [telegram-topics-v3](gateway.md#telegram-topics-v3).
 
@@ -484,7 +484,7 @@ Datum: fixed state.db
 ### Pass `room-open`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** room repository open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row. Include router claims DDL only at a real router operation. See FRESH.md §3.
+**Trigger:** room repository open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include only modeled START opens in FRESH.md §§2–3, even on an empty admitted home, when that start is itself a creator. No request-only DB creation. Router claim/release stays live; see EAGER for separate fixed DDL in an already admitted hosted store. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-reconcile-authority](gateway.md#rooms-reconcile-authority), [rooms-import-pre-isolation](gateway.md#rooms-import-pre-isolation).
 
@@ -520,7 +520,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-policy`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** policy service open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
+**Trigger:** policy service open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. First creation is allowed only at a modeled START that actually creates the store (FRESH.md §§2–3); no request-only creation.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-policy-schema](gateway.md#rooms-policy-schema).
 
@@ -619,7 +619,7 @@ Datum: fixed cron/suggestions.json
 ### Pass `notify-identity`
 Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
 **root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
-**Trigger:** matching platform subscription. 
+**Trigger:** Class (b), matching platform subscription supplies the authoritative identity. No offline write.
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-notify-identity-fill](kanban.md#kanban-notify-identity-fill).
 
@@ -646,7 +646,7 @@ Datum: fixed state.db
 ### Pass `acp-cwd`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** ACP session manager open. 
+**Trigger:** ACP session manager open; class (c) whole-store promotion from stored session fields (EAGER).
 
 **Operations / exact per-variant input, side effects and termination:** [sessions-acp-cwd](state-backfills.md#sessions-acp-cwd).
 
@@ -664,7 +664,7 @@ Datum: fixed state.db
 ### Pass `display-read`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** writable paged history read. 
+**Trigger:** tagged writable paged history repair. Current variant stays no-write until the EAGER follow-up.
 
 **Operations / exact per-variant input, side effects and termination:** [messages-display-slots](state-backfills.md#messages-display-slots).
 
@@ -745,7 +745,7 @@ Datum: tree .
 ### Pass `install-identity`
 Datum: fixed install_id
 **root** · file tree · install_id
-**Trigger:** The dashboard or another supported consumer actually requests installation identity. Use the consumer’s original evidence. Reuse a valid ID. On a proved mint branch publish the target private UUID file and reread it. Do not replace unreadable evidence or use a new ID to establish historical ownership.
+**Trigger:** A modeled START reaches installation identity lookup; request-only creation is not reproduced. Use the consumer’s original evidence. Reuse a valid ID. On a proved mint branch publish the target private UUID file and reread it. Do not replace unreadable evidence or use a new ID to establish historical ownership.
 
 **Operations / exact per-variant input, side effects and termination:** [install-create-id](home-layout.md#install-create-id), [install-publish-identity](home-layout.md#install-publish-identity).
 

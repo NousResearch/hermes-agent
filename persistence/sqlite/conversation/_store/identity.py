@@ -4,9 +4,11 @@
 from __future__ import annotations
 import json
 from typing import Any, Mapping, MutableMapping, Optional
-from session_rules.turns import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, uid_list, coalesce_tool_call_id
+from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, uid_list, coalesce_tool_call_id, message_uid_or_none,
+)
 from persistence.sqlite._state.common import _json_or
-from persistence.sqlite.conversation._store.rules import TOOL_CALL_UID
+from persistence.sqlite.conversation._store.rules import TOOL_CALL_UID, coerce_epoch
 
 
 def _live_or_column(msg: Mapping[str, Any], live_key: str, column: str) -> Any:
@@ -106,3 +108,75 @@ def _stable_tool_key(row: Any) -> Optional[tuple[Any, ...]]:
     if call_ids and all(call_ids):
         return ("assistant", None, row["timestamp"], row["tool_call_id"], call_ids, row["tool_name"])
     return None
+
+
+def _live_row_is_active(row: Any) -> bool:
+    """True unless a custom row explicitly marks itself inactive."""
+    keys = getattr(row, "keys", None)
+    if callable(keys) and "active" in keys():
+        return bool(row["active"])
+    if isinstance(row, dict):
+        return bool(row.get("active", 1))
+    return True
+
+
+def _live_row_timestamp(row: Any) -> Optional[float]:
+    """Epoch timestamp from column 6 of a live identity row when present and valid."""
+    if len(row) <= 6:
+        return None
+    return coerce_epoch(row[6], field="message timestamp")
+
+
+def _stamp_matched_live_row(msg: MutableMapping[str, Any], row: Any) -> None:
+    """Stamp ``_row_id``, ``message_uid``, and original ``timestamp`` from a matched live row."""
+    msg["_row_id"] = row[0]
+    if row[5]:
+        msg[MESSAGE_UID] = row[5]
+    row_ts = _live_row_timestamp(row)
+    if row_ts is not None and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None:
+        msg["timestamp"] = row_ts
+
+
+def _find_matching_live_candidate(
+    candidates: list[tuple[int, Any]], msg_uid: Optional[str], msg_ts: Optional[float], min_pos: int = 0
+) -> Optional[int]:
+    """Index of the first unconsumed live candidate compatible with *msg_uid*/*msg_ts* at/after *min_pos*."""
+    for idx, (pos, row) in enumerate(candidates):
+        if pos < min_pos:
+            continue
+        if msg_uid is not None and row[5] != msg_uid:
+            continue
+        row_ts = _live_row_timestamp(row)
+        if msg_ts is not None and row_ts is not None and msg_ts != row_ts:
+            continue
+        return idx
+    return None
+
+
+def _stamp_carried_live_suffix(
+    live: list[Any], messages: list[dict[str, Any]], identity_fn: Any,
+) -> None:
+    """Match carried rows beyond the contiguous prefix against remaining active *live* rows."""
+    by_identity: dict[tuple, list[tuple[int, Any]]] = {}
+    for pos, row in enumerate(live):
+        if _live_row_is_active(row):
+            ident = identity_fn(row[1], row[2], row[3], row[4], decode_row=True)
+            by_identity.setdefault(ident, []).append((pos, row))
+    if not by_identity:
+        return
+    min_pos = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        ident = identity_fn(msg.get("role", "unknown"), msg.get("content"), msg.get("tool_call_id"),
+                            msg.get("tool_calls"), decode_row=False)
+        candidates = by_identity.get(ident)
+        if not candidates:
+            continue
+        match_idx = _find_matching_live_candidate(
+            candidates, message_uid_or_none(msg), coerce_epoch(msg.get("timestamp"), field="message timestamp"),
+            min_pos)
+        if match_idx is not None:
+            pos, row = candidates.pop(match_idx)
+            _stamp_matched_live_row(msg, row)
+            min_pos = pos + 1

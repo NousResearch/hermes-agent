@@ -171,3 +171,30 @@ def test_sideload_rejects_non_gguf(client, tmp_path):
     src.write_bytes(b"nope")
     r = client.post("/api/local-models/sideload", json={"path": str(src)})
     assert r.status_code == 422
+
+
+def test_get_json_uses_the_current_proxy_not_the_first_one(monkeypatch):
+    """A proxy that starts after the gateway must be used: each HF call reads the proxy
+    settings again instead of keeping urlopen's process-wide opener from the first call."""
+    import io
+    import urllib.request
+
+    from hermes_cli.local_runtime import hf_browse
+
+    seen = []
+
+    def fake_open(self, req, data=None, timeout=None):
+        # A ProxyHandler with no proxies has no *_open methods, so build_opener leaves it out.
+        proxy = next((h for h in self.handlers if isinstance(h, urllib.request.ProxyHandler)), None)
+        seen.append(proxy and proxy.proxies.get("https"))
+        return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(hf_browse, "_CACHE", {})
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake_open)
+
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    hf_browse._get_json("https://huggingface.co/api/models?search=a")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": "http://127.0.0.1:8118"})
+    hf_browse._get_json("https://huggingface.co/api/models?search=b")
+
+    assert seen == [None, "http://127.0.0.1:8118"]

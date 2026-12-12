@@ -35,6 +35,11 @@ const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32
 const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
 const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
 const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+// Markdown documents are named like words ("README.md", "docs/DESIGN.md"), and
+// silencing them drops the subject of the sentence, so their base name is
+// spoken with folders and extension dropped. A name with digits or dots is
+// still an identifier and stays silent.
+const MARKDOWN_NAME_RE = /^(?:\S*\/)?([A-Za-z][A-Za-z-]{0,59})\.mdx?(\.*)$/i
 
 function isDenseIdentifier(token: string): boolean {
   if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
@@ -73,10 +78,18 @@ function isDenseIdentifier(token: string): boolean {
   return token.includes('/') || (hyphens >= 1 && seps >= 1)
 }
 
+function spokenIdentifier(token: string): string {
+  const markdownName = MARKDOWN_NAME_RE.exec(token)
+
+  if (markdownName) {
+    return markdownName[1] + markdownName[2]
+  }
+
+  return isDenseIdentifier(token) ? ' ' : token
+}
+
 function pruneIdentifierTokens(text: string): string {
-  return text
-    .replace(HASH_PREFIX_HEX_RE, ' ')
-    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+  return text.replace(HASH_PREFIX_HEX_RE, ' ').replace(IDENTIFIER_TOKEN_RE, spokenIdentifier)
 }
 
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/

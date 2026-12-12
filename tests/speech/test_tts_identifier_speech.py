@@ -48,6 +48,14 @@ def test_issue_repro_filenames_are_not_spoken():
     assert "Saved" in spoken
 
 
+def test_markdown_file_names_keep_their_base_name():
+    assert prepare_spoken_text("Read DESIGN.md and docs/PRODUCT.md first.") == "Read DESIGN and PRODUCT first."
+    assert prepare_spoken_text("Open ./docs/getting-started.md.") == "Open getting-started."
+    spoken = prepare_spoken_text("Saved notes-20260922.md and config.yaml here.")
+    assert "notes" not in spoken and "config" not in spoken
+    assert "Saved and here" in spoken
+
+
 def test_hash_and_uuid_summaries_do_not_spell_out():
     spoken = prepare_spoken_text(
         "Commit 73688014f78 with trace 550e8400-e29b-41d4-a716-446655440000.")

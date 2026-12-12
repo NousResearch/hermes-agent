@@ -32,7 +32,12 @@ function closeInTime(a: ChatMessage, b: ChatMessage): boolean {
 
 /** Same row on both sides: a durable or display id, one stored text row, or a shared tool call. */
 function sameRow(a: ChatMessage, b: ChatMessage): boolean {
-  if (a.id === b.id || (a.rowId !== undefined && a.rowId === b.rowId)) {
+  if (a.rowId !== undefined && b.rowId !== undefined) {
+    // Two durable rows are one row only by id: a repeated prompt ("yes") is a different turn.
+    return a.rowId === b.rowId
+  }
+
+  if (a.id === b.id) {
     return true
   }
 
@@ -49,6 +54,12 @@ function sameRow(a: ChatMessage, b: ChatMessage): boolean {
   const calls = new Set(toolCallIds(a))
 
   return calls.size > 0 && toolCallIds(b).some(id => calls.has(id))
+}
+
+function heldBy(kept: ChatMessage | undefined, message: ChatMessage): boolean {
+  const text = chatMessageText(message).trim()
+
+  return Boolean(kept && text && kept.role === message.role && chatMessageText(kept).includes(text))
 }
 
 /** The copy to render for an aligned row. The compressed side is authoritative, except where
@@ -87,6 +98,12 @@ export function mergeCompressedTranscript(compressed: ChatMessage[], previous: C
     }
 
     if (twin < 0) {
+      // A live bubble the stored copy of the previous aligned row already holds: stored history joins
+      // a tool call's interim bubble and its final reply into one bubble, live they are two.
+      if (!replaced.length && heldBy(merged.at(-1), message)) {
+        continue
+      }
+
       replaced.push(message)
 
       continue

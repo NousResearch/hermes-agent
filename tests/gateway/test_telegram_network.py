@@ -1,4 +1,3 @@
-import asyncio
 """Tests for plugins.platforms.telegram.telegram_network – fallback transport layer.
 
 Background
@@ -17,6 +16,7 @@ initialize — #87015), then fall through to the dual-stack hostname last,
 and "stick" to whichever path works.
 """
 
+import asyncio
 import contextlib
 import logging
 
@@ -676,6 +676,23 @@ class TestPostSendFailureRetiresPath:
         assert pools[1].closed and transport._sticky_ip == "149.154.167.220"
         await transport.aclose()
 
+    @pytest.mark.asyncio
+    async def test_late_body_failure_keeps_the_pin_a_replacement_pool_earned(self, monkeypatch):
+        factory, pools = _pool_factory(lambda request: httpx.Response(200, request=request, stream=_StalledBody()))
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        transport = tnet.TelegramFallbackTransport(["149.154.166.110", "149.154.167.220"], proxy=None)
+        stalled = await transport.handle_async_request(_telegram_request())
+        failed_generation = transport._fallbacks["149.154.166.110"]
+        # The path's generation is replaced and the replacement succeeds before the old body fails.
+        await transport._reset_fallback("149.154.166.110", failed_generation)
+        assert (await transport.handle_async_request(_telegram_request())).status_code == 200
+
+        with pytest.raises(httpx.ReadTimeout):
+            await stalled.aread()
+
+        assert transport._sticky_ip == "149.154.166.110"
+        assert transport._fallbacks["149.154.166.110"] is not failed_generation and not pools[2].closed
+        await transport.aclose()
 
     @pytest.mark.asyncio
     async def test_write_error_retires_pool_without_replaying_media(self, monkeypatch):

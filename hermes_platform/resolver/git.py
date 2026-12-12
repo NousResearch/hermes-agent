@@ -4,8 +4,10 @@ On macOS without Xcode Command Line Tools, ``/usr/bin/git`` exists and is execut
 spawning it pops Apple's modal "The git command requires the command line developer tools"
 dialog. Custom/Homebrew/Nix/PM git binaries live elsewhere and remain usable without CLT.
 
-Deciding that runs ``/usr/bin/xcode-select -p``, the one spawn ``hermes_platform/AGENTS.md``
-allows a lookup.
+Deciding that runs ``/usr/bin/xcode-select -p``. The one other spawn a lookup makes is
+``<git> --version`` on a non-stub candidate (macOS only, once per binary): found with the
+executable bit set is not "startable" — an x86_64-only git on Apple silicon without Rosetta
+fails every spawn with ``[Errno 86] Bad CPU type in executable``.
 """
 
 from __future__ import annotations
@@ -20,11 +22,12 @@ from typing import Callable, Literal, Mapping
 
 from hermes_platform.resolver.core import ABSENT, LookupContext, locate_command
 
-GitStatus = Literal["usable", "missing", "clt_stub"]
+GitStatus = Literal["usable", "missing", "clt_stub", "unexecutable"]
 
 APPLE_GIT_STUB = "/usr/bin/git"
 _XCODE_SELECT_PATH = "/usr/bin/xcode-select"
 _XCODE_SELECT_TIMEOUT_S = 2.0
+_GIT_VERSION_TIMEOUT_S = 5.0
 _NEGATIVE_CACHE_TTL_S = 5.0
 
 
@@ -91,9 +94,42 @@ class _CltGitCache:
 _CLT_CACHE = _CltGitCache()
 
 
+class _GitExecCache:
+    """Per-binary cache of ``<git> --version`` startability keyed by real path. Each entry is a
+    ``_CltGitCache``, so the TTL policy is the CLT one: a startable binary is trusted for the
+    process, a verdict against it expires in 5 s so reinstalling git heals without a restart."""
+
+    def __init__(self, *, negative_ttl_s: float = _NEGATIVE_CACHE_TTL_S) -> None:
+        self._negative_ttl_s = negative_ttl_s
+        self._lock = threading.Lock()
+        self._entries: dict[str, _CltGitCache] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def check(
+        self,
+        key: str,
+        probe: Callable[[], bool],
+        *,
+        cached: bool = True,
+        now_fn: Callable[[], float] = time.monotonic,
+    ) -> bool:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                entry = self._entries[key] = _CltGitCache(negative_ttl_s=self._negative_ttl_s)
+        return entry.check(probe, cached=cached, now_fn=now_fn)
+
+
+_EXEC_CACHE = _GitExecCache()
+
+
 def clear_git_usability_cache() -> None:
-    """Clear the process-wide macOS CLT git usability cache."""
+    """Clear the process-wide git usability caches (macOS CLT check and per-binary startability)."""
     _CLT_CACHE.clear()
+    _EXEC_CACHE.clear()
 
 
 def _env_lookup(env: Mapping[str, str], name: str, *, case_insensitive: bool) -> tuple[bool, str | None]:
@@ -180,6 +216,25 @@ def _probe_xcode_select_developer_dir(
     return (proc.stdout or "").strip()
 
 
+def _probe_git_starts(executable: str) -> bool:
+    """True when ``<executable> --version`` can be spawned at all; the exit status is not consulted.
+
+    Runs in the ambient environment: whether a binary can start on this machine is a property of
+    the binary, not of the env a later caller passes. ``OSError`` covers ``EBADARCH``/``ENOEXEC``
+    (wrong architecture without Rosetta), ``ENOENT`` (dangling interpreter) and ``EACCES``."""
+    try:
+        subprocess.run(
+            [executable, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_GIT_VERSION_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def _resolve_argv0_for_cwd(raw: str, cwd: str | os.PathLike[str] | None) -> str:
     if cwd is None or os.name == "nt" or os.path.isabs(raw):
         return raw
@@ -207,6 +262,10 @@ def is_git_command(
     return False
 
 
+def _is_apple_stub(executable: str | os.PathLike[str] | None, apple_stub_path: str = APPLE_GIT_STUB) -> bool:
+    return bool(executable) and os.path.realpath(os.fspath(executable)) == os.path.realpath(apple_stub_path)
+
+
 def is_usable_git_executable(
     executable: str | os.PathLike[str] | None,
     env: Mapping[str, str] | None = None,
@@ -217,15 +276,24 @@ def is_usable_git_executable(
     developer_dir_probe: Callable[[Mapping[str, str] | None], str] | None = None,
     cache: _CltGitCache | None = None,
     now_fn: Callable[[], float] = time.monotonic,
+    exec_probe: Callable[[str], bool] | None = None,
+    exec_cache: _GitExecCache | None = None,
 ) -> bool:
-    """Return True unless *executable* is macOS's uninstalled ``/usr/bin/git`` CLT stub."""
+    """Return True unless *executable* is macOS's uninstalled ``/usr/bin/git`` CLT stub or a
+    non-stub binary that cannot start on this machine."""
     if not executable:
         return False
     eff_platform = sys.platform if platform is None else platform
     if eff_platform != "darwin":
         return True
-    if os.path.realpath(os.fspath(executable)) != os.path.realpath(apple_stub_path):
-        return True
+    path = os.fspath(executable)
+    if not _is_apple_stub(path, apple_stub_path):
+        # Never started: the stub. Every other candidate gets one bounded ``--version`` spawn.
+        start_probe = exec_probe if exec_probe is not None else _probe_git_starts
+        active_exec_cache = _EXEC_CACHE if exec_cache is None else exec_cache
+        return active_exec_cache.check(
+            os.path.realpath(path), lambda: bool(start_probe(path)), cached=cached, now_fn=now_fn
+        )
     dev_dir = _effective_developer_dir(env)
     if dev_dir:
         return _has_developer_git(dev_dir)
@@ -244,8 +312,11 @@ def inspect_git(
     developer_dir_probe: Callable[[Mapping[str, str] | None], str] | None = None,
     cache: _CltGitCache | None = None,
     now_fn: Callable[[], float] = time.monotonic,
+    exec_probe: Callable[[str], bool] | None = None,
+    exec_cache: _GitExecCache | None = None,
 ) -> GitResolution:
-    """Resolve ``git`` from *env*'s effective PATH and report whether it is usable or a macOS CLT stub."""
+    """Resolve ``git`` from *env*'s effective PATH and report whether it is usable, a macOS CLT
+    stub, a binary that cannot start, or missing."""
     hit = _locate_git(env, cwd)
     if hit is None:
         return GitResolution(None, "missing", None)
@@ -258,9 +329,11 @@ def inspect_git(
         developer_dir_probe=developer_dir_probe,
         cache=cache,
         now_fn=now_fn,
+        exec_probe=exec_probe,
+        exec_cache=exec_cache,
     ):
         return GitResolution(hit, "usable", hit)
-    return GitResolution(None, "clt_stub", hit)
+    return GitResolution(None, "clt_stub" if _is_apple_stub(hit, apple_stub_path) else "unexecutable", hit)
 
 
 def resolve_usable_git(
@@ -272,8 +345,11 @@ def resolve_usable_git(
     developer_dir_probe: Callable[[Mapping[str, str] | None], str] | None = None,
     cache: _CltGitCache | None = None,
     now_fn: Callable[[], float] = time.monotonic,
+    exec_probe: Callable[[str], bool] | None = None,
+    exec_cache: _GitExecCache | None = None,
 ) -> str | None:
-    """Resolved path to a usable ``git`` on *env*'s effective PATH, or ``None`` if missing/CLT stub."""
+    """Resolved path to a usable ``git`` on *env*'s effective PATH, or ``None`` when it is missing,
+    a macOS CLT stub, or a binary that cannot start on this machine."""
     return inspect_git(
         env,
         cached=cached,
@@ -282,6 +358,8 @@ def resolve_usable_git(
         developer_dir_probe=developer_dir_probe,
         cache=cache,
         now_fn=now_fn,
+        exec_probe=exec_probe,
+        exec_cache=exec_cache,
     ).executable
 
 
@@ -292,9 +370,10 @@ def is_usable_git_command(
     cwd: str | os.PathLike[str] | None = None,
     cached: bool = True,
 ) -> bool:
-    """True when *argv0* (bare ``git`` or an explicit executable path) can run without hitting the macOS CLT stub.
+    """True when *argv0* (bare ``git`` or an explicit executable path) can run without hitting the
+    macOS CLT stub or a binary that cannot start.
 
-    Only the stub is refused. A bare git this lookup cannot find is left to the launch to report:
+    Only those two are refused. A bare git this lookup cannot find is left to the launch to report:
     CreateProcess searches the parent's PATH and execvp follows a relative entry from the child's
     cwd, so "not found from here" is not proof the launch fails."""
     if not argv0:
@@ -304,4 +383,4 @@ def is_usable_git_command(
         return False
     if os.sep in raw or (os.altsep and os.altsep in raw):
         return is_usable_git_executable(_resolve_argv0_for_cwd(raw, cwd), env, cached=cached)
-    return inspect_git(env, cwd=cwd, cached=cached).status != "clt_stub"
+    return inspect_git(env, cwd=cwd, cached=cached).status not in ("clt_stub", "unexecutable")

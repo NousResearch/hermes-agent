@@ -10,12 +10,14 @@ import sys
 from functools import partial
 from pathlib import Path
 from shlex import quote
+from typing import Any
 
 import pytest
 
 from hermes_platform.resolver.git import (
     GitResolution,
     _CltGitCache,
+    _GitExecCache,
     _probe_xcode_select_developer_dir,
     clear_git_usability_cache,
     inspect_git,
@@ -428,6 +430,115 @@ def test_spawn_guard_refuses_only_the_clt_stub_not_a_git_it_cannot_find(tmp_path
     empty.mkdir()
     assert is_usable_git_command("git", {"PATH": str(empty)})
     assert is_usable_git_command("git", {"PATH": ""})
+
+
+# ── A git that is found and executable-bit set but cannot start (x86_64-only binary on Apple
+#    silicon without Rosetta: every spawn dies with ``[Errno 86] Bad CPU type in executable``) ──
+
+_BROKEN_SHEBANG = "#!/nonexistent/interp/git\n"
+
+
+def _exec_kwargs(tmp_path, **overrides) -> dict[str, Any]:
+    kwargs = dict(
+        platform="darwin",
+        apple_stub_path=str(tmp_path / "usr_bin" / "git"),
+        developer_dir_probe=lambda _env: "",
+        cache=_CltGitCache(),
+        exec_cache=_GitExecCache(),
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+@pytest.mark.platforms("posix")
+def test_macos_git_that_cannot_start_is_unexecutable_not_usable(tmp_path):
+    broken = _make_exe(tmp_path / "local" / "bin" / "git", _BROKEN_SHEBANG)
+    env = {"PATH": str(broken.parent)}
+
+    res = inspect_git(env, **_exec_kwargs(tmp_path))
+    assert res == GitResolution(executable=None, status="unexecutable", raw_path=str(broken))
+    assert res.usable is False
+    assert resolve_usable_git(env, **_exec_kwargs(tmp_path)) is None
+
+
+@pytest.mark.platforms("posix")
+def test_healthy_git_is_probed_once_then_trusted_for_the_process(tmp_path):
+    git = _make_exe(tmp_path / "homebrew" / "bin" / "git")
+    env = {"PATH": str(git.parent)}
+    probed = []
+    exec_cache = _GitExecCache()
+
+    def probe(path):
+        probed.append(path)
+        return True
+
+    kwargs = dict(exec_probe=probe, exec_cache=exec_cache)
+    assert is_usable_git_executable(git, env, **_exec_kwargs(tmp_path, **kwargs))
+    assert is_usable_git_executable(git, env, **_exec_kwargs(tmp_path, **kwargs))
+    assert probed == [str(git)]
+    assert is_usable_git_executable(git, env, **_exec_kwargs(tmp_path, **kwargs), cached=False)
+    assert probed == [str(git), str(git)]
+
+
+@pytest.mark.platforms("posix")
+def test_unexecutable_verdict_expires_so_a_repaired_git_heals_without_restart(tmp_path):
+    broken = _make_exe(tmp_path / "local" / "bin" / "git", _BROKEN_SHEBANG)
+    env = {"PATH": str(broken.parent)}
+    now = [100.0]
+    kwargs: dict[str, Any] = dict(apple_stub_path=str(tmp_path / "usr_bin" / "git"), exec_cache=_GitExecCache(), now_fn=lambda: now[0])
+
+    assert not is_usable_git_executable(broken, env, platform="darwin", **kwargs)
+
+    _make_exe(broken, "#!/usr/bin/env bash\nexit 0\n")
+    now[0] = 104.0
+    assert not is_usable_git_executable(broken, env, platform="darwin", **kwargs)
+    now[0] = 106.0
+    assert is_usable_git_executable(broken, env, platform="darwin", **kwargs)
+    now[0] = 10**9
+    assert is_usable_git_executable(broken, env, platform="darwin", **kwargs)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("other_platform", ["linux", "win32"])
+def test_non_macos_platform_never_runs_exec_probe(tmp_path, other_platform):
+    broken = _make_exe(tmp_path / "local" / "bin" / "git", _BROKEN_SHEBANG)
+
+    def fail_probe(_path):
+        raise AssertionError("the --version probe must only run on darwin")
+
+    assert is_usable_git_executable(
+        broken, {"PATH": str(broken.parent)}, **_exec_kwargs(tmp_path, platform=other_platform, exec_probe=fail_probe)
+    )
+
+
+@pytest.mark.platforms("posix")
+def test_apple_stub_is_never_started_by_the_exec_probe(tmp_path):
+    stub = _make_exe(tmp_path / "usr_bin" / "git")
+    dev_dir = tmp_path / "clt"
+    _make_exe(dev_dir / "usr" / "bin" / "git")
+
+    def fail_probe(_path):
+        raise AssertionError("the CLT stub must never be spawned: it opens Apple's install dialog")
+
+    assert is_usable_git_executable(
+        stub, {"PATH": str(stub.parent), "DEVELOPER_DIR": str(dev_dir)},
+        **_exec_kwargs(tmp_path, apple_stub_path=str(stub), exec_probe=fail_probe),
+    )
+    assert not is_usable_git_executable(
+        stub, {"PATH": str(stub.parent)},
+        **_exec_kwargs(tmp_path, apple_stub_path=str(stub), exec_probe=fail_probe),
+    )
+
+
+@pytest.mark.platforms("macos")
+def test_spawn_guard_refuses_a_git_that_cannot_start(tmp_path):
+    from hermes_platform.resolver.git import is_usable_git_command
+
+    clear_git_usability_cache()
+    broken = _make_exe(tmp_path / "local" / "bin" / "git", _BROKEN_SHEBANG)
+    env = {"PATH": str(broken.parent)}
+    assert is_usable_git_command(str(broken), env, cached=False) is False
+    assert is_usable_git_command("git", env, cached=False) is False
 
 
 def test_is_git_command_matches_only_git():

@@ -432,6 +432,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
+        "resource_param": cfg.get("resource_param", True),
         "configured_client_id": cfg.get("client_id") or None,
         "configured_client_secret": cfg.get("client_secret") or None,
         **_auth_flows.cimd_provider_kwargs(cfg),
@@ -476,6 +477,11 @@ class _ProviderEntry:
             self.config_fingerprint = _config_fingerprint(self.oauth_config)
 
 
+def _drop_resource_param(protocol_version: str | None = None) -> bool:
+    """Context-level opt-out for ``oauth.resource_param: false``."""
+    return False
+
+
 class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
 
@@ -489,6 +495,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         hermes_home: str = "",
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
+        resource_param: bool = True,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -496,6 +503,18 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
+        # oauth.resource_param — RFC 8707 resource indicators are optional, and some servers advertise
+        # protected-resource metadata yet answer `invalid_target` to every `resource` value.
+        self._hermes_resource_param = resource_param
+        if not resource_param:
+            # The SDK decides whether to send RFC 8707 `resource` by calling the context,
+            # so the opt-out has to land on the context instance.
+            context = getattr(self, "context", None)
+            if context is not None:
+                try:
+                    context.should_include_resource_param = _drop_resource_param
+                except Exception:  # pragma: no cover -- a future SDK may freeze or slot the context
+                    pass
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
@@ -514,6 +533,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # The live metadata document and the server it was fetched for, recorded when the document is
         # installed (``_hermes_metadata_label``): (document, recorded at all, server or None without PRM).
         self._hermes_metadata_labelled: tuple[Any, bool, str | None] = (None, False, None)
+
+    def should_include_resource_param(self, protocol_version: str | None = None) -> bool:
+        """Honor ``oauth.resource_param: false`` before the SDK rule (PRM present -> send it)."""
+        if not getattr(self, "_hermes_resource_param", True):
+            return False
+        parent = getattr(super(), "should_include_resource_param", None)
+        if parent is not None:
+            return bool(parent(protocol_version))
+        context = getattr(self, "context", None)
+        ctx_fn = getattr(context, "should_include_resource_param", None)
+        return bool(ctx_fn(protocol_version)) if ctx_fn is not None else False
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None

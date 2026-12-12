@@ -83,6 +83,13 @@ model_catalog:
 
 Set `enabled: false` to disable remote fetch entirely and always use the in-repo snapshot (this also disables the gateway's background refresh). `ttl_minutes` sets both the cache lifetime and the gateway refresh cadence; the legacy `ttl_hours` key is still honoured if you set it explicitly.
 
+Provider and custom-endpoint discovery has a separate freshness window.
+Set `model_catalog.provider_models_ttl_minutes` (default 60, bounded to
+1 minute–7 days) to change it without changing the curated manifest cadence.
+A stale catalog can still serve while it refreshes in the background. A change
+to a custom endpoint's explicitly declared model IDs invalidates its cached
+catalog immediately; Hermes's own persisted discovery does not count as a declaration.
+
 ### Per-provider override URLs
 
 Third parties can self-host their own curation list using the same schema. Point a provider at a custom URL:

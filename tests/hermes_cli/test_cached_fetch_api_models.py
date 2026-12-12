@@ -455,3 +455,102 @@ class TestProbeApiModelsNegativeCache:
         ok = mod.probe_api_models("", "https://blackhole.invalid/v1", timeout=1.0)
         assert ok["models"] == ["m1"]
         assert key not in mod._probe_neg_cache  # recovery is not masked by the stale entry
+
+
+class TestConfigOwnedCatalogTTL:
+    """A relay that owns the exposed model set (magpie, LiteLLM, in-house gateway) rewrites
+    ``providers.<name>.models`` on its own schedule, so two knobs keep the picker honest:
+    a configurable TTL and a fingerprint salted with the declared list."""
+
+    def test_ttl_comes_from_model_catalog_config(self, monkeypatch):
+        import hermes_cli.config as config_mod
+        import hermes_cli.models as mod
+
+        monkeypatch.setattr(
+            config_mod, "load_config_readonly", lambda *a, **k: {"model_catalog": {"provider_models_ttl_minutes": 1}}
+        )
+        assert mod.provider_models_cache_ttl_seconds() == 60
+
+    def test_ttl_is_clamped_and_bad_values_fall_back_to_one_hour(self, monkeypatch):
+        import hermes_cli.config as config_mod
+        import hermes_cli.models as mod
+
+        for raw, expected in (
+            (0, 3600), (True, 3600), ("nope", 3600), ("nan", 3600), ("inf", 3600),
+            (0.5, 60), (999999, mod._PROVIDER_MODELS_STALE_SERVE_MAX),
+        ):
+            monkeypatch.setattr(
+                config_mod, "load_config_readonly", lambda *a, **k: {"model_catalog": {"provider_models_ttl_minutes": raw}}
+            )
+            assert mod.provider_models_cache_ttl_seconds() == expected
+
+    def test_short_ttl_turns_a_twelve_minute_entry_into_stale_serve(self, monkeypatch):
+        import hermes_cli.config as config_mod
+        import hermes_cli.models as mod
+
+        monkeypatch.setattr(
+            config_mod, "load_config_readonly", lambda *a, **k: {"model_catalog": {"provider_models_ttl_minutes": 1}}
+        )
+        cache = {
+            "custom:https://gw.example.com/v1#fp": {
+                "fp": "fp", "at": time.time() - 720, "models": ["m1"],
+            }
+        }
+        with patch.object(mod, "_load_provider_models_cache", return_value=cache), \
+             patch.object(mod, "_custom_endpoint_fingerprint", return_value="fp"), \
+             patch.object(mod, "_spawn_swr_refresh") as spawn, \
+             patch.object(mod, "fetch_api_models") as live:
+            out = mod.cached_fetch_api_models("sk-key", "https://gw.example.com/v1")
+        assert out == ["m1"]
+        live.assert_not_called()
+        spawn.assert_called_once()
+
+    def test_unexpected_model_catalog_type_keeps_default_ttl(self):
+        import hermes_cli.models as mod
+
+        assert mod.provider_models_cache_ttl_seconds({"model_catalog": "bad-config"}) == 3600
+
+    def test_rewritten_declaration_never_serves_previous_catalog(self, monkeypatch, tmp_path):
+        import hermes_cli.config as config_mod
+        import hermes_cli.models as mod
+
+        url = "https://gw.example.com/v1"
+        provider = {"base_url": url}
+        cfg = {"providers": {"relay": provider}}
+        monkeypatch.setattr(config_mod, "load_config_readonly", lambda: cfg)
+        monkeypatch.setattr(mod, "_provider_models_cache_path", lambda: tmp_path / "provider_models.json")
+        with patch.object(mod, "fetch_api_models", side_effect=[["initial"], ["after-edit"], None, ["after-revert"]]) as live:
+            assert mod.cached_fetch_api_models("sk-key", url) == ["initial"]
+            provider["models"] = ["declared-a"]
+            assert mod.cached_fetch_api_models("sk-key", url, cache_only=True) is None
+            assert mod.cached_fetch_api_models("sk-key", url) == ["after-edit"]
+            assert mod.cached_fetch_api_models("sk-key", url) == ["after-edit"]
+            del provider["models"]
+            # Even when the relay is offline, do not resurrect either old catalog.
+            assert mod.cached_fetch_api_models("sk-key", url) is None
+            assert mod.cached_fetch_api_models("sk-key", url) == ["after-revert"]
+        assert live.call_count == 4
+
+    def test_declared_marker_keys_do_not_define_a_model(self):
+        import hermes_cli.models as mod
+
+        assert mod._declared_model_ids({"m1": {}, "__explicit_model_allowlist__": True}) == ["m1"]
+        assert mod._declared_model_ids([{"id": "m2"}, "__discovered_model_catalog__", "m3", None]) == ["m2", "m3"]
+
+    def test_discovered_catalogs_are_not_salted_only_foreign_declarations_are(self):
+        """Hermes's own persisted discovery must not salt: it would invalidate the cache row the
+        probe just wrote on every save. A relay-written ``providers.<name>.models`` must."""
+        import hermes_cli.models as mod
+
+        cfg = {
+            "providers": {"magpie": {"base_url": "https://gw.example.com/v1", "models": ["auto/a", "auto/b"]}},
+            "custom_providers": [
+                {
+                    "name": "Local",
+                    "base_url": "https://gw.example.com/v1/",
+                    "models": {"m1": {}, "m2": {}},
+                    "models_discovered": True,
+                }
+            ],
+        }
+        assert mod._declared_models_for_endpoint("https://gw.example.com/v1", cfg) == ["auto/a", "auto/b"]

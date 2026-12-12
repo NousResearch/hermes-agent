@@ -1768,6 +1768,36 @@ _PROVIDER_MODELS_STALE_SERVE_MAX = 7 * 24 * 3600  # 7d
 # serve it through the stale window.
 _PROVIDER_MODELS_FALLBACK_TTL = 60
 
+def _catalog_config_snapshot() -> dict[str, Any]:
+    """Read discovery-related config without copying the profile on every cache hit."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        config = load_config_readonly()
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def provider_models_cache_ttl_seconds(config: Optional[dict[str, Any]] = None) -> float:
+    """Resolve the provider and custom-endpoint TTL, or keep the historical hour."""
+    import math
+
+    if config is None:
+        config = _catalog_config_snapshot()
+    catalog = config.get("model_catalog")
+    raw = catalog.get("provider_models_ttl_minutes") if isinstance(catalog, dict) else None
+    if raw is None or isinstance(raw, bool):
+        return _PROVIDER_MODELS_CACHE_TTL
+    try:
+        minutes = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return _PROVIDER_MODELS_CACHE_TTL
+    if not math.isfinite(minutes) or minutes <= 0:
+        return _PROVIDER_MODELS_CACHE_TTL
+    return max(60.0, min(minutes * 60.0, _PROVIDER_MODELS_STALE_SERVE_MAX))
+
+
 # Cache keys with a background SWR refresh in flight — dedupes concurrent refreshes.
 _swr_refresh_inflight: set = set()
 _swr_refresh_lock = threading.Lock()
@@ -1988,9 +2018,12 @@ def _model_requires_account_discovery(provider: Optional[str], model: str) -> bo
 
 def cached_provider_model_ids(
     provider: Optional[str], *, force_refresh: bool = False,
-    ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL, non_blocking: bool = False) -> list[str]:
+    ttl_seconds: Optional[float] = None, non_blocking: bool = False) -> list[str]:
     """Disk-cached :func:`provider_model_ids`: fresh cache hit, else live fetch persisting a non-empty
     result. Always returns a list.
+
+    ``ttl_seconds`` defaults to :func:`provider_models_cache_ttl_seconds`
+    (``model_catalog.provider_models_ttl_minutes``); callers that pin their own TTL still win.
 
     ``non_blocking`` never waits for a provider probe (#114215). Only fresh verified rows can
     advertise account-gated models; stale rows may be served while a daemon refreshes them."""
@@ -1998,6 +2031,8 @@ def cached_provider_model_ids(
     if not normalized:
         return []
     is_ollama = normalized == "ollama"
+    if ttl_seconds is None:
+        ttl_seconds = provider_models_cache_ttl_seconds()
 
     cache = _load_provider_models_cache()
     fp = _credential_fingerprint(normalized)
@@ -2521,6 +2556,74 @@ def fetch_api_models(
     return result.get("models")
 
 
+_DECLARED_MODEL_MARKERS = frozenset({"__explicit_model_allowlist__", "__discovered_model_catalog__"})
+
+
+def _declared_model_ids(models: Any) -> list[str]:
+    """Model ids a ``providers.<name>.models`` / ``custom_providers[].models`` value declares.
+
+    Marker keys are config bookkeeping, not models: they must never salt a fingerprint.
+    """
+    out: list[str] = []
+    if isinstance(models, dict):
+        for key in models:
+            text = str(key).strip()
+            if text and text not in _DECLARED_MODEL_MARKERS:
+                out.append(text)
+    elif isinstance(models, list):
+        for entry in models:
+            if isinstance(entry, dict):
+                text = str(entry.get("id") or entry.get("model") or "").strip()
+            else:
+                text = str(entry).strip() if entry is not None else ""
+            if text and text not in _DECLARED_MODEL_MARKERS:
+                out.append(text)
+    return out
+
+
+def _declared_models_for_endpoint(base_url: str, config: dict[str, Any]) -> list[str]:
+    """Return the sorted config-owned model IDs for this normalized endpoint URL."""
+    declared: list[str] = []
+
+    def _matches(entry: Any) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        for key in ("base_url", "api_url", "api", "url"):
+            value = str(entry.get(key) or "").strip().rstrip("/").lower()
+            if value and value == base_url:
+                return True
+        return False
+
+    def _entry_declaration(entry: dict) -> list[str]:
+        """Models this entry declares, minus catalogs Hermes itself discovered.
+
+        A persisted discovery (``models_discovered: true`` or the legacy
+        ``__discovered_model_catalog__`` sentinel) is Hermes's own snapshot, not an owner's
+        allowlist: salting on it would invalidate the very cache row that discovery just wrote,
+        every save. Only foreign-written declarations (a relay's ``providers.<name>.models``, a
+        user's curated mapping) are stable enough to mean "this set is the truth now".
+        """
+        models = entry.get("models")
+        if isinstance(models, dict):
+            if "__discovered_model_catalog__" in models or entry.get("models_discovered") is True:
+                return []
+        elif entry.get("models_discovered") is True:
+            return []
+        return _declared_model_ids(models)
+
+    providers = config.get("providers")
+    if isinstance(providers, dict):
+        for entry in providers.values():
+            if _matches(entry):
+                declared.extend(_entry_declaration(entry))
+    custom = config.get("custom_providers")
+    if isinstance(custom, list):
+        for entry in custom:
+            if _matches(entry):
+                declared.extend(_entry_declaration(entry))
+    return sorted(dict.fromkeys(declared))
+
+
 def _custom_endpoint_fingerprint(
     api_key: Any, api_mode: Optional[str], headers: Optional[dict[str, str]]) -> str:
     """Custom endpoints have no ``PROVIDER_REGISTRY`` slug, so hash exactly what callers pass to
@@ -2532,6 +2635,16 @@ def _custom_endpoint_fingerprint(
     identity = api_key.cache_identity if isinstance(api_key, CommandTokenSource) else api_key
     blob = "|".join((identity or "", api_mode or "", json.dumps(headers or {}, sort_keys=True)))
     return hashlib.blake2b(blob.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+
+
+def _declared_models_fingerprint(base_url: str, config: dict[str, Any]) -> Optional[str]:
+    """Hash the declaration separately so one credential slot cannot revive an old list."""
+    import hashlib
+
+    declared = _declared_models_for_endpoint(base_url, config)
+    if not declared:
+        return None
+    return hashlib.blake2b(json.dumps(declared).encode("utf-8"), digest_size=8).hexdigest()
 
 
 def _cache_entry_valid(
@@ -2549,7 +2662,7 @@ def _cache_entry_valid(
 
 
 def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
-                     ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[str]:
+                     ttl_seconds: Optional[float] = None) -> Optional[str]:
     """How :func:`cached_provider_model_ids` serves *entry* without the network.
 
     ``"fresh"`` inside the row's TTL (a curated fallback row only for
@@ -2557,6 +2670,8 @@ def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
     ``_PROVIDER_MODELS_STALE_SERVE_MAX`` (served while an SWR thread revalidates), else ``None``:
     the call would block on a live fetch. Empty native catalogs are authoritative only inside the
     short native TTL, never through the stale window."""
+    if ttl_seconds is None:
+        ttl_seconds = provider_models_cache_ttl_seconds()
     if is_ollama:
         ttl_seconds = min(ttl_seconds, _OLLAMA_LOCAL_MODELS_CACHE_TTL)
     if not _cache_entry_valid(entry, fp, allow_empty=is_ollama):
@@ -2574,11 +2689,12 @@ def cached_fetch_api_models(
     api_mode: Optional[str] = None, headers: Optional[dict[str, str]] = None,
     force_refresh: bool = False, cache_only: bool = False,
     fetch_models=None,
-    ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[list[str]]:
+    ttl_seconds: Optional[float] = None) -> Optional[list[str]]:
     """Disk-cached :func:`fetch_api_models` for custom endpoints. ``cache_only`` callers (GUI picker
     opens that must not block on a stopped local endpoint) still get a warm catalog instead of
     collapsing to the config-declared subset. ``fetch_models`` supplies native-aware discovery
-    without minting a command token before cache admission."""
+    without minting a command token before cache admission. ``ttl_seconds`` defaults to
+    :func:`provider_models_cache_ttl_seconds` (``model_catalog.provider_models_ttl_minutes``)."""
     from hermes_cli.model_switch_providers import _NativePickerModelList
 
     def _catalog(entry):
@@ -2586,7 +2702,10 @@ def cached_fetch_api_models(
         return _chat_catalog_rows(rows)
 
     def _entry(live, at=None):
-        return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
+        stored = {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
+        if declared_fp is not None:
+            stored["declared_fp"] = declared_fp
+        return stored
 
     def _live():
         if fetch_models is not None:
@@ -2602,13 +2721,21 @@ def cached_fetch_api_models(
     # with distinct keys (#106184). A URL-only key let the last probe overwrite its siblings'
     # slot, so every other same-URL row failed the fingerprint check, got an empty catalog and
     # vanished from the no-probe pickers.
+    config = _catalog_config_snapshot()
+    if ttl_seconds is None:
+        ttl_seconds = provider_models_cache_ttl_seconds(config)
     fp = _custom_endpoint_fingerprint(api_key, api_mode, headers)
+    declared_fp = _declared_models_fingerprint(normalized_url, config)
     cache_key = f"custom:{normalized_url}#{fp}"
     cache = _load_provider_models_cache()
     entry = cache.get(cache_key)
     now = time.time()
+    # Keep the original credential-only key. Putting the declaration in the key creates
+    # multiple rows for the same endpoint/account, so A -> B -> A could return old data.
+    # Legacy rows lack declared_fp and remain usable for endpoints with no declaration.
+    same_declaration = isinstance(entry, dict) and entry.get("declared_fp") == declared_fp
     native_row = isinstance(entry, dict) and entry.get("native_catalog") is True
-    valid = not force_refresh and _cache_entry_valid(entry, fp, allow_empty=native_row)
+    valid = not force_refresh and same_declaration and _cache_entry_valid(entry, fp, allow_empty=native_row)
 
     if valid:
         age = now - entry["at"]
@@ -2639,6 +2766,6 @@ def cached_fetch_api_models(
         return _catalog(stored)
     # Live returned nothing (offline, timeout, auth hiccup): a stale same-fingerprint entry beats it
     # (non-empty only: an empty native row is not worth resurrecting over the generic fallback).
-    if _cache_entry_valid(entry, fp):
+    if same_declaration and _cache_entry_valid(entry, fp):
         return _catalog(entry)
     return _chat_catalog_rows(live)

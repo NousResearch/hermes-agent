@@ -5572,7 +5572,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _clean_bot_trigger_text(self, text: Optional[str]) -> Optional[str]:
         from plugins.platforms.telegram.telegram_addressing import clean_bot_trigger_text
-        return clean_bot_trigger_text(text, self._current_bot_username())
+        return clean_bot_trigger_text(text, self._current_bot_username(), self._current_bot_display_name())
+
+    def _current_bot_display_name(self) -> str:
+        """The bot's Telegram first name from ``get_me()``, or ``""``. PTB's ``Bot.first_name`` raises
+        before ``initialize()`` (``RuntimeError``), which ``getattr`` with a default does not catch."""
+        try:
+            name = getattr(self._bot, "first_name", "")
+        except RuntimeError:
+            return ""
+        return name if isinstance(name, str) else ""
 
     def _bot_sender_suppressed(self, message: Message) -> bool:
         """True when ``bots_require_mention`` vetoes this other-bot message: another bot must

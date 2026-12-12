@@ -314,6 +314,8 @@ The four options:
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
 
+When several prompts are waiting at once (the Desktop app asks for a batch of parallel commands up front; parallel subagents can each ask), answering one with **session** or **always** also approves the others that answer now covers: those whose every flagged pattern is in the answered prompt and who offered the session choice too. A waiting prompt with a pattern the answer does not cover stays on screen.
+
 ### Approval Flow (Gateway/Messaging)
 
 On messaging platforms, the agent sends the dangerous command details to the chat and waits for the user to reply:

@@ -134,6 +134,39 @@ def _hook_choice(resolved: bool, choice: str | None, extra: dict) -> str:
     return (choice or "timeout") if resolved else "timeout"
 
 
+def _settle_covered_waiters(session_key: str, answered) -> int:
+    """Settle the prompts still waiting that *answered*'s session/always grant now covers.
+
+    Parallel tool calls (Desktop's prepared terminal batch, subagents, execute_code RPCs) can
+    raise several prompts at once for different commands that share a pattern key. Once the user
+    grants one of them for the session, the others would otherwise stay on screen and time out as
+    a refusal although the same check, run now, would pass. A waiter is covered when every one of
+    its keys is among the keys the answer grants, it offered the session scope too, and the same
+    people answer it under the same notifier; it is approved for its own run (``once``) because the
+    answered request persists the grant.
+    """
+    from approval import gate as _approval
+    keys = set(answered.data.get("pattern_keys") or [])
+    if not keys or answered.data.get("allow_session") is not True:
+        return 0
+    with _approval._lock:
+        queue = _approval._gateway_queues.get(session_key) or []
+        covered = [e for e in queue
+                   if e.owner is answered.owner and e.result is None
+                   and e.data.get("allow_session") is True and not e.data.get("smart_denied")
+                   and set(e.data.get("pattern_keys") or []) and set(e.data["pattern_keys"]) <= keys
+                   and _same_answerers(answered.authority, e.authority)]
+        for e in covered:
+            queue.remove(e)
+            e.result = "once"
+            e.event.set()
+        if not queue:
+            _approval._gateway_queues.pop(session_key, None)
+    if covered:
+        logger.info("Session grant settled %d waiting approval(s) it covers (session=%s)", len(covered), session_key)
+    return len(covered)
+
+
 def _await_coalesced_leader(session_key: str, leader, payload: dict):
     """Wait on an already-pending identical approval instead of re-prompting.
     Adopts the leader's decision: ``session``/``always`` → approval (same dict
@@ -296,6 +329,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             entry.cancelled = cancelled
             entry.event.set()
         choice = _drop_entry(state)
+        if state == "set" and choice in ("session", "always"):
+            _settle_covered_waiters(session_key, entry)
         if state == "interrupted":
             # Our own decision stays a fail-closed deny.
             choice = "deny"

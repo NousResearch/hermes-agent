@@ -116,4 +116,6 @@ MOVES: dict[str, str] = {
     "tools.file_operations_lint": "tools.builtin.files.lint",
     "tools.file_tools": "tools.builtin.files.tool",
     "tools.file_tools_write_guards": "tools.builtin.files.guards",
+    # The pet feature became the companion feature; the hermes-pets-all and syrinx pins import agent.pet.store.
+    "agent.pet": "agent.companion",
 }

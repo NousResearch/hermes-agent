@@ -201,6 +201,10 @@ def register_local_companion(spritesheet, *, slug: str, display_name: str = "", 
     return companion
 
 
+# Old name: the syrinx catalog pin imports it through the ``agent.pet`` move in hermes_agent/compat/moves.py.
+register_local_pet = register_local_companion
+
+
 def export_companion(slug: str) -> tuple[str, bytes]:
     """Zip an installed companion's folder → ``(filename, bytes)``; dotfiles (thumbs, backups) skipped."""
     root = companions_dir()

@@ -1,6 +1,15 @@
 import { applyDocumentLocale, isRecord } from '@hermes/shared/i18n'
-import { useStore } from '@nanostores/react'
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
@@ -96,6 +105,24 @@ export interface I18nProviderProps {
   scopeKey?: string
 }
 
+/**
+ * `$appLocaleVersion`, applied as a transition. Every bump hands each `useI18n`
+ * consumer (the whole window) a new value, and an agent switch bumps twice — its
+ * backend packs drop, then re-register — so urgent work such as the opened
+ * chat's transcript paints first instead of queueing behind both re-renders.
+ */
+function useLocaleRegistryVersion(): number {
+  const [version, setVersion] = useState(() => $appLocaleVersion.get())
+
+  useEffect(() => {
+    setVersion($appLocaleVersion.get())
+
+    return $appLocaleVersion.listen(next => startTransition(() => setVersion(next)))
+  }, [])
+
+  return version
+}
+
 export function I18nProvider({
   children,
   configClient = defaultConfigClient,
@@ -113,7 +140,7 @@ export function I18nProvider({
   const scopeGenerationRef = useRef(0)
   // Registered languages (plugin packs, backend `.desktop.yaml`) change the
   // catalog without a locale change; the version keys re-resolution.
-  const registryVersion = useStore($appLocaleVersion)
+  const registryVersion = useLocaleRegistryVersion()
   // The shell picks the wording (classic vs the redesign overlay); a toggle flip re-resolves `t`.
   const shell = shellWordingFor(usePortalPresentation())
   // The language THIS scope's config asked for (what $requestedLocale was last
@@ -172,8 +199,10 @@ export function I18nProvider({
     const LOCALE_RETRY_DELAY_MS = 3_000
 
     const loadLocale = () => {
-      setIsLoadingConfig(true)
-      setConfigLoadError(null)
+      startTransition(() => {
+        setIsLoadingConfig(true)
+        setConfigLoadError(null)
+      })
 
       return configClient
         .getConfig()
@@ -222,7 +251,7 @@ export function I18nProvider({
         })
         .finally(() => {
           if (!cancelled) {
-            setIsLoadingConfig(false)
+            startTransition(() => setIsLoadingConfig(false))
           }
         })
     }

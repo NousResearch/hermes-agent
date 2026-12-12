@@ -1,0 +1,15 @@
+name: searchplus
+repo: https://github.com/Explor3Universe/SearchPlus
+sha: 79a888992b82fa493c77ce607c2ee29bbaec1c27
+description: Research skill that checks each changing fact (price, rule, schedule, version) on its live source before the agent answers.
+maintainer: Explor3Universe
+tier: community
+category: web
+docs_url: https://github.com/Explor3Universe/SearchPlus#readme
+version: "1.2.4"
+image: https://raw.githubusercontent.com/Explor3Universe/SearchPlus/e7fd93feee42baef9031cba2cd3c4c8e7506a5ab/img/banner.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

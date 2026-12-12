@@ -64,6 +64,7 @@ import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRunti
 import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
 import {
   acquireSubmitInFlight,
+  agentOnlyTextParam,
   type GatewayRequest,
   inlineErrorMessage,
   isAdmittedSubmissionConflict,
@@ -358,26 +359,6 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
-}
-
-/**
- * The model-facing `api_text` (`cli_turn_v1`) for a send whose agent copy differs from what the
- * chat shows and stores (`options.apiText`): the same context refs as `text`, then the agent's
- * copy, frozen and sanitized like the visible text. The persisted row keeps `text`.
- */
-function agentOnlyTextParam(
-  options: Pick<SubmitTextOptions, 'apiText' | 'fromQueue'> | undefined,
-  text: string,
-  visibleText: string
-): { api_text?: string } {
-  if (options?.apiText === undefined || !text.endsWith(visibleText)) {
-    return {}
-  }
-
-  const frozen = options.fromQueue ? options.apiText : freezeComposerTransportPayload(options.apiText).transportText
-  const body = sanitizeComposerInput(frozen).trim()
-
-  return body && body !== visibleText ? { api_text: text.slice(0, text.length - visibleText.length) + body } : {}
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -1254,7 +1235,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           session_id: targetId,
           text,
           submission_id: submissionId,
-          ...agentOnlyTextParam(options, text, visibleText),
+          ...agentOnlyTextParam(text, options),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user

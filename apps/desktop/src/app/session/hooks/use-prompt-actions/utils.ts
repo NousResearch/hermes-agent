@@ -879,10 +879,10 @@ export interface SubmitTextOptions {
    *  body — model-facing scaffolding the UI must never render — so the slash
    *  dispatcher passes the invocation (`/work fix the leak`) here. */
   displayText?: string
-  /** What the agent receives when it differs from the submitted text, which the transcript
-   *  shows and stores (a composer middleware's agent-only context, e.g. Bot Mode's resolved
-   *  @mentions). Sent as the gateway's model-facing `api_text`. */
-  apiText?: string
+  /** Context for the agent only (a composer middleware's, e.g. Bot Mode's resolved @mentions),
+   *  appended to the text the agent receives (a `/skill` send's expanded body included) as the
+   *  gateway's model-facing `api_text`; the transcript shows and stores the text without it. */
+  agentNote?: string
   /** `hidden` types the persisted user row (display_kind) so no bubble
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
@@ -912,4 +912,13 @@ export interface SubmitTextOptions {
   /** Stable stored session id for optimistic/cache updates and stale-runtime
    *  recovery. Distinct from the runtime session id minted by the gateway. */
   storedSessionId?: string | null
+}
+
+/** The model-facing `api_text` (`cli_turn_v1`) of a send carrying agent-only context: the text
+ *  the agent would receive, then the note. The persisted row keeps the text without it. */
+export function agentOnlyTextParam(
+  text: string,
+  options: Pick<SubmitTextOptions, 'agentNote'> | undefined
+): { api_text?: string } {
+  return options?.agentNote ? { api_text: text + options.agentNote } : {}
 }

@@ -354,6 +354,23 @@ describe('listEveryArchivedSession on a backend that never runs dry', () => {
     expect(calls).toBe(2)
   })
 
+  it('keeps paging past a page that holds only pins an earlier page back-filled', async () => {
+    const recent = page(0, PAGE_SIZE)
+    const pins = Array.from({ length: PAGE_SIZE }, (_, i) => row(`p-${i}`, { pinned: true }))
+    const older = page(2 * PAGE_SIZE, PAGE_SIZE)
+    listAllProfileSessions.mockImplementation(async (_limit, _min, _archived, _order, _profile, _opts, offset) =>
+      offset === 0
+        ? { sessions: [...recent, ...pins], total: 3 * PAGE_SIZE }
+        : offset === PAGE_SIZE
+          ? { sessions: pins, total: 3 * PAGE_SIZE }
+          : { sessions: older, total: 3 * PAGE_SIZE }
+    )
+
+    const rows = await listEveryArchivedSession()
+
+    expect(rows).toHaveLength(3 * PAGE_SIZE)
+  })
+
   it('stops at its page cap when every page brings new rows past any real archive', async () => {
     let calls = 0
     listAllProfileSessions.mockImplementation(async () => {
@@ -400,6 +417,29 @@ describe('refreshArchivedSessionsSoon', () => {
     expect(readAt.length).toBeLessThanOrEqual(4)
     // The trailing slot still reads what the last event changed.
     expect(readAt.at(-1)).toBeGreaterThanOrEqual(lastEventAt)
+  })
+
+  it('waits out the gap again when a direct load ran while a refresh was pending', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 10_800_000)
+    $sidebarShowArchived.set(true)
+    const readAt: number[] = []
+    listAllProfileSessions.mockImplementation(async () => {
+      readAt.push(Date.now())
+
+      return { sessions: [row('a-archived')], total: 1 }
+    })
+
+    await loadArchivedSessions()
+    await vi.advanceTimersByTimeAsync(1_000)
+    refreshArchivedSessionsSoon()
+    await vi.advanceTimersByTimeAsync(7_000)
+    // A profile switch or the Archived toggle reads directly, two seconds before the slot.
+    await loadArchivedSessions()
+    await vi.advanceTimersByTimeAsync(20_000)
+
+    expect(readAt).toHaveLength(3)
+    expect(readAt[2]! - readAt[1]!).toBeGreaterThanOrEqual(10_000)
   })
 
   it('skips the read when the Archived view closed before its slot', async () => {

@@ -138,20 +138,62 @@ def _expand_run(text: str, n: int, start: int, period: int, matched: int) -> tup
     return left, right + period
 
 
+def _extract_json_object_records(text: str) -> list[str]:
+    """Extract complete top-level ``{...}`` object slices from text (string-aware, O(n)).
+
+    Incomplete trailing objects (e.g. mid-stream at a 16k checkpoint) remain unclosed and are
+    naturally omitted so completed preceding records can still be checked for distinctness.
+    """
+    records: list[str] = []
+    depth = 0
+    start = -1
+    in_string = False
+    escape = False
+
+    for i, ch in enumerate(text):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                records.append(text[start : i + 1])
+                start = -1
+
+    return records
+
+
 def is_runaway_repetition(text: str) -> bool:
     """Stricter than :func:`is_repetition_dominated`: also require the runaway shape.
 
     An interrupt checkpoint DROPS the partial when this fires, so a legitimately repetitive but
     correct reply (distinct batch rows) must not qualify: repeated windows have to dominate AND,
-    when the text has line structure, at most half of its non-empty lines may be distinct.
+    when the text has line or object-record structure, at most half of its units may be distinct.
     """
     if not is_repetition_dominated(text):
         return False
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line]
-    if len(lines) < _MIN_REPEAT_COUNT:
-        return True  # no line structure to judge by: a dominated single-line loop
-    return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
+    if len(lines) >= _MIN_REPEAT_COUNT:
+        return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
+
+    records = _extract_json_object_records(text)
+    if len(records) >= _MIN_REPEAT_COUNT:
+        return len(set(records)) <= len(records) * _RUNAWAY_DISTINCT_LINE_RATIO
+
+    return True  # no line or record structure to judge by: a dominated single-line loop
 
 
 def _line_repetition_dominated(text: str, n: int) -> bool:

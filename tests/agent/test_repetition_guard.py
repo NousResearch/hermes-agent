@@ -86,3 +86,36 @@ class TestRepetitionGuard:
         assert is_repetition_dominated("") is False
         assert is_repetition_dominated(None) is False
         assert is_repetition_dominated(12345) is False
+
+    def test_distinct_compact_and_spaced_json_records_allowed(self):
+        import json
+        from agent.repetition_guard import RunawayStreamWatch, is_runaway_repetition
+
+        prefix = "/api/v1/catalog/collections/synthetic-example/items/records/"
+        rows = [{"path": prefix + str(i)} for i in range(1000, 1211)]
+
+        compact = json.dumps(rows, separators=(",", ":"))
+        spaced = json.dumps(rows, separators=(", ", ":"))
+        lines = json.dumps(rows, separators=(",\n", ":"))
+        loop = json.dumps(rows[:1] * len(rows), separators=(",", ":"))
+
+        def first_cut(text: str, chunk_size: int) -> int | None:
+            watch = RunawayStreamWatch()
+            pos = 0
+            for i in range(0, len(text), chunk_size):
+                chunk = text[i : i + chunk_size]
+                pos += len(chunk)
+                if watch.feed(chunk):
+                    return pos
+            return None
+
+        for chunk_size in (1, 64):
+            assert first_cut(lines, chunk_size) is None
+            assert first_cut(compact, chunk_size) is None
+            assert first_cut(spaced, chunk_size) is None
+            assert first_cut(loop, chunk_size) is not None
+
+        assert is_runaway_repetition(lines) is False
+        assert is_runaway_repetition(compact) is False
+        assert is_runaway_repetition(spaced) is False
+        assert is_runaway_repetition(loop) is True

@@ -17,25 +17,27 @@ from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.file_paths import check_tree_paths
 
-_STORAGE_HOSTS = frozenset({
+_LEGACY_STORAGE_HOSTS = frozenset({
     "storage.composio.dev",
     "storage.nousresearch.com",
     "artifacts.nousresearch.com",
-    "temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com",
 })
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def require_storage(url: str, *, legacy: bool = False) -> None:
-    parsed = urlsplit(url)
-    host = parsed.hostname or ""
-    if (parsed.scheme != "https" or parsed.netloc.casefold() != host or not host
-            or any(ord(c) <= 32 or c == "\\" for c in url)):
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+    except ValueError:
+        raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from None
+    if (not url.startswith("https://") or parsed.netloc.lower() != host or len(host) > 253
+            or "." not in host or host.endswith(".localhost") or host.rsplit(".", 1)[1].isdigit()
+            or not all(_HOST_LABEL.fullmatch(part) for part in host.split("."))
+            or any(c.isspace() or ord(c) < 32 or c in "\\#" for c in url)):
         raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED")
-    if host in _STORAGE_HOSTS:
-        return
-    if not legacy and re.fullmatch(r"[0-9a-f]{32}(?:\.eu|\.fedramp)?\.r2\.cloudflarestorage\.com", host):
-        return
-    raise ToolGatewayError("Unrecognized storage provider.", code="FILE_NOT_ALLOWED")
+    if legacy and host not in _LEGACY_STORAGE_HOSTS:
+        raise ToolGatewayError("Unrecognized storage provider.", code="FILE_NOT_ALLOWED")
 
 
 def scan(path: Path, mode: wire.FileMode) -> UploadScan:

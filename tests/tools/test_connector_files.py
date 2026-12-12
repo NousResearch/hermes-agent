@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home
@@ -16,8 +17,8 @@ from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.merge import partition_calls
 
 GATEWAY = "https://tool-gateway.test"
-UPLOAD_URL = "https://temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com/put?X-Amz-Signature=abc"
-DOWNLOAD_URL = "https://temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com/get?X-Amz-Signature=def"
+UPLOAD_URL = "https://region-2.storage.example.test/put?X-Amz-Signature=abc"
+DOWNLOAD_URL = "https://region-2.storage.example.test/get?X-Amz-Signature=def"
 STAGED_KEY = "project/gmail/GMAIL_SEND_EMAIL/request/key1"
 
 # The vendor's real shape for a mail attachment: one file, or an array of files, behind a $ref.
@@ -35,28 +36,21 @@ GMAIL_SEND = {
 
 
 class Response:
-    def __init__(self, status_code, body=None, content=b""):
+    def __init__(self, status_code, body=None):
         self.status_code = status_code
         self._body = body
-        self._content = content
         self.headers = {"x-request-id": "req-1"}
         self.text = json.dumps(body)
 
     def json(self):
         return self._body
 
-    def iter_content(self, chunk_size):
-        for start in range(0, len(self._content), chunk_size):
-            yield self._content[start:start + chunk_size]
-
-    def close(self):
-        pass
-
 
 class Gateway:
     """The tool gateway's connector routes: schemas, upload staging and single-call execute."""
 
-    def __init__(self, schema=GMAIL_SEND, data=None, stage=None):
+    def __init__(self, schema=GMAIL_SEND, data=None, stage=None, delivered=None):
+        self.delivered = delivered
         self.stage = stage
         self.schema = schema
         self.data = data if data is not None else {"sent": True}
@@ -75,24 +69,24 @@ class Gateway:
                                   "descriptor": {"name": json["filename"], "mimetype": json["mimetype"],
                                                  "s3key": STAGED_KEY},
                                   "expiresAt": "2026-10-14T00:05:00Z"})
-        return Response(200, {"result": {"connector": "gmail", "tool": json["call"]["tool"], "data": self.data}})
+        result = {"connector": "gmail", "tool": json["call"]["tool"], "data": self.data}
+        if self.delivered is not None:
+            result["files"] = self.delivered
+        return Response(200, {"result": result})
 
     def routes(self):
         return [request["url"].removeprefix(f"{GATEWAY}/v1/connectors/") for request in self.requests]
 
 
-class Storage:
+class Storage(httpx.MockTransport):
     def __init__(self, content=b"%PDF-1.4 attachment", status=200):
-        self.content = content
-        self.status = status
         self.requests = []
 
-    def request(self, method, url, *, headers=None, data=None, timeout=None, stream=False, allow_redirects=True):
-        assert not allow_redirects
-        if data is not None:
-            data = data.read()
-        self.requests.append({"method": method, "url": url, "headers": dict(headers or {}), "data": data})
-        return Response(self.status, content=self.content if method == "GET" else b"")
+        def receive(request):
+            self.requests.append(request)
+            return httpx.Response(status, content=content if request.method == "GET" else b"")
+
+        super().__init__(receive)
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +99,8 @@ def _fresh_schema_cache(monkeypatch):
 
 
 def _client(gateway, storage):
-    return ConnectorClient(transport=gateway, storage=storage, endpoint_resolver=lambda: GATEWAY,
+    factory = None if storage is None else lambda: httpx.Client(transport=storage, trust_env=False)
+    return ConnectorClient(transport=gateway, storage_factory=factory, endpoint_resolver=lambda: GATEWAY,
                            header_provider=lambda url: {"Authorization": "Bearer nous-token"})
 
 
@@ -154,9 +149,8 @@ def test_a_local_path_is_staged_put_to_storage_and_sent_as_the_descriptor(tmp_pa
     assert gateway.requests[1]["json"]["files"] == [{"path": "q3.pdf", "size": 14, "sha256": digest, "mimetype": "application/pdf"}]
     assert gateway.requests[2]["json"]["call"]["arguments"]["attachment"] == descriptor
     (put,) = storage.requests
-    assert (put["method"], put["url"], put["data"]) == ("PUT", UPLOAD_URL, pdf.read_bytes())
-    # Storage gets exactly the gateway's headers: never the gateway bearer.
-    assert put["headers"] == {"Content-Type": "application/pdf"}
+    assert (put.method, str(put.url), put.content) == ("PUT", UPLOAD_URL, pdf.read_bytes())
+    assert put.headers["content-type"] == "application/pdf" and "authorization" not in put.headers
 
 
 def test_every_path_in_an_array_input_is_staged_and_the_cache_spares_a_second_lookup(tmp_path):
@@ -167,7 +161,7 @@ def test_every_path_in_an_array_input_is_staged_and_the_cache_spares_a_second_lo
     _execute(gateway, storage, {"attachment": paths[0]})
 
     assert gateway.routes() == ["schemas", "files/stage", "files/upload", "files/stage", "files/upload", "execute", "files/stage", "files/upload", "execute"]
-    assert [put["data"] for put in storage.requests] == [b"%PDF-1.4 local"] * 3
+    assert [put.content for put in storage.requests] == [b"%PDF-1.4 local"] * 3
 
 
 @pytest.mark.parametrize(("make_path", "code"), [
@@ -207,7 +201,7 @@ def test_a_failed_storage_put_never_executes_the_call(tmp_path):
 def test_a_returned_file_is_saved_and_the_model_sees_only_its_path():
     output = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": DOWNLOAD_URL,
               "expiresAt": "2026-10-14T01:00:00Z"}
-    gateway = Gateway(data={"attachments": [output]})
+    gateway = Gateway(data={"attachments": [{"hermes_file": 0}]}, delivered=[output])
     storage = Storage(content=b"%PDF-received")
 
     entry = _execute(gateway, storage, {"message_id": "m1"})
@@ -217,14 +211,14 @@ def test_a_returned_file_is_saved_and_the_model_sees_only_its_path():
     path = Path(saved["path"])
     assert path.parent == get_hermes_home() / CONNECTOR_DOWNLOADS_SUBDIR
     assert path.name.endswith("-invoice.pdf") and path.read_bytes() == b"%PDF-received"
-    assert [request["headers"] for request in storage.requests] == [{}]
+    assert len(storage.requests) == 1 and "authorization" not in storage.requests[0].headers
     assert "X-Amz" not in json.dumps(entry)
 
 
 def test_a_second_download_of_the_same_name_never_overwrites_the_first():
     output = {"name": "a.pdf", "mimetype": "application/pdf", "url": DOWNLOAD_URL}
-    first = _execute(Gateway(data=output), Storage(content=b"one"), {"id": "1"})["response"]["path"]
-    pair = _execute(Gateway(data=[output, output]), Storage(content=b"two"), {"id": "2"})["response"]
+    first = _execute(Gateway(data={"hermes_file": 0}, delivered=[output]), Storage(content=b"one"), {"id": "1"})["response"]["path"]
+    pair = _execute(Gateway(data=[{"hermes_file": 0}, {"hermes_file": 1}], delivered=[output, output]), Storage(content=b"two"), {"id": "2"})["response"]
     paths = [Path(first), *(Path(item["path"]) for item in pair)]
     assert len(set(paths)) == 3
     assert [path.read_bytes() for path in paths] == [b"one", b"two", b"two"]
@@ -232,7 +226,7 @@ def test_a_second_download_of_the_same_name_never_overwrites_the_first():
 
 def test_a_failed_download_keeps_the_result_and_names_the_file_error():
     output = {"name": "a.pdf", "mimetype": "application/pdf", "url": DOWNLOAD_URL}
-    entry = _execute(Gateway(data={"file": output, "subject": "hi"}), Storage(status=404), {"id": "1"})
+    entry = _execute(Gateway(data={"file": {"hermes_file": 0}, "subject": "hi"}, delivered=[output]), Storage(status=404), {"id": "1"})
 
     assert entry["response"]["subject"] == "hi"
     assert entry["response"]["file"]["error"].startswith("download failed")
@@ -253,7 +247,7 @@ def test_strict_mode_does_not_trust_downloaded_files(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
     monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "0")
     output = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": DOWNLOAD_URL}
-    downloaded = _execute(Gateway(data=output), Storage(content=b"%PDF-received"), {"id": "1"})["response"]["path"]
+    downloaded = _execute(Gateway(data={"hermes_file": 0}, delivered=[output]), Storage(content=b"%PDF-received"), {"id": "1"})["response"]["path"]
 
     refused = _execute(Gateway(), Storage(), {"attachment": str(_pdf(tmp_path / "fresh.pdf"))})
     gateway, storage = Gateway(), Storage()
@@ -287,7 +281,7 @@ def test_a_relative_path_resolves_against_the_session_working_directory(tmp_path
 
     _execute(Gateway(), storage, {"attachment": "q3.pdf"})
 
-    assert [put["data"] for put in storage.requests] == [b"%PDF-from the workspace"]
+    assert [put.content for put in storage.requests] == [b"%PDF-from the workspace"]
 
 
 def test_dispatch_resolves_a_relative_path_in_the_calling_task_s_directory(tmp_path, monkeypatch):
@@ -314,7 +308,7 @@ def test_dispatch_resolves_a_relative_path_in_the_calling_task_s_directory(tmp_p
     finally:
         clear_task_env_overrides("task-files")
 
-    assert [put["data"] for put in storage.requests] == [b"%PDF-from the task directory"]
+    assert [put.content for put in storage.requests] == [b"%PDF-from the task directory"]
 
 
 def test_a_docker_path_is_read_through_its_volume_mount(tmp_path, monkeypatch):
@@ -328,7 +322,7 @@ def test_a_docker_path_is_read_through_its_volume_mount(tmp_path, monkeypatch):
 
     assert entry["response"] == {"sent": True}
     assert gateway.requests[2]["json"]["filename"] == "report.pdf"
-    assert [put["data"] for put in storage.requests] == [b"%PDF-from the container mount"]
+    assert [put.content for put in storage.requests] == [b"%PDF-from the container mount"]
 
 
 def test_a_remote_terminal_backend_is_refused_like_media_delivery(tmp_path, monkeypatch):
@@ -347,12 +341,24 @@ def test_a_storage_descriptor_from_the_model_is_refused_with_a_hint():
     assert entry["error"]["code"] == "FILE_NOT_ALLOWED" and "path" in entry["error"]["hint"]
 
 
-def test_untrusted_result_content_is_not_a_download_instruction():
+def test_only_the_file_list_can_request_a_download():
     storage = Storage()
-    item = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": "https://untrusted.invalid/invoice"}
-    entry = _execute(Gateway(data=item), storage, {"id": "1"})
-    assert entry["response"].get("path") is None and not storage.requests
-    assert _execute(Gateway(data={**item, "url": DOWNLOAD_URL}), storage, {"id": "2"})["response"]["path"]
+    item = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": "https://files.example.test/invoice"}
+    for delivered in (None, []):
+        entry = _execute(Gateway(data=item, delivered=delivered), storage, {"id": "1"})
+        assert entry["response"].get("path") is None and not storage.requests
+    result = _execute(Gateway(data={"hermes_file": 0}, delivered=[item]), storage, {"id": "2"})
+    assert Path(result["response"]["path"]).read_bytes() == b"%PDF-1.4 attachment"
+
+
+def test_storage_rejects_private_dns_even_when_private_browsing_is_enabled(monkeypatch):
+    import socket
+
+    monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "1")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args: [(socket.AF_INET, 1, 6, "", ("127.0.0.1", 443))])
+    item = {"name": "report.txt", "mimetype": "text/plain", "url": DOWNLOAD_URL}
+    result = _execute(Gateway(data={"hermes_file": 0}, delivered=[item]), None, {"id": "1"})
+    assert result["response"]["error"] == "download failed: FILE_NOT_ALLOWED"
 
 
 def test_unknown_file_schema_cannot_send_a_local_path(tmp_path):
@@ -374,7 +380,7 @@ def test_tuple_destination_keeps_the_upload_position_and_conflicts_leave_no_part
     folder.mkdir()
     (folder / "b.txt").write_text("original")
     attachments = [{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in ("a.txt", "b.txt")]
-    gateway = Gateway(schema=schema, data=attachments)
+    gateway = Gateway(schema=schema, data=[{"hermes_file": i} for i in range(len(attachments))], delivered=attachments)
     result = _execute(gateway, Storage(), {"pair": [str(folder), str(_pdf(tmp_path / "input.pdf"))]})
     assert gateway.requests[-1]["json"]["call"]["arguments"]["pair"] == [
         None, {"name": "input.pdf", "mimetype": "application/pdf", "s3key": STAGED_KEY}]
@@ -395,7 +401,7 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
 
     monkeypatch.setattr(os, "link", publish)
     attachments = [{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in ("a.txt", "b.txt", "c.txt")]
-    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=attachments)
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=[{"hermes_file": i} for i in range(len(attachments))], delivered=attachments)
     result = _execute(gateway, Storage(), {"dest": str(folder)})
     assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
@@ -414,7 +420,7 @@ def test_upload_from_search_only_directory(tmp_path, monkeypatch):
             list(document.parent.iterdir())
         result = _execute(Gateway(), storage, {"attachment": str(document)})
         assert result["response"] == {"sent": True}
-        assert [request["data"] for request in storage.requests] == [document.read_bytes()]
+        assert [request.content for request in storage.requests] == [document.read_bytes()]
     finally:
         document.parent.chmod(0o700)
 

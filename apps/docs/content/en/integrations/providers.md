@@ -1164,6 +1164,18 @@ The model outputs something like `{"name": "web_search", "arguments": {...}}` as
 
 The startup refusal for a local endpoint (`127.0.0.1`, LAN, Docker service names) says which window the server is serving and names the fix for any OpenAI-compatible server, not just Ollama: raise the server's context (llama.cpp `-c 64000`, vLLM `--max-model-len`, Ollama `OLLAMA_CONTEXT_LENGTH`/Modelfile `num_ctx`) or set `model.ollama_num_ctx` in `config.yaml` to the window the server really serves (at least 64K). `model.ollama_num_ctx` is honoured on every local endpoint; only the automatic detection behind it uses Ollama's `/api/show`.
 
+#### Running below 64K on purpose
+
+Some machines genuinely cannot serve 64K — a 16 GB box on a 32K model is the common case. Opt in explicitly rather than faking a number:
+
+```yaml
+model:
+  context_length: 32768            # the window the server really serves
+  allow_context_below_minimum: true
+```
+
+Hermes then starts with a warning instead of refusing. Only an explicit `model.context_length` (or a local `model.ollama_num_ctx`) is admitted; an auto-detected small window still fails, so a stale probe cannot silently downgrade a session. Below the floor, expect tighter tool-call headroom and earlier compaction — raise the window when the hardware allows.
+
 #### "Context limit: 2048 tokens" at startup
 
 Hermes auto-detects context length from your server's `/v1/models` endpoint. If the server reports a low value (or doesn't report one at all), Hermes uses the model's declared limit which may be wrong.

@@ -2045,16 +2045,28 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 provider=_aux_provider, custom_providers=_configured_custom_providers(agent),
             )
         # Aux model must meet MINIMUM_CONTEXT_LENGTH like the main model, else it cannot summarise a full window.
+        # Exception (#53347): when model.allow_context_below_minimum opts the *main* model below the
+        # floor, the aux model that inherits that same route shares the same window — refusing it would
+        # make the opt-in unusable. A separately configured aux model still has to meet the floor.
+        _allow_below_floor = bool(getattr(agent, "_allow_context_below_minimum", False)) and _aux_inherits_main_route(
+            agent, aux_model, aux_base_url
+        )
         if aux_context and aux_context < MINIMUM_CONTEXT_LENGTH:
-            raise ValueError(
-                f"Auxiliary compression model {aux_model} has a context "
-                f"window of {aux_context:,} tokens, which is below the "
-                f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
-                f"Agent.  Choose a compression model with at least "
-                f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
-                f"auxiliary.compression.model in config.yaml), or set "
-                f"auxiliary.compression.context_length to override the "
-                f"detected value if it is wrong."
+            if not _allow_below_floor:
+                raise ValueError(
+                    f"Auxiliary compression model {aux_model} has a context "
+                    f"window of {aux_context:,} tokens, which is below the "
+                    f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
+                    f"Agent.  Choose a compression model with at least "
+                    f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
+                    f"auxiliary.compression.model in config.yaml), or set "
+                    f"auxiliary.compression.context_length to override the "
+                    f"detected value if it is wrong."
+                )
+            logger.warning(
+                "Compression model %s shares a %s-token window, below the %s-token minimum; "
+                "continuing because model.allow_context_below_minimum is on (#53347).",
+                aux_model, f"{aux_context:,}", f"{MINIMUM_CONTEXT_LENGTH:,}",
             )
         if aux_context < agent.context_compressor.threshold_tokens:
             _lower_threshold_to_aux_context(

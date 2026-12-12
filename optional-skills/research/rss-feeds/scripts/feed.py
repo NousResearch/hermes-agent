@@ -20,13 +20,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone, UTC
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 try:  # hardened parser wherever defusedxml is installed (every Hermes environment)
     from defusedxml.ElementTree import fromstring as _xml_fromstring
 except ImportError:  # a bare Python: stdlib, which never fetches external entities
     from xml.etree.ElementTree import fromstring as _xml_fromstring
+
+UTC = timezone.utc  # noqa: UP017 -- datetime.UTC requires Python 3.11
 
 USER_AGENT = "hermes-agent/1.0 (rss-feeds skill; +https://github.com/NousResearch/hermes-agent)"
 TIMEOUT = 20

@@ -577,7 +577,9 @@
   position: absolute;
   z-index: -1;
   inset-inline: 0;
-  bottom: 0;
+  /* Down through the divider's row, so the hairline lies on the fill as a border lay on the bar's
+     background; the bar with a tools row has no such row. */
+  bottom: -1px;
   height: calc(100% + 100vh);
   background: var(--portal-page-bar-fill);
   box-shadow: 0 0 0 100vw var(--portal-page-bar-fill);
@@ -611,6 +613,10 @@
    bottom divider; the bar's own bottom edge makes way for it so there is exactly one hairline. */
 :where(:root[data-shell='portal']) .portal-page-sticky-bar[data-secondary] {
   border-bottom: 0;
+}
+
+:where(:root[data-shell='portal']) .portal-page-sticky-bar[data-secondary]::before {
+  bottom: 0;
 }
 
 :where(:root[data-shell='portal'])

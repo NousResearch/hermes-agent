@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value
-from hermes_cli.config import resolve_turn_limit
-from hermes_cli.fallback_config import scoped_fallback_chain
+from hermes_cli.config import load_config_readonly, resolve_turn_limit
+from hermes_cli.fallback_config import scoped_fallback_chain, source_fallback_chain
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -547,13 +547,14 @@ _NOUS_PROVIDERS = frozenset({"nous", "nous-portal", "nousresearch"})
 def _resolve_child_fallback_chain(parent_agent, routing_cfg: Any, pinned: bool) -> Optional[list[dict[str, Any]]]:
     """Fallback chain for a child, owned by the same config block as its route.
 
-    Pinned children (provider, endpoint or model override) never borrow the parent chain;
-    unpinned children inherit it when ``fallback_providers`` is absent/null. An explicit ``[]``
-    disables fallback either way. Malformed entries are dropped by the canonical normalizer.
+    Pinned children (provider, endpoint or model override) never borrow an inherited chain;
+    unpinned children inherit the subagent source policy (or parent chain) when
+    ``fallback_providers`` is absent/null. An explicit ``[]`` disables fallback either way.
+    Malformed entries are dropped by the canonical normalizer.
     Same rule as a pinned cron job (``cron/scheduler.py::_job_fallback_chain``).
     """
     return scoped_fallback_chain(
-        getattr(parent_agent, "_fallback_chain", None),
+        source_fallback_chain(load_config_readonly(), "subagent", getattr(parent_agent, "_fallback_chain", None)),
         routing_cfg.get("fallback_providers") if isinstance(routing_cfg, dict) else None,
         pinned=pinned, owner="delegation")
 

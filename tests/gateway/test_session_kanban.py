@@ -37,6 +37,13 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
     config = {'model': {'default': 'loop-model', 'provider': 'custom'}, 'platform_toolsets': {'cli': ['terminal', 'file']},
               'agent': {'coding_context': 'focus'}}  # the worktree must not collapse a worker into the coding posture
     policy, _secrets = build_kanban_policy(connection, params, config)
+    from hermes_cli.fallback_config import get_fallback_chain
+    from gateway.session_worker_construct import _fallback_chain
+    root = [{'provider': 'openrouter', 'model': 'interactive'}]
+    scoped = {'fallback_providers': root, 'fallback_providers_by_source': {'kanban': []}}
+    runner = SimpleNamespace(_refresh_fallback_model=lambda **kw: get_fallback_chain(scoped, **kw) or None)
+    assert _fallback_chain(SimpleNamespace(runner=runner), policy) is None
+    assert get_fallback_chain(scoped) == root
     context = json.loads(policy.kanban_json)
     assert policy.source == 'kanban' and policy.cwd == str(workspace)
     assert policy.model == task.model_override and policy.provider == task.provider_override

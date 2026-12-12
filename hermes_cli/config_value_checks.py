@@ -6,6 +6,24 @@ from typing import Any
 from hermes_cli.config_issues import ConfigIssue, _issue
 
 
+def _validate_source_fallbacks(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
+    """Source overrides are mappings of native source names to lists, including explicit []."""
+    sources = config.get("fallback_providers_by_source", {})
+    hint = "Use a mapping of native sources to route lists, e.g. fallback_providers_by_source: {cron: []}"
+    if not isinstance(sources, dict):
+        _issue(issues, "error", "fallback_providers_by_source must be a mapping", hint)
+        return
+    from hermes_cli.fallback_config import _dropped_description
+    for source, rows in sources.items():
+        if not isinstance(source, str) or not source.strip() or not isinstance(rows, list):
+            _issue(issues, "error", "fallback_providers_by_source requires source names and list values", hint)
+            continue
+        for index, entry in enumerate(rows):
+            reason = _dropped_description(f"fallback_providers_by_source.{source}[{index}]", entry)
+            if reason:
+                _issue(issues, "error", reason, "Each entry needs provider + model")
+
+
 def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
     voice_cfg = config.get("voice")
     if isinstance(voice_cfg, dict) and "auto_tts_mode" in voice_cfg:

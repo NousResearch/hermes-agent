@@ -29,9 +29,9 @@ def _fallback_chain(authority, policy):
         return None
     if policy.ignore_user_config:
         from hermes_cli.fallback_config import get_fallback_chain
-        return get_fallback_chain(policy.config(authority)) or None
+        return get_fallback_chain(policy.config(authority), source=policy.source) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
-    return refresh() if refresh is not None else None
+    return refresh(source=policy.source) if refresh is not None else None
 
 
 def _ephemeral_prompt(authority, policy, chat_id, source=None):
@@ -191,7 +191,7 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             return resolve_runtime_provider(requested=provider, target_model=model,
                 explicit_base_url=launch_url, explicit_api_key=key), None
         return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
+            explicit_api_key=key, explicit_base_url=launch_url, target_model=model, source=policy.source)
 
 
 def worker_route(policy, construct):
@@ -208,7 +208,8 @@ def worker_route(policy, construct):
     the frozen snapshot's otherwise (older owner)."""
     frozen, model = policy.effective()
     if 'fallback_model' in construct:
-        frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None}
+        frozen = {**frozen, 'fallback_providers': construct['fallback_model'] or [], 'fallback_model': None,
+                  'fallback_providers_by_source': {}}
     runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
     if fallback_entry is not None:
         return {}

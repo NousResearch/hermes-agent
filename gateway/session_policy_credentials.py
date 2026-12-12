@@ -142,6 +142,8 @@ def _route_owner(config, path):
         return ('model',)
     if head == 'model_aliases' and len(rest) > 1:
         return ('model_aliases', rest[0])
+    if head == 'fallback_providers_by_source' and len(rest) > 1 and type(rest[1]) is int:
+        return (head, rest[0], rest[1])
     if head in ('fallback_model', 'fallback_providers'):
         if isinstance(config.get(head), list) and rest and type(rest[0]) is int:
             return (head, rest[0])
@@ -525,4 +527,27 @@ def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
                 config.pop(section, None)
         else:
             config[section] = kept
+    return _disable_source_fallback_secrets(config, dropped, session, reported_as)
+
+
+def _disable_source_fallback_secrets(config, dropped, session, reported_as):
+    """Apply the same frozen-credential refusal to each source-owned list, retaining empty keys."""
+    sources = config.get('fallback_providers_by_source')
+    if not isinstance(sources, dict):
+        return config
+    owners = {path[:2] for path in dropped if path[0] in ('providers', 'custom_providers') and len(path) > 2}
+    for source, rows in sources.items():
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for index, entry in enumerate(rows):
+            prefix = ('fallback_providers_by_source', source, index)
+            own = any(tuple(path[:3]) == prefix for path in dropped)
+            owner = _entry_owner_path(entry, config) if isinstance(entry, dict) and owners else None
+            if own or (owner is not None and tuple(owner) in owners):
+                _warn_once(reported_as, ('fallback', *prefix), 'Session %s: source fallback %s[%s] removed: '
+                           'its credential changed in config.yaml since this session started', session, source, index)
+                continue
+            kept.append(entry)
+        sources[source] = kept
     return config

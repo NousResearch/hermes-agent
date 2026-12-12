@@ -56,7 +56,7 @@ def test_overlapping_turns_each_build_their_agent_with_their_own_service_tier(tm
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: policies[source.chat_id])
     runner = SimpleNamespace(
         _provider_routing={}, _peek_session_state=lambda key: None, _prefill_messages=None, _session_db=None,
-        _refresh_fallback_model=lambda: None, session_authority=SimpleNamespace(profile_id=str(tmp_path)),
+        _refresh_fallback_model=lambda **_kw: None, session_authority=SimpleNamespace(profile_id=str(tmp_path)),
         _resolve_session_agent_runtime=lambda **kw: ('m', {'provider': 'custom'}))
     runner._resolve_turn_agent_config = lambda *a, **k: GatewayRunner._resolve_turn_agent_config(runner, *a, **k)
     built, resolved, release = {}, threading.Event(), threading.Event()

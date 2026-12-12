@@ -715,7 +715,7 @@ class GatewayConfigLoadersMixin:
         except Exception:
             return None
 
-    def _refresh_fallback_model(self) -> list | None:
+    def _refresh_fallback_model(self, *, source: str | None = None) -> list | None:
         """Re-read fallback_providers from disk for the next agent create/reuse.
 
         Lets a chain edited after startup reach messaging sessions (cron already re-reads per job).
@@ -738,22 +738,25 @@ class GatewayConfigLoadersMixin:
         by_home = getattr(self, "_fallback_model_by_home", None)
         if by_home is None:
             by_home = self._fallback_model_by_home = {}
-        home_key = hermes_home_key(home)
+        home_key = (hermes_home_key(home), source) if source else hermes_home_key(home)
         try:
             from hermes_cli.config_effective import load_user_config_effective
             cfg_path = home / "config.yaml"
             if not config_exists(cfg_path):
-                by_home[home_key] = self._fallback_model = None
-                return self._fallback_model
+                by_home[home_key] = None
+                if not source:
+                    self._fallback_model = None
+                return None
             # fail_closed: a torn mid-edit write must raise so the per-home last known-good chain
             # below survives, instead of being WIPED by an empty fail-open result.
             cfg = load_user_config_effective(cfg_path, fail_closed=True)
         except Exception:
             logger.debug("fallback_providers refresh: config.yaml read failed; keeping last known-good chain", exc_info=True)
-            self._fallback_model = by_home.get(home_key, self._fallback_model)
-            return self._fallback_model
-        by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
-        return self._fallback_model
+            return by_home.get(home_key, None if source else self._fallback_model)
+        chain = by_home[home_key] = get_fallback_chain(cfg, source=source) or None
+        if not source:
+            self._fallback_model = chain
+        return chain
 
     @staticmethod
     def _apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:

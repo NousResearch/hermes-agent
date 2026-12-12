@@ -112,6 +112,9 @@ def _credential_blocks(cfg: dict) -> list[dict]:
     for section in ("custom_providers", "fallback_providers", "fallback_model"):
         rows = cfg.get(section)
         blocks.extend(rows if isinstance(rows, list) else [rows])
+    sources = cfg.get("fallback_providers_by_source")
+    if isinstance(sources, dict):
+        blocks.extend(entry for rows in sources.values() if isinstance(rows, list) for entry in rows)
     return [b for b in blocks if isinstance(b, dict)]
 
 

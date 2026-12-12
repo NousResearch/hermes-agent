@@ -1457,7 +1457,9 @@ def build_turn_context(
     # Check what will actually reach the model: compaction may have dropped a notice
     # seen during restore, or retained it across a rotation that reset the flush history.
     stage_turn_reply_surface(agent, active_system_prompt, messages)
-    stage_skills_index_note(agent, active_system_prompt, messages)
+    # Staging marks a skill change as announced, but a vetoed turn cannot deliver it.
+    if not plugin_block_message:
+        stage_skills_index_note(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(

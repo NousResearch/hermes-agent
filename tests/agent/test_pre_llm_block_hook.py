@@ -57,12 +57,12 @@ def provider_url():
     srv.shutdown()
 
 
-def _agent(provider_url, store):
+def _agent(provider_url, store, *, toolsets=()):
     from run_agent import AIAgent
 
     return AIAgent(
         api_key="test-key", base_url=provider_url, provider="openai-compat", model="test-model",
-        max_iterations=4, enabled_toolsets=[], quiet_mode=True, skip_context_files=True,
+        max_iterations=4, enabled_toolsets=list(toolsets), quiet_mode=True, skip_context_files=True,
         skip_memory=True, save_trajectories=False, platform="cli", session_db=store, persistence=store,
         session_id="s-block",
     )
@@ -105,6 +105,44 @@ def test_blocked_turn_never_reaches_the_provider_and_stores_only_the_placeholder
         (sent,) = _Provider.chat_requests
         wire = json.dumps(sent["messages"])
         assert SECRET not in wire and PRE_LLM_BLOCK_WITHHELD_PROMPT in wire
+    finally:
+        store.close()
+
+
+def test_blocked_turn_preserves_skill_change_for_next_request(provider_url, tmp_path, monkeypatch):
+    """A long-lived agent must announce the change once, on a turn the model actually sees."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def install(name):
+        path = tmp_path / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {name}\ndescription: Run diagnostics.\n---\nBody.\n", encoding="utf-8")
+
+    install("base-check")
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        agent = _agent(provider_url, store, toolsets=["skills"])
+
+        def turn(text):
+            return agent.run_conversation(text, conversation_history=conversation(store, "s-block"), task_id="t")
+
+        turn("hello")
+        (first,) = _Provider.chat_requests
+        prefix = first["messages"][0]
+        assert prefix["role"] == "system" and "base-check" in prefix["content"]
+        install("new-check")
+        verdicts = [{"action": "block", "message": BLOCK_MSG}]
+        with patch("hermes_cli.plugins.invoke_hook",
+                   side_effect=lambda hook, **kw: verdicts if hook == "pre_llm_call" else []):
+            assert turn("skip this turn")["turn_exit_reason"] == PRE_LLM_BLOCK_EXIT_REASON
+        assert len(_Provider.chat_requests) == 1
+
+        turn("continue")
+        turn("continue again")
+        _, follow_up, later = _Provider.chat_requests
+        assert follow_up["messages"][0] == later["messages"][0] == prefix
+        assert "new-check" in follow_up["messages"][-1]["content"]
+        assert "new-check" not in later["messages"][-1]["content"]
     finally:
         store.close()
 

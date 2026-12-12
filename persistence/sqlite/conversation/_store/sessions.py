@@ -106,12 +106,17 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"{_sql_json_extract(model_config, '$._voice_chat')} IS NOT NULL"
+
+
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
 # as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
-# chat (``_voice_chat``: a call the live voice answered itself, whose spoken lines are display rows, never
-# messages) is listed with none.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR {_sql_json_extract('s.model_config', '$._voice_chat')} IS NOT NULL
+# chat is listed with no message.
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR {_voice_chat_sql('s.model_config')}
     OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
@@ -1939,9 +1944,10 @@ def delete_sessions(
     return count, tuple(removed_ids)
 
 
+# An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.
 _EMPTY_SESSION_WHERE = (
     "message_count = 0 AND ended_at IS NOT NULL AND archived = 0 AND NOT EXISTS ("
-    "SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+    f"SELECT 1 FROM messages WHERE messages.session_id = sessions.id) AND NOT {_voice_chat_sql('sessions.model_config')}"
 )
 
 

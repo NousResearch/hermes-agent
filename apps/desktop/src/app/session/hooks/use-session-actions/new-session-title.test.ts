@@ -2,6 +2,8 @@
 // The chat a voice call creates is named after the user's first words and marked a voice chat.
 import { describe, expect, it, vi } from 'vitest'
 
+import { setNewSessionTitle } from '@/store/new-session-title'
+
 import { applyNewSessionTitle, voiceChatTitle } from './new-session-title'
 
 describe('voice chat title', () => {
@@ -24,6 +26,18 @@ describe('voice chat title', () => {
       title: 'Tell me about owls',
       voice_chat: true
     })
+  })
+
+  it('keeps a /new name the user chose: set as theirs first, then the voice chat flag', async () => {
+    const requestGateway = vi.fn(async (_method: string, params: { title: string }) => ({ title: params.title }))
+    setNewSessionTitle('My owl notes')
+
+    await applyNewSessionTitle('rt-1', 'stored-1', null, requestGateway as never, 'Tell me about owls')
+
+    expect(requestGateway.mock.calls.map(call => call[1])).toEqual([
+      { session_id: 'rt-1', title: 'My owl notes' },
+      { session_id: 'rt-1', title: 'My owl notes', voice_chat: true }
+    ])
   })
 
   it('leaves a chat a request created alone', async () => {

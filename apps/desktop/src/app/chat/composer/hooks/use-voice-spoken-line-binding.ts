@@ -17,62 +17,91 @@ import {
  * `startChat` creates the chat for a call the voice answers itself (the same create a request
  * makes, `said` its preview): its first exchange does, so the call's lines show as it goes and
  * stay with the chat after it. A request made meanwhile waits for that chat and continues it.
+ * The chat on screen when that create returns is the one it made (the create returns nothing
+ * when the user moved to another chat meanwhile); until then a chat switch adopts nothing.
  */
 export function useVoiceSpokenLineBinding(
   $chat: ReadableAtom<null | string>,
   startChat?: (said: string) => Promise<unknown>
 ) {
-  // The chat the draft's first exchange is creating, until it exists.
+  // The chat the draft's first exchange is creating, until that create returns (`creatingRef`:
+  // from the moment it is asked for, so a create that shows its chat at once adopts it once).
   const startingRef = useRef<null | Promise<unknown>>(null)
-  // The draft's voice submission is creating its chat: the next chat this surface shows is it.
+  const creatingRef = useRef(false)
+  // The chat that create made (null when it made none).
+  const startedChatRef = useRef<null | string>(null)
+  // A request from the draft is creating its chat: the next chat this surface shows is it.
   const submittingFromDraftRef = useRef(false)
+  // The call ended while the draft's chat was still being created: if none comes, its lines go too.
+  const endedWhileCreatingRef = useRef(false)
   const startChatRef = useRef(startChat)
   startChatRef.current = startChat
 
-  const [draft] = useState(() =>
-    createDraftSpokenLines(said => {
-      const create = startChatRef.current
+  const [draft] = useState(() => createDraftSpokenLines(said => startVoiceChat(said)))
 
-      if (!create || $chat.get() !== null) {
-        draft.startFailed()
+  /** The draft's submission created no chat: an ended call's lines, or a draft the user left, are
+   *  dropped (never filed in a later chat); a call still running asks again on its next exchange. */
+  const creationFailed = () => {
+    submittingFromDraftRef.current = false
 
-        return
-      }
+    if (endedWhileCreatingRef.current || $chat.get() !== null) {
+      endedWhileCreatingRef.current = false
+      draft.abandon()
+    } else {
+      draft.startFailed()
+    }
+  }
 
-      submittingFromDraftRef.current = true
-      const starting = create(said)
-        .then(
-          created => {
-            // Not created (the user moved to another chat meanwhile): the draft's next exchange asks again.
-            if (!created && $chat.get() === null) {
-              submittingFromDraftRef.current = false
-              draft.startFailed()
-            }
-          },
-          () => {
-            submittingFromDraftRef.current = false
-            draft.startFailed()
-          }
-        )
-        .finally(() => {
-          if (startingRef.current === starting) {
-            startingRef.current = null
-          }
-        })
+  const adopt = (chat: string) => {
+    submittingFromDraftRef.current = false
+    endedWhileCreatingRef.current = false
+    draft.adopt(chat)
+  }
 
-      startingRef.current = starting
-    })
-  )
+  const startVoiceChat = (said: string) => {
+    const create = startChatRef.current
+
+    if (!create || $chat.get() !== null) {
+      draft.startFailed()
+
+      return
+    }
+
+    submittingFromDraftRef.current = true
+    startedChatRef.current = null
+    creatingRef.current = true
+    const starting = create(said)
+      .then(created => {
+        const chat = $chat.get()
+
+        if (created && chat !== null) {
+          startedChatRef.current = chat
+          adopt(chat)
+        } else {
+          creationFailed()
+        }
+      }, creationFailed)
+      .finally(() => {
+        if (startingRef.current === starting) {
+          startingRef.current = null
+          creatingRef.current = false
+        }
+      })
+
+    startingRef.current = starting
+  }
 
   useEffect(
     () =>
       $chat.listen(chat => {
-        if (chat === null) {
+        // A chat switch while the call's chat is being created: its create decides.
+        if (chat === null || creatingRef.current) {
           return
         }
 
         if (submittingFromDraftRef.current) {
           submittingFromDraftRef.current = false
+          endedWhileCreatingRef.current = false
           draft.adopt(chat)
         } else {
           draft.abandon()
@@ -81,7 +110,9 @@ export function useVoiceSpokenLineBinding(
     [$chat, draft]
   )
 
-  const beginSpokenLine = (): VoiceSpokenLineSink => voiceSpokenLineRecorder($chat.get()) ?? draft.recorder()
+  // While the call's chat is being created, its lines stay the draft's: filed there in the order said.
+  const beginSpokenLine = (): VoiceSpokenLineSink =>
+    (creatingRef.current ? null : voiceSpokenLineRecorder($chat.get())) ?? draft.recorder()
 
   /** Send words said into the running turn as a voice aside: lines said from now on follow its row
    *  (which shows once stored), unless the turn refuses it. */
@@ -99,16 +130,23 @@ export function useVoiceSpokenLineBinding(
   /** The call ended: lines held in a fresh draft go only to a chat a submission of this call is
    *  creating now, never to whatever chat a later call's first request creates. */
   const endSpokenLines = () => {
-    if (!submittingFromDraftRef.current) {
+    if (submittingFromDraftRef.current) {
+      endedWhileCreatingRef.current = true
+    } else {
       draft.abandon()
     }
   }
 
   /** Run a voice submission; from a fresh draft, the chat it creates adopts the draft's lines. A
-   *  chat the call's first exchange is creating is the one it goes to, never a second one. */
-  const submitFromVoice = async <T>(submit: () => Promise<T> | T): Promise<T> => {
+   *  chat the call's first exchange is creating is the one it goes to, never a second one; if the
+   *  user left for another chat meanwhile, the request is dropped, never sent there. */
+  const submitFromVoice = async <T>(submit: () => Promise<T> | T): Promise<T | undefined> => {
     if (startingRef.current) {
       await startingRef.current
+
+      if ($chat.get() !== startedChatRef.current) {
+        return undefined
+      }
     }
 
     submittingFromDraftRef.current = $chat.get() === null
@@ -116,7 +154,7 @@ export function useVoiceSpokenLineBinding(
     try {
       return await submit()
     } catch (error) {
-      submittingFromDraftRef.current = false
+      creationFailed()
 
       throw error
     }

@@ -28,8 +28,9 @@ export function voiceChatTitle(said: string): string {
  *  prompt. A rename, never `session.create`'s `title`: that resolves an existing
  *  session of the same name and would attach the send to it (the CLI's `/new`
  *  renames for the same reason). The chat of a voice call the voice answers
- *  itself (`voiceSaid`: the user's first words) is persisted now and listed with
- *  no message (`voice_chat`), named after those words unless `/new` named it. */
+ *  itself (`voiceSaid`: the user's first words) is listed with no message
+ *  (`voice_chat`) and named after those words at derived authority; a `/new`
+ *  name stays the user's (set first, it outranks the voice chat's derived one). */
 export async function applyNewSessionTitle(
   runtimeSessionId: string,
   storedSessionId: string | null,
@@ -37,20 +38,21 @@ export async function applyNewSessionTitle(
   requestGateway: RequestGateway,
   voiceSaid?: string
 ): Promise<void> {
-  const title = takeNewSessionTitle() ?? (voiceSaid ? voiceChatTitle(voiceSaid) : null)
+  const chosen = takeNewSessionTitle()
 
-  if (!title) {
-    return
-  }
-
-  const params = { session_id: runtimeSessionId, title, ...(voiceSaid && { voice_chat: true }) }
+  const writes = [
+    ...(chosen ? [{ session_id: runtimeSessionId, title: chosen }] : []),
+    ...(voiceSaid ? [{ session_id: runtimeSessionId, title: chosen ?? voiceChatTitle(voiceSaid), voice_chat: true }] : [])
+  ]
 
   try {
-    const result = await (route
-      ? requestGatewayForAgent<SessionTitleResponse>(route.connectionId, route.profile, 'session.title', params)
-      : requestGateway<SessionTitleResponse>('session.title', params))
+    for (const params of writes) {
+      const result = await (route
+        ? requestGatewayForAgent<SessionTitleResponse>(route.connectionId, route.profile, 'session.title', params)
+        : requestGateway<SessionTitleResponse>('session.title', params))
 
-    applySessionTitle(storedSessionId, (result?.title || title).trim())
+      applySessionTitle(storedSessionId, (result?.title || params.title).trim())
+    }
   } catch (error) {
     notifyError(error, translateNow('sidebar.row.renameFailed'))
   }

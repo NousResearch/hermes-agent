@@ -22,7 +22,7 @@ from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_recovery import (
     abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
-    interruptible_backoff_sleep, log_api_error_attempt,
+    interruptible_backoff_sleep, log_api_error_attempt, long_rate_limit_skips_wait,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
 )
@@ -411,6 +411,13 @@ def settle_unrecovered_error(
     if is_rate_limited and retry_count < max_retries and free_tier_cooldown_ends_turn(agent, api_error, _base):
         logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
+        retry_count = max_retries
+    elif is_rate_limited and retry_count < max_retries and long_rate_limit_skips_wait(agent, api_error, classified):
+        # A pool whose other rows serve only other models cannot rotate this one, so eager
+        # fallback stood down; a chain leg beats sitting out a long Retry-After. No leg -> the
+        # exhaustion branch settles a retryable rate-limit result with the reset hint.
+        logger.info("%sRetry-After outlasts the live wait with a fallback chain configured — "
+                    "skipping the wait after attempt %s", agent.log_prefix, retry_count)
         retry_count = max_retries
     if retry_count >= max_retries:
         # Before fallback, rebuild the primary client once per API call block for transient

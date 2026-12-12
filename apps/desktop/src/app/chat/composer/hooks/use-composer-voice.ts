@@ -148,6 +148,11 @@ export function useComposerVoice({
   // that stale closure does not silently drop the next voice turn.
   const busyRef = useRef(busy)
   busyRef.current = busy
+  // A live call's end notice keeps the "Call again" callback from the render that call ended in:
+  // read the current gate when it is clicked, so an old notice cannot restart (and re-pick the
+  // engine of) a call already running, nor start one on a composer that is disabled now.
+  const callAgainBlockedRef = useRef(false)
+  callAgainBlockedRef.current = disabled || voiceConversationActive
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -352,6 +357,12 @@ export function useComposerVoice({
     recordFeatureUse('voice_conversation')
   }, [t])
 
+  const callAgain = useCallback(() => {
+    if (!callAgainBlockedRef.current) {
+      activateConversation()
+    }
+  }, [activateConversation])
+
   const chainedConversation = useVoiceConversation({
     activeToolLabel,
     asideRows: () => $messages.get().filter(message => message.voiceAside === true).length,
@@ -487,7 +498,7 @@ export function useComposerVoice({
     onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
-    onReconnect: activateConversation,
+    onReconnect: callAgain,
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),

@@ -121,18 +121,22 @@ def _publish_file(source: Path, dest: Path, automatic: bool) -> Path:
 
 
 def _publish_attachments(source: Path, folder: Path, names: list[str], automatic: bool) -> list[str]:
-    published: list[tuple[Path, Path]] = []
+    published: dict[Path, os.stat_result] = {}
     try:
         for name in names:
             original = source / name
-            published.append((original, _publish_file(original, folder / name, automatic)))
+            snapshot = original.stat()
+            target = _publish_file(original, folder / name, automatic)
+            published[target] = snapshot
     except (OSError, ToolGatewayError):
-        for original, target in published:
+        for target, snapshot in published.items():
             with contextlib.suppress(OSError):
-                if os.path.samestat(original.stat(), target.lstat()):
+                current = target.lstat()
+                if (os.path.samestat(snapshot, current) and current.st_size == snapshot.st_size
+                        and current.st_mtime_ns == snapshot.st_mtime_ns):
                     target.unlink()
         raise
-    return [target.name for _, target in published]
+    return [target.name for target in published]
 
 
 def _preflight(folder: Path, names: list[str], items: list[wire.DeliveredFile], automatic: bool) -> None:

@@ -148,7 +148,7 @@ async function contributions({
 
   try {
     plugin.register({
-      i18n: { register: () => () => undefined, ...(t ? { t } : {}) },
+      i18n: { onLocaleChange: () => () => undefined, register: () => () => undefined, t: t ?? ((key: string) => key) },
       onDispose: () => undefined,
       register: (contribution: Contribution) => registered.push(contribution),
       storage: { get: async () => undefined, remove: async () => undefined, set: async () => undefined }

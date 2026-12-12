@@ -528,7 +528,7 @@ function ConnectedProviderRow({
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
-  const title = providerTitle(provider)
+  const title = providerTitle(provider, t)
   const canRunInTerminal = useCanRunInTerminal()
   const connectedEmail = connectedAccountEmail(provider)
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
@@ -822,7 +822,7 @@ export function ProvidersSettings({
       return
     }
 
-    const name = providerTitle(provider)
+    const name = providerTitle(provider, t)
 
     const ok = await confirm({
       confirmLabel: t.settings.providers.disconnect,
@@ -891,7 +891,7 @@ export function ProvidersSettings({
   }
 
   async function handleRemoveAccount(provider: OAuthProvider, mode?: RemoveMode) {
-    const name = providerTitle(provider)
+    const name = providerTitle(provider, t)
     const copy = t.settings.providers
     const signOut = mode === 'sign_out'
     const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount

@@ -15,7 +15,7 @@ import {
 } from '@/lib/icons'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { type CatalogKind, catalogLabel } from './catalog-data'
+import { type CatalogKind, catalogLabel, catalogSourceLabel } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 import type { CatalogFacets } from './catalog-query'
 import {
@@ -188,7 +188,6 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   const [mode, setMode] = useState<'categories' | 'sources'>('categories')
   // Plugins file the source facet by trust tier; skills by registry.
   const tiers = props.kind === 'plugins'
-  const tierLabel = (value: string) => (tiers ? c.tierLabels[value as keyof typeof c.tierLabels] : undefined)
   const [expanded, setExpanded] = useState(false)
   const [more, setMore] = useState(false)
 
@@ -203,7 +202,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
     if (!grouping) {
       return props.categories.map(([value, meta]) => ({
         value,
-        label: catalogLabel(meta.label),
+        label: (tiers && c.pluginCategories[value]?.label) || catalogLabel(meta.label),
         values: [value] as readonly string[]
       }))
     }
@@ -211,10 +210,10 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
     return grouping.categories
       .map(category => ({ value: category.key, label: category.label, values: category.values }))
       .sort((a, b) => a.label.localeCompare(b.label))
-  }, [grouping, props.categories])
+  }, [c.pluginCategories, grouping, props.categories, tiers])
   const sourceRows = props.sources.map(value => ({
     value,
-    label: tierLabel(value) ?? catalogLabel(value),
+    label: catalogSourceLabel(value, t),
     values: [value] as readonly string[]
   }))
   const rows = mode === 'categories' ? categoryRows : sourceRows

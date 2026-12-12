@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -32,7 +33,8 @@ function setup(
   rows?: CatalogEntry[],
   headerActions?: ReactNode,
   installedEntries?: CatalogEntry[],
-  onUpdateAll?: () => void
+  onUpdateAll?: () => void,
+  locale: 'en' | 'ru' = 'en'
 ) {
   const entries =
     rows ??
@@ -94,7 +96,7 @@ function setup(
     onInstall,
     ...render(
       <MemoryRouter>
-        <Harness />
+        <I18nProvider configClient={null} initialLocale={locale}><Harness /></I18nProvider>
       </MemoryRouter>
     )
   }
@@ -278,6 +280,14 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
   expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Card view' }))
   expect($catalogCardView.get()).toBe(true)
+})
+
+it('searches localized plugin categories and installs the original catalog entry', async () => {
+  const { entries, onInstall } = setup('plugins', false, false, undefined, undefined, undefined, undefined, 'ru')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search catalog' }), { target: { value: 'память' } })
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+  fireEvent.click(within(card('alpha')).getByRole('button', { name: 'Добавить alpha' }))
+  expect(onInstall).toHaveBeenCalledExactlyOnceWith(entries[0])
 })
 
 const community = (rows: [name: string, category: string][]) =>

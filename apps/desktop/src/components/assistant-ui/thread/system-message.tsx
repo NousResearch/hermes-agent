@@ -17,6 +17,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
+import { en } from '@/i18n/en'
+import { russianReviewNotice } from '@/i18n/ru_review_notice'
+import { russianTimelineNotice } from '@/i18n/ru_timeline_notice'
+import type { Translations } from '@/i18n/types'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
 import { LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
@@ -26,7 +30,7 @@ import { isWatchWindow } from '@/store/windows'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
 const STEER_NOTE_RE = /^steer:(?<text>[\s\S]+)$/
-const REVIEW_NOTE_RE = /^review:(?<label>[^:\n]+):?\s*(?<detail>[\s\S]*)$/
+const REVIEW_NOTE_RE = /^review:(?<label>[^:：\n]+)[:：]?\s*(?<detail>[\s\S]*)$/
 // A usage-window plan gauge exactly as the backend renders it: `[` + 10 cells of
 // `|` then spaces + `]`. Only a window plan's /usage output carries one.
 const USAGE_WINDOW_GAUGE_RE = /\[(?=[| ]{10}\])\|* *\]/
@@ -100,6 +104,37 @@ const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, 
     <MessageTimelineTimestamp className="self-end pr-1.5" />
   </MessagePrimitive.Root>
 )
+
+// Stored rows carry the canonical English copy from agent/turn_failure_copy.py.
+function localizeFailedTurn(text: string, labels: Translations['assistant']['thread']['failedTurnNotices']): string {
+  const stored = text.trim()
+  const english = en.assistant.thread.failedTurnNotices
+
+  for (const key of ['notProcessed', 'partial', 'automationInterrupted'] as const) {
+    if (stored === english[key]) {
+      return labels[key]
+    }
+  }
+
+  return text
+}
+
+function refusalNotice(saved: string | undefined, fallback: string) {
+  return !saved || saved.trim() === en.assistant.thread.contentRefusedNotice ? fallback : saved
+}
+
+function reviewCopy(groups: Record<string, string>, locale: string) {
+  const label = groups.label.trim()
+  const detail = groups.detail.trim()
+
+  return locale === 'ru' ? russianReviewNotice(label, detail) : { label, detail }
+}
+
+function useTimelineText(locale: string) {
+  const storedText = useAuiState(s => messageContentText(s.message.content))
+  const noticeKind = useAuiState(s => s.message.metadata.custom?.noticeKind)
+  return locale === 'ru' ? russianTimelineNotice(noticeKind, storedText) : storedText
+}
 
 /**
  * The failed-turn notice, with its own resend invitation rendered as the
@@ -201,8 +236,9 @@ const FailedTurnRetryNotice: FC<{
 }
 
 const SystemMessageBody: FC = () => {
-  const { t } = useI18n()
-  const text = useAuiState(s => messageContentText(s.message.content))
+  const { locale, t } = useI18n()
+  const text = useTimelineText(locale)
+  const failedTurn = useAuiState(s => s.message.metadata.custom?.failedTurn === true)
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
   const pluginCard = useClaimedPluginCard()
@@ -214,7 +250,9 @@ const SystemMessageBody: FC = () => {
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
-    return <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    const notice = refusalNotice(contentRefused.notice, t.assistant.thread.contentRefusedNotice)
+
+    return <ContentRefusedNote notice={notice} userText={text} />
   }
 
   if (!text) {
@@ -250,9 +288,11 @@ const SystemMessageBody: FC = () => {
   const reviewNote = text.match(REVIEW_NOTE_RE)
 
   if (reviewNote?.groups) {
+    const { label, detail } = reviewCopy(reviewNote.groups, locale)
+
     // A newly arriving review plays its one-shot entrance (HADESK-590); every
     // other mount renders the same row settled.
-    return <ReviewNote detail={reviewNote.groups.detail.trim()} label={reviewNote.groups.label.trim()} />
+    return <ReviewNote detail={detail} label={label} />
   }
 
   const steerNote = text.match(STEER_NOTE_RE)
@@ -265,7 +305,7 @@ const SystemMessageBody: FC = () => {
         data-slot="aui_system-message-root"
       >
         <Codicon className="text-muted-foreground/55" name="compass" size="0.75rem" />
-        <span className="text-muted-foreground/55">steered</span>
+        <span className="text-muted-foreground/55">{t.assistant.thread.steered}</span>
         <span className="text-muted-foreground/35">·</span>
         <span className="whitespace-pre-wrap">{steerNote.groups.text.trim()}</span> <MessageTimelineTimestamp />
       </MessagePrimitive.Root>
@@ -312,7 +352,8 @@ const SystemMessageBody: FC = () => {
     )
   }
 
-  const multiline = text.includes('\n')
+  const notice = failedTurn ? localizeFailedTurn(text, t.assistant.thread.failedTurnNotices) : text
+  const multiline = notice.includes('\n')
 
   return (
     <MessagePrimitive.Root
@@ -323,7 +364,7 @@ const SystemMessageBody: FC = () => {
       data-role="system"
       data-slot="aui_system-message-root"
     >
-      <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />{' '}
+      <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={notice} />{' '}
       <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
     </MessagePrimitive.Root>
   )

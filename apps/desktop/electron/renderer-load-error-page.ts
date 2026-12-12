@@ -23,6 +23,11 @@
  */
 
 export interface RendererLoadErrorDetails {
+  /** A packaged corporate installation can recover even when none of its React assets load. */
+  locale?: string
+  failure?: 'gpuCrashLoop' | 'repeatedLoad' | 'terminated' | 'incomplete'
+  terminationReason?: string | undefined
+  exitCode?: number | string | undefined
   /** Chromium error code, e.g. -6 (ERR_FILE_NOT_FOUND) or its name. */
   errorCode?: number | string | undefined
   /** Human description of the failure, e.g. the renderer bundle is torn. */
@@ -60,13 +65,13 @@ function escapeInlineScriptJson(value: string): string {
     .replace(/\u2029/g, '\\u2029')
 }
 
-function reloadButtonJs(details: RendererLoadErrorDetails): string {
+function reloadButtonJs(details: RendererLoadErrorDetails, label: string): string {
   const target = details.reloadUrl
     ? `location.replace(${escapeInlineScriptJson(JSON.stringify(details.reloadUrl))})`
     : 'location.reload()'
 
   return (
-    '<button id="reload" type="button">Reload</button>\n' +
+    `<button id="reload" type="button">${label}</button>\n` +
     `  <script>document.getElementById("reload").addEventListener("click", () => ${target})</script>`
   )
 }
@@ -79,7 +84,7 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;')
 }
 
-function missingAssetsList(missingAssets?: string[]): string {
+function missingAssetsList(missingAssets: string[] | undefined, russian: boolean): string {
   const assets = (missingAssets ?? []).slice(0, 5)
 
   if (assets.length === 0) {
@@ -88,11 +93,54 @@ function missingAssetsList(missingAssets?: string[]): string {
 
   const items = assets.map(asset => `<li><code>${escapeHtml(asset)}</code></li>`).join('')
 
+  if (russian) {
+    return `<p>Отсутствуют файлы приложения (всего: ${missingAssets!.length}, показано: ${assets.length}).</p><ul>${items}</ul>`
+  }
+
   return (
     `<p>The renderer bundle is missing ${missingAssets!.length} module file(s) ` +
     `(first ${assets.length} shown) — the last update replaced the app while ` +
     `its files were locked.</p><ul>${items}</ul>`
   )
+}
+
+function failureDescription(details: RendererLoadErrorDetails, russian: boolean): string {
+  const reason = details.terminationReason || 'unknown'
+
+  const reasonRu: Record<string, string> = {
+    'clean-exit': 'процесс завершён', 'abnormal-exit': 'нештатное завершение', killed: 'процесс остановлен',
+    crashed: 'сбой процесса', oom: 'нехватка памяти', 'launch-failed': 'ошибка запуска',
+    'integrity-failure': 'нарушение целостности', unknown: 'неизвестна'
+  }
+
+  const count = details.missingAssets?.length ?? 0
+
+  switch (details.failure) {
+    case 'gpuCrashLoop':
+      return russian
+        ? 'Окно приложения несколько раз аварийно закрылось. Перезапуск без графического ускорения не помог (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409).'
+        : 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.'
+
+    case 'repeatedLoad':
+      return russian
+        ? 'После обновления окно приложения не загрузилось даже после нескольких попыток.'
+        : 'The desktop renderer failed to load repeatedly after the update.'
+    case 'terminated': {
+      const exit = details.exitCode === undefined ? '' : `, ${russian ? 'код выхода' : 'exit code'} ${details.exitCode}`
+
+      return russian
+        ? `Окно неожиданно закрылось (причина: ${Object.hasOwn(reasonRu, reason) ? reasonRu[reason] : reason}${exit}). Ваши чаты сохранены. Нажмите «Загрузить снова», чтобы продолжить.`
+        : `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`
+    }
+
+    case 'incomplete':
+      return russian
+        ? 'После последнего обновления в приложении отсутствуют файлы.'
+        : `The desktop renderer bundle is incomplete after the last update (${count} missing file(s)).`
+
+    default:
+      return details.errorDescription || (russian ? 'Не удалось загрузить окно приложения.' : 'The desktop renderer failed to load.')
+  }
 }
 
 /**
@@ -104,13 +152,26 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   const code =
     details.errorCode === undefined || details.errorCode === null ? '' : ` (${escapeHtml(details.errorCode)})`
 
-  const title = escapeHtml(details.title || 'Hermes couldn\u2019t start the desktop UI')
-  const description = escapeHtml(details.errorDescription || 'The desktop renderer failed to load.')
+  const russian = /^ru(?:[-_]|$)/i.test(details.locale ?? '')
+  const appName = 'Hermes'
+
+  const title = escapeHtml(details.title || (details.failure === 'terminated'
+    ? russian ? `Окно приложения «${appName}» закрылось` : `${appName} desktop UI was terminated`
+    : russian ? `Не удалось открыть приложение «${appName}»` : `${appName} couldn’t start the desktop UI`))
+
+  const description = escapeHtml(failureDescription(details, russian))
   const url = details.url ? `<p><code>${escapeHtml(details.url)}</code></p>` : ''
-  const repair = details.repairHint ? `<p>Repair with: <code>hermes desktop --force-build</code></p>` : ''
+
+  const repair = details.repairHint
+    ? `<p>${russian ? 'Команда восстановления' : 'Repair with'}: <code>hermes desktop --force-build</code></p>`
+    : ''
+
+  const help = russian
+    ? 'Если ошибка повторится, проверьте <code>logs/desktop.log</code>, выполните <code>hermes desktop --force-build</code> и перезапустите приложение.'
+    : 'If this keeps happening, check <code>logs/desktop.log</code> and try <code>hermes desktop --force-build</code>, then restart the app.'
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${russian ? 'ru' : 'en'}">
 <head>
 <meta charset="utf-8">
 <title>${title}</title>
@@ -163,11 +224,10 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   <h1>${title}</h1>
   <p>${description}${code}</p>
   ${url}
-  ${missingAssetsList(details.missingAssets)}
+  ${missingAssetsList(details.missingAssets, russian)}
   ${repair}
-  <p>If this keeps happening, check <code>logs/desktop.log</code> and try
-  <code>hermes desktop --force-build</code>, then restart the app.</p>
-  ${reloadButtonJs(details)}
+  <p>${help}</p>
+  ${reloadButtonJs(details, russian ? 'Загрузить снова' : 'Reload')}
 </main>
 </body>
 </html>`

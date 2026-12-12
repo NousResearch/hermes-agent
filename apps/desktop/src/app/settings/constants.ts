@@ -497,6 +497,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   voice: {
     maxRecordingSeconds: 'Max Recording Length',
     autoTts: 'Read Responses Aloud',
+    clientDirect: 'Direct Voice Connection',
     voiceChatMode: 'Voice Chat Mode',
     instructions: 'Voice Instructions',
     conciseResponses: 'Short Spoken Replies',
@@ -690,7 +691,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   memory: {
     memoryEnabled: 'Save durable memories that can help future sessions.',
-    userProfileEnabled: 'Maintain a compact profile of user preferences.'
+    userProfileEnabled: 'Maintain a compact profile of user preferences.',
+    provider: 'Memory provider plugin'
   },
   context: {
     engine: 'Strategy for managing long conversations near the context limit.'
@@ -707,6 +709,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   voice: {
     autoTts: 'Automatically speak assistant responses.',
+    clientDirect:
+      'The app calls your speech-to-text and text-to-speech providers itself instead of relaying audio through the gateway. Providers that only run on the gateway host (local Whisper, Edge TTS, command providers) always relay.',
     voiceChatMode:
       'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
     greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',

@@ -557,6 +557,39 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(showMessageBox).not.toHaveBeenCalled()
   })
 
+  it('repairs the active build gateway unit on an already-active launch without changing the result', async () => {
+    const homeDir = makeTempDir()
+    const sharedPath = path.join(homeDir, 'Apps', 'Hermes.AppImage')
+    fs.mkdirSync(path.dirname(sharedPath), { recursive: true })
+    fs.writeFileSync(sharedPath, 'current-0.25.0-binary')
+    const currentDir = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.25.0-current')
+    fs.mkdirSync(path.join(currentDir, 'agent-payload'), { recursive: true })
+    fs.writeFileSync(path.join(currentDir, 'agent-payload', 'install-stamp.json'), JSON.stringify(makeStableStamp('v0.25.0')))
+    fs.writeFileSync(
+      path.join(currentDir, 'complete.json'),
+      JSON.stringify({ key: '0.25.0-current', version: '0.25.0', appImagePath: sharedPath, channel: 'stable' })
+    )
+    const repairGatewayService = vi.fn(async () => false)
+
+    const result = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: vi.fn() },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_HermesCurrent/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_HermesCurrent', APPIMAGE: sharedPath },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-current',
+      repairGatewayService,
+      log: () => undefined
+    })
+
+    expect(result).toEqual({ action: 'continue', reason: 'already-active' })
+    expect(repairGatewayService).toHaveBeenCalledWith(path.join(currentDir, 'agent-payload'))
+  })
+
   it('continues warning and suppressing CLI links across consecutive launches of an older AppImage without a CLI symlink', async () => {
     const homeDir = makeTempDir()
     const olderAppImage = path.join(homeDir, 'Apps', 'Hermes.AppImage')

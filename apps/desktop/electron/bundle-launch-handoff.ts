@@ -26,6 +26,7 @@ import {
 } from './appimage-payload'
 import {
   refreshLinuxBundledGatewayService,
+  repairLinuxBundledGatewayService,
   runBundledSourceMigrationCli,
   stopInstalledLinuxApp,
   stopInstalledMacApp
@@ -431,6 +432,7 @@ function createLinuxGuardOptions(
     },
     refreshGatewayService: (payloadRoot, previousPayloadDir) =>
       refreshLinuxBundledGatewayService(payloadRoot, { homeDir, previousPayloadDir, log: deps.log }),
+    repairGatewayService: payloadRoot => repairLinuxBundledGatewayService(payloadRoot, { homeDir, log: deps.log }),
     pruneStalePayloads: async (_bundlesRoot, _currentBuildDir, supersededBuildKey) => {
       if (plan && supersededBuildKey) {
         await removeSupersededPayloadCopy(

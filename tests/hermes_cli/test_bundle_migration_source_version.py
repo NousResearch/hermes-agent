@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 import shutil
 
@@ -149,24 +150,110 @@ def test_explicit_git_cmd_is_used_and_pm_lookup_skipped(tmp_path: Path, monkeypa
     assert read_checkout_version(repo, git_cmd=_GIT) == "1.0.4"
 
 
-def test_pm_managed_git_reports_version_when_path_git_is_unresolvable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The measured Windows case: PATH git missing, pm git installed, detached at v1.0.0, pyproject 0.0.0."""
-    hermes_home = tmp_path / "home"
+def _official_release_checkout(hermes_home: Path) -> tuple[Path, str]:
+    """An official v1.0.0 source install: detached at the tag, origin refs at HEAD, nothing local."""
     repo = hermes_home / "hermes-agent"
-    _placeholder_checkout(repo)
+    head = _placeholder_checkout(repo)
     _git(repo, "remote", "add", "origin", "https://github.com/NousResearch/hermes-agent.git")
+    _git(repo, "update-ref", "refs/remotes/origin/main", head)
     _git(repo, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
     _git(repo, "checkout", "--detach", "v1.0.0")
-    monkeypatch.setattr(git_safety, "resolve_usable_git", lambda *a, **k: None)
-    monkeypatch.setattr(boot_bootstrap, "_git_binary", lambda: _GIT)
+    return repo, head
+
+
+def _path_git_unresolvable(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hermes_platform.resolver.git as git_resolver
+
+    def _refuse(*_a, **_k):
+        raise AssertionError("PATH-only git lookup bypasses pm-managed git")
+
+    monkeypatch.setattr(git_resolver, "resolve_usable_git", _refuse)
+    # Also any copy bound into the inspection module: stock Windows has no PATH git at all.
+    monkeypatch.setattr(git_safety, "resolve_usable_git", lambda *_a, **_k: None, raising=False)
+
+
+def test_pm_managed_git_inspects_cleanly_when_path_git_is_unresolvable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measured Windows case: no PATH git, only pm git, official checkout detached at v1.0.0."""
+    hermes_home = tmp_path / "home"
+    repo, head = _official_release_checkout(hermes_home)
+    _path_git_unresolvable(monkeypatch)
+    lookups: list[None] = []
+    monkeypatch.setattr(boot_bootstrap, "_git_binary", lambda: lookups.append(None) or _GIT)
 
     state = inspect_git_state(repo, hermes_home=hermes_home)
 
     assert state.version == "1.0.0"
+    assert state.commit == head
+    assert state.is_official_origin is True
+    assert state.origin_url == "https://github.com/NousResearch/hermes-agent.git"
+    assert state.is_clean is True
+    assert state.has_unpushed_commits is False
+    assert state.keep_reasons == ()
+    assert state.safe_to_delete is True
+    assert len(lookups) == 1  # resolved once for the whole inspection
+
+
+def test_pm_managed_git_feeds_downgrade_commit_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermes_home = tmp_path / "home"
+    repo, head = _official_release_checkout(hermes_home)
+    state = inspect_git_state(repo, hermes_home=hermes_home, git_cmd=_GIT)
+    _git(repo, "commit", "--allow-empty", "-m", "later")
+    ahead = _git(repo, "rev-parse", "HEAD")
+    _path_git_unresolvable(monkeypatch)
+    monkeypatch.setattr(boot_bootstrap, "_git_binary", lambda: _GIT)
+    ahead_state = dataclasses.replace(state, commit=ahead)
+
+    risk = assess_downgrade_risk(repo, hermes_home, source_git=ahead_state, bundle_version="1.0.0", bundle_commit=head)
+
+    assert "source_commit_ahead" in risk.reasons
+
+
+def test_no_usable_git_inspection_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermes_home = tmp_path / "home"
+    repo, _ = _official_release_checkout(hermes_home)
+    monkeypatch.setattr(boot_bootstrap, "_git_binary", lambda: None)
+
+    state = inspect_git_state(repo, hermes_home=hermes_home)
+
     assert state.safe_to_delete is False
+    assert state.is_clean is False
+    assert state.is_official_origin is False
+    assert state.version is None
     assert "git_inspection_failed" in state.keep_reasons
+    # git never ran, so the remote is unknown: never reported as a fork.
+    assert "non_official_remote" not in state.keep_reasons
+
+
+def test_explicit_git_cmd_overrides_resolution_for_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home = tmp_path / "home"
+    repo, _ = _official_release_checkout(hermes_home)
+
+    def _refuse() -> str:
+        raise AssertionError("explicit git_cmd must be honored")
+
+    monkeypatch.setattr(boot_bootstrap, "_git_binary", _refuse)
+    assert inspect_git_state(repo, hermes_home=hermes_home, git_cmd=_GIT).safe_to_delete is True
+
+    missing = inspect_git_state(repo, hermes_home=hermes_home, git_cmd=str(tmp_path / "missing-git"))
+    assert missing.safe_to_delete is False
+    assert "git_inspection_failed" in missing.keep_reasons
+    assert "non_official_remote" not in missing.keep_reasons
+
+
+def test_reachable_non_official_origin_is_still_reported(tmp_path: Path) -> None:
+    hermes_home = tmp_path / "home"
+    repo, _ = _official_release_checkout(hermes_home)
+    _git(repo, "remote", "set-url", "origin", "https://github.com/someone/hermes-agent.git")
+
+    state = inspect_git_state(repo, hermes_home=hermes_home, git_cmd=_GIT)
+
+    assert state.safe_to_delete is False
+    assert "non_official_remote" in state.keep_reasons
+    assert "git_inspection_failed" not in state.keep_reasons
 
 
 @pytest.mark.parametrize(("bundle_version", "newer"), [("1.0.3", True), ("1.0.5", False)])

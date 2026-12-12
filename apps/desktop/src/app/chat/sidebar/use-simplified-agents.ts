@@ -113,7 +113,14 @@ export function useSimplifiedOwner() {
   const apiScope = useStore($apiRequestScope)
   const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return pinnedConnectionId ?? apiScope.connectionId ?? activeConnection ?? roster?.primaryConnectionId ?? registry?.primary ?? null
+  return (
+    pinnedConnectionId ??
+    apiScope.connectionId ??
+    activeConnection ??
+    roster?.primaryConnectionId ??
+    registry?.primary ??
+    null
+  )
 }
 
 /** One display label per machine for every consumer (sidebar, picker, conversation header): the

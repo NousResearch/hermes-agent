@@ -266,7 +266,11 @@ describe('toChatMessages', () => {
 
   it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
     const [message] = toChatMessages([
-      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+      {
+        role: 'user',
+        content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook',
+        timestamp: 1
+      }
     ])
 
     expect(chatMessageText(message)).toBe('look')
@@ -1530,7 +1534,11 @@ describe('collectUnspokenTurnSpeech', () => {
       assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
     ]
 
-    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({ id: 'a2', pending: false, text: 'The top story is about Rust.' })
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
   })
 
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {

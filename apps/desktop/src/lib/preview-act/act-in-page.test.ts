@@ -161,7 +161,8 @@ describe('secret-shaped fields', () => {
     page('<input id="pw" type="password" /><button>Show</button>')
     const pw = document.getElementById('pw') as HTMLInputElement
     pw.value = 'Made-Up-Secret-123'
-    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+    const trip = () =>
+      (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
 
     trip()
     pw.type = 'text'
@@ -208,8 +209,14 @@ describe('elements tied to a password field by markup', () => {
   const ties: [string, string][] = [
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target" tabindex="0">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'],
+    [
+      'an aria-labelledby source',
+      '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'
+    ],
     [
       'a focusable child of a hint',
       '<p id="hint">Strength <a id="target" href="#x">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
@@ -261,7 +268,10 @@ describe('elements tied to a password field by markup', () => {
   // no-break space is part of an id.
   it('follows an id that contains a no-break space as one id', () => {
     const odd = 'target\u00a0hint'
-    show(`<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`, held)
+    show(
+      `<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`,
+      held
+    )
     document.querySelector('button')!.id = odd
     document.getElementById('pw')!.id = odd + '\u00a0pw'
     document.querySelector('input')!.setAttribute('aria-describedby', `gone\t${odd}\n`)
@@ -282,7 +292,9 @@ describe('elements tied to a password field by markup', () => {
     show(html, 'Password')
 
     expect(inventory({}).elements?.map(e => e.label)).toContain('Password')
-    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(/^looking at \w+ "Password"$/)
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(
+      /^looking at \w+ "Password"$/
+    )
   })
 
   it('falls back to the next name the element offers', () => {
@@ -319,7 +331,11 @@ describe('elements tied to a password field by markup', () => {
   })
 
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
-    show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
+    show(
+      '<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>',
+      'x',
+      '1'
+    )
 
     expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled', 'btn-step-1-of-2'])
   })
@@ -354,8 +370,14 @@ describe('elements tied to a password field by markup', () => {
     document.getElementById('pw')!.setAttribute('aria-describedby', 'gone ' + (odd + ' ').repeat(300))
 
     for (const engine of [actInPage, injected()]) {
-      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual(['Save changes', 'Close', ''])
-      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe('looking at button "Save changes"')
+      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual([
+        'Save changes',
+        'Close',
+        ''
+      ])
+      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe(
+        'looking at button "Save changes"'
+      )
     }
   })
 
@@ -390,7 +412,13 @@ describe('elements tied to a password field by markup', () => {
 
     expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
       { label: 'Email', ref: 'el-email', role: 'label' },
-      { label: 'a@example.test', ref: 'inp-a-example-test', role: 'input:email', selector: '#user', value: 'a@example.test' },
+      {
+        label: 'a@example.test',
+        ref: 'inp-a-example-test',
+        role: 'input:email',
+        selector: '#user',
+        value: 'a@example.test'
+      },
       { label: 'Password', ref: 'el-password', role: 'label' },
       { label: '', ref: 'inp-filled', role: 'input:password', selector: '#pw', value: 'filled' },
       { label: 'At least 8 characters', ref: 'el-at-least-8-characters', role: 'p', selector: '#rule' },

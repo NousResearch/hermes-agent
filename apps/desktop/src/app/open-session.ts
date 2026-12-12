@@ -234,10 +234,7 @@ export function openSession(
     // Nothing to jump to, but an open tab may still be an empty "New session" —
     // that's the tab the user would have typed into, so spend it rather than
     // stacking a second blank one beside it.
-    if (
-      spendBlankDraft &&
-      reuseBlankDraftTile(storedSessionId, workspaceScope)
-    ) {
+    if (spendBlankDraft && reuseBlankDraftTile(storedSessionId, workspaceScope)) {
       return
     }
 

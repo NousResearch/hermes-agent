@@ -665,6 +665,32 @@ describe('Live voice while Hermes works', () => {
     expect(notes.at(-1)).not.toContain('It balances range')
   })
 
+  it('a status question asked as the long result ends is answered from the finished note, not the last progress note', async () => {
+    // Grok e-bike run: the 35 s result ended just as the user asked "How far along are you?"; the
+    // note still waited for a quiet floor, so the voice answered "still on it, reading the last source".
+    const turn: Turn = { reply: null, steps: 9, tool: { args: { url: 'https://www.bicycling.com/' }, name: 'web_extract' } }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    await wait(4_000)
+    turn.tool = null
+    turn.reply = { id: 'a1', pending: false, text: 'My pick is the Lectric XPress 750. It balances price and range.' }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    await wait(30_000)
+    act(() => handlers.onSpeakingChange?.(false))
+    act(() => handlers.onUserSpeaking?.(true))
+
+    const notes = session.think.mock.calls.map(([, text]) => String(text))
+    expect(notes.at(-1)).toContain('the task is finished')
+    expect(notes.at(-1)).toContain('My pick is the Lectric XPress 750.')
+
+    // Delivered once: the quiet moment after the question does not send it again.
+    act(() => handlers.onUserSpeaking?.(false))
+    await wait(5_000)
+    expect(session.think.mock.calls.filter(([, text]) => String(text).includes('the task is finished'))).toHaveLength(1)
+  })
+
   it('a status note never words the steps taken as finished work', async () => {
     const turn: Turn = { reply: null, steps: 9, tool: { args: { query: 'Lectric XP4 throttle' }, name: 'web_search' } }
     const { session, wait } = await delegating(turn)

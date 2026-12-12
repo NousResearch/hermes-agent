@@ -244,19 +244,36 @@ export function useVoiceLiveConversation({
   const wasEnabledRef = useRef(enabled)
   // The settled delegation's "finished" note, waiting for a quiet moment.
   const finishedNoteTimerRef = useRef<null | number>(null)
+  const finishedNoteRef = useRef<null | { delegationId: string; result: null | string; session: VoiceLiveTransport }>(
+    null
+  )
 
   const cancelFinishedNote = useCallback(() => {
+    finishedNoteRef.current = null
+
     if (finishedNoteTimerRef.current !== null) {
       window.clearInterval(finishedNoteTimerRef.current)
       finishedNoteTimerRef.current = null
     }
   }, [])
 
+  const sendFinishedNote = useCallback(() => {
+    const pending = finishedNoteRef.current
+    cancelFinishedNote()
+
+    if (pending && sessionRef.current === pending.session && delegationRef.current === null) {
+      pending.session.think(pending.delegationId, voiceFinishedNote(pending.result))
+    }
+  }, [cancelFinishedNote])
+
   /** Once the voice has finished saying the result, tell it the task is over: a later "how far along
-   *  are you?" must get "that's done", not the last progress note. Dropped if a new task starts. */
+   *  are you?" must get "that's done", not the last progress note. Sent at the first quiet moment,
+   *  or as soon as the user speaks: a long result can run right up to their status question, and
+   *  the voice answers it before the floor is quiet again. Dropped if a new task starts. */
   const scheduleFinishedNote = useCallback(
     (session: VoiceLiveTransport, delegationId: string, result: null | string) => {
       cancelFinishedNote()
+      finishedNoteRef.current = { delegationId, result, session }
       const settledAt = Date.now()
 
       finishedNoteTimerRef.current = window.setInterval(() => {
@@ -269,12 +286,11 @@ export function useVoiceLiveConversation({
         }
 
         if (now - settledAt >= FINISHED_NOTE_HOLD_MS && floorRef.current?.free(now)) {
-          cancelFinishedNote()
-          session.think(delegationId, voiceFinishedNote(result))
+          sendFinishedNote()
         }
       }, FINISHED_NOTE_POLL_MS)
     },
-    [cancelFinishedNote]
+    [cancelFinishedNote, sendFinishedNote]
   )
 
   const latest = useRef({
@@ -433,6 +449,7 @@ export function useVoiceLiveConversation({
 
         floor.userHeard(Date.now())
         resultFlowingRef.current = false
+        sendFinishedNote()
 
         userUtteranceRef.current += fragment.text
 
@@ -595,6 +612,7 @@ export function useVoiceLiveConversation({
 
         if (speaking) {
           resultFlowingRef.current = false
+          sendFinishedNote()
         }
       },
       onSpeakingChange: speaking => {
@@ -640,7 +658,18 @@ export function useVoiceLiveConversation({
       setStatus('idle')
       latest.current.onFatalError?.()
     }
-  }, [answerAskedPrompt, end, floor, ledger, levelStore, refreshStatus, setDelegation, unheardFinishedAnswer, voiceCopy])
+  }, [
+    answerAskedPrompt,
+    end,
+    floor,
+    ledger,
+    levelStore,
+    refreshStatus,
+    sendFinishedNote,
+    setDelegation,
+    unheardFinishedAnswer,
+    voiceCopy
+  ])
 
   // Drive the reply back into the voice: stream commentary as Hermes writes
   // it (sentence-chunked), quiet tool progress as thinking appends, and clear

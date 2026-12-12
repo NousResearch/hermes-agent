@@ -121,6 +121,15 @@ class MCPServerTask:
 
     def __init__(self, name: str):
         self.name = name
+        # Non-empty on a per-project clone (``tools.mcp.project_scope``): the project dir it
+        # serves. A clone never registers tools; the baseline in ``servers`` owns them.
+        self._scoped_cwd: str = ""
+        # Handlers currently holding this clone (its evictability), counted on the object: a
+        # multiplex flip rekeys the clone ledgers mid-call, and a count keyed by the old key
+        # would strand here — the release could never find it (#151827 port, review finding 3).
+        self._scoped_leases: int = 0
+        # Dir the current stdio child was spawned in ("" until the first stdio spawn).
+        self._spawn_cwd: str = ""
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
         self.session: Optional[Any] = None
@@ -1246,6 +1255,7 @@ class MCPServerTask:
         inputs, _ = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
+        self._spawn_cwd = str(stdio_cwd or os.getcwd())
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
         server_params = StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
@@ -1347,6 +1357,8 @@ class MCPServerTask:
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:
+        if self._scoped_cwd:
+            return  # a per-project clone republishing schemas would move the agent's tool list mid-turn
         with _store.lock:
             owned = [key for key, live in _store.servers.items() if live is self]
         if self._registered_tool_names:

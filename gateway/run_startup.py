@@ -1938,26 +1938,46 @@ class GatewayStartupMixin:
         self._evict_cached_agent(session_key)
         self._release_running_agent_state(session_key)
         cli_title = row.get("title") or cli_session_id[:8]
-        synthetic_event = MessageEvent(
-            text=(
-                f"[Session was just handed off from CLI (\"{cli_title}\") to this "
-                f"channel. The full prior conversation history is loaded above. "
-                f"Briefly confirm you're working here and summarize what we were "
-                f"working on, so the user can continue from this device.]"
-            ),
-            source=dest.source,
-            internal=True,
+        summarize_ids = getattr(self, "_handoff_summarize_ids", None)
+        wants_summary = bool(row.get("summarize")) or (
+            isinstance(summarize_ids, set) and cli_session_id in summarize_ids
         )
-        logger.info(
-            "Handoff: dispatching synthetic turn for CLI session %s → %s "
-            "(home=%s, thread=%s, session_key=%s)",
-            cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
-        )
-        # Inline _handle_message keeps success/failure observable (handle_message would detach it).
-        response_text = await self._handle_message(synthetic_event)
-        if not response_text:
-            # Streaming may have delivered inline; the agent ran without raising — success.
-            return
+        if isinstance(summarize_ids, set):
+            summarize_ids.discard(cli_session_id)
+        if wants_summary:
+            synthetic_event = MessageEvent(
+                text=(
+                    f"[Session was just handed off from CLI (\"{cli_title}\") to this "
+                    f"channel. The full prior conversation history is loaded above. "
+                    f"Briefly confirm you're working here and summarize what we were "
+                    f"working on, so the user can continue from this device.]"
+                ),
+                source=dest.source,
+                internal=True,
+            )
+            logger.info(
+                "Handoff: dispatching synthetic recap turn for session %s → %s "
+                "(home=%s, thread=%s, session_key=%s)",
+                cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
+            )
+            # Inline _handle_message keeps success/failure observable (handle_message would detach it).
+            response_text = await self._handle_message(synthetic_event)
+            if not response_text:
+                # Streaming may have delivered inline; the agent ran without raising — success.
+                return
+        else:
+            count = 0
+            try:
+                async_store = getattr(self, "async_session_store", None)
+                history = await async_store.load_transcript(cli_session_id) if async_store is not None else ()
+                count = len([m for m in (history or ()) if m.get("role") in {"user", "assistant", "tool"}])
+            except Exception:
+                logger.debug("Handoff: could not count transcript messages for %s", cli_session_id, exc_info=True)
+            response_text = t("gateway.startup.handoff_attached", title=cli_title, count=count)
+            logger.info(
+                "Handoff: fast-bound session %s → %s (home=%s, thread=%s, session_key=%s, messages=%d)",
+                cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key, count,
+            )
         # Reply into the new thread (else the home channel) via the resolved transport, so a relay-fronted
         # logical platform is stamped on the outbound frame.
         send_metadata = {"thread_id": dest.effective_thread_id} if dest.effective_thread_id else None

@@ -828,5 +828,83 @@ export const sessionCommands: SlashCommand[] = [
         cta()
       })
     }
+  },
+
+  {
+    help: 'hand off this session to a messaging channel (stays attached here as co-viewer)',
+    name: 'handoff',
+    run: (arg, ctx) => {
+      if (!ctx.sid) {
+        ctx.transcript.sys('No active session to hand off yet.')
+        return
+      }
+      const parts = arg.trim().split(/\s+/).filter(Boolean)
+      const summarize = parts.includes('--summarize')
+      const platform = parts.find(p => !p.startsWith('--'))?.toLowerCase() ?? ''
+      if (!platform) {
+        ctx.transcript.sys('Usage: /handoff <platform> [--summarize]  (e.g. /handoff telegram)')
+        return
+      }
+      ctx.ran?.()
+      ctx.transcript.sys(`Handing off session to ${platform}${summarize ? ' (with summary)' : ''}…`)
+      ctx.gateway
+        .rpc<{ home_name: string; platform: string; queued: boolean; session_key: string }>('handoff.request', {
+          platform,
+          session_id: ctx.sid,
+          summarize
+        })
+        .then(
+          ctx.guarded(res => {
+            if (!res?.queued) {
+              ctx.transcript.sys('Handoff could not be queued.')
+              return
+            }
+            const homeLabel = res.home_name ? ` (${res.home_name})` : ''
+            const startedAt = Date.now()
+            const poll = () => {
+              if (ctx.stale() || !ctx.sid) {
+                return
+              }
+              ctx.gateway
+                .rpc<{ error: string; platform: string; state: string }>('handoff.state', {
+                  session_id: ctx.sid
+                })
+                .then(
+                  ctx.guarded(st => {
+                    const state = st?.state ?? ''
+                    if (state === 'completed') {
+                      ctx.transcript.sys(
+                        `Handed off to ${res.platform}${homeLabel}. You can keep steering here or from ${res.platform}.`
+                      )
+                      return
+                    }
+                    if (state === 'failed') {
+                      ctx.transcript.sys(`Handoff failed: ${st?.error || 'unknown error'}`)
+                      return
+                    }
+                    const elapsed = Date.now() - startedAt
+                    if (state === 'pending' && elapsed >= 60_000) {
+                      void ctx.gateway.rpc('handoff.fail', {
+                        error: 'gateway did not claim handoff within 60s',
+                        session_id: ctx.sid
+                      })
+                      ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+                      return
+                    }
+                    if (elapsed >= 900_000) {
+                      ctx.transcript.sys('Handoff is taking longer than expected; check the destination channel.')
+                      return
+                    }
+                    setTimeout(poll, state === 'running' ? 400 : 150)
+                  }),
+                  ctx.guardedErr
+                )
+            }
+            setTimeout(poll, 100)
+          }),
+          ctx.guardedErr
+        )
+    },
+    usage: '<platform> [--summarize]'
   }
 ]

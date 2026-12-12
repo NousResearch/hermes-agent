@@ -439,6 +439,7 @@ method("subagent.steer", params=SubagentSteerParams, result=SubagentSteerResult,
 
 class HandoffRequestParams(SessionParams):
     platform: str
+    summarize: bool = False
 
 
 class HandoffRequestResult(Result):

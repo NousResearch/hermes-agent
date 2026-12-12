@@ -637,7 +637,9 @@ async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_re
     try:
         runner = await _boot(root, bot)
         runner._profile_adapters = {'bot': {Platform.TELEGRAM: SimpleNamespace(
-            create_handoff_thread=AsyncMock(return_value=None))}}
+            create_handoff_thread=AsyncMock(return_value=None),
+            send=AsyncMock(return_value=SimpleNamespace(success=True)),
+        )}}
         runner._handle_message = AsyncMock(return_value='')  # the synthetic handoff turn itself
         async with _async_profile_runtime_scope(bot):
             warm = active_authority(runner)

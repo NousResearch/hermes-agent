@@ -549,6 +549,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         task.add_done_callback(_done)
         return task
 
+    def _wake_handoff_watcher(self) -> None:
+        if (wake := getattr(self, "_handoff_wake_event", None)) is not None:
+            wake.set()
+
     async def _handoff_watcher(self, interval: float = 2.0, drain_timeout: float = 30.0) -> None:
         """Process pending CLI→gateway session handoffs from ``state.db``: claim atomically (pending
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
@@ -622,6 +626,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             with _log_suppressed(logging.DEBUG, "Stale-handoff reclaim failed", exc_info=True):
                 async with _scope(_phome):
                     await _reclaim_stale(self)
+        wake = self._handoff_wake_event = getattr(self, "_handoff_wake_event", None) or asyncio.Event()
         try:
             while self._running:
                 try:
@@ -637,7 +642,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     raise
                 except Exception as exc:
                     logger.debug("Handoff watcher tick error: %s", exc, exc_info=True)
-                await asyncio.sleep(interval)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), timeout=interval)
+                    wake.clear()
         finally:
             # Bounded drain: cancelling would strand in-flight rows in 'running'.
             pending_tasks = [t for t in inflight.values() if not t.done()]

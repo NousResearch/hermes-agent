@@ -81,11 +81,12 @@ async def check_settled(store, session_id):
 
 
 async def request(connection, ref, params):
-    _session(connection, ref, params, {'session_id', 'profile', 'platform'}, 'session:control')
+    _session(connection, ref, params, {'session_id', 'profile', 'platform', 'summarize'}, 'session:control')
     platform_name = params.get('platform')
     if not isinstance(platform_name, str) or not platform_name.strip():
         raise HandoffRefusal('invalid_params', 'platform required', field='platform')
     platform_name = platform_name.strip().lower()
+    summarize = bool(params.get('summarize', False))
     live = connection.authority.sessions[ref.session_id]
     if live.task is not None and not live.task.done():
         # The watcher's repoint and synthetic turn would race the running one.
@@ -103,6 +104,15 @@ async def request(connection, ref, params):
                            field='handoff')
         return home
     home = await asyncio.to_thread(write)
+    runner = getattr(connection.authority, 'runner', None)
+    if runner is not None:
+        if summarize:
+            runner.__dict__.setdefault('_handoff_summarize_ids', set()).add(ref.session_id)
+        else:
+            getattr(runner, '_handoff_summarize_ids', set()).discard(ref.session_id)
+        wake = getattr(runner, '_wake_handoff_watcher', None)
+        if callable(wake):
+            wake()
     return {'queued': True, 'session_key': ref.session_id, 'platform': platform_name, 'home_name': home.name}
 
 

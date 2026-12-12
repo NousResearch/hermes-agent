@@ -34,6 +34,7 @@ import {
   activeGatewayProfileKey,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary,
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
@@ -982,6 +983,23 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+function hasReadyAgentRoute(connection: string, profile: string): boolean {
+  // An open socket alone isn't enough: a fail-open activation may still
+  // describe the previous owner to REST/filesystem consumers.
+  const descriptor = $connection.get()
+
+  return (
+    descriptor?.registryScoped === true &&
+    descriptor.connectionId === connection &&
+    normalizeProfileKey(descriptor.profile) === profile &&
+    normalizeProfileKey($activeGatewayProfile.get()) === profile &&
+    $gateway.get()?.connectionState === 'open' &&
+    activeGatewayConnectionId() === connection &&
+    (normalizeProfileKey(activeGatewayProfileKey()) === profile ||
+      ((descriptor.sharedPrimary === true || descriptor.sharedRemote === true) && isActivePrimary()))
+  )
+}
+
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
@@ -1009,6 +1027,18 @@ export async function ensureGatewayAgent(
   }
 
   if (signal?.aborted) {
+    return
+  }
+
+  if (hasReadyAgentRoute(connection, target)) {
+    if ((!beforeActivate || beforeActivate()) && !signal?.aborted) {
+      if (!preserveFailureRetry) {
+        dismissProfileSwitchFailure()
+      }
+
+      setComposerSelectionOwner(connection, target)
+    }
+
     return
   }
 

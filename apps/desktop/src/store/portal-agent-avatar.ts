@@ -224,6 +224,10 @@ export function setPortalAgentAvatar(
     return
   }
 
+  if (prev.index === sanitized.index && prev.inverted === sanitized.inverted && prev.color === sanitized.color) {
+    return
+  }
+
   $portalAgentAvatars.set({ ...current, [key]: sanitized })
 }
 

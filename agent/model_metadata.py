@@ -75,6 +75,8 @@ def _strip_provider_prefix(model: str) -> str:
 _model_metadata_cache: dict[str, dict[str, Any]] = {}
 _model_metadata_cache_time: float = 0
 _MODEL_CACHE_TTL = 3600
+_MODEL_METADATA_RETRY_DELAY = 300  # after a failed fetch, serve what is held this long (as models.dev does)
+_model_metadata_retry_after: float = 0  # time.monotonic() deadline; 0 while no failure is recorded
 # In-memory memo keyed by (base_url, api-key fingerprint): per-key gateways return a per-key catalog, and
 # in a multiplexed process two profiles may share a URL with different keys. The disk memo stays per URL.
 _endpoint_model_metadata_cache: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
@@ -904,8 +906,8 @@ def _add_model_aliases(cache: dict[str, dict[str, Any]], model_id: str, entry: d
 @model_metadata_http.offline_skip(lambda *_a, **_k: _model_metadata_cache if (
     _model_metadata_cache and time.time() - _model_metadata_cache_time < _MODEL_CACHE_TTL) else _load_model_metadata_disk_cache())
 def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    """Fetch model metadata from OpenRouter (cached for 1 hour)."""
-    global _model_metadata_cache, _model_metadata_cache_time
+    """Fetch model metadata from OpenRouter (cached for 1 hour; after a failure, what is held for 5 minutes)."""
+    global _model_metadata_cache, _model_metadata_cache_time, _model_metadata_retry_after
     if not force_refresh:
         if _model_metadata_cache and (time.time() - _model_metadata_cache_time) < _MODEL_CACHE_TTL:
             return _model_metadata_cache
@@ -916,6 +918,10 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
                 _model_metadata_cache = disk_cache
                 _model_metadata_cache_time = time.time() - disk_age
                 return _model_metadata_cache
+        if _model_metadata_retry_after:  # serve what is held until the back-off ends; then one caller takes the retry
+            if time.monotonic() < _model_metadata_retry_after:
+                return _model_metadata_cache
+            _model_metadata_retry_after = time.monotonic() + _MODEL_METADATA_RETRY_DELAY
     try:
         # (connect, read) tuple: a flat timeout lets urllib3 block per retry stage through proxies that 403 CONNECT.
         # See #46620.
@@ -934,21 +940,15 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
                 _add_model_aliases(cache, alias, entry)
         _model_metadata_cache = cache
         _model_metadata_cache_time = time.time()
+        _model_metadata_retry_after = 0
         _save_model_metadata_disk_cache(cache)
         logger.debug("Fetched metadata for %s models from OpenRouter", len(cache))
         return cache
     except Exception as e:
+        _model_metadata_retry_after = time.monotonic() + _MODEL_METADATA_RETRY_DELAY
         logger.warning("Failed to fetch model metadata from OpenRouter: %s", e)
-        if _model_metadata_cache:
-            return _model_metadata_cache
-        disk_cache = _load_model_metadata_disk_cache()
-        if disk_cache:
-            _model_metadata_cache = disk_cache
-            disk_age = _model_metadata_disk_cache_age_seconds()
-            stale_by = min(disk_age, _MODEL_CACHE_TTL) if disk_age is not None else _MODEL_CACHE_TTL - 1
-            _model_metadata_cache_time = time.time() - stale_by
-            return _model_metadata_cache
-        return {}
+        _model_metadata_cache = _model_metadata_cache or _load_model_metadata_disk_cache()
+        return _model_metadata_cache
 
 
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:

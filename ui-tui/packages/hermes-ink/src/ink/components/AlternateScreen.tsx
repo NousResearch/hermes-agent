@@ -10,6 +10,7 @@ import {
   EXIT_ALT_SCREEN,
   type MouseTrackingMode
 } from '../termio/dec.js'
+import * as kittyKeyboard from '../termio/kitty-keyboard.js'
 import { TerminalWriteContext } from '../useTerminalNotification.js'
 
 import Box from './Box.js'
@@ -73,6 +74,7 @@ export function AlternateScreen(t0: Props) {
       // 1003 hover events asserted, picking 'wheel' or 'buttons' without
       // an unconditional DISABLE would silently leave hover on and defeat
       // the point of the preset.
+      kittyKeyboard.enterAlt()
       writeRaw(ENTER_ALT_SCREEN + ERASE_SCROLLBACK + ERASE_SCREEN + CURSOR_HOME + DISABLE_MOUSE_TRACKING + enableMouse)
       ink?.setAltScreenActive(true, mouseTracking)
       // setAltScreenActive(true, mouseTracking) above stores the mode for
@@ -91,7 +93,7 @@ export function AlternateScreen(t0: Props) {
         // tracking (it unconditionally resets all four modes). Sending it
         // on every teardown means a crash mid-mount can't leak DEC modes
         // back to the host shell.
-        writeRaw(DISABLE_MOUSE_TRACKING + EXIT_ALT_SCREEN)
+        writeRaw(DISABLE_MOUSE_TRACKING + kittyKeyboard.leaveAlt() + EXIT_ALT_SCREEN)
       }
     }
 

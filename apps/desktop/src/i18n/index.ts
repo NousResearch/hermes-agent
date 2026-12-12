@@ -1,3 +1,5 @@
+import './pt-registration'
+
 export { BUNDLED_LOCALES, isBundledLocale, TRANSLATIONS } from './catalog'
 export {
   getConfigDisplayLanguage,

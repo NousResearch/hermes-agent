@@ -6,6 +6,11 @@ run. Coalescing groups events by a payload-derived key and debounces them: only 
 of a group is dispatched once the quiet window passes, bounded by ``max_wait_seconds`` past the
 group's first event so a steady stream cannot starve dispatch (one durable run per entity, stale
 heads superseded). #92066
+
+``coalesce.key`` is one template, or an ordered list of them: the first template that
+fully resolves is the group. One webhook URL receives every event family, and the
+entity id is not at the same path on each (``number``, ``pull_request.number``,
+``issue.number``), so a single template cannot name all of them.
 """
 
 from __future__ import annotations
@@ -35,10 +40,14 @@ def validate_coalesce_config(route_name: str, route: dict) -> None:
             raise ValueError(f"[webhook] Route '{route_name}' combines {exclusive} with coalesce. Coalescing only "
                              f"applies to agent-mode routes.")
     key = coalesce.get("key") if isinstance(coalesce, dict) else None
-    if not isinstance(key, str) or not key.strip():
+    if isinstance(key, list):
+        if not key or any(not isinstance(item, str) or not item.strip() for item in key):
+            raise ValueError(f"[webhook] Route '{route_name}' coalesce.key list must contain only non-empty "
+                             f"string templates. The first template that fully resolves is the group key.")
+    elif not isinstance(key, str) or not key.strip():
         raise ValueError(f"[webhook] Route '{route_name}' has a coalesce block without a non-empty string 'key'. "
-                         f"Set coalesce.key to a payload field (e.g. 'pull_request.number') or a template "
-                         f"(e.g. '{{repository.full_name}}#{{number}}').")
+                         f"Set coalesce.key to a payload field (e.g. 'pull_request.number'), a template "
+                         f"(e.g. '{{repository.full_name}}#{{number}}'), or an ordered list of templates.")
     for field in ("window_seconds", "max_wait_seconds"):
         value = coalesce.get(field)
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
@@ -77,9 +86,21 @@ class WebhookCoalescer:
     def pending(self) -> dict[str, PendingEvent]:
         return self._pending
 
-    def group_key(self, route_name: str, key_template: str, payload: dict, event_type: str) -> Optional[str]:
-        """``"{route}|{rendered key}"`` for a bare dotted field or a brace template; ``None`` when a field did
-        not resolve — unrelated entities must not collapse into one shared group (review finding on #92066)."""
+    def group_key(self, route_name: str, key_template: Any, payload: dict, event_type: str) -> Optional[str]:
+        """``"{route}|{rendered key}"`` for a bare dotted field, a brace template, or an ordered list of
+        templates (first fully-resolved one wins); ``None`` when nothing resolved — unrelated entities must
+        not collapse into one shared group (review finding on #92066)."""
+        if isinstance(key_template, list):
+            # First fully-resolved template wins. A later one must not override it, and a
+            # template that still contains a {field} is skipped rather than grouping on the literal.
+            for template in key_template:
+                if isinstance(template, str):
+                    resolved = self.group_key(route_name, template, payload, event_type)
+                    if resolved is not None:
+                        return resolved
+            return None
+        if not isinstance(key_template, str):
+            return None
         template = key_template.strip()
         if "{" not in template:
             template = "{" + template + "}"

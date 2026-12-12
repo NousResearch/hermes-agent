@@ -39,6 +39,12 @@ outputs:
   e2e_desktop_core:
     description: Run the Desktop core Electron suite (apps/desktop/e2e/core).
     value: ${{ steps.classify.outputs.e2e_desktop_core }}
+  desktop_core_deflake:
+    description: Run the PR --repeat-each=5 deflake gate on touched Desktop core E2E specs.
+    value: ${{ steps.classify.outputs.desktop_core_deflake }}
+  desktop_core_deflake_specs:
+    description: JSON array of touched existing apps/desktop/e2e/core/*.spec.ts files for PR deflake.
+    value: ${{ steps.classify.outputs.desktop_core_deflake_specs }}
   e2e_desktop_update:
     description: Run the Desktop install/update Electron suite (apps/desktop/e2e/update).
     value: ${{ steps.classify.outputs.e2e_desktop_update }}
@@ -115,13 +121,13 @@ runs:
           # die with "cannot iterate over: null", which fails every retry
           # and forces the fail-open path (seen on stacked PRs). The full
           # file list (up to the API's 300-file cap) is on page one.
-          # One line per file: the path, then the old path of a rename.
+          # One line per file: current path, previous path (if renamed), and status.
           CHANGED=""
           for i in 1 2 3; do
             if CHANGED="$(gh api \
               --paginate \
               "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
-              --jq '.files[]? | [.filename, .previous_filename // empty] | @tsv')"; then
+              --jq '.files[]? | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')"; then
               break
             fi
             if [ "$i" = 3 ]; then

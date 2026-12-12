@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Classify a PR's changed files into CI work lanes.
 
-Reads changed paths on stdin, one file per line (a renamed file as
-``path<TAB>old path``), and writes ``key=value``
-booleans (one per lane) to ``$GITHUB_OUTPUT`` and stdout. The
+Reads changed paths on stdin, one file per line (``path``,
+``path<TAB>old path``, or ``path<TAB>old path<TAB>status``), and writes
+``key=value`` outputs to ``$GITHUB_OUTPUT`` and stdout. The
 ``detect-changes`` composite action consumes them so steps gate on
 ``if: steps.changes.outputs.<lane> == 'true'``.
 
@@ -22,6 +22,12 @@ Lanes:
   touches (``_E2E_LANES``, the ``run-e2e`` label), but ci.yaml's ``detect``
   gate forces these lanes off on pull requests and pushes to main: the E2E
   suites run only on a release run or a manual dispatch.
+* ``desktop_core_deflake``, ``desktop_core_deflake_specs`` — PR-only
+  shift-left stress gate for newly added or modified
+  ``apps/desktop/e2e/core/*.spec.ts`` files (policy and reporting live in
+  ``scripts/ci/desktop_core_deflake.py``). Runs ``--repeat-each=5 --retries=0``
+  on only the touched specs before merge; always off on ``push: main``, manual
+  dispatches, and release runs.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — docs app (Next static export) + generated skill docs.
@@ -100,6 +106,13 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from hermes_agent.compat.paths import current_path, original_path
+from scripts.ci.desktop_core_deflake import (
+    COMPARE_FILE_CAP,
+    deflake_outputs,
+    parse_changed_files,
+    report_deflake_selection,
+    select_core_e2e_deflake_specs,
+)
 
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # The docs app lives under apps/ but is NOT a frontend-matrix package: it has
@@ -825,7 +838,8 @@ def _gh_lines(*args: str) -> list[str] | None:
         return None
     if completed.returncode != 0:
         return None
-    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    # TSV paths can contain spaces and Unicode line separators. Only LF ends a row.
+    return [line for line in completed.stdout.split("\n") if line.strip()]
 
 
 def pull_request_changed_files() -> list[str]:
@@ -847,7 +861,7 @@ def pull_request_changed_files() -> list[str]:
     if not repo or not pr:
         return []
     return _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
-                     ".[] | [.filename, .previous_filename // empty] | @tsv") or []
+                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv') or []
 
 
 def pull_request_labels() -> list[str]:
@@ -864,30 +878,31 @@ def pull_request_labels() -> list[str]:
     if repo and pr:
         live = _gh_lines("api", f"repos/{repo}/pulls/{pr}", "--jq", ".labels[].name")
         if live is not None:
-            return live
+            return [label.strip() for label in live]
     labels = (_event_payload().get("pull_request") or {}).get("labels") or []
     return [label["name"] for label in labels if isinstance(label, dict) and label.get("name")]
 
 
-# The compare API lists at most this many files and drops the rest without saying so.
-COMPARE_FILE_CAP = 300
-
-
 def changed_paths(lines: list[str]) -> list[str]:
-    """Paths from lines of ``path`` or ``path<TAB>old path``; ``[]`` (every lane runs) at the cap.
+    """Paths from diff lines (see :class:`ChangedFile`); ``[]`` (every lane runs) at the cap.
 
     A rename counts under both names: a lane keyed on the old location still has to see a file move
     away from it."""
-    lines = [line for line in lines if line.strip()]
-    if len(lines) >= COMPARE_FILE_CAP:
-        print(f"{len(lines)} changed files reached the compare API's {COMPARE_FILE_CAP}-file cap; "
+    entries = parse_changed_files(lines)
+    if len(entries) >= COMPARE_FILE_CAP:
+        print(f"{len(entries)} changed files reached the compare API's {COMPARE_FILE_CAP}-file cap; "
               "the list may be cut short, so every lane runs", file=sys.stderr)
         return []
-    return [path for line in lines for path in line.split("\t") if path.strip()]
+    paths: list[str] = []
+    for entry in entries:
+        paths.append(entry.path)
+        if entry.previous_path:
+            paths.append(entry.previous_path)
+    return paths
 
 
 def main() -> int:
-    lines = sys.stdin.read().splitlines()
+    lines = sys.stdin.read().split("\n")
     if not any(f.strip() for f in lines):
         recovered = pull_request_changed_files()
         if recovered:
@@ -897,13 +912,24 @@ def main() -> int:
                 file=sys.stderr,
             )
             lines = recovered
+    entries = parse_changed_files(lines)
     files = changed_paths(lines)
     lanes = classify(files, run_e2e=RUN_E2E_LABEL in pull_request_labels())
-    out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
+    deflake = select_core_e2e_deflake_specs(
+        entries,
+        event_name=os.environ.get("EVENT_NAME", ""),
+        release=os.environ.get("RELEASE", "").lower() == "true",
+    )
+    output_pairs: dict[str, str] = {
+        **{key: str(value).lower() for key, value in lanes.items()},
+        **deflake_outputs(deflake),
+    }
+    out = "\n".join(f"{key}={value}" for key, value in output_pairs.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with open(dest, "a", encoding="utf-8") as fh:
             fh.write(out + "\n")
     print(out)  # echo for local runs + CI step logs
+    report_deflake_selection(deflake)
     return 0
 
 

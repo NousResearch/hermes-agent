@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -660,6 +661,23 @@ def test_classifier_runs_in_the_detect_jobs_sparse_checkout(tmp_path):
     assert "python=true" in run.stdout.splitlines()
     assert "e2e_upgrade=true" in run.stdout.splitlines()
 
+    pr_env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_PATH", "GITHUB_STEP_SUMMARY")}
+    pr_env["EVENT_NAME"] = "pull_request"
+    pr_run = subprocess.run(
+        [sys.executable, "-I", "-S", "scripts/ci/classify_changes.py"],
+        cwd=tmp_path,
+        env=pr_env,
+        input="apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert pr_run.returncode == 0, pr_run.stderr
+    pr_lines = pr_run.stdout.splitlines()
+    assert "desktop_core_deflake=true" in pr_lines
+    assert 'desktop_core_deflake_specs=["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]' in pr_lines
+
 
 def test_ci_jobs_only_gate_on_detect_outputs_that_detect_actually_declares():
     """An ``if`` that reads an undeclared output resolves to the empty string.
@@ -703,6 +721,7 @@ def _iter_if_expressions(job: object):
 _REAL_UPDATE_LANES = (
     ("ci.yaml", "tests", "tests.yml", "e2e_upgrade"),
     ("ci.yaml", "tests-os", "tests-os.yml", "e2e_upgrade"),
+    ("ci.yaml", "e2e-desktop-core", "e2e-desktop-core.yml", "desktop_core_deflake"),
     ("ci.yaml", "e2e-desktop-update", "e2e-desktop-update.yml", "e2e_desktop_update"),
     ("tests-os.yml", "install-update-e2e", "windows-install-update-e2e.yml", "e2e_upgrade"),
     # Not an update suite, but the same contract: the real SSH/Docker backend lane.
@@ -783,7 +802,10 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(
             args[0],
             0,
-            stdout="scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n",
+            stdout=(
+                "scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n"
+                " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed\n"
+            ),
             stderr="",
         )
 
@@ -791,6 +813,7 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
     assert pull_request_changed_files() == [
         "scripts/install.sh",
         "tests/scripts/install/test_install_sh_node_deps_workspaces.py",
+        " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed",
     ]
 
 
@@ -899,3 +922,53 @@ def test_a_list_at_the_compare_cap_runs_every_lane(monkeypatch, capsys):
     assert main() == 0
     out = capsys.readouterr().out
     assert "python=true" in out and all(f"{lane}=true" in out for lane in SLOW_LANES)
+
+
+def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
+    tmp_path, monkeypatch, capsys,
+):
+    stdin_lines = "\n".join([
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
+        "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
+        "docs/moved.md\tDockerfile\trenamed",
+    ]) + "\n"
+    gh_output = tmp_path / "github_output.txt"
+    gh_summary = tmp_path / "step_summary.md"
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(gh_summary))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+
+    assert main() == 0
+    capsys.readouterr()
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert outputs["desktop_core_deflake"] == "true"
+    assert json.loads(outputs["desktop_core_deflake_specs"]) == [
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts",
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts",
+    ]
+    # Status words ("added", "removed", "renamed") must never leak into lane paths as unknown files.
+    assert outputs["python"] == "false"
+    assert outputs["frontend"] == "true"
+    assert outputs["docker"] == "true"
+    assert outputs["e2e_desktop_core"] == "true"
+    assert "boot-lifecycle.spec.ts" in gh_summary.read_text(encoding="utf-8")
+
+    # On push, the same input produces empty deflake outputs.
+    gh_output_push = tmp_path / "github_output_push.txt"
+    monkeypatch.setenv("EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output_push))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+    assert main() == 0
+    capsys.readouterr()
+    push_outputs = dict(
+        line.split("=", 1) for line in gh_output_push.read_text(encoding="utf-8").splitlines()
+    )
+    assert push_outputs["desktop_core_deflake"] == "false"
+    assert push_outputs["desktop_core_deflake_specs"] == ""

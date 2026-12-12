@@ -30,7 +30,7 @@ from tools.user_device.binding import device_env_key, route_for_task
 from tools.user_device.dispatch import (
     NOT_CONNECTED_ERROR, WITHDRAWN_ERROR, _authorize, _ensure_device_env, _Refused, _release)
 from tools.user_device.paths import device_path, native_path, shell_path
-from tools.user_device.routes import DeviceRequestError, DeviceRoute
+from tools.user_device.routes import CallGrant, DeviceRequestError, DeviceRoute
 
 HELPER_COMMAND = "hermes connector-transfer"
 _TIMEOUT_S = {"scan": 900, "upload": 3600, "pull": 3600}
@@ -179,7 +179,7 @@ def _card(tool: str, paths: list[str]) -> tuple[str, str]:
 
 
 class _Transfer:
-    def __init__(self, route: DeviceRoute, grant: str, cwd: str, approved: frozenset[str],
+    def __init__(self, route: DeviceRoute, grant: CallGrant, cwd: str, approved: frozenset[str],
                  cancelled: Callable[[], bool]) -> None:
         self.route, self.grant, self.cwd, self.approved, self.cancelled = route, grant, cwd, approved, cancelled
         self.windows = route.descriptor.get("os") == "windows"
@@ -203,7 +203,7 @@ class _Transfer:
     def _exec(self, payload: dict, timeout_s: int) -> dict:
         device_id = self.route.descriptor.get("device_id")
         exec_id = uuid.uuid4().hex
-        params = {"device_id": device_id, "exec_id": exec_id, "grant": self.grant, "command": HELPER_COMMAND,
+        params = {"device_id": device_id, "exec_id": exec_id, "grant": self.grant.current(), "command": HELPER_COMMAND,
                   "login": True, "timeout_s": timeout_s, "cwd": self.cwd, "stdin": json.dumps(payload)}
         try:
             answer = self.route.request("device.exec", params, timeout=timeout_s + _EXEC_GRACE_S, cancelled=self.cancelled)
@@ -215,7 +215,9 @@ class _Transfer:
                 if self.cancelled():
                     raise DeviceRequestError(0, "the transfer was cancelled") from exc
             if exc.code == 4403:
-                self.route.grants.drop(self.grant)
+                self.route.grants.drop(self.grant.current())
+                if self.route.connected() and not self.route.withdrawn and not self.cancelled() and self.grant.reauthorize(self.cancelled):
+                    return self._exec(payload, timeout_s)
             raise
         return _helper_answer(answer)
 
@@ -260,12 +262,18 @@ def device_transfer(task_id: str, tool: str, paths: list[str], *,
     windows = route.descriptor.get("os") == "windows"
     cwd = shell_path(str(tool_session_cwd(env_task) or route.descriptor.get("cwd") or ""), windows=windows)
     resolved = [str(device_path(path, route.descriptor, cwd)) for path in paths]
-    try:
-        grant, once = _authorize(route, tool[:64], {}, None, cancelled=cancelled, described=_card(tool, resolved))
-    except _Refused as refused:
-        raise DeviceRequestError(4403 if route.connected() else 0, refused.message) from refused
-    try:
-        yield _Transfer(route, grant, cwd, frozenset(resolved), cancelled)
-    finally:
-        if once:
-            _release(route, grant)
+    with contextlib.ExitStack() as approvals:
+        def authorize(stopped: Callable[[], bool]) -> str:
+            try:
+                grant, once = _authorize(route, tool[:64], {}, None, cancelled=stopped, described=_card(tool, resolved))
+            except _Refused as refused:
+                raise DeviceRequestError(4403 if route.connected() else 0, refused.message) from refused
+            if once:
+                approvals.callback(_release, route, grant)
+            return grant
+
+        held = CallGrant(authorize(cancelled), authorize)
+        try:
+            yield _Transfer(route, held, cwd, frozenset(resolved), cancelled)
+        finally:
+            held.active = False

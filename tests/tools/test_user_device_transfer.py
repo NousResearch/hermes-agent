@@ -59,12 +59,15 @@ class _App:
         if method == "device.authorize":
             if not self.allow:
                 return {"denied": True}
-            self.minted.add("grant-1")
-            return {"grant": "grant-1", "scope": "once"}
+            grant = f"grant-{len(self.calls)}"
+            self.minted.add(grant)
+            return {"grant": grant, "scope": "once"}
         if method in ("device.release", "device.cancel"):
             self.minted.discard(params.get("grant"))
             return {"released": True} if method == "device.release" else {"cancelled": True}
-        assert method == "device.exec" and params["grant"] in self.minted, params
+        assert method == "device.exec"
+        if params["grant"] not in self.minted:
+            raise DeviceRequestError(4403, "The grant has expired.")
         if self.hang is not None:
             self.hang.set()
             wait_until(cancelled, timeout=10, what="the transfer to see the stop")
@@ -112,6 +115,17 @@ def test_an_approved_transfer_runs_only_the_fixed_helper_in_the_task_cwd(bound):
     assert [p["command"] for p in app.execs()] == ["hermes connector-transfer"]
     assert [m for m, _ in app.calls] == ["device.authorize", "device.exec", "device.release"]
     assert str(app.work / "docs") in app.calls[0][1]["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_expired_approval_requires_a_new_grant_for_the_same_paths(bound):
+    app = bound()
+    with device_transfer("transfer-task", "send", ["docs"]) as transfer:
+        app.minted.clear()
+        transfer({"operation": "scan", "path": "docs", "mode": "directory"})
+    cards = [p["detail"] for method, p in app.calls if method == "device.authorize"]
+    assert len(cards) == 2 and cards[0] == cards[1]
+    assert not app.minted and len(app.log.read_text().splitlines()) == 1
 
 
 def test_nothing_reaches_the_computer_when_declined_turned_off_or_disconnected(bound):

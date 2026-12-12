@@ -1682,31 +1682,60 @@ class GoalManager:
 
     def start_blocker_verify(self) -> dict[str, Any]:
         """A due idle re-check: one short goal turn (on the goal's budget) in which the agent verifies the
-        blocker with its tools and does nothing else; ``check_blocker`` judges that turn's report."""
+        blocker with its tools and does nothing else; ``check_blocker`` judges that turn's report. The
+        turn's deadline is the next check time: a verify turn still pending then never reported (failed,
+        interrupted, or a restart lost it) and counts as a failed check."""
         state = self._state
         if state is None or not self.blocker_check_due():
             return _decision(state.status if state else None, False, None, "inactive", "no blocker check due", "")
+        blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
+        if state.blocker_verify_pending:
+            return self._blocker_miss(state, blocker, "the verify turn never reported")
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "needs_user", "no turn left to check the blocker")
-        blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
-        state.blocker_verify_pending, state.next_blocker_check_at = True, 0.0
+        state.blocker_verify_pending = True
+        state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
         self._save()
         return _decision("paused", True, BLOCKER_VERIFY_PROMPT_TEMPLATE.format(goal=state.goal, blocker=blocker),
                          "verify", blocker,
                          f"⟳ Checking whether the blocker is cleared ({state.blocker_checks + 1}/{MAX_BLOCKER_CHECKS})…")
 
+    def abandon_blocker_verify(self) -> dict[str, Any]:
+        """The queued verify turn failed, was interrupted or answered nothing: a failed check, and the
+        next one is scheduled (or the goal holds) without waiting for the turn's deadline."""
+        state = self._state
+        if state is None or not (self.awaiting_user() and state.blocker_verify_pending):
+            return _decision(state.status if state else None, False, None, "inactive", "no verify turn pending", "")
+        state.blocker_verify_pending = False
+        return self._blocker_miss(state, (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):],
+                                  "the verify turn did not finish")
+
+    def _blocker_miss(self, state: GoalState, blocker: str, reason: str) -> dict[str, Any]:
+        """One counted failed check: the next is scheduled, or the last turns the pause into a plain hold."""
+        state.blocker_verify_pending = False
+        state.blocker_checks += 1
+        if state.blocker_checks >= MAX_BLOCKER_CHECKS:
+            state.next_blocker_check_at = 0.0
+            return self._pause_decision(
+                f"still blocked after {state.blocker_checks} checks: {blocker}", "needs_user", reason,
+                f"⏸ Still waiting on you after {state.blocker_checks} checks — the goal holds until /goal resume.")
+        state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
+        self._save()
+        return _decision("paused", False, None, "needs_user", reason, "")
+
     def check_blocker(self, last_response: str = "", *, count_miss: bool = True) -> dict[str, Any]:
         """One judge call on a needs-user pause, over a verify turn's report or the user's latest reply.
         Cleared resumes the goal (budget kept, as /goal resume without the reset). A verify turn's miss
         counts toward MAX_BLOCKER_CHECKS; a reply's only with ``count_miss`` (surfaces with no idle verify
-        turns); the last counted miss turns it into a plain hold until /goal resume."""
+        turns). The result applies only if the stored goal is still this pause: another writer that
+        paused, resumed, cleared or replaced it while the judge ran wins."""
         state = self._state
         if state is None or not self.awaiting_user():
             return _decision(state.status if state else None, False, None, "inactive", "not waiting on the user", "")
+        snapshot = (state.created_at, state.goal, state.status, state.paused_reason)
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
-        verify, state.blocker_verify_pending = state.blocker_verify_pending, False
+        verify = state.blocker_verify_pending
         if verify:
-            state.turns_used, state.last_turn_at = state.turns_used + 1, time.time()
             evidence = f"The agent checked the blocker with its tools and reported:\n{last_response}"
         else:
             user = last_user_message_from_db(self.session_id)
@@ -1717,19 +1746,31 @@ class GoalManager:
         # The goal judge itself: is "the blocker is cleared" DONE by this evidence?
         verdict, reason, *_ = judge_goal(
             f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence)
+        current = load_goal(self.session_id)
+        if current is None or (current.created_at, current.goal, current.status, current.paused_reason) != snapshot:
+            self._state, self.superseded = current, True
+            return _decision(current.status if current else None, False, None, "superseded",
+                             "the goal changed while its blocker was checked", "")
+        with self.unless_replaced():
+            return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
+
+    def _apply_blocker_verdict(self, state: GoalState, blocker: str, verdict: str, reason: str, *,
+                               verify: bool, count_miss: bool) -> dict[str, Any]:
         state.last_reason = reason
+        if verify:
+            state.blocker_verify_pending = False
+            state.turns_used, state.last_turn_at = state.turns_used + 1, time.time()
         if verdict == "done":
             self.resume(reset_budget=False)
+            if self.superseded:
+                return _decision(None, False, None, "superseded", "the goal changed while its blocker was checked", "")
+            if state.turns_used >= state.max_turns:
+                # The verify turn spent the last turn: cleared, but no budget left to carry on.
+                return self._budget_pause(state, "cleared", reason, " (blocker cleared)")
             return _decision("active", True, self.next_continuation_prompt(), "cleared", reason,
                              "▶ Blocker cleared, resuming the goal.")
         if verify or count_miss:
-            state.blocker_checks += 1
-            if state.blocker_checks >= MAX_BLOCKER_CHECKS:
-                state.next_blocker_check_at = 0.0
-                return self._pause_decision(
-                    f"still blocked after {state.blocker_checks} checks: {blocker}", "needs_user", reason,
-                    f"⏸ Still waiting on you after {state.blocker_checks} checks — the goal holds until /goal resume.")
-            state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
+            return self._blocker_miss(state, blocker, reason)
         self._save()
         return _decision("paused", False, None, "needs_user", reason, "")
 

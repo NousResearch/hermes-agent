@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frReviewContext } from './fr_review_context'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -4396,9 +4397,7 @@ export const frOverrides = {
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',
       noDiff: 'Aucune différence à afficher',
-      scopeUncommitted: 'Non validé',
-      scopeBranch: 'Branche',
-      scopeLastTurn: 'Dernier tour',
+      ...frReviewContext,
       commit: 'Valider',
       commitAndPush: 'Valider et pousser',
       commitPlaceholder: shortcut => `Message (${shortcut} pour valider)`,

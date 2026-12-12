@@ -47,12 +47,16 @@ def _retire_turn_marker(session: dict, *keys: str) -> None:
             clear_turn_marker(home, key)
 
 
-def _auto_continue_note(prompt: str) -> str:
+def _auto_continue_note(prompt: str, corrections: list[str] | None = None) -> str:
     # Same opening as the gateway's recovery notes (transcript tooling recognizes both). The prompt is embedded: a hard
-    # crash persists nothing else of the turn.
-    return (f"{_AUTO_CONTINUE_NOTE_PREFIX} — the app or its backend process stopped before the turn could finish. "
+    # crash persists nothing else of the turn. Accepted mid-turn corrections follow it: they supersede the original.
+    note = (f"{_AUTO_CONTINUE_NOTE_PREFIX} — the app or its backend process stopped before the turn could finish. "
             "Some of the work may already be complete; check the current state before redoing anything, then "
             f"finish the task. The interrupted request was:]\n\n{prompt}")
+    if corrections:
+        note += ("\n\n[The user corrected that request mid-turn; these corrections take precedence, in order:]\n\n"
+                 + "\n\n".join(corrections))
+    return note
 
 
 def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> dict | None:
@@ -85,7 +89,7 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
     if session.get("_auto_continue_scheduled"):
         return None
     session["_auto_continue_scheduled"] = True
-    attempt, text = marker["attempts"] + 1, _auto_continue_note(marker["prompt"])
+    attempt, text = marker["attempts"] + 1, _auto_continue_note(marker["prompt"], marker.get("corrections"))
 
     def kickoff() -> None:
         rid = f"__auto_continue__{int(time.time() * 1000)}"
@@ -119,6 +123,7 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
             # Marker inputs read back by _run_prompt_submit: attempt count (crash breaker) and the ORIGINAL prompt (no
             # nested notes). Set here, not at schedule time, so a bail above leaves nothing for a racing user turn.
             session["_auto_continue_attempt"], session["_auto_continue_prompt"] = attempt, marker["prompt"]
+            session["_auto_continue_corrections"] = list(marker.get("corrections") or [])
         try:
             from gateway.warning_notifications import render_notification
             diagnostic = marker.get("notification_category") == "diagnostic"
@@ -257,6 +262,9 @@ def _ac_try_correction(rid, session: dict, agent: Any, method: str, plain_text: 
         _record_inflight_correction(session, plain_text)
         _drop_queued_duplicates_of_inflight_user(session)
         session["last_active"] = time.time()
+        marker_key = str(session.get("_active_turn_marker_key") or "")
+    # A crash after this point must auto-continue the corrected turn, not the original prompt alone.
+    record_turn_correction(_session_home(session), marker_key, plain_text)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _ok(rid, {"status": status})
 
 

@@ -35,6 +35,10 @@ function itemEnd(item: ScheduledItem): number {
  */
 export class RealtimePlayback {
   private context: null | AudioContext = null
+  /** Every chunk plays through this, so the voice can be silenced at once without unscheduling. */
+  private output: GainNode | null = null
+  /** Play-context time the voice was silenced for a barge-in the server has not confirmed yet. */
+  private silencedAt: null | number = null
   private playHead = 0
   private readonly playing = new Set<AudioBufferSourceNode>()
   /** Assistant audio items still scheduled, in play order (several when replies queue back to back). */
@@ -58,8 +62,12 @@ export class RealtimePlayback {
       return
     }
 
-    this.context ??= new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE })
-    const context = this.context
+    const context = (this.context ??= new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE }))
+
+    if (!this.output) {
+      this.output = context.createGain()
+      this.output.connect(context.destination)
+    }
     const bytes = bytesFromBase64(b64)
     const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2))
     const floats = new Float32Array(pcm.length)
@@ -73,7 +81,7 @@ export class RealtimePlayback {
     buffer.getChannelData(0).set(samples)
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(this.output)
     const startAt = Math.max(context.currentTime + 0.02, this.playHead)
     this.playHead = startAt + buffer.duration
     this.schedule(itemId, contentIndex, startAt, buffer.duration, context.currentTime)
@@ -112,6 +120,28 @@ export class RealtimePlayback {
     }
   }
 
+  /** The user started talking over the voice (the mic's own reading): silence it now, ahead of the
+   *  server's VAD. Returns false when nothing was playing. */
+  silence(): boolean {
+    if (!this.output || !this.context || this.playing.size === 0 || this.silencedAt !== null) {
+      return false
+    }
+
+    this.output.gain.value = 0
+    this.silencedAt = this.context.currentTime
+
+    return true
+  }
+
+  /** It was not a barge-in after all (a cough, a door): let the voice be heard again. */
+  unsilence(): void {
+    this.silencedAt = null
+
+    if (this.output) {
+      this.output.gain.value = 1
+    }
+  }
+
   /** Each interrupted item cut at what was actually heard (zero for a queued item not yet started),
    *  so the model's context holds only what the user heard. Forgets the schedule. */
   cutAtHeard(): HeardCut[] {
@@ -125,7 +155,8 @@ export class RealtimePlayback {
       return []
     }
 
-    const now = context.currentTime
+    // Silenced early: the user heard up to that moment, not up to the server's confirmation.
+    const now = this.silencedAt ?? context.currentTime
 
     return items
       .filter(item => now < itemEnd(item))
@@ -149,6 +180,7 @@ export class RealtimePlayback {
     this.playing.clear()
     this.playHead = 0
     this.scheduled = []
+    this.unsilence()
 
     if (wasPlaying) {
       this.onSpeakingChange(false)

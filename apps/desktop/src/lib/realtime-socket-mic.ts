@@ -19,6 +19,10 @@ const QUIET_RMS = 150
 const EVIDENCE_WINDOW = 60
 /** No verdict before ~2 s of the voice has played. */
 const MIN_EVIDENCE = 20
+/** int16 RMS of someone talking into the uncancelled track (AGC holds speech in the thousands). */
+const SPEECH_RMS = 600
+/** Consecutive loud frames over the voice that count as the user talking: ~200 ms. */
+const SPEECH_FRAMES = 2
 
 function rms(frame: Float32Array): number {
   let sum = 0
@@ -92,15 +96,18 @@ async function openUncancelled(): Promise<MediaStream | null> {
   return null
 }
 
-/**
- * Open the mic at `rate` Hz and hand each ~100 ms frame to `onFrame`. `voicePlaying` says whether
- * the voice's audio is playing right now (the echo evidence is read only then).
- */
-export async function openRealtimeMic(
-  rate: number,
-  onFrame: (frame: Float32Array) => void,
+export interface RealtimeMicIO {
+  /** One ~100 ms frame to send. */
+  onFrame: (frame: Float32Array) => void
+  /** Whether the voice's audio is playing right now (the echo evidence is read only then). */
   voicePlaying: () => boolean
-): Promise<RealtimeMic> {
+  /** The user is talking over the voice, read off the uncancelled track (so only with no echo
+   *  path): ~0.2 s after they start, where the server's VAD takes ~0.9 s while the voice plays. */
+  onTalkOver: () => void
+}
+
+/** Open the mic at `rate` Hz, cut into ~100 ms frames. */
+export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<RealtimeMic> {
   const cancelled = await navigator.mediaDevices.getUserMedia({ audio: CANCELLED })
   const streams = [cancelled]
   let context: AudioContext | null = null
@@ -145,6 +152,7 @@ export async function openRealtimeMic(
   const frameSamples = (rate * MIC_FRAME_MS) / 1_000
   const route = new EchoRoute()
   let carry = streams.map(() => new Float32Array(0))
+  let loudRun = 0
 
   processor.onaudioprocess = event => {
     const merged = carry.map((tail, channel) => {
@@ -160,9 +168,16 @@ export async function openRealtimeMic(
 
     while (merged[0].length - offset >= frameSamples) {
       const [cancelledFrame, uncancelledFrame] = merged.map(samples => samples.subarray(offset, offset + frameSamples))
-      const sendUncancelled =
-        uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), rms(uncancelledFrame), voicePlaying())
-      onFrame(sendUncancelled ? uncancelledFrame : cancelledFrame)
+      const playing = io.voicePlaying()
+      const uncancelledRms = uncancelledFrame === undefined ? 0 : rms(uncancelledFrame)
+      const sendUncancelled = uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), uncancelledRms, playing)
+      loudRun = sendUncancelled && playing && uncancelledRms >= SPEECH_RMS ? loudRun + 1 : 0
+
+      if (loudRun === SPEECH_FRAMES) {
+        io.onTalkOver()
+      }
+
+      io.onFrame(sendUncancelled ? uncancelledFrame : cancelledFrame)
       offset += frameSamples
     }
 

@@ -81,6 +81,8 @@ const CONNECT_TIMEOUT_MS = 15_000
 const WS_OPEN = 1
 /** A tool-call response whose transcript has fewer words than this did not acknowledge the hand-off. */
 const SPOKEN_ACK_MIN_WORDS = 2
+/** The voice silenced for talk-over comes back if the server's VAD has not called it speech by then. */
+const TALK_OVER_CONFIRM_MS = 1_500
 
 function errorText(event: RealtimeServerEvent, label: string): string {
   const detail = event.error ?? event.message ?? `${label} error`
@@ -110,6 +112,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private mic: null | RealtimeMic = null
   /** The user spoke and their words have not transcribed yet (a tool call now would precede them). */
   private userWordsPending = false
+  private talkOverTimer: number | undefined = undefined
   private abortHandshake: (() => void) | null = null
   private keepAliveTimer: number | undefined = undefined
   private lastSentAt = 0
@@ -158,11 +161,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     grant.catch(() => undefined)
 
     try {
-      this.mic = await openRealtimeMic(
-        this.vendor.inputSampleRate,
-        frame => this.emitFrame(frame),
-        () => this.playback.active
-      )
+      this.mic = await openRealtimeMic(this.vendor.inputSampleRate, {
+        onFrame: frame => this.emitFrame(frame),
+        onTalkOver: () => this.onTalkOver(),
+        voicePlaying: () => this.playback.active
+      })
       const minted = await grant
 
       // Ended while the mic or the mint was pending: dial nothing.
@@ -375,7 +378,16 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     this.turns.responseDone(responseId)
   }
 
+  /** Silence the voice the moment the mic hears the user over it; the server confirms (or not). */
+  private onTalkOver(): void {
+    if (this.playback.silence()) {
+      window.clearTimeout(this.talkOverTimer)
+      this.talkOverTimer = window.setTimeout(() => this.playback.unsilence(), TALK_OVER_CONFIRM_MS)
+    }
+  }
+
   private onUserSpeechStarted(): void {
+    window.clearTimeout(this.talkOverTimer)
     this.userWordsPending = true
     this.turns.userSpeechStarted()
 
@@ -512,6 +524,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private teardown(): void {
     this.turns.dispose()
     window.clearInterval(this.keepAliveTimer)
+    window.clearTimeout(this.talkOverTimer)
     this.playback.close()
 
     this.mic?.close()

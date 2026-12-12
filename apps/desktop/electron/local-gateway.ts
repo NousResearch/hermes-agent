@@ -5,12 +5,21 @@ import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
-// `hermes gateway ensure` answers with a protocol verdict (ready, or `starting: deadline`) within
-// its own startup deadline: `--timeout` defaults to 60 s (hermes_cli/gateway_runtime.py
-// DEFAULT_ENSURE_TIMEOUT). The client is killed only after that deadline plus interpreter start
-// and verdict output, so a slow-but-valid cold start is never reported as "produced no result".
-const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
+// Windows cold starts can cross the CLI's default 60 s. Give the local ensure client time to
+// return its protocol verdict after the startup deadline, including interpreter startup and output.
+const WINDOWS_GATEWAY_ENSURE_TIMEOUT_SECONDS = 90
+const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = (process.platform === 'win32' ? WINDOWS_GATEWAY_ENSURE_TIMEOUT_SECONDS : 60) * 1000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
+
+export function localGatewayEnsureArgs(profile?: string | null): string[] {
+  const args = [...(profile ? ['--profile', profile] : []), 'gateway', 'ensure', '--json']
+
+  if (process.platform === 'win32') {
+    args.push('--timeout', String(WINDOWS_GATEWAY_ENSURE_TIMEOUT_SECONDS))
+  }
+
+  return args
+}
 
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
 export function runGatewayEnsure(

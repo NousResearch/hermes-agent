@@ -1086,8 +1086,11 @@ describe('Live voice while Hermes works', () => {
     })
     const userSays = (text: string) => act(() => handlers.onTranscript?.({ endMs: 1, speaker: 'user', startMs: 0, text }))
 
+    // The transport keeps one fragment per thing said: every delegation's window holds the same ones.
+    const request = { endMs: 1, speaker: 'user' as const, startMs: 0, text: 'plan a hike for the better weekend day' }
+
     act(() => {
-      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'plan a hike for the better weekend day' }])
+      handlers.onDelegation('d1', [request])
     })
     hook.rerender({ busy: true })
 
@@ -1095,7 +1098,7 @@ describe('Live voice while Hermes works', () => {
     const asksStatus = () =>
       act(() => {
         handlers.onDelegation('d2', [
-          { endMs: 1, speaker: 'user', startMs: 0, text: 'plan a hike for the better weekend day' },
+          request,
           { endMs: 2, speaker: 'assistant', startMs: 1, text: "Sure, I'll check the forecast and the trails." },
           { endMs: 3, speaker: 'user', startMs: 2, text: 'How far along are you?' }
         ])
@@ -1767,5 +1770,66 @@ describe('Live voice while Hermes works', () => {
     expect(answer).toHaveBeenCalledOnce()
     expect(onAside).not.toHaveBeenCalled()
     expect(onSubmit).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Words the voice answered itself never join the next request', () => {
+  beforeEach(() => {
+    resetToasts()
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('Greptile repro: a status question the voice answered is not prepended to the next request', async () => {
+    const onSubmit = vi.fn()
+    const turn: { reply: null | VoiceReply } = { reply: null }
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            turn.reply = null
+          },
+          enabled: true,
+          onSubmit,
+          pendingResponse: () => turn.reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const request = { endMs: 1, speaker: 'user' as const, startMs: 0, text: 'plan a hike for the better weekend day' }
+    const ack = { endMs: 2, speaker: 'assistant' as const, startMs: 1, text: "Sure, I'll check the forecast." }
+    const status = { endMs: 3, speaker: 'user' as const, startMs: 2, text: 'How far along are you?' }
+    const reply = { endMs: 4, speaker: 'assistant' as const, startMs: 3, text: 'Still on it.' }
+    const more = { endMs: 5, speaker: 'user' as const, startMs: 4, text: 'Also email it to Sam.' }
+
+    // Braces: `onDelegation` is async, and an act() handed its promise unawaited wedges React's act
+    // queue for every later test in the worker (the ui project does not isolate files).
+    act(() => {
+      handlers.onDelegation('d1', [request])
+    })
+    hook.rerender({ busy: true })
+    act(() => {
+      handlers.onDelegation('d2', [request, ack, status])
+    })
+    act(() => {
+      handlers.onDelegation('d3', [request, ack, status, reply, more])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([
+      'plan a hike for the better weekend day',
+      'Also email it to Sam.'
+    ])
   })
 })

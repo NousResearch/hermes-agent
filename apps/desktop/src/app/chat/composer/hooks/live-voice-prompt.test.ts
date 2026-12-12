@@ -97,4 +97,46 @@ describe('delegationPrompt: request boundaries', () => {
       expect(requests).toEqual(REQUEST_PARTS.map(parts => parts.join(' ')))
     }
   })
+
+  it('a question the voice answered in full is not this request: small talk never joins it', () => {
+    const { prompt } = delegationPrompt([
+      user("Quick one: what's seventeen times twenty-three?", 0),
+      voice('17 times 23 is 391.', 200),
+      user("What's the weather like in Paris right now?", 400)
+    ])
+
+    expect(prompt).toBe("What's the weather like in Paris right now?")
+  })
+
+  it('only a full answer to a question cuts: acknowledgements and questions back keep the request whole', () => {
+    const QUESTIONS = ["What's seventeen times twenty-three?", 'Is it going to rain?', 'How tall is Everest?']
+    const ANSWERS = ['17 times 23 is 391.', 'No, it stays dry all day.', 'Everest is 8,849 meters tall.']
+
+    for (const parts of REQUEST_PARTS) {
+      for (const question of QUESTIONS) {
+        for (const answer of ANSWERS) {
+          for (const ack of ACKNOWLEDGEMENTS) {
+            const context: LiveTranscriptFragment[] = [user(question, 0), voice(answer, 200)]
+
+            parts.forEach((part, index) => {
+              if (index > 0) {
+                context.push(voice(ack, 1_000 * index + 500))
+              }
+
+              context.push(user(part, 1_000 * (index + 1)))
+            })
+
+            expect(delegationPrompt(context).prompt, JSON.stringify(context)).toBe(parts.join(' '))
+          }
+        }
+
+        // The voice asked back or only acknowledged: the question is still the user's request.
+        for (const ack of ACKNOWLEDGEMENTS) {
+          const context = [user(question, 0), voice(ack, 200), user(parts[0], 400)]
+
+          expect(delegationPrompt(context).prompt, JSON.stringify(context)).toBe(`${question} ${parts[0]}`)
+        }
+      }
+    }
+  })
 })

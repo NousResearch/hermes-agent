@@ -20,19 +20,40 @@ function mergeTurns(fragments: LiveTranscriptFragment[]): Turn[] {
   return turns
 }
 
+/** Words below which a voice line reads as an acknowledgement ("Go on.", "Got it, keep going."). */
+const ANSWER_MIN_WORDS = 5
+
+const clean = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/** The voice answered the user's question itself: they asked one and it replied with a full
+ *  sentence, not a question back. */
+function answered(question: Turn | undefined, reply: Turn): boolean {
+  const line = clean(reply.text)
+
+  return (
+    question?.speaker === 'user' &&
+    clean(question.text).endsWith('?') &&
+    !line.endsWith('?') &&
+    line.split(' ').length >= ANSWER_MIN_WORDS
+  )
+}
+
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user
  *  said for this request (the persisted user row), `context` the recent spoken
  *  exchange that rides the model input only (see speech/voice/live.py). `said`
  *  is the user's words alone ('' when there are none: `prompt` then falls back
- *  to the transcript's tail). `delegatedThrough` is the last user fragment an
- *  earlier delegation took; `through` is the one this delegation takes.
+ *  to the transcript's tail). `delegatedThrough` is the last user fragment
+ *  someone already handled (an earlier delegation, a card answer, a cancel, a
+ *  status question the voice answered); `through` is the one this turn takes.
  *
- *  The request is every user word after `delegatedThrough`: only Hermes taking
- *  the user's words bounds a request, never a line the voice spoke. A realtime
- *  socket answers each pause in the user's speech with a full response, so
- *  "Go on." mid-request and "Nine PM." after a question the voice answered
- *  arrive as the same events, and no reading of the voice's words can tell
- *  them apart. Each user word therefore lands in exactly one Hermes turn. */
+ *  The request is the user's words after `delegatedThrough` that nobody
+ *  handled. A realtime socket answers each pause in the user's speech with a
+ *  full response, so a voice line alone never ends a request: "Go on." mid-
+ *  request and "Nine PM." arrive as the same events. Only a question the user
+ *  asked and the voice answered in a full sentence ("What's 17 times 23?" /
+ *  "17 times 23 is 391.") was the voice's to handle, and what came before it is
+ *  not this request's. When unsure, the words stay in: a request missing its
+ *  first half is the worse failure. */
 export function delegationPrompt(
   context: LiveTranscriptFragment[],
   delegatedThrough: LiveTranscriptFragment | null = null
@@ -40,15 +61,24 @@ export function delegationPrompt(
   const turns = mergeTurns(context)
   const fresh = delegatedThrough ? mergeTurns(context.slice(context.lastIndexOf(delegatedThrough) + 1)) : turns
 
-  const requestParts = fresh
-    .filter(turn => turn.speaker === 'user')
-    .map(turn => turn.text.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
+  const requestParts: string[] = []
+
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    const turn = fresh[i]
+
+    if (turn.speaker === 'user') {
+      if (clean(turn.text)) {
+        requestParts.unshift(clean(turn.text))
+      }
+    } else if (requestParts.length && answered(fresh[i - 1], turn)) {
+      break
+    }
+  }
 
   const prompt = requestParts.join(' ')
 
   const transcript = turns
-    .map(turn => `${turn.speaker === 'user' ? 'User' : 'Voice assistant'}: ${turn.text.replace(/\s+/g, ' ').trim()}`)
+    .map(turn => `${turn.speaker === 'user' ? 'User' : 'Voice assistant'}: ${clean(turn.text)}`)
     .filter(line => !line.endsWith(': '))
     .join('\n')
 

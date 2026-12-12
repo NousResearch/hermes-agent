@@ -5,16 +5,21 @@ httpx read timeout (the full auxiliary request budget, >= 300s for compression) 
 compression wait gives up first and the attempt dies with no fallback. The window is enforced from a
 Timer that only ``shutdown()``s this attempt's socket: that is FD-safe from a stranger thread
 (#70773), wakes the owner's blocked read, and the owner still closes the stream in its ``finally``
-so the pool drops the dead connection instead of recycling it.
+so the pool drops the dead connection instead of recycling it. The per-chunk accumulator shared by
+sync and async aggregation lives here too.
 """
 
 from __future__ import annotations
 
 import inspect
 import threading
+import time
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from agent.auxiliary_client import (
+    AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested, _notify_aux_progress, _notify_aux_timing_response)
+from agent.local_prompt_progress import PromptReadingClock, prompt_progress
 from agent.sleep_clock import awake_seconds
 
 
@@ -178,3 +183,146 @@ def consume_chat_stream(chunks: Any, acc: Any, no_progress: Optional[tuple[float
         watchdog.finish()
     if watchdog.fired and not acc.finish_reason:  # outside the handler: no context, the deadline is the verdict
         raise watchdog.timeout_error()
+
+
+# Reasoning-detail fields whose non-empty text counts as forward progress.
+_REASONING_DETAIL_TEXT_FIELDS = ("summary", "thinking", "content", "text")
+
+
+class _ChatStreamAccumulator:
+    """Shared per-chunk accumulation so sync and async aggregation cannot drift."""
+
+    def __init__(self, model: str = "", total_ceiling: Optional[float] = None,
+                 host_deadline: float | Callable[[], float | None] | None = None):
+        self._started = time.monotonic()
+        # llama-server prompt reading doesn't count toward the ceiling (``local_prompt_progress``).
+        self._prompt_reading = PromptReadingClock(self._started)
+        self._total_ceiling = total_ceiling
+        # Absolute instant the waiting host gives up, checked as well as (not instead of) the ceiling, which
+        # still bounds callers with no host deadline; unaffected by pre-construction dispatch/TTFT (#99692).
+        self._host_deadline = host_deadline
+        self.content_parts: list[str] = []
+        self.reasoning_parts: list[str] = []
+        self.reasoning_details: list[Any] = []
+        self.tool_calls_acc: dict[int, dict[str, Any]] = {}
+        self.finish_reason = self.usage = None
+        self.resp_id = ""
+        self.resp_model = model or ""
+
+    def _check_deadlines(self) -> None:
+        """Raise TimeoutError past the total ceiling or the host deadline; a host hard cancel (/stop, session
+        boundary) stops the stream at its next chunk instead of letting the daemon bill on to the deadline."""
+        if _aux_interrupt_cancel_requested():
+            raise AuxiliaryExplicitCancellation()
+        now = time.monotonic()
+        if self._total_ceiling is not None and (now - self._started - self._prompt_reading.seconds) >= self._total_ceiling:
+            raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
+                               "total ceiling (stream still open but over budget)")
+        host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
+        if isinstance(host_deadline, (int, float)) and now >= host_deadline:
+            raise TimeoutError("Auxiliary streamed call timed out at the host compression "
+                               f"deadline after {time.monotonic() - self._started:.0f}s "
+                               "(the caller already stopped waiting; streaming on would only "
+                               "pin its session lease)")
+
+    def _feed_reasoning_details(self, delta: Any) -> bool:
+        """Collect ``reasoning_details`` (OpenRouter-style thinking); True only when a detail
+        carries text, so structural/signed envelopes can't keep a stall alive."""
+        reasoning_details = getattr(delta, "reasoning_details", None)
+        if reasoning_details is None:
+            model_extra = getattr(delta, "model_extra", None)
+            if isinstance(model_extra, dict):
+                reasoning_details = model_extra.get("reasoning_details")
+        if not isinstance(reasoning_details, list):
+            return False
+        made_progress = False
+        for detail in reasoning_details:
+            self.reasoning_details.append(detail)
+            if isinstance(detail, dict) and any(
+                isinstance(detail.get(f), str) and detail[f] for f in _REASONING_DETAIL_TEXT_FIELDS):
+                made_progress = True
+        return made_progress
+
+    def _feed_tool_calls(self, delta: Any) -> bool:
+        """Merge tool-call fragments by index; True when any fragment carried data."""
+        made_progress = False
+        for tc in (getattr(delta, "tool_calls", None) or []):
+            idx = getattr(tc, "index", 0) or 0
+            acc = self.tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": []})
+            if getattr(tc, "id", None):
+                acc["id"] = tc.id
+                made_progress = True
+            fn = getattr(tc, "function", None)
+            if fn is not None:
+                if getattr(fn, "name", None):
+                    acc["name"] = fn.name
+                    made_progress = True
+                if getattr(fn, "arguments", None):
+                    acc["arguments"].append(fn.arguments)
+                    made_progress = True
+        return made_progress
+
+    def feed(self, chunk: Any) -> bool:
+        # Every frame records transport timing (TTFP); only a substantive payload ticks the
+        # forward-progress hook that keeps compression alive (and is reported as True).
+        _notify_aux_timing_response()
+        progress = prompt_progress(chunk)
+        # Count the reading before the deadline check it extends.
+        read_more = progress is not None and self._prompt_reading.tick(progress)
+        self._check_deadlines()
+        self.resp_id = getattr(chunk, "id", None) or self.resp_id
+        self.resp_model = getattr(chunk, "model", None) or self.resp_model
+        chunk_usage = getattr(chunk, "usage", None)
+        if chunk_usage:
+            self.usage = chunk_usage
+        if progress is not None:
+            # llama-server is still reading the prompt: new tokens read keep the compression fence
+            # alive. It is no first token, so the stream watchdog keeps its pre-token patience: a
+            # busy server reports a batch every minute or more.
+            if read_more:
+                _notify_aux_progress()
+            return False
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            return False
+        choice = choices[0]
+        self.finish_reason = getattr(choice, "finish_reason", None) or self.finish_reason
+        delta = getattr(choice, "delta", None)
+        if delta is None:
+            return False
+        made_progress = False
+        from session_rules.turns import flatten_message_text
+
+        piece = flatten_message_text(getattr(delta, "content", None), sep="")
+        if piece:
+            self.content_parts.append(piece)
+            made_progress = True
+        reasoning_piece = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
+        if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
+            reasoning_piece = delta.model_extra.get("reasoning") or delta.model_extra.get("reasoning_content")
+        reasoning_piece = flatten_message_text(reasoning_piece, sep="")
+        if reasoning_piece:
+            self.reasoning_parts.append(reasoning_piece)
+            made_progress = True
+        # Evaluate both unconditionally: they accumulate state, not just progress.
+        made_progress |= self._feed_reasoning_details(delta)
+        made_progress |= self._feed_tool_calls(delta)
+        if made_progress:
+            _notify_aux_progress()
+        return made_progress
+
+    def finish(self) -> Any:
+        tool_calls = None
+        if self.tool_calls_acc:
+            tool_calls = [
+                SimpleNamespace(id=acc["id"], type="function", function=SimpleNamespace(
+                    name=acc["name"], arguments="".join(acc["arguments"])))
+                for _idx, acc in sorted(self.tool_calls_acc.items())]
+        message = SimpleNamespace(
+            role="assistant", content="".join(self.content_parts), tool_calls=tool_calls,
+            reasoning="".join(self.reasoning_parts) or None,
+            reasoning_details=self.reasoning_details or None,
+        )
+        choice = SimpleNamespace(index=0, message=message, finish_reason=self.finish_reason or "stop")
+        return SimpleNamespace(id=self.resp_id, model=self.resp_model, object="chat.completion",
+                               choices=[choice], usage=self.usage)

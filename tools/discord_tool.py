@@ -242,8 +242,35 @@ def _member_summary(m: dict[str, Any], *, full: bool) -> dict[str, Any]:
     return row if full else {k: v for k, v in row.items() if k not in ("avatar", "joined_at", "premium_since")}
 
 
+def _quoted_message_summary(msg: dict[str, Any]) -> dict[str, Any]:
+    author = msg.get("author") or {}
+    return {
+        "id": msg.get("id"), "channel_id": msg.get("channel_id"),
+        "content": msg.get("content", ""),
+        "author": {
+            "id": author.get("id"), "username": author.get("username"),
+            "display_name": author.get("global_name"), "bot": author.get("bot", False)},
+        "timestamp": msg.get("timestamp"),
+        "attachments": [
+            {"filename": a.get("filename"), "url": a.get("url"), "size": a.get("size")}
+            for a in msg.get("attachments", [])]}
+
+
 def _message_summary(msg: dict[str, Any]) -> dict[str, Any]:
     author = msg.get("author", {})
+    extra: dict[str, Any] = {}
+    referenced = msg.get("referenced_message")
+    if isinstance(referenced, dict):
+        key = "thread_starter" if msg.get("type") == 21 else "replying_to"
+        extra[key] = _quoted_message_summary(referenced)
+    snapshots = msg.get("message_snapshots")
+    if isinstance(snapshots, list):
+        forwarded = [
+            _quoted_message_summary(snapshot["message"])
+            for snapshot in snapshots
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("message"), dict)]
+        if forwarded:
+            extra["forwarded"] = forwarded
     return {
         "id": msg["id"], "content": msg.get("content", ""),
         "author": {
@@ -256,7 +283,7 @@ def _message_summary(msg: dict[str, Any]) -> dict[str, Any]:
         "reactions": [
             {"emoji": r.get("emoji", {}).get("name"), "count": r.get("count", 0)}
             for r in msg.get("reactions", [])] if msg.get("reactions") else [],
-        "pinned": msg.get("pinned", False)}
+        "pinned": msg.get("pinned", False), **extra}
 
 
 def _limit_param(limit: Any, default: int) -> str:

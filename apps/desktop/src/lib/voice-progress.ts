@@ -1,7 +1,7 @@
 /**
  * What Hermes is doing right now, in words a voice can use: the live engines get a quiet status
- * note ("Still working, nothing is finished yet. Now searching the web for …") to answer "how's it
- * going?" from, and a "finished" note once the task is over, and
+ * note ("Status (do not read out): the task is still running, …; latest: searching the web for …")
+ * to answer "how's it going?" from, and a "finished" note once the task is over, and
  * chained Voice Chat speaks a short cached line per tool kind ("Searching the web.") during a
  * long tool run.
  */
@@ -103,23 +103,28 @@ function stepsText({ stepsDone, todo }: VoiceTurnProgress): string {
   return stepsDone > 0 ? `${stepsDone} step${stepsDone === 1 ? '' : 's'} taken so far` : ''
 }
 
-/** The quiet status note a live voice answers status questions from ("Still working, nothing is
- *  finished yet. Now reading a web page on rei.com; planned steps: 3 of 5 through."), or null with
- *  nothing to report yet. */
+// Notes are labelled records, never sentences the voice could say as they stand: GPT-Live read
+// "Still working, nothing is finished yet." out word for word, even ahead of the result it said next.
+const NOTE_LABEL = 'Status (do not read out):'
+
+/** The quiet status note a live voice answers status questions from ("Status (do not read out):
+ *  the task is still running, nothing is finished; latest: reading a web page on rei.com; planned
+ *  steps: 3 of 5 through."), or null with nothing to report yet. */
 export function voiceProgressNote(progress: VoiceTurnProgress): null | string {
   const steps = stepsText(progress)
-  const doing = progress.tool ? `now ${progressRow(progress.tool.name)[1]}${activityDetail(progress.tool.args)}` : ''
+  const doing = progress.tool
+    ? `latest: ${progressRow(progress.tool.name)[1]}${activityDetail(progress.tool.args)}`
+    : ''
   const commentary = progress.commentary?.replace(/\s+/g, ' ').trim().slice(-COMMENTARY_MAX_CHARS)
 
   if (!steps && !doing && !commentary) {
     return null
   }
 
-  const head = [doing, steps].filter(Boolean).join('; ')
-  const note = commentary ? `latest working words, not a result: "${commentary}"` : ''
-  const body = [head, note].filter(Boolean).join('. ')
+  const words = commentary ? `working words, not a result: "${commentary}"` : ''
+  const fields = [doing, steps, words].filter(Boolean).join('; ')
 
-  return `Still working, nothing is finished yet. ${body.charAt(0).toUpperCase()}${body.slice(1)}.`
+  return `${NOTE_LABEL} the task is still running, nothing is finished; ${fields}.`
 }
 
 const GIST_MAX_CHARS = 220
@@ -130,14 +135,14 @@ export function voiceFinishedNote(result: null | string): string {
   const clean = result?.replace(/\s+/g, ' ').trim() ?? ''
 
   if (!clean) {
-    return 'The task is finished; there was no result to say. If asked how it is going, say it is done.'
+    return `${NOTE_LABEL} the task is finished; there was no result to say. If asked how it is going, say it is done.`
   }
 
   const first = clean.split(/(?<=[.!?])\s+/)[0] ?? clean
   const gist = first.length > GIST_MAX_CHARS ? `${first.slice(0, GIST_MAX_CHARS).trimEnd()}…` : first
 
   return (
-    `The task is finished and its result was already said to the user: "${gist}" ` +
+    `${NOTE_LABEL} the task is finished and its result was already said to the user: "${gist}" ` +
     'If asked how it is going, say it is done and repeat that briefly; it is not still in progress.'
   )
 }

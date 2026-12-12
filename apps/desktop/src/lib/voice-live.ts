@@ -641,9 +641,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
   }
 
-  /** GPT-Live says commentary aloud (paraphrased): a status update in words, marked as not the result. */
+  /** A spoken progress line in the voice's own words. Never commentary: GPT-Live paraphrases
+   *  commentary aloud, so the note inside it was read out word for word. A thinking append that
+   *  asks for one line is the vendor's documented way to get a reply without dictating it. */
   progress(delegationId: null | string, note: null | string): void {
-    this.speak(delegationId, `Status update, not the result yet: ${note ?? 'Still working on it.'}`)
+    this.think(delegationId, progressInstruction(note))
   }
 
   wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {

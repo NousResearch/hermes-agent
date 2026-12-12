@@ -545,11 +545,11 @@ describe('Live voice while Hermes works', () => {
     await wait(2_000)
     await wait(2_000)
     expect(session.think).toHaveBeenCalledOnce()
-    expect(session.think).toHaveBeenCalledWith('d1', 'Still working, nothing is finished yet. Now searching the web for "Hacker News top stories".')
+    expect(session.think).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
 
     turn.tool = { args: { url: 'https://news.ycombinator.com/' }, name: 'web_extract' }
     await wait(400)
-    expect(session.think).toHaveBeenLastCalledWith('d1', 'Still working, nothing is finished yet. Now reading a web page on news.ycombinator.com.')
+    expect(session.think).toHaveBeenLastCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: reading a web page on news.ycombinator.com.')
     expect(session.think).toHaveBeenCalledTimes(2)
     expect(session.speak).not.toHaveBeenCalled()
   })
@@ -566,7 +566,7 @@ describe('Live voice while Hermes works', () => {
     await wait(3_000)
     expect(session.think).toHaveBeenLastCalledWith(
       'd1',
-      'Still working, nothing is finished yet. Now reading a web page on rei.com; planned steps: 3 of 5 through (current step: "Compare tent prices").'
+      'Status (do not read out): the task is still running, nothing is finished; latest: reading a web page on rei.com; planned steps: 3 of 5 through (current step: "Compare tent prices").'
     )
   })
 
@@ -578,7 +578,7 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).not.toHaveBeenCalled()
     await wait(400)
     expect(session.progress).toHaveBeenCalledOnce()
-    expect(session.progress).toHaveBeenCalledWith('d1', 'Still working, nothing is finished yet. Now searching the web for "Hacker News top stories".')
+    expect(session.progress).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
 
     await wait(19_600)
     expect(session.progress).toHaveBeenCalledOnce()
@@ -660,7 +660,7 @@ describe('Live voice while Hermes works', () => {
     await wait(1_500)
 
     const notes = session.think.mock.calls.map(([, text]) => String(text))
-    expect(notes.at(-1)).toContain('The task is finished')
+    expect(notes.at(-1)).toContain('the task is finished')
     expect(notes.at(-1)).toContain("I'd pick the Aventon Level 3.")
     expect(notes.at(-1)).not.toContain('It balances range')
   })

@@ -442,6 +442,7 @@ export function ChatBar({
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
@@ -1402,6 +1403,7 @@ export function ChatBar({
     onInterrupt: haltRun,
     onSteer,
     onSteerHidden,
+    onStartVoiceChat,
     onSubmit,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A

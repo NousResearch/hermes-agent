@@ -72,6 +72,8 @@ interface UseComposerVoiceArgs {
   onSteer?: ChatBarProps['onSteer']
   /** A note to the running turn with no user bubble (`session.steer`): chained Voice Chat's mid-task words. */
   onSteerHidden?: ChatBarProps['onSteerHidden']
+  /** Create the chat for a live call the voice answers itself, from a fresh draft. */
+  onStartVoiceChat?: ChatBarProps['onStartVoiceChat']
   onSubmit: ChatBarProps['onSubmit']
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
@@ -102,6 +104,7 @@ export function useComposerVoice({
   onInterrupt,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
@@ -116,7 +119,8 @@ export function useComposerVoice({
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
-    useSessionView().$transcriptStoredId
+    useSessionView().$transcriptStoredId,
+    onStartVoiceChat
   )
 
   // Wake the voice loop once when a pending reply first becomes speakable,

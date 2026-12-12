@@ -115,6 +115,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onRemoveAttachment: (id: string) => void
   onSteer: (text: string, mode?: 'interrupt' | 'steer', voiceAside?: VoiceAside) => Promise<boolean> | boolean
   onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (text: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
   onEdit: (message: AppendMessage) => Promise<void>
@@ -489,8 +490,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onPasteClipboardImage,
   onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
   onRemoveAttachment,
-  onSteer,
-  onSteerHidden,
+  onSteer, onSteerHidden, onStartVoiceChat,
   onSubmit,
   onThreadMessagesChange,
   onEdit,
@@ -800,6 +800,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 onPickFolders={onPickFolders}
                 onPickImages={onPickImages}
                 onRemoveAttachment={onRemoveAttachment}
+                onStartVoiceChat={onStartVoiceChat}
                 onSteer={onSteer}
                 onSteerHidden={onSteerHidden}
                 onSubmit={onSubmit}

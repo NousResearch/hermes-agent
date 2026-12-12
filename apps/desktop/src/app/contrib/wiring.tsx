@@ -1177,6 +1177,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onResumeSession: openStoredSession,
     onRetryResume: sessionId => retryManualRouteResume(resumeSession, sessionId),
     onSteer: steerPrompt,
+    onStartVoiceChat: said => createBackendSessionForSend(said),
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,
     onThreadMessagesChange: handleThreadMessagesChange,

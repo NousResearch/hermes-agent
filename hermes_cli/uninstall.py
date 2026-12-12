@@ -10,6 +10,7 @@ from pathlib import Path
 from hermes_constants import get_hermes_home
 from pm.filesystem import is_junction
 
+from hermes_cli._launchers import _launcher_of_another_checkout
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.colors import Colors, color
 
@@ -553,9 +554,10 @@ def remove_windows_bin_launchers(
     against deletion but not rename, so removal falls back to renaming it
     aside with a non-executable suffix.
 
-    Only a checkout under the default root can stage these launchers, so
-    only that owner may remove them. Match the creation and migration gate
-    in ``_install_repair``; the checkout's directory name is irrelevant.
+    Any checkout publishes here (``install.ps1 -InstallDir`` and
+    ``_launchers.expose_cli`` alike) unless a live launcher already starts
+    another checkout; that same publication gate decides removal, so a dev
+    checkout never deletes a managed install's working launchers.
 
     *windows* is an injectable platform verdict for tests (same pattern as
     ``_install_repair.ensure_windows_bin_launchers``).
@@ -565,21 +567,17 @@ def remove_windows_bin_launchers(
     if not windows:
         return []
     try:
-        from hermes_cli._install_repair import _normalize_windows_path
         from hermes_constants import get_default_hermes_root
 
-        home = Path(get_default_hermes_root())
-        if _normalize_windows_path(Path(project_root).parent) != _normalize_windows_path(home):
-            log_info(
-                "Skipping Windows launcher cleanup: this checkout does not own "
-                "the managed binary directory"
-            )
-            return []
-        bin_dir = home / "bin"
+        bin_dir = Path(get_default_hermes_root()) / "bin"
     except Exception as e:
         log_warn(f"Could not locate the managed binary dir: {e}")
         return []
     if not bin_dir.is_dir():
+        return []
+    other = _launcher_of_another_checkout(bin_dir, Path(project_root).resolve())
+    if other is not None:
+        log_info(f"Skipping Windows launcher cleanup: {other} starts another checkout")
         return []
 
     removed: list[Path] = []

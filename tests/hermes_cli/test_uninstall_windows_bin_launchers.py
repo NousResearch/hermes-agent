@@ -18,17 +18,32 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import gui_uninstall, uninstall
+from hermes_cli import _launchers, gui_uninstall, uninstall
+
+
+def _write_cmd_launcher(bin_dir: Path, name: str, checkout: Path, python: Path) -> None:
+    """The ``.cmd`` form ``_launchers`` publishes, starting *checkout*."""
+    import base64
+
+    script = _launchers._launcher_script(name, checkout, None)
+    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    code = f"import base64; exec(base64.b64decode('{encoded}'))"
+    (bin_dir / f"{name}.cmd").write_text(
+        f'@echo off\r\n"{python}" -I -c "{code}" %*\r\n', encoding="utf-8"
+    )
 
 
 @pytest.fixture
 def managed_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Default-root ``bin`` holding staged launcher copies."""
+    """Default-root ``bin`` holding launchers of the managed ``<home>/hermes-agent``."""
     home = tmp_path / "hermes"
     bin_dir = home / "bin"
     bin_dir.mkdir(parents=True)
+    python = home / "tools" / "python.exe"
+    python.parent.mkdir()
+    python.write_bytes(b"")
     (bin_dir / "hermes.exe").write_bytes(b"MZ launcher")
-    (bin_dir / "hermes-acp.cmd").write_text("@echo off\r\n", encoding="ascii")
+    _write_cmd_launcher(bin_dir, "hermes-acp", home / "hermes-agent", python)
     monkeypatch.setenv("HERMES_HOME", str(home))
     return bin_dir
 
@@ -81,6 +96,7 @@ def test_noop_when_no_bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_unrelated_checkout_preserves_managed_bin(managed_bin: Path, tmp_path: Path):
+    (managed_bin.parent / "hermes-agent").mkdir()
     assert (
         uninstall.remove_windows_bin_launchers(
             tmp_path / "src" / "hermes-agent", windows=True
@@ -89,6 +105,23 @@ def test_unrelated_checkout_preserves_managed_bin(managed_bin: Path, tmp_path: P
     )
     assert (managed_bin / "hermes.exe").read_bytes() == b"MZ launcher"
     assert (managed_bin / "hermes-acp.cmd").exists()
+
+
+def test_custom_install_dir_checkout_removes_its_own_launchers(
+    managed_bin: Path, tmp_path: Path
+):
+    # install.ps1 -InstallDir publishes <home>\bin for a checkout outside the home.
+    custom = tmp_path / "D" / "dev" / "hermes"
+    custom.mkdir(parents=True)
+    python = managed_bin.parent / "tools" / "python.exe"
+    for name in _launchers.WINDOWS_BIN_LAUNCHERS:
+        _write_cmd_launcher(managed_bin, name, custom, python)
+    (managed_bin / "hermes.exe").unlink()
+
+    removed = uninstall.remove_windows_bin_launchers(custom, windows=True)
+
+    assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.cmd"]
+    assert not managed_bin.exists()
 
 
 @pytest.fixture
@@ -139,8 +172,9 @@ def test_uninstall_only_removes_owned_launchers(
     full: bool,
 ):
     home = managed_bin.parent
-    project_root = (home if managed else tmp_path / "src") / "hermes-agent"
-    project_root.mkdir(parents=True)
+    (home / "hermes-agent").mkdir()
+    project_root = home / "hermes-agent" if managed else tmp_path / "src" / "hermes-agent"
+    project_root.mkdir(parents=True, exist_ok=True)
     config = home / "config.yaml"
     config.write_text("model: test\n", encoding="utf-8")
 

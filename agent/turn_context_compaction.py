@@ -64,6 +64,13 @@ def _reset_retry_state_after_compaction(agent: Any) -> None:
     agent._mute_post_response = False
 
 
+def _lift_structural_backoff_if_grown(compressor: Any, messages: list[Any]) -> None:
+    """The no-op verdict was for the old transcript, not the one with new history."""
+    lift = getattr(compressor, "lift_structural_backoff_if_grown", None)
+    if callable(lift):
+        lift(len(messages))
+
+
 def _blocked_compress_reason(
     compressor: Any, tokens: int, attempts_spent: Optional[int] = None
 ) -> Optional[str]:
@@ -291,11 +298,7 @@ def _preflight_compression(
         _rearm_uncompressed_overflow_warn(agent, out.messages, out.active_system_prompt)
         return
     _compressor = agent.context_compressor
-    # A structural no-op ("nothing eligible among N messages") is a verdict about that transcript;
-    # the gateway daemon keeps this compressor across turns, so a grown transcript re-arms it.
-    _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
-    if callable(_lift):
-        _lift(len(out.messages))
+    _lift_structural_backoff_if_grown(_compressor, out.messages)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, _compressor.protect_first_n, _compressor.protect_last_n,
         _compressor.threshold_tokens,

@@ -21,6 +21,15 @@ describe('isLikelyProseCodeBlock', () => {
     expect(isLikelyProseCodeBlock('ts', 'const value = { bunny: true };\nreturn value')).toBe(false)
   })
 
+  it('keeps a code-language fence whose lines start with "- " (#164657)', () => {
+    expect(isLikelyProseCodeBlock('python', ['Решено:', '- первый пункт', '- второй пункт'].join('\n'))).toBe(false)
+    expect(isLikelyProseCodeBlock('yaml', ['Steps:', '- install deps', '- run build'].join('\n'))).toBe(false)
+  })
+
+  it('still unwraps a markdown-tagged bullet list', () => {
+    expect(isLikelyProseCodeBlock('markdown', ['Notes:', '- **one** thing', '- another'].join('\n'))).toBe(true)
+  })
+
   it('keeps an SSH config block fenced (regression: rendered as flat prose)', () => {
     const ssh = ['Host 192.168.0.159', '    HostName 192.168.0.159', '    User teknium', '    Port 22'].join('\n')
 

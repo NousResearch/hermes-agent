@@ -1,0 +1,19 @@
+name: 1claw
+repo: https://github.com/1clawAI/1claw-hermes-plugin
+sha: c0ecefb6ceae1f6e3ccb6b7212e174829c5f7731
+title: "1Claw"
+description: "Use API keys without holding them. Hermes keeps one 1Claw agent key; 1Claw makes brokered API calls (oneclaw_call), speaks through Shroud for voice replies, and can load mapped vault secrets at startup. Disclosure: calls api.1claw.co and shroud.1claw.co with ONECLAW_AGENT_API_KEY; the optional secret source places mapped vault values in Hermes's environment at startup. No shell commands, background processes, telemetry or self-update."
+maintainer: 1clawAI
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/1clawAI/1claw-hermes-plugin#readme
+version: "0.3.0"
+capabilities:
+  provides_tools:
+    - oneclaw_call
+    - oneclaw_bindings
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ONECLAW_AGENT_API_KEY

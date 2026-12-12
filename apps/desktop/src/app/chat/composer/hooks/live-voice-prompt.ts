@@ -55,7 +55,19 @@ export function delegationPrompt(context: LiveTranscriptFragment[]): { context: 
   return { context: transcript, prompt: prompt || transcript.slice(-400), said: prompt }
 }
 
-/** The voice's own wording of the task, for the model only: the chat shows the user's words. */
-export function restatedRequestContext(restated: string): string {
-  return `Voice assistant's restatement of the request: ${restated.replace(/\s+/g, ' ').trim()}`
+/**
+ * What a delegation's turn says. Once the transport has every word the user said (`settled`), the
+ * chat shows those words and the voice's restated `request` rides the model-only context as an
+ * extra line; until then the request stands in for them, and with neither, the transcript does.
+ */
+export function delegationTurn(
+  heard: { prompt: string; said: string },
+  request: string | undefined,
+  settled: boolean
+): { prompt: string; restatement: string } {
+  const restated = request?.trim() ?? ''
+  const own = settled ? heard.said : ''
+  const restatement = own && restated && restated !== own ? `\nVoice assistant's restatement of the request: ${restated}` : ''
+
+  return { prompt: own || restated || heard.prompt, restatement }
 }

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 
-__all__ = ["configure_windows_stdio", "is_windows"]
+__all__ = ["configure_windows_stdio", "guard_stdout", "is_windows"]
 
 _CONFIGURED = False
 
@@ -79,6 +79,60 @@ def configure_windows_stdio() -> bool:
     for stream in (sys.stdout, sys.stderr, sys.stdin):
         _reconfigure_stream(stream)
     _CONFIGURED = True
+    return True
+
+
+class _PipeTolerantStream:
+    """A stdout wrapper that stops raising once its reader is gone.
+
+    ``hermes <cmd> | head`` leaves us writing into a pipe nobody drains. CPython ignores SIGPIPE
+    on POSIX, so that surfaces as ``BrokenPipeError`` from an arbitrary ``print()`` deep inside a
+    command — a truncated *view* of a successful run became exit 120 plus a traceback (observed
+    with ``hermes cron list | head``). Once the first write fails the stream goes quiet: the
+    command still runs to completion, exit status stays 0, and the interpreter's shutdown flush
+    cannot raise either.
+    """
+
+    _BROKEN = (BrokenPipeError, OSError, ValueError)
+
+    def __init__(self, original):
+        self._original = original
+        self.broken = False
+
+    def write(self, data):
+        if self.broken:
+            return len(data) if isinstance(data, str) else 0
+        try:
+            return self._original.write(data)
+        except self._BROKEN:
+            self.broken = True  # reader gone: drop the rest instead of crashing the command
+            return len(data) if isinstance(data, str) else 0
+
+    def flush(self):
+        if self.broken:
+            return
+        try:
+            self._original.flush()
+        except self._BROKEN:
+            self.broken = True
+
+    def __getattr__(self, name):
+        return getattr(self._original, name)
+
+
+def guard_stdout() -> bool:
+    """Make ``sys.stdout`` tolerate a reader that exits before the command finishes.
+
+    Idempotent; returns ``True`` when a wrapper was installed. Best-effort: a host that replaced
+    ``sys.stdout`` with something exotic keeps its stream, only ``write``/``flush`` go guarded.
+    """
+    stream = sys.stdout
+    if isinstance(stream, _PipeTolerantStream):
+        return False
+    try:
+        sys.stdout = _PipeTolerantStream(stream)
+    except Exception:  # health: allow BLE001 -- a stream we cannot wrap must not break startup
+        return False
     return True
 
 

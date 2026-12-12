@@ -1,0 +1,20 @@
+name: hermes-discovery-one
+repo: https://github.com/jtoberling/hermes-discovery-one
+sha: 08f1b92775bf43224845dd1a4182d98ff4601630
+title: Discovery One
+description: "Read-only fleet observatory for Hermes Agent — hierarchical profile -> session -> timeline views over every agent on the machine, with honest numbers throughout: engine-recorded token sums where the database has them, character-based estimates clearly marked with ~= elsewhere, exact per-bucket message counts, and tool results parsed out of JSON envelopes instead of rendered as raw dumps. Fleet cards carry a windowed input/output token tile that follows the graph range (5 m ... All), per-card activity sparklines with always-visible totals, delta highlighting for agents whose state moved since the last poll, and explicit quiet / no-database states instead of silent blanks. Display preferences persist per page in first-party cookies. Disclosure — opens every profile's state.db under the Hermes home (default plus profiles/*) with SQLite mode=ro and has no write path to any database, config file, or other plugin's data; reads gateway_state.json and checks /proc/<pid> liveness for gateway status; honors an optional HERMES_HOME override; makes zero network calls (all JS/CSS vendored in-repo, no CDN, no remote loaders); registers no tools, hooks, middleware, or required environment variables."
+maintainer: jtoberling
+tier: community
+category: general
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/jtoberling/hermes-discovery-one#readme
+version: "0.9.0"
+screenshots:
+  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/08f1b92775bf43224845dd1a4182d98ff4601630/docs/img/density-cozy-090.png
+  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/08f1b92775bf43224845dd1a4182d98ff4601630/docs/img/timeline-090.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

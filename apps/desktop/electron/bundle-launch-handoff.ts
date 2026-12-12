@@ -144,11 +144,8 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
 }
 
 /**
- * Synchronous pre-exit check called ONLY when `acquireSingleInstanceLock()` returned false.
- *
- * Returns true ONLY when a Stable bundled macOS app (outside /Applications) or Linux AppImage
- * was launched with a DIFFERENT version from the installed/running copy (so we can handle a
- * direct-download upgrade or show a downgrade warning instead of silently exiting!).
+ * Check Stable bundle eligibility before requesting the lock on macOS (different installed
+ * version) or after losing it on Linux (different AppImage from the lock owner).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -289,9 +286,9 @@ export function acquirePrimaryOrSecondaryLock(opts: {
     return { isPrimaryInstance: true, secondaryBundleHandoff: false }
   }
 
-  // Fast-path non-Stable / dev / test stubs without touching optional Electron app getters.
-  // macOS: the lost request above already delivered the launch; a handoff would wait for a `ready` that never fires.
-  const secondaryBundleHandoff = !macDelivery && isStable() && handoffEligible()
+  // On macOS a pre-ready loss suppresses `ready`, even if the owner probe missed.
+  // Only the lockless path above can hand off there.
+  const secondaryBundleHandoff = platform !== 'darwin' && isStable() && handoffEligible()
 
   if (!secondaryBundleHandoff) {
     console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')

@@ -27,6 +27,7 @@ const {
   closeSecondaryGateways,
   configureGatewayRegistry,
   ensureGatewayForAgent,
+  ensureGatewayForProfile,
   setPrimaryGateway,
   setPrimaryGatewayConnectionId
 } = await import('./gateway')
@@ -51,6 +52,7 @@ beforeEach(() => {
   $profile.set('alpha')
   $connection.set(descriptor('alpha'))
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+    getConnection: vi.fn(async (profile: string) => descriptor(profile)),
     getConnectionFor: vi.fn(async ({ profile }: { profile: string }) => descriptor(profile))
   }
   configureGatewayRegistry({
@@ -72,6 +74,12 @@ afterEach(() => {
 describe('activating an agent that rides the shared primary socket', () => {
   it('publishes the agent and its own descriptor together, never the primary profile', async () => {
     await expect(ensureGatewayForAgent('local', 'beta')).resolves.toBe(true)
+
+    expect(seen).toEqual(['beta/beta'])
+  })
+
+  it('the profile door (a chat with no registry connection) does the same', async () => {
+    await ensureGatewayForProfile('beta')
 
     expect(seen).toEqual(['beta/beta'])
   })

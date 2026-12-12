@@ -456,6 +456,29 @@ function applyActive(profile: string, activationEpoch: number, shownProfile?: st
   return true
 }
 
+// Route `shownProfile` onto the shared primary socket: the window shows it,
+// with its own descriptor, in the frame that selects the socket, as a dedicated
+// secondary does. Publishing the primary's profile first moved every
+// profile-scoped surface (locale reload, status, config, sidebar) to the
+// primary and back on each open of a chat that rides it. Both doors use it.
+function activateSharedPrimary(
+  activationEpoch: number,
+  shownProfile: string,
+  connection: HermesConnection | null
+): boolean {
+  let activated = false
+
+  batch(() => {
+    activated = applyActive(g.primaryProfile, activationEpoch, normKey(shownProfile))
+
+    if (activated && connection) {
+      publishActiveConnection(connection)
+    }
+  })
+
+  return activated
+}
+
 function publishActiveConnection(connection: HermesConnection): void {
   if (g.config?.onActiveConnectionChanged) {
     g.config.onActiveConnectionChanged(connection)
@@ -1567,21 +1590,7 @@ export async function ensureGatewayForAgent(
       return false
     }
 
-    // Show the agent, with its own descriptor, in the frame that selects the
-    // socket, as a dedicated secondary does below. Publishing the primary's
-    // profile first moved every profile-scoped surface (locale reload, status,
-    // config, sidebar) to the primary and back on each chat open of an agent.
-    let activated = false
-
-    batch(() => {
-      activated = applyActive(g.primaryProfile, activationEpoch, normKey(profile))
-
-      if (activated && primaryRoute.connection) {
-        publishActiveConnection(primaryRoute.connection)
-      }
-    })
-
-    return activated
+    return activateSharedPrimary(activationEpoch, profile, primaryRoute.connection)
   }
 
   if (!window.hermesDesktop?.getConnectionFor) {
@@ -1645,9 +1654,10 @@ export async function ensureGatewayForAgent(
 
 // Make `profile` the active gateway, lazily opening its socket if needed. The
 // primary is a no-op fast path. Background sockets are never closed here.
-// `keepShown`: the window already shows `profile` and stays on it even when its
-// route is the shared primary socket (redialProfileGateway).
-export async function ensureGatewayForProfile(profile: string, { keepShown = false } = {}): Promise<void> {
+// A profile that rides the shared primary socket is shown with its own
+// descriptor; `show: false` keeps the window on the primary's profile instead
+// (redialProfileGateway, for a profile the window does not show).
+export async function ensureGatewayForProfile(profile: string, { show = true } = {}): Promise<void> {
   const key = normKey(profile)
   const activationEpoch = beginGatewayActivation()
 
@@ -1666,8 +1676,10 @@ export async function ensureGatewayForProfile(profile: string, { keepShown = fal
   const shared = await sharedPrimaryConnection(key)
 
   if (shared) {
-    if (applyActive(g.primaryProfile, activationEpoch, keepShown ? key : undefined) && keepShown) {
-      publishActiveConnection(shared)
+    if (show) {
+      activateSharedPrimary(activationEpoch, key, shared)
+    } else {
+      applyActive(g.primaryProfile, activationEpoch)
     }
 
     return
@@ -2092,7 +2104,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
     try {
       if (wasActive && scope === key) {
         rides = false
-        await ensureGatewayForProfile(key, { keepShown: shown })
+        await ensureGatewayForProfile(key, { show: shown })
       } else if (wasActive) {
         // Through its own door. A route that rides the window's primary
         // socket lands on it, and the profile stays shown (below).
@@ -2107,7 +2119,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
 
   // Not on a socket of its own: its next dial reads the new route.
   if (rides && key !== g.primaryProfile && g.activeKey === g.primaryProfile) {
-    await ensureGatewayForProfile(key, { keepShown: true })
+    await ensureGatewayForProfile(key)
   }
 }
 

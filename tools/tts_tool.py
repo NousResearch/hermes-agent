@@ -40,7 +40,7 @@ from speech.command_provider import (
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _finish_voice_note, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
@@ -519,6 +519,8 @@ def text_to_speech_tool(
         delivery_base = base_path.with_suffix(Path(encoded_paths[0]).suffix)
         final_paths, combined_chunks = _build_audio_delivery_files(
             encoded_paths, str(delivery_base), delivery_profile, voice_compatible=voice_compatible)
+        if voice_compatible:  # once per delivered file, so chunk joins stay seamless
+            final_paths = [_finish_voice_note(path) for path in final_paths]
         for path in final_paths:
             logger.info("TTS audio saved: %s (%s bytes, provider: %s)", path, f"{os.path.getsize(path):,}", provider)
         return json.dumps({

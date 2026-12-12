@@ -502,7 +502,9 @@ def test_stop_that_does_not_complete_is_still_ended_by_the_watchdog(tmp_path, en
     output = f"{proc.stdout}\n{proc.stderr[-3000:]}"
     assert "shutdown_event set: False armed: 1" in proc.stdout, output
     assert "watchdog stood down" not in proc.stdout, output
-    assert proc.returncode == 1, output
+    # t_3ad993af: the forced exit carries the exit code THIS stop was heading for (a planned,
+    # non-signal stop: 0), never a blanket 1 — but the watchdog still ends the process below.
+    assert proc.returncode == 0, output
     assert "Gateway shutdown watchdog fired" in proc.stderr, output  # the watchdog's exit, not a crash
     if ending == "phase_raises":
         assert "Gateway stop failed" in proc.stderr, output

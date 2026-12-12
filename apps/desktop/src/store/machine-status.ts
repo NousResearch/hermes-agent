@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useCallback } from 'react'
 
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
@@ -43,7 +44,7 @@ export function machineRowFacts(
   connectionId: null | string,
   registry: null | { connections: readonly { cloudMachineId?: string; id: string }[] },
   failures: Readonly<Record<string, string>>,
-  sockets: Readonly<Record<string, ConnectionSocketState>> = $connectionSockets.get()
+  sockets: Readonly<Record<string, ConnectionSocketState>>
 ): MachineRowFacts {
   const socket = sockets[machineOrderKey(connectionId)]
 
@@ -116,4 +117,40 @@ export function useMachineState(connectionId: null | string): MachineState {
   const row = connectionId ?? windowRow
   const selected = machineOrderKey(row) === machineOrderKey(windowRow)
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
+}
+
+/** `machineRowFacts` for *connectionId* from the stores' current values, for a reader outside
+ *  React's render (an event handler, a multi-store selector). */
+export function machineRowFactsNow(connectionId: null | string): MachineRowFacts {
+  return machineRowFacts(connectionId, $connectionsRegistry.get(), $cloudDialFailures.get(), $connectionSockets.get())
+}
+
+/** `machineRowFacts` by connection id, from the subscribed stores: a component that lays out
+ *  several machines (the fleet rail's groups) passes this down instead of reading the stores. */
+export function useMachineRowFactsOf(): (connectionId: null | string) => MachineRowFacts {
+  const registry = useStore($connectionsRegistry)
+  const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
+
+  return useCallback(
+    (connectionId: null | string) => machineRowFacts(connectionId, registry, failures, sockets),
+    [failures, registry, sockets]
+  )
+}
+
+/**
+ * Whether a machine other than the window's own answers, read exactly as its sidebar dot reads it
+ * (`machineState`): what this window's socket to it says, else the roster's reach. A machine
+ * nothing has spoken for yet is not called unreachable. Every "is that gateway reachable" reader
+ * (the fleet rail's dividers and menu dots, the overview pane, opening an agent) goes through here,
+ * so none of them keeps showing a stopped gateway as reachable after its socket dropped.
+ */
+export function machineReachable(
+  connectionId: null | string,
+  roster: null | { sources: readonly RosterSourceReach[] },
+  facts: MachineRowFacts = NO_ROW_FACTS
+): boolean {
+  const state = machineState(connectionId, false, 'idle', roster, facts)
+
+  return state !== 'closed' && state !== 'error'
 }

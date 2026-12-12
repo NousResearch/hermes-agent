@@ -13,7 +13,7 @@ import {
   setPrimaryGateway,
   setPrimaryGatewayConnectionId
 } from './gateway'
-import { machineRowFacts, machineState } from './machine-status'
+import { machineRowFactsNow, machineState } from './machine-status'
 
 // A second saved gateway ("box") whose chat this window has open: the real gateway registry and
 // JSON-RPC client, only the browser socket and Electron's descriptor lookup are simulated. The
@@ -70,7 +70,7 @@ class FakeSocket extends EventTarget {
 }
 
 /** What box's row in the sidebar (and its popover, and Settings > Connections) reads. */
-const boxState = () => machineState('box', false, 'open', $fleetRoster.get(), machineRowFacts('box', null, {}))
+const boxState = () => machineState('box', false, 'open', $fleetRoster.get(), machineRowFactsNow('box'))
 
 /** Ask the fleet roster (Electron's enumeration), which reports box as it is at that moment. */
 async function askRoster(): Promise<void> {

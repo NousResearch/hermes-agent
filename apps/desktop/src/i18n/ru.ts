@@ -3195,6 +3195,8 @@ export const ruOverrides = {
       scopeUncommitted: 'Незакоммиченные',
       scopeBranch: 'Ветка',
       scopeLastTurn: 'Последний ход',
+      pinnedTo: title => `Закреплено за чатом «${title}»`,
+      pinnedToOtherChat: 'Закреплено за другим чатом',
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,

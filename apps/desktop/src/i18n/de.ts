@@ -4412,6 +4412,8 @@ export const deOverrides = {
       scopeUncommitted: 'Nicht committet',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Letzte Runde',
+      pinnedTo: title => `Angeheftet an ${title}`,
+      pinnedToOtherChat: 'An einen anderen Chat angeheftet',
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,

@@ -376,6 +376,8 @@ export const zhHantChat = {
       scopeUncommitted: '未提交',
       scopeBranch: '分支',
       scopeLastTurn: '上一輪',
+      pinnedTo: title => `已固定到 ${title}`,
+      pinnedToOtherChat: '已固定到另一個對話',
       readOnlyScope: '唯讀檢視 — 暫存、還原和提交操作僅適用於「未提交」',
       commit: '提交',
       commitAndPush: '提交並推送',

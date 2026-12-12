@@ -4403,6 +4403,8 @@ export const esOverrides = {
       scopeUncommitted: 'Sin confirmar',
       scopeBranch: 'Rama',
       scopeLastTurn: 'Último turno',
+      pinnedTo: title => `Fijado a ${title}`,
+      pinnedToOtherChat: 'Fijado a otro chat',
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,

@@ -197,6 +197,36 @@ def test_recently_finished_long_running_execution_survives_retention(
     assert executions.get_execution(newer["id"]) is None
 
 
+def test_retention_keeps_unknown_executions_for_audit(monkeypatch, tmp_path):
+    """An ``unknown`` row is the only proof an attempt may have run side effects.
+
+    It must survive the shared terminal cap: a consumer that sees no unknown row
+    cannot tell "none happened" from "the unknown was pruned" (#165335). Unknown
+    rows are counted against the cap and evict ordinary history instead.
+    """
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 3)
+
+    unknown = executions.create_execution("needs-audit", source="builtin")
+    assert executions.give_up_execution(unknown["id"], reason="worker died") is True
+
+    # Overflow the shared cap with ordinary completed rows created after the
+    # unknown one, so the unknown row sorts outside the retained window.
+    for index in range(5):
+        row = executions.create_execution(f"done-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+
+    kept = executions.get_execution(unknown["id"])
+    assert kept is not None
+    assert kept["status"] == "unknown"
+    assert kept["error"] == "worker died"
+
+    records = executions.list_executions(limit=100)
+    # The cap still holds, but two ordinary rows yield to the protected unknown one.
+    assert [row["status"] for row in records].count("completed") == 2
+    assert len(records) == 3
+
+
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):
     executions = _point_ledger(monkeypatch, tmp_path)
     executions.EXECUTIONS_FILE.parent.mkdir(parents=True)

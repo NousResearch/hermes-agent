@@ -241,14 +241,35 @@ def touch_execution_progress(execution_id: str) -> bool:
 
 
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    # ``unknown`` is the only durable evidence that an attempt may have run its side
+    # effects, so it must not be pruned with the ordinary terminal history: a consumer
+    # that sees no unknown row cannot tell "none happened" from "it was pruned" (#165335).
+    # Keep the newest ``MAX_TERMINAL_EXECUTIONS`` unknown rows and count them against the
+    # same cap, evicting ordinary history first. The ledger therefore stays bounded (see
+    # test_restart_safe_worker_death_evidence.py); only a burst larger than the cap can
+    # drop the oldest unknown row.
+    cap = max(0, int(MAX_TERMINAL_EXECUTIONS))
     conn.execute(
         """DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown','cancelled','missed')
+             WHERE status='unknown'
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
+        (cap,),
+    )
+    unknown_count = conn.execute(
+        "SELECT COUNT(*) FROM executions WHERE status='unknown'"
+    ).fetchone()[0]
+    conn.execute(
+        """DELETE FROM executions WHERE id IN (
+             SELECT id FROM executions
+             WHERE status IN ('completed','failed','cancelled','missed')
+               AND handoff_pending=0
+             ORDER BY julianday(finished_at) DESC, finished_at DESC,
+                      julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
+           )""",
+        (max(0, cap - int(unknown_count)),),
     )
 
 

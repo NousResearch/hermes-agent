@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import type { OwnerScope } from '@/api/client'
+import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
@@ -18,6 +18,7 @@ import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
+import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
@@ -69,6 +70,22 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   inflight = flight
 
   return flight.promise
+}
+
+/**
+ * Start an engine's subscription sign-in for `scope` (the agent whose settings are open; the
+ * talked-to profile otherwise). Once the flow closes, drop prewarmed grants (one minted on the
+ * API key before the sign-in would otherwise start the next call) and re-read readiness.
+ */
+export function signInForLiveEngine(provider: string, scope?: ProfileScope): void {
+  startManualProviderOAuth(provider, scope)
+  const stop = $desktopOnboarding.listen(state => {
+    if (!state.requested) {
+      stop()
+      clearLiveGrants()
+      void refreshVoiceLiveStatus().catch(() => undefined)
+    }
+  })
 }
 
 /** One engine's readiness, or null until the backend answers / when it predates the engine. */

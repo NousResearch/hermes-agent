@@ -7,70 +7,19 @@ import {
   DropdownMenuRadioItem,
   dropdownMenuRow
 } from '@/components/ui/dropdown-menu'
-import { type Translations, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import {
-  isLiveEngineMode,
-  LIVE_ENGINE_MODES,
-  LIVE_ENGINE_SIGN_IN,
-  type LiveEngineMode,
-  type VoiceChatMode
-} from '@/lib/voice-live'
+import { engineKeyRoute, isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_IN, type VoiceChatMode } from '@/lib/voice-live'
+import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
-import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import {
   $voiceLiveStatus,
   configuredVoiceChatMode,
-  refreshVoiceLiveStatus,
   selectedVoiceChatMode,
-  setVoiceChatMode
+  setVoiceChatMode,
+  signInForLiveEngine
 } from '@/store/voice-live'
-
-type ComposerCopy = Translations['composer']
-
-/** The env key each live engine reads: none of them is served by a Nous subscription, so the
- *  missing-key row opens Providers → API keys on that vendor's card. */
-const ENGINE_KEY: Record<LiveEngineMode, string> = {
-  'gemini-live': 'GEMINI_API_KEY',
-  'gpt-live': 'OPENAI_API_KEY',
-  'grok-live': 'XAI_API_KEY'
-}
-
-/** Settings → Providers → API keys, scrolled to and expanding `mode`'s vendor key. */
-export function engineKeyRoute(mode: LiveEngineMode): string {
-  return `/settings?${new URLSearchParams({ key: ENGINE_KEY[mode], pview: 'keys', tab: 'providers' })}`
-}
-
-/** Each engine's menu row, short name and missing-key hint. */
-const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; needsKey: string; short: string }> = {
-  'gemini-live': c => ({
-    label: c.voiceEngineGeminiLive,
-    needsKey: c.voiceEngineGeminiLiveNeedsKey,
-    short: c.voiceEngineGeminiLiveShort
-  }),
-  'gpt-live': c => ({ label: c.voiceEngineLive, needsKey: c.voiceEngineLiveNeedsKey, short: c.voiceEngineLiveShort }),
-  'grok-live': c => ({
-    label: c.voiceEngineGrokLive,
-    needsKey: c.voiceEngineGrokLiveNeedsKey,
-    short: c.voiceEngineGrokLiveShort
-  })
-}
-
-/** Start an engine's subscription sign-in; once its flow closes, re-read readiness so the engine enables. */
-export function signInForLiveEngine(provider: string): void {
-  startManualProviderOAuth(provider)
-  const stop = $desktopOnboarding.listen(state => {
-    if (!state.requested) {
-      stop()
-      void refreshVoiceLiveStatus().catch(() => undefined)
-    }
-  })
-}
-
-export function engineShortName(c: ComposerCopy, mode: Exclude<VoiceChatMode, 'auto'>): string {
-  return isLiveEngineMode(mode) ? ENGINE_COPY[mode](c).short : c.voiceEngineChainedShort
-}
 
 function isVoiceChatMode(value: string): value is VoiceChatMode {
   return value === 'auto' || value === 'chained' || isLiveEngineMode(value)

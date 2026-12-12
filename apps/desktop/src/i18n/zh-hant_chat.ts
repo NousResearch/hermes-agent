@@ -51,7 +51,7 @@ export const zhHantChat = {
     sessionControls: '工作階段控制',
     voiceEngineGeminiLive: 'Gemini Live（全雙工，委託給 Hermes）',
     voiceEngineLiveNeedsKey: 'GPT-Live：登入或新增 OpenAI API 金鑰',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live：登入或新增 Gemini API 金鑰',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live：新增 Gemini API 金鑰',
     voiceEngineNotInNous: '即時語音使用你自己的 OpenAI、xAI 或 Google 帳戶，而不是你的 Nous 訂閱。語音轉文字 + Hermes 語音可透過 Nous 使用。',
     voiceAccessDescription: '即時語音使用你的訂閱登入或你自己的 API 金鑰。兩者都有時，先用訂閱；當方案的語音額度用完時由 API 金鑰接手。',
     voiceAccessUse: engine => `${engine} 使用`,

@@ -48,9 +48,11 @@ def xai(tmp_path, monkeypatch):
     invalidate_env_cache()
     row = SimpleNamespace(access_token=OAUTH, runtime_api_key=None, runtime_base_url=None, base_url="")
     fresh = SimpleNamespace(access_token=REFRESHED, runtime_api_key=None, runtime_base_url=None, base_url="")
-    pool = SimpleNamespace(select=lambda: row, try_refresh_matching=lambda hint: fresh if hint == OAUTH else None)
+    selected = []
+    pool = SimpleNamespace(select=lambda: selected.append(1) or row, peek=lambda **_kw: row,
+                           try_refresh_matching=lambda hint: fresh if hint == OAUTH else None)
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda pid: pool if pid == "xai-oauth" else None)
-    state = SimpleNamespace(sent=[], refuse={})
+    state = SimpleNamespace(sent=[], refuse={}, selected=selected)
 
     def mint(req, timeout=0):
         bearer = req.headers["Authorization"].removeprefix("Bearer ")
@@ -127,3 +129,12 @@ def test_a_sign_in_xai_rejects_as_stale_is_refreshed_once_before_the_api_key(xai
     xai.refuse = {OAUTH: 400}
     grok_live.create_grok_session({})
     assert xai.sent == [OAUTH, API_KEY]
+
+
+def test_status_and_key_only_calls_never_refresh_the_sign_in(xai):
+    """Status peeks at the sign-in; ``auth: api_key`` never resolves it, so neither can stall on a
+    token refresh the call does not use."""
+    for auth in ("auto", "subscription", "api_key"):
+        assert grok_live.grok_live_status({"grok_live": {"auth": auth}})["credentials"]["subscription"] is True
+    grok_live.create_grok_session({"grok_live": {"auth": "api_key"}})
+    assert xai.selected == [] and xai.sent == [API_KEY]

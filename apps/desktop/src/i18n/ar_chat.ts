@@ -36,7 +36,7 @@ export const arChat = {
     sessionControls: 'عناصر تحكم الجلسة',
     voiceEngineGeminiLive: 'Gemini Live (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: سجّل الدخول أو أضف مفتاح OpenAI API',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: سجّل الدخول أو أضف مفتاح Gemini API',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: أضف مفتاح Gemini API',
     voiceEngineNotInNous: 'تعمل الأصوات المباشرة عبر حسابك الخاص في OpenAI أو xAI أو Google، وليس عبر اشتراك Nous. تحويل الكلام إلى نص + صوت Hermes يعمل مع Nous.',
     voiceAccessDescription: 'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو عبر مفتاح API الخاص بك. عند توفر الاثنين يُستخدم الاشتراك أولاً، ثم يتولى مفتاح API عندما تنفد حصة الصوت في الخطة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,

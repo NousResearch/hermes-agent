@@ -47,7 +47,7 @@ def keys(monkeypatch):
 
     monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
     monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY))
-    monkeypatch.setattr(grok_live, "_credentials", lambda _s: (
+    monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
         "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY)) else [], None, c))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
@@ -410,3 +410,21 @@ def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(o
     assert "ChatGPT plan's voice allowance is used up" in str(err.value)
     assert "Voice is unavailable until usage resets." in str(err.value)
     assert "Set GPT-Live to use your OpenAI API key in Settings → Voice (voice.gpt_live.auth: api_key)" in str(err.value)
+
+
+def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_working(openai_creds, monkeypatch):
+    import httpx
+    from hermes_cli import auth_codex
+
+    openai_creds.api_key = "sk-env"
+
+    def unreachable(**_kw):
+        raise httpx.ConnectError("auth.openai.com unreachable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreachable)
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    dialled = _gpt_live_vendor(monkeypatch, 429)
+
+    assert live.gpt_live_status({})["source"] == "OpenAI API key"
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+    assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"

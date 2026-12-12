@@ -2637,7 +2637,7 @@ export const jaOverrides = {
     sessionControls: 'セッション設定',
     voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
     voiceEngineLiveNeedsKey: 'GPT-Live: サインインするか OpenAI API キーを追加してください',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: サインインするか Gemini API キーを追加してください',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
     voiceEngineNotInNous: 'ライブ音声はご自身の OpenAI・xAI・Google アカウントで動作し、Nous のサブスクリプションには含まれません。音声認識 + Hermes 音声は Nous で使えます。',
     voiceAccessDescription: 'ライブ音声はサブスクリプションのサインインかご自身の API キーで動作します。両方ある場合はサブスクリプションを先に使い、プランの音声枠を使い切ると API キーに切り替わります。',
     voiceAccessUse: engine => `${engine} の接続方法`,

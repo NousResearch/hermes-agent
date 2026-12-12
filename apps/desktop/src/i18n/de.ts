@@ -4072,7 +4072,7 @@ export const deOverrides = {
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: anmelden oder einen OpenAI-API-Schlüssel hinzufügen',
     voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: anmelden oder einen Gemini-API-Schlüssel hinzufügen',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: einen Gemini-API-Schlüssel hinzufügen',
     voiceEngineNotInNous: 'Live-Stimmen laufen über dein eigenes OpenAI-, xAI- oder Google-Konto, nicht über dein Nous-Abo. Sprache-zu-Text + Hermes-Stimme funktioniert mit Nous.',
     voiceAccessDescription: 'Live-Stimmen laufen über deine Abo-Anmeldung oder deinen eigenen API-Schlüssel. Mit beiden kommt zuerst das Abo; der API-Schlüssel übernimmt, wenn das Sprachkontingent des Abos aufgebraucht ist.',
     voiceAccessUse: engine => `${engine} läuft über`,

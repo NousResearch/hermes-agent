@@ -2864,7 +2864,7 @@ export const ruOverrides = {
     sessionControls: 'Управление сеансом',
     voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: войдите или добавьте API-ключ OpenAI',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: войдите или добавьте API-ключ Gemini',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
     voiceEngineNotInNous: 'Живые голоса работают через ваш собственный аккаунт OpenAI, xAI или Google, а не через подписку Nous. Распознавание речи + голос Hermes работает с Nous.',
     voiceAccessDescription: 'Живые голоса работают по входу в подписку или по вашему API-ключу. Если есть оба, сначала используется подписка, а API-ключ подключается, когда голосовой лимит плана исчерпан.',
     voiceAccessUse: engine => `${engine} работает через`,

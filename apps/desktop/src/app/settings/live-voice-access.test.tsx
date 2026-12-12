@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
-import type { VoiceLiveStatus } from '@/lib/voice-live'
+import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
 import { clearPendingProviderOAuth, closeManualOnboarding, peekPendingProviderOAuth } from '@/store/onboarding'
 import { stubMenuDomApis } from '@/test/jsdom'
 
@@ -96,5 +96,44 @@ describe('LiveVoiceAccess', () => {
     expect(gemini.getByText('No subscription covers Gemini Live: it needs a Gemini API key.')).toBeTruthy()
     expect(gemini.queryByRole('combobox')).toBeNull()
     expect(gemini.getByText('Next call: your Gemini API key (billed per minute)')).toBeTruthy()
+  })
+})
+
+describe('LiveVoiceAccess against other backends and slow replies', () => {
+  it('shows nothing for a backend that predates the choice (no credentials reported)', async () => {
+    const legacy = {
+      ...status,
+      engines: { 'gpt-live': { available: true, model: '', reason: null, source: null, voice: '' } }
+    }
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(legacy)
+    renderPanel({})
+    await act(async () => undefined)
+    expect(screen.queryByTestId('live-voice-access')).toBeNull()
+  })
+
+  it('never lets an older read overwrite a newer one (a read begun before a sign-in)', async () => {
+    let finishOld: (value: VoiceLiveStatus) => void = () => undefined
+    const signedOut = {
+      ...status,
+      engines: {
+        ...status.engines,
+        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: false } }
+      }
+    }
+    const signedIn = {
+      ...status,
+      engines: {
+        ...status.engines,
+        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: true } }
+      }
+    }
+    vi.mocked(fetchVoiceLiveStatus)
+      .mockImplementationOnce(() => new Promise(resolve => (finishOld = resolve)))
+      .mockResolvedValueOnce(signedIn)
+    renderPanel({})
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
+    await act(async () => finishOld(signedOut))
+    expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
   })
 })

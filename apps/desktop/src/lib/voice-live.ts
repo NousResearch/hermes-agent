@@ -33,6 +33,19 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
   'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
 }
 
+/** The env key each live engine reads: none of them is served by a Nous subscription, so a
+ *  missing-key row opens Providers → API keys on that vendor's card. */
+const ENGINE_KEY: Record<LiveEngineMode, string> = {
+  'gemini-live': 'GEMINI_API_KEY',
+  'gpt-live': 'OPENAI_API_KEY',
+  'grok-live': 'XAI_API_KEY'
+}
+
+/** Settings → Providers → API keys, scrolled to and expanding `mode`'s vendor key. */
+export function engineKeyRoute(mode: LiveEngineMode): string {
+  return `/settings?${new URLSearchParams({ key: ENGINE_KEY[mode], pview: 'keys', tab: 'providers' })}`
+}
+
 /** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
 export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
 

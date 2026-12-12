@@ -40,7 +40,8 @@ def _rebuild_for_user_device(sid: str, session: dict) -> None:
     if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
         _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
     elif running and new is not None:
-        new.reasoning_config = running["reasoning_config"]
+        # The level's provenance rides with it: a --once level stays a pick adaptive never adjusts.
+        new.reasoning_config, new.reasoning_user_override = running["reasoning_config"], running["reasoning_user_override"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:

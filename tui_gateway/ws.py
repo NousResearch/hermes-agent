@@ -874,6 +874,16 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         _note_dashboard_client_activity(force=True)
         _disable_nagle(ws)
         _log.info("ws accepted peer=%s", peer)
+        # Loop-lag probe (board row G-229 / plan D'). Started HERE because this is the TUI gateway's loop.
+        # The probe's only other start site is gateway/run_startup.py's hosted-room watcher, which belongs
+        # to the MESSAGING gateway - a different process - so the process that serves these sockets and
+        # closes them on a client keepalive timeout had no lag series at all. Idempotent and never raises,
+        # so a per-connection call is safe: the first connection arms it, later ones are a dict lookup.
+        try:
+            from gateway.loop_lag_probe import start_loop_lag_probe
+            start_loop_lag_probe()
+        except Exception:
+            _log.debug("loop-lag probe not started", exc_info=True)
         transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection

@@ -242,6 +242,14 @@ function buildDesktopBackendEnv({
     // pre-bootstrap tracebacks) still decodes with the locale default without
     // this. User's explicit setting wins. Re-port of PR #56499 (echoriver89).
     PYTHONUTF8: currentEnv?.PYTHONUTF8 ?? '1',
+    // The backend child must agree with the app about which home it serves.
+    // A GUI launch can lack HERMES_HOME (Explorer's environment snapshot
+    // predates it) while the app resolved the right one; the backend then
+    // pins the platform default root and finds no committed dependency
+    // environment there. The app exports its own resolution into
+    // process.env (see main-hermes-home.ts), so an inherited value here is
+    // already the app's answer. The user's explicit setting wins.
+    ...(currentEnv?.HERMES_HOME ? { HERMES_HOME: currentEnv.HERMES_HOME } : {}),
     [key]: appendUniquePathEntries([inherited, saneEntries], { delimiter })
   }
 }

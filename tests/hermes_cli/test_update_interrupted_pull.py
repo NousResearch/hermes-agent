@@ -245,7 +245,14 @@ def test_restore_never_touches_user_work_when_git_wrote_nothing(checkout, capsys
     (root / "multi.py").write_text(_MULTI.replace("end = 1", "end = 'mine'"), encoding="utf-8", newline="")
     _git(root, "commit", "-qam", "local work that merges cleanly")
     pre = _git(root, "rev-parse", "HEAD")
-    merged = _git(root, "merge-tree", "--write-tree", pre, b)
+    # Git 2.34 (Ubuntu 22.04) predates ``merge-tree --write-tree``. Build the same
+    # prospective tree through a no-commit merge, then put the fixture back at pre.
+    merge = subprocess.run(["git", "-C", str(root), "merge", "--no-commit", "--no-ff", b],
+                           capture_output=True, text=True, encoding="utf-8", check=False)
+    assert merge.returncode == 0, merge.stdout + merge.stderr
+    merged = _git(root, "write-tree")
+    _git(root, "merge", "--abort")
+    assert _git(root, "rev-parse", "HEAD") == pre
     merged_multi = _git(root, "show", f"{merged}:multi.py") + "\n"
     assert merged_multi == "top = 2\nx = 0\ny = 0\nz = 0\nend = 'mine'\n"  # neither side's blob
     (root / "multi.py").write_text(merged_multi, encoding="utf-8", newline="")

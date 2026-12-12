@@ -142,6 +142,77 @@ def test_plain_http_npm_mirror_serves_pinned_bytes(tmp_path, monkeypatch, dl_ser
             assert source.dest.read_bytes() == body
 
 
+class _Dialed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("config,refused", [
+    ("{}\n", False),
+    ("security:\n  require_https_downloads: true\n", True),
+    ("security: [\n", True),  # a broken security policy must not widen transport
+])
+def test_require_https_downloads_refuses_the_http_npm_mirror(tmp_path, monkeypatch, config, refused):
+    """security.require_https_downloads opts out of the http npm mirror: its pinned URL is refused before any dial."""
+    from hermes_cli.config import get_config_path
+    from pm.downloader import Download, Source
+
+    get_config_path().write_text(config, encoding="utf-8")
+    mirror = "http://127.0.0.2:9/"
+    source = Source(mirror + "tool.tgz", tmp_path / "t", "a" * 64, http_mirror=mirror)
+
+    def dial(*_args, **_kwargs):
+        raise _Dialed
+
+    monkeypatch.setattr(Download, "_probe", dial)
+    expected = (pytest.raises(ValueError, match=r"refusing non-https url: .*\(security.require_https_downloads is on\)")
+                if refused else pytest.raises(_Dialed))
+    with expected:
+        Download([source], partials_dir=tmp_path / "p").run()
+
+
+_STRICT = "security:\n  require_https_downloads: true\n"
+
+
+def test_require_https_downloads_accepts_verified_cached_bytes(tmp_path, monkeypatch):
+    """A cache hit is local bytes the pin already verified: strict mode refuses transport, not those."""
+    from hermes_cli.config import get_config_path
+    from pm.artifact_mirror import pinned_source
+    from pm.downloader import Download
+
+    get_config_path().write_text(_STRICT, encoding="utf-8")
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "http://127.0.0.2:9/")
+    body = b"pinned pnpm tarball"
+    source = pinned_source(_PNPM_LOCK_URL, tmp_path / "pnpm.tgz", hashlib.sha256(body).hexdigest())
+    assert source.plain_http()
+    monkeypatch.setattr(Download, "_probe", lambda *_a, **_k: pytest.fail("a cache hit dialed the mirror"))
+
+    source.dest.write_bytes(body)
+    assert Download([source], partials_dir=tmp_path / "p").run() == [source.dest]
+    source.dest.write_bytes(b"stale")  # a miss is still refused before any request
+    with pytest.raises(ValueError, match="security.require_https_downloads is on"):
+        Download([source], partials_dir=tmp_path / "p").run()
+
+
+def test_require_https_downloads_keeps_the_loopback_mirror_size_cap(tmp_path, monkeypatch):
+    """Strict mode leaves a loopback http registry allowed, and still capped like any http mirror."""
+    from hermes_cli.config import get_config_path
+    from pm.downloader import _HTTP_MIRROR_MAX_BYTES, Download, Source
+
+    get_config_path().write_text(_STRICT, encoding="utf-8")
+    mirror = "http://localhost:4873/"
+    source = Source(mirror + "tool.tgz", tmp_path / "t", "a" * 64, http_mirror=mirror)
+    limits = []
+
+    def dial(_self, _url, limit=None):
+        limits.append(limit)
+        raise _Dialed
+
+    monkeypatch.setattr(Download, "_probe", dial)
+    with pytest.raises(_Dialed):
+        Download([source], partials_dir=tmp_path / "p").run()
+    assert limits == [_HTTP_MIRROR_MAX_BYTES]
+
+
 @pytest.mark.parametrize("source", ["lock row", "fallback"])
 def test_plain_http_is_only_for_the_users_npm_mirror(tmp_path, source):
     """A pinned lock row or archive on http stays refused: only the npmrc registry chose http."""

@@ -1734,9 +1734,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # hermes_cli/security_advisories.py.
         "acked_advisories": [],
         # Lazy-install opt-in backend packages from PyPI when a backend that needs them is first
-        # enabled (e.g. `elevenlabs`). False = require explicit pip install for everything beyond
-        # the base set (restricted/audited/air-gapped environments).
+        # enabled (e.g. `elevenlabs`). False = explicit pip installs only (air-gapped setups).
         "allow_lazy_installs": True,
+        "require_https_downloads": False,  # True: PM refuses a plain-http npm mirror, even pinned
     },
 
     "cron": {

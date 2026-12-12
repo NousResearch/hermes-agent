@@ -1777,7 +1777,7 @@ def cmd_gui(args: argparse.Namespace):
             )
         elif needs_build:
             prepare_source_dependencies(PROJECT_ROOT, ("ui-tui", "web", "apps/desktop"), env=build_env,
-                                        explicit=force_build or getattr(args, "build_only", False))
+                                        explicit=force_build or getattr(args, "build_only", False), reinstall=force_build)
             built = build_prepared_desktop(desktop_dir, source_mode=source_mode, pnpm=pnpm, env=build_env)
             if not source_mode:
                 # None only when the build was skipped under its own Desktop: reopen the app it kept.

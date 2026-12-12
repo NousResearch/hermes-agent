@@ -83,7 +83,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const roster = useStore($fleetRoster)
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRoute, setPendingRoute] = useState<null | string>(null)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
@@ -286,7 +286,6 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
         open={createOpen}
         profiles={profiles}
       />
-      {localDeviceDialog}
     </div>
   )
 }

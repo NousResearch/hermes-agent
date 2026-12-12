@@ -1816,4 +1816,106 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect($projectTree.get()[0]?.totalTokens).toBe(0)
     expect($projectTree.get()[0]?.totalCostUsd).toBe(0)
   })
+
+  it('keeps a reaped session at its real last activity instead of jumping it to ended_at', async () => {
+    const active = makeSession({ id: 's-live', last_active: 5000, title: 'Live chat' })
+    const idle = makeSession({ id: 's-idle', last_active: 1000, title: 'Idle chat', unread: false })
+    setSessions([active, idle])
+
+    // A background close (orphan reap / idle timeout) stamps ended_at = now
+    // without touching last_activity_at or any message timestamp.
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ ended_at: 9000, id: 's-idle', is_active: false, last_active: 1000, title: 'Idle chat', unread: false })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-idle']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
+    const patched = $sessions.get().find(r => r.id === 's-idle')
+    expect(patched?.ended_at).toBe(9000)
+    expect(patched?.last_active).toBe(1000)
+    expect($sessions.get().map(r => r.id)).toEqual(['s-live', 's-idle'])
+  })
+
+  it('does not flip a read session back to unread when only ended_at moves past last_read_at', async () => {
+    const idle = makeSession({ id: 's-idle-read', last_active: 1000, message_count: 2, unread: false })
+    setSessions([idle])
+
+    // Legacy detail payload: no explicit `unread`, raw `last_read_at`, unchanged message_count.
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ ended_at: 9000, id: 's-idle-read', is_active: false, last_active: 1000, message_count: 2 }),
+      last_read_at: 1050,
+      unread: undefined
+    })
+
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-idle-read']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    const patched = $sessions.get().find(r => r.id === 's-idle-read')
+    expect(patched?.unread).toBe(false)
+    expect(patched?.last_active).toBe(1000)
+  })
+
+  it('does not bubble a reaped session ended_at into its project lastActive', async () => {
+    const top = makeSession({ id: 's-proj-top', last_active: 2000, title: 'Top' })
+    const idle = makeSession({ id: 's-proj-idle', last_active: 1000, title: 'Idle' })
+    setSessions([top, idle])
+    $projectTree.set([
+      {
+        id: 'proj-reap',
+        label: 'Reap Project',
+        lastActive: 2000,
+        path: '/repo/reap',
+        previewSessions: [top, idle],
+        repos: [],
+        sessionCount: 2,
+        sessionIds: ['s-proj-top', 's-proj-idle']
+      }
+    ])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ ended_at: 9000, id: 's-proj-idle', is_active: false, last_active: 1000, title: 'Idle' })
+    )
+
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-proj-idle']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    const project = $projectTree.get()[0]
+    expect(project?.lastActive).toBe(2000)
+    expect(project?.previewSessions?.map(r => r.id)).toEqual(['s-proj-top', 's-proj-idle'])
+  })
 })

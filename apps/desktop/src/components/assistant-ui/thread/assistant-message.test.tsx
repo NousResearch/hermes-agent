@@ -16,6 +16,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
 
 import { stubThreadEnvironment } from '../test-utils'
 
@@ -782,6 +783,27 @@ describe('rejected API key recovery', () => {
     await waitFor(() =>
       expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers&pview=keys&key=OPENAI_API_KEY$/)
     )
+  })
+})
+
+describe('used-up free allowance', () => {
+  afterEach(() => $settingsScopeOverride.set(null))
+
+  it("opens Settings → Providers scoped to this chat's profile, not the last one Settings edited", async () => {
+    $settingsScopeOverride.set('elsewhere')
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'work' }}>
+          <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorConnectProvider })).click()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers$/))
+    expect($settingsScopeProfile.get()).toBe('work')
   })
 })
 

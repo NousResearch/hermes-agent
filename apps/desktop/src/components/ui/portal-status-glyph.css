@@ -1,0 +1,61 @@
+/* Portal live status indicator glyphs (shared by sidebar rows, chat wait status,
+   and #/design-system). Every color and motion period reads a redesign token. */
+
+@keyframes portal-indicator-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.portal-indicator-glyph {
+  display: block;
+  width: 0.6875rem;
+  height: 0.6875rem;
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+}
+
+.portal-indicator-spin {
+  transform-origin: 50% 50%;
+  animation: portal-indicator-spin var(--portal-motion-spin) linear infinite;
+}
+
+.portal-indicator-orbit {
+  transform-origin: 50% 50%;
+  animation: portal-indicator-spin var(--portal-motion-orbit) linear infinite;
+}
+
+.portal-indicator-done {
+  color: var(--portal-status-online);
+}
+
+.portal-indicator-error {
+  color: var(--portal-status-error-ink);
+}
+
+.portal-indicator-dot {
+  display: block;
+  width: var(--portal-sidebar-dot);
+  height: var(--portal-sidebar-dot);
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+}
+
+.portal-indicator-dot--attention {
+  background: var(--portal-sidebar-amber);
+}
+
+.portal-indicator-dot--unread {
+  background: var(--portal-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-indicator-spin,
+  .portal-indicator-orbit {
+    animation: none;
+  }
+}
+
+:root[data-renderer-animations-paused] :is(.portal-indicator-spin, .portal-indicator-orbit) {
+  animation: none !important;
+}

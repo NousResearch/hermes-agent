@@ -287,9 +287,10 @@ export function UpdatesOverlay() {
       {/* This dialog has no inputs, so Radix's default autofocus would land on
           the close button and trigger its tooltip immediately on open. */}
       <DialogContent
-        // The error box grows (output, inline report notice): let the body
-        // scroll there so short windows still reach Upload.
-        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && 'overflow-hidden')}
+        // The error box grows (output, inline report notice), and so does a
+        // failed check's message: let the body scroll there so short windows
+        // still reach Upload and the end of the error.
+        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && !status?.error && 'overflow-hidden')}
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}
@@ -422,7 +423,7 @@ function GuiSkewView({ message, onDone }: { message?: string; onDone: () => void
   return (
     <div className="grid gap-5 px-6 pb-6 pt-7 pr-8">
       <div className="flex flex-col items-center gap-3 text-center">
-        <AlertCircle className="size-8 text-amber-500" />
+        <AlertCircle className="size-8 text-ds-warning" />
 
         <DialogTitle className="text-center text-xl">{u.guiSkewTitle}</DialogTitle>
         <DialogDescription className="max-w-prose text-center text-sm leading-5 text-muted-foreground">

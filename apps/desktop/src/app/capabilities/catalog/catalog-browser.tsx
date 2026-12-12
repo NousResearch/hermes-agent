@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
@@ -26,7 +26,12 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { DetailColumn, ListColumn, MasterDetail } from '../../master-detail'
 import { PanelEmpty } from '../../overlays/panel'
-import { PageStickyControls, PageStickySecondaryControls, usePageStickySecondary } from '../../page-search-shell'
+import {
+  PageStickyControls,
+  PageStickySecondaryControls,
+  PageStickyTabTrailing,
+  usePageStickySecondary
+} from '../../page-search-shell'
 import {
   AgentCapabilityBanner,
   AgentCapabilityMore,
@@ -46,21 +51,33 @@ import { CatalogDetail } from './catalog-detail'
 import { CatalogDetailDialog } from './catalog-detail-dialog'
 import { CatalogDiscovery } from './catalog-discovery'
 import { type CatalogDrilldown, CatalogDrilldownHead, useCatalogDrilldown } from './catalog-drilldown'
-import { CatalogFilterBar } from './catalog-filter-bar'
+import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
 import { CatalogListRow } from './catalog-list-row'
 import { CATALOG_POINTER_ENABLED, trackCatalogPointer } from './catalog-pointer'
 import {
   catalogCategories,
+  catalogDefaultSort,
   type CatalogFacets,
   type CatalogSort,
+  type CatalogSortChoice,
   catalogSortOptions,
+  catalogSortValues,
   catalogSources,
   catalogTags,
+  checkedCatalogSort,
   filterCatalog,
+  rankCatalogMatches,
   relatedEntries,
+  resolveCatalogSort,
   sortCatalog
 } from './catalog-query'
 import { CatalogSkeleton } from './catalog-skeleton'
+import {
+  categoryValues,
+  distinctCategoryCount,
+  type SkillCategoryGrouping,
+  skillCategoryGrouping
+} from './skills-category-groups'
 import { $catalogCardView } from './store'
 import { useCatalogFilters } from './use-catalog-filters'
 
@@ -81,6 +98,10 @@ interface CatalogBrowserProps {
   matchInstalled?: (entry: CatalogEntry) => CatalogEntry | undefined
   actions?: ReactNode
   headerActions?: ReactNode
+  /** The plugins tab's Update all, surfaced in the toolbar's contextual Updates bar (HADESK-624);
+   *  the menu owns its own copy. */
+  onUpdateAll?: () => void
+  updateAllRunning?: boolean
   installedPending?: boolean
   /** True when the installed list itself failed to load (distinct from an informational `notice`). */
   installedFailed?: boolean
@@ -210,7 +231,13 @@ const catalogResults = memoArgs(
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
     sort: CatalogSort
-  ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+  ) => {
+    // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
+    // chosen order (Relevance = most starred) only orders rows inside each tier.
+    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+
+    return query ? rankCatalogMatches(ordered, query, isInstalled) : ordered
+  }
 )
 
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
@@ -251,6 +278,7 @@ function CatalogEntryInstall({
 /** The one sort vocabulary, shared by the Filters-popover select and row 2's standalone menu. */
 function catalogSortLabels(c: Translations['catalog']): Record<CatalogSort, string> {
   return {
+    relevance: c.relevance,
     discover: c.featured,
     usage: c.mostUsed,
     stars: c.mostStarred,
@@ -264,12 +292,14 @@ function CatalogSortSelect({
   entries,
   kind,
   value,
-  onChange
+  onChange,
+  query
 }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   value: CatalogSort
   onChange: (value: CatalogSort) => void
+  query: string
 }) {
   const { t } = useI18n()
   const c = t.catalog
@@ -280,7 +310,7 @@ function CatalogSortSelect({
         <SelectValue placeholder={c.sortBy} />
       </SelectTrigger>
       <SelectContent>
-        {catalogSortOptions(entries, kind, catalogSortLabels(c)).map(({ value: option, label }) => (
+        {catalogSortOptions(entries, kind, catalogSortLabels(c), query).map(({ value: option, label }) => (
           <SelectItem key={option} value={option}>
             {label}
           </SelectItem>
@@ -290,22 +320,27 @@ function CatalogSortSelect({
   )
 }
 
-/** Row 2's Sort, standing beside Filters instead of inside its popover (HADESK-336). Renders
- *  nothing when the catalog has no sort options of its own. */
+/** The toolbar's Sort (HADESK-624): a 32px icon button whose menu lists the orders this feed can
+ *  offer, with a dot marking a sort the user picked over the kind's default. */
 function CatalogSortMenu({
+  active,
+  checked,
   entries,
   kind,
-  value,
-  onChange
+  onChange,
+  query
 }: {
+  /** The user picked this sort (the control's non-colour cue is the dot). */
+  active: boolean
+  checked: CatalogSort
   entries: CatalogEntry[]
   kind: CatalogKind
-  value: CatalogSort
-  onChange: (value: CatalogSort) => void
+  onChange: (value: CatalogSortChoice) => void
+  query: string
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const options = catalogSortOptions(entries, kind, catalogSortLabels(c))
+  const options = catalogSortOptions(entries, kind, catalogSortLabels(c), query)
 
   if (options.length === 0) {
     return null
@@ -313,20 +348,23 @@ function CatalogSortMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          aria-label={c.sortBy}
-          className="catalog-filter-btn catalog-sort-btn"
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          <Codicon name="sort-precedence" />
-          <span className="catalog-filter-btn-label">{c.sortBy}</span>
-        </Button>
-      </DropdownMenuTrigger>
+      <Tip label={c.sortBy}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={active ? c.sortedBy(catalogSortLabels(c)[checked]) : c.sortBy}
+            className="catalog-toolbar-icon"
+            data-active={active || undefined}
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+          >
+            <Codicon name="sort-precedence" />
+            {active && <span aria-hidden className="catalog-dot" />}
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup onValueChange={next => onChange(next as CatalogSort)} value={value}>
+        <DropdownMenuRadioGroup onValueChange={next => onChange(next as CatalogSortChoice)} value={checked}>
           {options.map(({ value: option, label }) => (
             <DropdownMenuRadioItem key={option} value={option}>
               {label}
@@ -391,39 +429,72 @@ function CatalogSearchHeader({
   )
 }
 
-/** Row 2's Sort: standalone and skills-only on the redesigned page; classic keeps the popover
- *  select for both catalogs (HADESK-336). */
-function catalogSortControl(
-  twoRow: boolean,
+/** Classic's Sort control, inside the Filters popover: a sparse local feed can lack `stars`, so the
+ *  checked value falls back to the first order the control can actually offer. */
+function catalogSortControlFor(
   kind: CatalogKind,
   entries: CatalogEntry[],
-  value: CatalogSort,
-  onChange: (value: CatalogSort) => void
+  sort: CatalogSort,
+  onChange: (value: CatalogSortChoice) => void,
+  query: string
 ) {
-  if (!twoRow) {
-    return <CatalogSortSelect entries={entries} kind={kind} onChange={onChange} value={value} />
-  }
+  const checked = checkedCatalogSort(catalogSortValues(entries, kind, query), sort)
 
-  return kind === 'skills' ? <CatalogSortMenu entries={entries} kind={kind} onChange={onChange} value={value} /> : null
+  return <CatalogSortSelect entries={entries} kind={kind} onChange={onChange} query={query} value={checked} />
 }
 
+/** True when typing `next` clears a non-empty search that carried an explicit sort choice. */
+const clearsSortOnQuery = (next: string, previous: string, choice: CatalogSortChoice) =>
+  !next.trim() && previous.trim() !== '' && choice !== 'auto'
+
+/** Search-box changes: clearing a search drops an explicit sort picked under it, quietly (no
+ *  paging/selection reset). Whitespace typed into an empty box is not a clear. */
+function useCatalogQueryHandler(
+  onQueryChange: ((value: string) => void) | undefined,
+  query: string | undefined,
+  sortChoice: CatalogSortChoice,
+  setSortQuiet: (value: CatalogSortChoice) => void
+) {
+  return useCallback(
+    (value: string) => {
+      if (clearsSortOnQuery(value, query ?? '', sortChoice)) {
+        setSortQuiet('auto')
+      }
+
+      onQueryChange?.(value)
+    },
+    [onQueryChange, query, setSortQuiet, sortChoice]
+  )
+}
+
+/** The catalog's controls in the page header: one inline row in classic, and on the redesigned page
+ *  the view/filter toolbar under the tab row (HADESK-336/624). */
 interface CatalogControlRowsProps {
   actions: ReactNode
   categories: React.ComponentProps<typeof CatalogFilterBar>['categories']
   facets: CatalogFacets
   filters: ReturnType<typeof useCatalogFilters>
   headerActions?: ReactNode
+  installedCount: number
   kind: CatalogKind
-  onCategory: (value: string | null) => void
+  onCategory: (value: string | readonly string[] | null) => void
   onClear: () => void
   onQueryChange?: (value: string) => void
+  onUpdateAll?: () => void
   query?: string
   resultCount: number
   searchHints?: string[]
-  sortControl: ReactNode
+  sortState: {
+    choice: CatalogSortChoice
+    entries: CatalogEntry[]
+    onChange: (value: CatalogSortChoice) => void
+    query: string
+    value: CatalogSort
+  }
   sources: string[]
   tags: React.ComponentProps<typeof CatalogFilterBar>['tags']
   twoRow: boolean
+  updateAllRunning: boolean
   updateCount: number
   cardView: boolean
   drilldownActive: boolean
@@ -431,47 +502,45 @@ interface CatalogControlRowsProps {
 }
 
 /** The catalog's controls in the page header: one inline row in classic, and on the redesigned page
- *  this tab's own tools row under the tab row (HADESK-336). */
+ *  this tab's view/filter toolbar under the tab row (HADESK-336/624). */
 function CatalogControlRows({
   actions,
   categories,
   facets,
   filters,
   headerActions,
+  installedCount,
   kind,
   onCategory,
   onClear,
   onQueryChange,
+  onUpdateAll,
   query,
   resultCount,
   searchHints,
-  sortControl,
+  sortState,
   sources,
   tags,
   twoRow,
+  updateAllRunning,
   updateCount,
   cardView,
   drilldownActive,
   onToggleView
 }: CatalogControlRowsProps) {
-  const filterBar = (
-    <CatalogFilterBar
-      actions={actions}
-      categories={categories}
-      facets={facets}
+  const { t } = useI18n()
+  const { choice, entries: sortEntries, onChange: onSortChange, query: sortQuery, value: sort } = sortState
+  const sortControl = catalogSortControlFor(kind, sortEntries, sort, onSortChange, sortQuery)
+  const sortActive = choice !== 'auto'
+  const sortLabel = catalogSortLabels(t.catalog)[sortActive ? choice : sort]
+  const sortMenu = (
+    <CatalogSortMenu
+      active={sortActive}
+      checked={checkedCatalogSort(catalogSortValues(sortEntries, kind, sortQuery), sort)}
+      entries={sortEntries}
       kind={kind}
-      onCategory={onCategory}
-      onClear={onClear}
-      onInstalled={filters.toggleInstalled}
-      onSource={filters.toggleSource}
-      onTag={filters.toggleTag}
-      onUpdates={filters.toggleUpdates}
-      resultCount={resultCount}
-      sortControl={sortControl}
-      sortInline={twoRow}
-      sources={sources}
-      tags={tags}
-      updateCount={updateCount}
+      onChange={onSortChange}
+      query={sortQuery}
     />
   )
 
@@ -486,23 +555,62 @@ function CatalogControlRows({
           query={query}
           viewToggle={<CatalogViewToggle cardView={cardView} onToggleView={onToggleView} />}
         />
-        {filterBar}
+        <CatalogFilterBar
+          actions={actions}
+          categories={categories}
+          facets={facets}
+          kind={kind}
+          onCategory={onCategory}
+          onClear={onClear}
+          onInstalled={filters.toggleInstalled}
+          onSource={filters.toggleSource}
+          onTag={filters.toggleTag}
+          onUpdates={filters.toggleUpdates}
+          resultCount={resultCount}
+          sortControl={sortControl}
+          sources={sources}
+          tags={tags}
+          updateCount={updateCount}
+        />
       </PageStickyControls>
     )
   }
 
   return (
-    <PageStickySecondaryControls>
-      <CatalogSearchHeader
-        actions={drilldownActive ? headerActions : undefined}
-        hints={searchHints}
-        kind={kind}
-        onQueryChange={onQueryChange}
-        query={query}
-      />
-      {filterBar}
-      {!drilldownActive && headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
-    </PageStickySecondaryControls>
+    <>
+      {/* HADESK-624: the active tab's management actions (`+`, `···`) end the tab row, above the
+          toolbar they act on. A drill-down keeps them in the toolbar's own row instead. */}
+      {!drilldownActive && headerActions ? <PageStickyTabTrailing>{headerActions}</PageStickyTabTrailing> : null}
+      <PageStickySecondaryControls>
+        <CatalogToolbar
+          actions={actions}
+          categories={categories}
+          facets={facets}
+          headerActions={drilldownActive ? headerActions : undefined}
+          installedCount={installedCount}
+          kind={kind}
+          onCategory={onCategory}
+          onClear={onClear}
+          onClearSort={() => onSortChange('auto')}
+          onInstalled={filters.toggleInstalled}
+          onQueryChange={onQueryChange}
+          onSource={filters.toggleSource}
+          onTag={filters.toggleTag}
+          onUpdateAll={onUpdateAll}
+          onUpdates={filters.toggleUpdates}
+          query={query}
+          resultCount={resultCount}
+          searchHints={searchHints}
+          sortActive={sortActive}
+          sortLabel={sortLabel}
+          sortMenu={sortMenu}
+          sources={sources}
+          tags={tags}
+          updateAllRunning={updateAllRunning}
+          updateCount={updateCount}
+        />
+      </PageStickySecondaryControls>
+    </>
   )
 }
 
@@ -565,6 +673,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled,
   entries,
   grid,
+  grouping,
   kind,
   limit,
   onCategory,
@@ -583,6 +692,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled: boolean
   entries: CatalogEntry[]
   grid: boolean
+  grouping: SkillCategoryGrouping | null
   kind: CatalogKind
   limit: number
   onCategory: (category: string) => void
@@ -590,6 +700,11 @@ const CatalogCards = memo(function CatalogCards({
   onMore: () => void
   scrollKey: string
 }) {
+  const selectedCategories =
+    kind === 'skills'
+      ? distinctCategoryCount(discoveryFacets.categories, grouping)
+      : discoveryFacets.categories.length
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
       <div className="capabilities-scroll" data-catalog-scroll key={scrollKey}>
@@ -597,11 +712,11 @@ const CatalogCards = memo(function CatalogCards({
           <div hidden={!discover}>
             <CatalogDiscovery
               actions={actions}
-              byCategory={discoveryFacets.categories.length > 1}
+              byCategory={selectedCategories > 1}
               card={card}
               entries={discoveryEntries}
               kind={kind}
-              narrowed={discoveryFacets.sources.length > 0 || discoveryFacets.categories.length > 1}
+              narrowed={discoveryFacets.sources.length > 0 || selectedCategories > 1}
               onCategory={onCategory}
             />
           </div>
@@ -625,19 +740,32 @@ const CatalogCards = memo(function CatalogCards({
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
 
-/** Discovery shelves show only while browsing everything. */
 /** Shelves (not a flat grid) while nothing narrows or ranks by use the catalog, and also
  *  while only tiers (plugins) or several categories do: Official / Verified
  *  stay their own shelves, Community and multi-category picks keep their
- *  category shelves. One category is a drill-in, so it stays a flat grid. */
-const isDiscoverView = (facets: CatalogFacets, query: string, kind: CatalogKind, sort: CatalogSort) =>
-  sort !== 'usage' &&
-  (kind === 'plugins' || !facets.sources.length) &&
-  facets.categories.length !== 1 &&
-  !facets.tags.length &&
-  !query &&
-  !facets.installedOnly &&
-  !facets.updatesOnly
+ *  category shelves. One category is a drill-in, so it stays a flat grid. An explicit sort
+ *  (Name, Newest, Recently updated, Most starred…) is a flat sorted grid instead, so the shelves
+ *  never re-pack the rows by their own star order. */
+const isDiscoverView = (
+  facets: CatalogFacets,
+  query: string,
+  kind: CatalogKind,
+  sort: CatalogSort,
+  grouping: SkillCategoryGrouping | null
+) => {
+  const categories =
+    kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
+
+  return (
+    sort === catalogDefaultSort(kind) &&
+    (kind === 'plugins' || !facets.sources.length) &&
+    categories !== 1 &&
+    !facets.tags.length &&
+    !query &&
+    !facets.installedOnly &&
+    !facets.updatesOnly
+  )
+}
 
 function CatalogLoadState({ error, kind, onRetry }: { error: Error | null; kind: CatalogKind; onRetry: () => void }) {
   const { t } = useI18n()
@@ -1043,6 +1171,84 @@ function CatalogDetailOverlay({
     </CatalogDetailDialog>
   )
 }
+interface CatalogClassicListProps {
+  currentKey: string
+  detailOpen: boolean
+  details: ReactNode
+  entries: CatalogEntry[]
+  isInstalled: (entry: CatalogEntry) => boolean
+  kind: CatalogKind
+  limit: number
+  onCategory: (value: string) => void
+  onCloseDetail: () => void
+  onMore: () => void
+  onOpen: (entry: CatalogEntry) => void
+  onSearch: (value: string) => void
+  onTag: (value: string | null) => void
+  pane?: ReactNode
+  selectedId: string
+}
+
+/** Classic's two-pane list (saved list view): rows on the left, the selected entry's detail docked
+ *  on the right. The redesigned catalog is cards-only and never renders it. */
+function CatalogClassicList({
+  currentKey,
+  detailOpen,
+  details,
+  entries,
+  isInstalled,
+  kind,
+  limit,
+  onCategory,
+  onCloseDetail,
+  onMore,
+  onOpen,
+  onSearch,
+  onTag,
+  pane,
+  selectedId
+}: CatalogClassicListProps) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className={cn(
+        'h-full min-h-0',
+        detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
+      )}
+      data-catalog-list={kind}
+    >
+      <MasterDetail pane={pane} resizeId="capabilities-split" split="wide">
+        <ListColumn key={currentKey}>
+          {entries.slice(0, limit).map(entry => (
+            <CatalogListRow
+              entry={entry}
+              installed={isInstalled(entry)}
+              key={entry.id}
+              kind={kind}
+              onCategory={onCategory}
+              onOpen={onOpen}
+              onSearch={onSearch}
+              onTag={onTag}
+              selected={entry.id === selectedId}
+            />
+          ))}
+          {entries.length > limit && <CatalogMoreButton onMore={onMore} />}
+        </ListColumn>
+        <DetailColumn footer={t.catalog.snapshotHint}>
+          <div className="sm:hidden">
+            <Button onClick={onCloseDetail} size="sm" variant="text">
+              <Codicon name="arrow-left" />
+              {t.catalog.back}
+            </Button>
+          </div>
+          {details}
+        </DetailColumn>
+      </MasterDetail>
+    </div>
+  )
+}
+
 // Props take no destructuring defaults: React Compiler 1.0 skips components that have them.
 export const CatalogBrowser = memo(function CatalogBrowser({
   kind,
@@ -1055,6 +1261,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   matchInstalled,
   actions,
   headerActions,
+  onUpdateAll,
+  updateAllRunning,
   installedFailed,
   installedPending,
   notice,
@@ -1122,7 +1330,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
-  const { chooseCategory, facets, restore, sort, toggleCategory, toggleTag } = filters
+  const { chooseCategory, facets, restore, setSort, setSortQuiet, sort: sortChoice, toggleCategory, toggleTag } = filters
+
+  // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
+  // explicit pick (Name, Newest, …) sticks until the user changes it.
+  const sort = resolveCatalogSort(sortChoice, kind, deferredQuery)
 
   // Clearing the query only widens results, and a deep link clears it while selecting its target.
   useEffect(() => {
@@ -1164,13 +1376,28 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
+  const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sources = memoCatalogSources(visible, kind)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
+  // A merged skills category folds several raw feed keys; drilling it selects all of them so
+  // the menu checkbox, drill trail and one-click clear describe the same canonical category.
+  const grouping = useMemo(
+    () => (redesign && kind === 'skills' ? skillCategoryGrouping(categories) : null),
+    [redesign, kind, categories]
+  )
+  const resolveCategoryValues = useCallback(
+    (value: string) => (grouping ? categoryValues(value, grouping) : [value]),
+    [grouping]
+  )
+  const chooseCategoryValue = useCallback(
+    (value: string) => chooseCategory(resolveCategoryValues(value)),
+    [chooseCategory, resolveCategoryValues]
+  )
 
-  const discover = isDiscoverView(facets, deferredQuery, kind, sort)
+  const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const pageOrder = filtered
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
 
@@ -1179,17 +1406,19 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 
+  const handleQueryChange = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
+
   const searchFor = useCallback(
     (value: string) => {
-      onQueryChange?.(value)
+      handleQueryChange(value)
       setLimit(PAGE_SIZE)
       setSelectedId(null)
       closeDetailSurface()
     },
-    [closeDetailSurface, onQueryChange]
+    [closeDetailSurface, handleQueryChange]
   )
 
-  const restoreQuery = useCallback((value: string) => onQueryChange?.(value), [onQueryChange])
+  const restoreQuery = handleQueryChange
   const { active, back, closed, drill, reset } = useCatalogDrilldown({
     currentKey,
     enabled: twoRow,
@@ -1199,10 +1428,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     onChoose: chooseCategory,
     onRestoreFacets: restore,
     onRestoreQuery: restoreQuery,
-    onRestoreSort: filters.setSort,
+    onRestoreSort: setSort,
     query: query ?? '',
+    resolveValues: resolveCategoryValues,
     scroller: pageScroller,
-    sort
+    sort: sortChoice
   })
   const { entries: discoveryEntries, facets: discoveryFacets, key: scrollKey, record } = drillShelf(
     active,
@@ -1211,16 +1441,19 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     filtered,
     currentKey
   )
-  const head = <CatalogDrilldownHead active={active} count={filtered.length} kind={kind} onBack={back} />
+  const head = (
+    <CatalogDrilldownHead active={active} count={filtered.length} grouping={grouping} kind={kind} onBack={back} />
+  )
 
   const clearFilters = () => {
     reset()
-    onQueryChange?.('')
+    handleQueryChange('')
     filters.clear()
+    setSort('auto')
   }
 
   const toggleCategoryFilter = useCallback(
-    (value: string | null) => {
+    (value: string | readonly string[] | null) => {
       reset()
       toggleCategory(value)
     },
@@ -1307,9 +1540,6 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     handleDetailOpenChange(false)
     $catalogCardView.set(!savedCardView)
   }
-  // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
-  const sortControl = catalogSortControl(twoRow, kind, visible, sort, filters.setSort)
-
 
   if (agentLayout) {
     return (
@@ -1333,7 +1563,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         onDetailEscape={onDetailEscape}
         onDetailOpenChange={handleDetailOpenChange}
         onMore={() => setLimit(value => value + PAGE_SIZE)}
-        onQueryChange={onQueryChange}
+        onQueryChange={handleQueryChange}
         onRetry={() => void refetch()}
         onSelect={setSelectedId}
         pending={isPending}
@@ -1362,18 +1592,21 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             facets={facets}
             filters={filters}
             headerActions={headerActions}
+            installedCount={installedCount}
             kind={kind}
             onCategory={toggleCategoryFilter}
             onClear={clearFilters}
-            onQueryChange={onQueryChange}
+            onQueryChange={handleQueryChange}
             onToggleView={toggleView}
+            onUpdateAll={onUpdateAll}
             query={query}
             resultCount={filtered.length}
             searchHints={searchHints}
-            sortControl={sortControl}
+            sortState={{ choice: sortChoice, entries: visible, onChange: setSort, query: deferredQuery, value: sort }}
             sources={sources}
             tags={tags}
             twoRow={twoRow}
+            updateAllRunning={Boolean(updateAllRunning)}
             updateCount={updateCount}
           />
           {notice}
@@ -1398,6 +1631,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   drilled={Boolean(record)}
                   entries={filtered}
                   grid={twoRow}
+                  grouping={grouping}
                   kind={kind}
                   limit={limit}
                   onCategory={drill}
@@ -1420,43 +1654,23 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 />
               </>
             ) : (
-              <div
-                className={cn(
-                  'h-full min-h-0',
-                  detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
-                )}
-                data-catalog-list={kind}
-              >
-                <MasterDetail pane={renderDetailPane?.(selected)} resizeId="capabilities-split" split="wide">
-                  <ListColumn key={currentKey}>
-                    {filtered.slice(0, limit).map(entry => (
-                      <CatalogListRow
-                        entry={entry}
-                        installed={isInstalled(entry)}
-                        key={entry.id}
-                        kind={kind}
-                        onCategory={filters.chooseCategory}
-                        onOpen={openEntry}
-                        onSearch={searchFor}
-                        onTag={filters.toggleTag}
-                        selected={entry.id === selected.id}
-                      />
-                    ))}
-                    {filtered.length > limit && (
-                      <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />
-                    )}
-                  </ListColumn>
-                  <DetailColumn footer={c.snapshotHint}>
-                    <div className="sm:hidden">
-                      <Button onClick={() => handleDetailOpenChange(false)} size="sm" variant="text">
-                        <Codicon name="arrow-left" />
-                        {c.back}
-                      </Button>
-                    </div>
-                    {details}
-                  </DetailColumn>
-                </MasterDetail>
-              </div>
+              <CatalogClassicList
+                currentKey={currentKey}
+                detailOpen={detailOpen}
+                details={details}
+                entries={filtered}
+                isInstalled={isInstalled}
+                kind={kind}
+                limit={limit}
+                onCategory={chooseCategoryValue}
+                onCloseDetail={() => handleDetailOpenChange(false)}
+                onMore={loadMore}
+                onOpen={openEntry}
+                onSearch={searchFor}
+                onTag={filters.toggleTag}
+                pane={renderDetailPane?.(selected)}
+                selectedId={selected.id}
+              />
             )}
           </div>
         </div>

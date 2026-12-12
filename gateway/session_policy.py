@@ -63,6 +63,34 @@ def profile_config(authority):
     return present_sections(_load_gateway_config(authority_persistence(authority).scope.profile_dir / 'config.yaml'))
 
 
+def _read_profile_config(authority):
+    """The owning profile's current ``config.yaml`` (present sections), or None if missing/unreadable."""
+    from gateway.run import _load_gateway_config
+    from gateway.session_persistence import authority_persistence
+    path = authority_persistence(authority).scope.profile_dir / 'config.yaml'
+    loaded = _load_gateway_config(path)
+    if loaded:
+        return present_sections(loaded)
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_effective import load_user_config_effective
+    try:
+        if not config_exists(path):
+            return None
+        load_user_config_effective(path, fail_closed=True, backup=False)
+    except Exception:
+        logger.debug("Profile config %s unreadable; falling back to frozen policy", path, exc_info=True)
+        return None
+    return {}
+
+
+def secret_skip(policy, live):
+    """The sections whose frozen secrets a read of *live* replaces. With no readable profile (None) the frozen
+    ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
+    if live is not None:
+        return policy.followed_sections
+    return FOLLOW_SECTIONS if policy.follows_profile else ()
+
+
 def unpin_reasoning(config, profile):
     """``/reasoning reset``: the level is *profile*'s (its current config) again, re-read every turn by a
     following session and on each resume by any other; a create-time ``reasoning`` included."""
@@ -190,7 +218,7 @@ class LocalSessionPolicy:
         live = self.read_profile(authority)
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
-            recovered = recover_config_secrets(authority, self, skip=self.followed_sections if live else None)
+            recovered = recover_config_secrets(authority, self, skip=secret_skip(self, live))
             for path, value in recovered.items():
                 if path[0] is None:  # private terminal projection, not config
                     continue
@@ -202,7 +230,7 @@ class LocalSessionPolicy:
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
         model = self.model
-        if live:
+        if live is not None:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
             pick = frozen.get('selection_profile')
             held = pick is not None and pick == list(profile_target(live)) and entry_serves(frozen, live)
@@ -246,13 +274,22 @@ class LocalSessionPolicy:
         return (json.loads(self.request_json).get('follow_profile_config') is True
                 or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
+    @cached_property
+    def follows_mcp(self):
+        """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
+        a following local-surface session without editor MCP servers or an explicit toolset pick."""
+        return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
+                and 'toolsets' not in json.loads(self.request_json))
+
     @property
     def followed_sections(self):
         # The hosted member's stored policy already identifies its owner, including
         # rooms created before route following. Keep its tool and approval policy frozen.
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
-        return FOLLOW_SECTIONS if self.follows_profile else ()
+        if not self.follows_profile:
+            return ()
+        return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
 
     def read_profile(self, authority, *, for_turn=False):
         """The owning profile's current config for a following session, else None; inside this policy's
@@ -266,13 +303,12 @@ class LocalSessionPolicy:
         # resolves a new model route from the owning profile.
         if self.source == 'bot_room' and not for_turn:
             return None
-        return profile_config(authority)
+        return _read_profile_config(authority)
 
     def current_toolsets(self, config):
         """The next turn's toolsets from its resolved *config*: a following session without an explicit
         toolset pick runs the profile's current selection (main #124211), else the frozen launch set."""
-        if (not self.follows_profile or self.source not in SURFACES or self.editor_mcp_json is not None
-                or 'toolsets' in json.loads(self.request_json)):
+        if not self.follows_mcp:
             return self.toolsets
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
@@ -455,7 +491,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd = params.get('cwd', str(resolve_agent_cwd()))
+    cwd_named = 'cwd' in params
+    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if params.get('cwd_explicit') is False and cwd_named:
+        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
+            _refuse('cwd', 'must be an absolute path to an existing directory')
+        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
+            cwd = profile_cwd
+        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            cwd, cwd_named = str(resolve_agent_cwd()), False
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         _refuse('cwd', 'must be an absolute path to an existing directory')
     row_cwd = params.get('row_cwd')
@@ -465,8 +509,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if 'project_id' in params and project_id is not None and (
             type(project_id) is not str or not project_id.strip() or len(project_id) > 256):
         _refuse('project_id', 'must be a non-empty string')
-    if params.get('cwd_explicit') is False and 'cwd' in params:
-        cwd = _profile_workspace_cwd(get_hermes_home()) or cwd
     from gateway.session_local_editor import validate_editor
     validate_editor(source, params.get('editor'))
     if 'client' in params:  # a self-declared label kept in the request as sent; no decision below reads it
@@ -485,7 +527,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.
-    named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
+    named = workspace_posture and source != 'tool' and cwd_named and 'toolsets' not in params
     coding_posture = named and _in_coding_workspace(config, source, cwd)
     enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
     terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
@@ -600,14 +642,11 @@ def _with_entry_pick(params, config):
     return {**params, 'provider': identity}
 
 
-def _apply_launch_overrides(params, config):
-    """Validate the explicit model/agent launch overrides and fold them into *config*."""
-    from urllib.parse import urlsplit
-    from hermes_cli.config import resolve_turn_limit
-    from hermes_constants import parse_reasoning_effort
-    params = _with_entry_pick(_without_auto_pick(params), config)
-    picks_profile_entry = 'provider' in params and _keeps_profile_route(params['provider'], config)
-    if 'provider' in params and not picks_profile_entry:
+def _drop_replaced_route_pins(params, config):
+    """Drop the profile's route pins a launch pick replaces, before the overrides fold in."""
+    from gateway.session_route_identity import resolved_route
+    from hermes_cli.runtime_provider_custom import _route_key
+    if 'provider' in params and not _keeps_profile_route(params['provider'], config):
         model = config.setdefault('model', {})
         # A provider pick is a route change: the profile's endpoint, wire protocol and
         # credential pointers belong to the provider being replaced, and pairing the new one
@@ -620,6 +659,22 @@ def _apply_launch_overrides(params, config):
         # The replaced provider's context window goes too: it was sized for the old model.
         for stale in ROUTE_BOUND_KEYS:
             model.pop(stale, None)
+    elif 'base_url' in params and _route_key(params['base_url']) != _route_key(
+            model_route(config.get('model'))[1] or resolved_route(config.get('model'), config)[1]):
+        # The same provider at another endpoint (a model alias with its own base_url): the profile's
+        # credential pins were declared for its own endpoint and are never sent to this one (#161848);
+        # its wire and context window were declared for that endpoint's model, so they go too.
+        for stale in ('api_mode', 'context_length', 'api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
+            config.setdefault('model', {}).pop(stale, None)
+
+
+def _apply_launch_overrides(params, config):
+    """Validate the explicit model/agent launch overrides and fold them into *config*."""
+    from urllib.parse import urlsplit
+    from hermes_cli.config import resolve_turn_limit
+    from hermes_constants import parse_reasoning_effort
+    params = _with_entry_pick(_without_auto_pick(params), config)
+    _drop_replaced_route_pins(params, config)
     for key in ('provider', 'base_url'):
         if key in params:
             value = params[key]
@@ -1352,7 +1407,7 @@ def policy_scope(policy, *, authority=None, home=None):
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
-        for path, value in recover_config_secrets(authority, policy, skip=policy.followed_sections if live else None).items():
+        for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
             if path[0] is None:
                 terminal[path[1]] = value
     # A following session's turn reads its profile once; every resolution in the turn uses that read.

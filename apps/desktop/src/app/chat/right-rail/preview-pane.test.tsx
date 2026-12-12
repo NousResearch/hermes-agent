@@ -134,6 +134,46 @@ describe('PreviewPane console state', () => {
     forgetPreviewConsole(tabId)
   })
 
+  it('scales console panel resize drag delta by Webapp CSS zoom', async () => {
+    const tabId = 'url:http://localhost:5175'
+    forgetPreviewConsole(tabId)
+    const consoleState = previewConsoleState(tabId)
+    consoleState.setHeight(180)
+    consoleState.setOpen(true)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    let rendered!: ReturnType<typeof render>
+
+    try {
+      await act(async () => {
+        rendered = render(
+          <PreviewPane
+            tabId={tabId}
+            target={{
+              kind: 'url',
+              label: 'Preview',
+              source: 'http://localhost:5175',
+              url: 'http://localhost:5175'
+            }}
+          />
+        )
+      })
+
+      const separator = rendered.getByRole('separator')
+      Object.defineProperty(separator, 'currentCSSZoom', { configurable: true, value: 1.25 })
+
+      // Drag up -100 screen px = -80 CSS px -> 180 + 80 = 260 (not 280).
+      fireEvent.pointerDown(separator, { button: 0, clientY: 500, pointerId: 1 })
+      fireEvent.pointerMove(window, { clientY: 400, pointerId: 1 })
+      fireEvent.pointerUp(window, { clientY: 400, pointerId: 1 })
+
+      expect(consoleState.$height.get()).toBe(260)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      forgetPreviewConsole(tabId)
+    }
+  })
+
   it.each([false, true])('keeps the browser iframe sandbox with V2=%s and gates its address bar', async simplified => {
     globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
     $shellChoice.set(simplified)

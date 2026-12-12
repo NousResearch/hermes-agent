@@ -59,7 +59,6 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     from run_agent import AIAgent
     key = route["session_key"] or None
     model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
-    runner._pre_agent_fallback_notice = None  # a turn's notice; this agent runs none
     tier = (policy.current_service_tier(runner, key) if policy else
             runner._resolve_session_service_tier(source=source, session_key=key))
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)

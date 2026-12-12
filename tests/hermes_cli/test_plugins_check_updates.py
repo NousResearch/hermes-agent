@@ -378,6 +378,21 @@ def test_real_ls_remote_against_bare_repo(tmp_path, monkeypatch):
     assert default_ls_remote(str(source)) == ""
 
 
+def test_ls_remote_ignores_url_rewrites_of_the_repository_holding_the_cwd(tmp_path, monkeypatch):
+    """The cadence probe runs wherever Hermes was started; a ``url.<base>.insteadOf`` in the
+    repository holding that directory must not redirect the recorded source."""
+    workspace, decoy, source = tmp_path / "workspace", tmp_path / "decoy", tmp_path / "source"
+    run_ws, _ = _local_repo(workspace)
+    _local_repo(decoy)
+    run_src, source_head = _local_repo(source)
+    run_src("-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "two")
+    run_ws("config", f"url.{decoy}.insteadOf", str(source))
+    from hermes_cli.plugins_updates import default_ls_remote
+    monkeypatch.setattr('hermes_cli.plugins_cmd._resolve_git_executable', _git_exe)
+    monkeypatch.chdir(workspace)
+    assert default_ls_remote(str(source)) == source_head()  # the recorded source, not the decoy
+
+
 # ── feed parsing ────────────────────────────────────────────────────
 
 

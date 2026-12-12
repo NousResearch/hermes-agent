@@ -5,11 +5,13 @@ import { defineLocale, type TranslationOverrides } from './define-locale'
 import { frApproval } from './fr_approval'
 import { frBoot } from './fr_boot'
 import { frClarify } from './fr_clarify'
+import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
 import { frCronControl } from './fr_cron_control'
+import { frDesktopHalf } from './fr_desktop_half'
+import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
-import { frErrorLayers } from './fr_error_layers'
 import { frFirstRun } from './fr_first_run'
 import { frGatewayHost } from './fr_gateway_host'
 import { frInbox } from './fr_inbox'
@@ -35,6 +37,36 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  catalog: {
+    searchCategories: 'Rechercher des catégories',
+    noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
+    clearSearch: 'Effacer la recherche',
+    showAllCategories: (count: number) => `Afficher les ${count}`,
+    relevance: 'Pertinence'
+  },
+  githubPrLink: {
+    stateMerged: 'Fusionnée',
+    stateOpen: 'Ouverte',
+    stateDraft: 'Brouillon',
+    stateClosed: 'Fermée',
+    branch: 'Branche',
+    privateRepo: 'Dépôt privé'
+  },
+  linearIssueLink: {
+    stateTriage: 'Triage',
+    stateBacklog: 'Backlog',
+    stateUnstarted: 'À faire',
+    stateStarted: 'En cours',
+    stateCompleted: 'Terminé',
+    stateCanceled: 'Annulé',
+    priorityUrgent: 'Urgente',
+    priorityHigh: 'Haute',
+    priorityMedium: 'Moyenne',
+    priorityLow: 'Basse',
+    priority: 'Priorité',
+    assignee: 'Responsable',
+    labels: 'Étiquettes'
+  },
   simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',
@@ -445,8 +477,13 @@ export const frOverrides = {
       disabledMessage: name => `${name} MCP a été désactivé. Vous pouvez le réactiver depuis Capacités → MCP.`,
       disableFailed: name => `Impossible de désactiver ${name} MCP.`
     },
+    configIssues: {
+      title: 'Problèmes dans config.yaml',
+      message: (count: number) => `Hermes a trouvé ${count} ${count === 1 ? 'problème' : 'problèmes'} dans config.yaml. Ces réglages peuvent être ignorés tant qu’ils ne sont pas corrigés.`
+    },
     errors: {
       elevenLabsNeedsKey: 'STT ElevenLabs nécessite ELEVENLABS_API_KEY.',
+      noSttProvider: 'Aucun fournisseur de reconnaissance vocale n’est prêt pour cet agent. Choisissez-en un dans Réglages → Voix.',
       elevenLabsRejectedKey: 'ElevenLabs a rejeté la clé API (401).',
       diskFull: "Le disque est plein. Libérez de l'espace disque, puis réessayez.",
       storageFailure:
@@ -790,6 +827,7 @@ export const frOverrides = {
       keybinds: 'Raccourcis clavier',
       keysTools: 'Outils',
       keysSettings: 'Paramètres',
+      keysCustom: 'Personnalisées',
       mcp: 'MCP',
       archivedChats: 'Conversations archivées',
       sessions: 'Sessions',
@@ -942,6 +980,16 @@ export const frOverrides = {
       optional: '(facultatif)',
       createdOn: date => `Ajouté ${date}`,
       deleteAction: "Supprimer l'élément enregistré",
+      editAction: "Modifier l'élément enregistré",
+      editTitle: "Modifier l'élément enregistré",
+      editDescription:
+        'Les secrets enregistrés ne sont plus jamais affichés. Laissez un champ secret vide pour conserver sa valeur enregistrée.',
+      editConfirm: 'Enregistrer les modifications',
+      saving: 'Enregistrement…',
+      updated: 'Élément enregistré mis à jour',
+      keepSecretPlaceholder: 'Laisser vide pour conserver',
+      editUnsupported:
+        'Cette version de Hermes ne peut pas encore modifier les éléments enregistrés. Mettez Hermes à jour, ou supprimez cet élément et ajoutez-le de nouveau.',
       otpField: "Clé d'authentificateur",
       otpPlaceholder: 'Secret Base32 ou lien otpauth://',
       otpHint:
@@ -1258,6 +1306,7 @@ export const frOverrides = {
         }
       },
       stt: {
+        language: 'Langue parlée',
         enabled: 'Reconnaissance vocale',
         echoTranscripts: 'Réémettre les transcriptions',
         provider: 'Fournisseur de reconnaissance vocale',
@@ -1455,6 +1504,7 @@ export const frOverrides = {
         }
       },
       stt: {
+        language: 'La langue que vous parlez, transmise à chaque fournisseur de transcription comme indice (en, es, …). Laissez vide pour la détection automatique.',
         enabled: 'Activer la transcription vocale locale ou via fournisseur.',
         echoTranscripts: 'Publier la transcription brute 🎙️ des messages vocaux dans la conversation.',
         elevenlabs: {
@@ -1563,6 +1613,7 @@ export const frOverrides = {
         'La zone de notification est indisponible. Les fenêtres seront réduites et fermées normalement. Désactivez puis réactivez cette option pour réessayer.',
       none: 'Aucun',
       noneParen: '(aucun)',
+      builtinEngine: 'Intégré',
       builtinOnly: 'Intégré uniquement',
       notSet: 'Non défini',
       commaSeparated: 'valeurs séparées par des virgules',
@@ -1705,7 +1756,7 @@ export const frOverrides = {
       kindSsh: 'SSH',
       kindLocalDesc: "L'environnement Hermes géré par cette application.",
       kindRemoteDesc: 'Une gateway Hermes accessible en HTTP(S), par le LAN, Tailscale ou Internet.',
-      kindCloudDesc: 'Une instance hébergée découverte via votre compte Hermes Cloud.',
+      kindCloudDesc: 'Une machine Hermes Cloud, enregistrée automatiquement une fois connecté.',
       kindSshDesc: 'Une installation Hermes accessible en SSH.',
       labelTitle: 'Nom',
       labelDesc:
@@ -1727,7 +1778,7 @@ export const frOverrides = {
       localAddHint:
         "La connexion locale est indisponible : la connexion gérée existe déjà (il ne peut y en avoir qu'une).",
       cloudAddHint:
-        "Astuce : connectez-vous à Hermes Cloud ci-dessus pour découvrir automatiquement vos agents — utilisez ce formulaire uniquement pour enregistrer manuellement l'URL d'une instance connue.",
+        "Astuce : connectez-vous à Hermes Cloud ci-dessus pour ajouter automatiquement vos machines — utilisez ce formulaire uniquement pour enregistrer manuellement l'URL d'une machine connue.",
       save: 'Enregistrer la connexion',
       saving: 'Enregistrement…',
       cancel: 'Annuler',
@@ -1772,41 +1823,9 @@ export const frOverrides = {
       cloudTitle: 'Hermes Cloud',
       cloudDesc:
         "Connectez-vous une fois à Hermes Cloud et choisissez parmi les agents de votre compte — pas d'URL à coller.",
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Se connecter à Hermes Cloud',
-      cloudSignedIn: 'Connecté à Hermes Cloud',
-      cloudNeedsSignIn: 'Connectez-vous à Hermes Cloud pour découvrir les agents de votre compte.',
-      cloudSignedInDesc:
-        'Vous êtes connecté. Choisissez un agent ci-dessous ; la session se rafraîchit automatiquement.',
-      cloudAgentsTitle: 'Vos agents',
-      cloudOrgPickerTitle: 'Choisir une organisation',
-      cloudOrgSelect: 'Sélectionner',
-      cloudOrgChange: "Changer d'organisation",
-      cloudOrgRole: role => `Rôle : ${role}`,
-      cloudLoadingAgents: 'Chargement de vos agents…',
-      cloudNoAgents: {
-        before: 'Aucun agent trouvé sur ce compte… Créez-en un dans le ',
-        linkText: 'portail Nous',
-        after: ', puis actualisez.'
-      },
-      cloudRefresh: 'Actualiser',
-      cloudConnect: 'Connecter',
-      cloudSavedTitle: 'Gateways Cloud enregistrés',
-      cloudSavedDesc:
-        'Utilisez un gateway enregistré sans modifier celui par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser le gateway',
-      cloudActive: 'Actif dans cette fenêtre',
-      cloudConnecting: 'Connexion…',
-      cloudDiscoverFailed: 'Impossible de charger vos agents Hermes Cloud',
+      ...frCloudSignIn,
       cloudConnectFailed: 'Impossible de se connecter à cet agent',
       cloudSignInFailed: 'Échec de la connexion à Hermes Cloud',
-      cloudSignedOutTitle: 'Déconnecté de Hermes Cloud',
-      cloudSignedOutMessage: 'Session Hermes Cloud effacée.',
-      cloudConnectedTitle: 'Connecté',
-      cloudConnectedPill: 'Connecté',
-      cloudConnectedTo: name => `Connecté à ${name}.`,
-      cloudAgentProvisioning: 'Provisionnement…',
-      cloudStatusLabel: status => `État : ${status}`,
       remoteUrlTitle: 'URL distante',
       remoteUrlDesc:
         'URL de base du backend de tableau de bord distant. Les préfixes de chemin sont pris en charge, par exemple /hermes.',
@@ -1912,7 +1931,16 @@ export const frOverrides = {
     keys: {
       loading: 'Chargement des clés API et des identifiants...',
       failedLoad: 'Échec du chargement des clés API',
-      empty: 'Rien configuré dans cette catégorie pour le moment.'
+      empty: 'Rien configuré dans cette catégorie pour le moment.',
+      customTitle: 'Clés personnalisées',
+      customHint:
+        'Variables d\'environnement du .env que Hermes ne définit pas lui-même. Utilisez-les pour des skills, des scripts, des serveurs MCP ou vos propres outils.',
+      addCustomKey: 'Ajouter une clé personnalisée',
+      customKeyName: 'Nom de la variable',
+      customKeyNamePlaceholder: 'ex. MY_SERVICE_API_KEY',
+      customKeyExists: 'Une variable portant ce nom existe déjà.',
+      invalidKeyName: 'Utilisez uniquement des lettres, des chiffres et des tirets bas (doit commencer par une lettre ou un tiret bas).',
+      add: 'Ajouter'
     },
     search: {
       placeholder: 'Rechercher dans tous les paramètres…',
@@ -2391,6 +2419,9 @@ export const frOverrides = {
       nousAuthFailed: "La connexion au portail Nous n'a pas été terminée",
       nousAuthFailedMessage: 'Réessayez.',
       nousAuthTryAgain: 'Réessayer',
+      oauthAuthDoneTitle: provider => `${provider} connecté`,
+      oauthAuthDoneMessage: 'Connexion terminée. Ce backend est prêt à être utilisé.',
+      oauthAuthFailed: provider => `La connexion à ${provider} n’a pas abouti`,
       noApiKeyRequired: 'Aucune clé API requise.',
       postSetupHint: step =>
         `Ce backend nécessite une installation unique (${step}). S'exécute sur cette machine — peut prendre quelques minutes.`,
@@ -2623,6 +2654,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',
       uninstallTip: (name: string, profile: string) => `Désinstaller ${name} de ${profile}`,
@@ -2970,15 +3002,24 @@ export const frOverrides = {
       backupDesc: 'Archiver en zip la configuration, les mémoires, les skills et les sessions',
       debugShare: 'Partage de débogage',
       debugShareDesc:
-        'Téléverser un résumé (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal), obtenir un lien partageable (auto-suppression après 6h)',
-      debugShareConfirm: 'Téléverser le rapport de débogage vers un paste public ?',
+        'Envoyer un paquet de débogage avec les journaux complets en privé à l’équipe Nous (pas de paste public ; suppression automatique après 14 jours)',
+      debugShareConfirm: 'Envoyer le rapport de débogage en privé à l’équipe Nous ?',
       debugShareConfirmDesc:
-        'Téléverse un résumé vers un service de paste public : versions de Hermes, de Python et du système, noms des plateformes connectées et des toolsets, clés de configuration (sans valeurs) et compteurs d’avertissements/erreurs. Il ne contient aucune ligne de journal ni texte de message. Les pastes sont supprimés automatiquement après 6 heures ; si paste.rs est injoignable, le service de secours dpaste.com les garde publics 1 jour et ils ne peuvent pas être supprimés plus tôt.',
-      debugShareRunning: 'Téléversement du rapport de débogage...',
-      debugShareLinks: 'Liens de partage',
+        'Téléverse un paquet de débogage vers le stockage interne de Nous, pas vers un paste public. Il contient des informations système (OS, versions de Python et de Hermes, fournisseur, clés d’API configurées, jamais les clés elles-mêmes) et les journaux complets de l’agent, du service Hermes et du Desktop (jusqu’à 512 Ko chacun, plus les journaux de mise à jour s’ils existent), qui contiennent probablement du contenu de conversation, des sorties d’outils et des chemins de fichiers. Les secrets sont masqués avant l’envoi. Seuls le personnel de Nous et les modérateurs Discord autorisés peuvent le consulter, et il est supprimé automatiquement après 14 jours.',
+      debugShareSend: 'Envoyer à Nous',
+      debugShareRunning: 'Envoi à Nous...',
+      debugShareSent: 'Envoyé en privé à l’équipe Nous',
+      debugShareSentDesc:
+        'Seul le personnel de Nous peut ouvrir ce lien. Partagez-le, ou l’identifiant de référence, dans votre fil d’assistance. Le paquet est supprimé automatiquement après 14 jours.',
+      debugShareViewLink: 'Lien réservé à l’équipe',
+      debugShareReference: 'Identifiant de référence',
       debugShareFailed: 'Échec du partage de débogage',
+      debugShareBackendTooOld:
+        'Non envoyé : le Hermes auquel cette app est connectée est trop ancien pour le partage de débogage privé. Mettez Hermes à jour sur cette machine, puis réessayez.',
       copyLink: 'Copier le lien',
       linkCopied: 'Lien copié',
+      copyId: 'Copier l’identifiant',
+      idCopied: 'Identifiant de référence copié',
       curator: 'Curateur de skills',
       curatorDesc: 'Revue en arrière-plan qui archive les skills agent obsolètes',
       curatorPaused: 'En pause',
@@ -3537,6 +3578,7 @@ export const frOverrides = {
     failedDelete: 'Échec de la suppression du profil',
     failedCopy: 'Échec de la copie de la commande de configuration',
     failedLoadSoul: 'Échec du chargement de SOUL.md',
+    unfinishedDelete: 'Suppression inachevée',
     failedSaveSoul: "Échec de l'enregistrement de SOUL.md",
     failedCreate: 'Échec de la création du profil',
     failedRename: 'Échec du renommage du profil'
@@ -3761,6 +3803,9 @@ export const frOverrides = {
       profile: 'Profil',
       project: 'Projet',
       archived: 'Archivées',
+      source: 'Source',
+      hideMessagingChats: 'Masquer les discussions de messagerie',
+      messagingChatsHidden: 'Discussions de messagerie masquées',
       resetToDefaults: 'Rétablir les valeurs par défaut',
       expandAll: 'Tout déplier',
       collapseAll: 'Tout replier',
@@ -3852,6 +3897,7 @@ export const frOverrides = {
       copyId: "Copier l'ID",
       export: 'Exporter',
       branchFrom: 'Branche',
+      branchTag: branch => `branche ${branch}`,
       rename: 'Renommer',
       archive: 'Archiver',
       unarchive: 'Restaurer',
@@ -3860,6 +3906,8 @@ export const frOverrides = {
       hideTabBar: "Masquer la barre d'onglets",
       openInNewTab: 'Ouvrir dans un nouvel onglet',
       openInSplit: 'Ouvrir en split',
+      alreadyOpen: 'Déjà ouvert',
+      openInNewTabAlreadyOpen: 'Ouvrir dans un nouvel onglet, indisponible, déjà ouvert',
       copyIdFailed: "Impossible de copier l'ID de session",
       sessionActions: 'Actions de session',
       sessionRunning: 'Session en cours',
@@ -4169,6 +4217,7 @@ export const frOverrides = {
     todos: (done, total) => `Tâches ${done}/${total}`,
     previousTodos: (done, total) => `Tâches précédentes ${done}/${total}`,
     running: 'En cours',
+    tasksRunning: count => `${count} tâche${count === 1 ? '' : 's'} en cours`,
     stop: 'Arrêter',
     dismiss: 'Rejeter',
     exit: code => `sortie ${code}`,
@@ -4836,6 +4885,7 @@ export const frOverrides = {
       toggleVersion: 'Version et mises à jour',
       toggleFreeTier: 'Offre gratuite',
       toggleWorkspace: 'Espace de travail',
+      moreProjects: 'Autres projets',
       cacheHitRateTitle:
         'Taux de cache des prompts pour cette session — les tokens en cache coûtent moins cher, un taux élevé est donc plus économique',
       tokensPerSecondTitle: 'Tokens de sortie par seconde, moyenne calculée sur les 10 derniers appels au modèle',
@@ -4951,6 +5001,8 @@ export const frOverrides = {
       'La passerelle sur laquelle ce terminal tournait a été supprimée ; il ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     addToChat: 'Ajouter à la conversation'
@@ -5028,6 +5080,12 @@ export const frOverrides = {
     advanced: {
       label: 'Avancé',
       description: 'Pour les développeurs. Terminal, fichiers, diffs, barre d’état et dispositions, selon vos réglages.'
+    },
+    actions: {
+      switchToAdvanced: 'Passer au mode Avancé',
+      switchToSimple: 'Passer au mode Simple',
+      currentlySimple: 'Mode Simple actif',
+      currentlyAdvanced: 'Mode Avancé actif'
     }
   },
   zones: {
@@ -5115,6 +5173,14 @@ export const frOverrides = {
       loadingResponse: 'Hermes charge une réponse',
       loadingLocalModel: model => `Chargement de ${model} en mémoire`,
       processingPrompt: "Traitement de l'invite",
+      waitingForModel: model => `En attente de ${model}`,
+      waitingForResponse: 'En attente de réponse',
+      waitingFirstToken: model => `En attente de ${model} · premier jeton`,
+      waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
+      waitingSlowResponse: 'Plus long que d’habitude',
+      stillThinking: 'Toujours en réflexion',
+      reviewingToolOutput: 'Analyse de la sortie de l’outil',
+      continuingWithModel: model => `Reprise avec ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5123,6 +5189,8 @@ export const frOverrides = {
       thought: 'A réfléchi',
       thoughtBriefly: 'A réfléchi brièvement',
       thoughtFor: duration => `A réfléchi pendant ${duration}`,
+      worked: 'A travaillé',
+      workedFor: duration => `A travaillé pendant ${duration}`,
       turnDuration: duration => `Ce tour a duré ${duration}`,
       today: time => `Aujourd'hui, ${time}`,
       yesterday: time => `Hier, ${time}`,
@@ -5134,7 +5202,7 @@ export const frOverrides = {
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
       responseStopped: 'Réponse interrompue',
-      ...frErrorLayers,
+      ...frErrorCard,
       errorCodes: {
         ...frErrorCodes,
         auth: {
@@ -5256,7 +5324,7 @@ export const frOverrides = {
         },
         free_tier_rate_limited: {
           title: 'Quota gratuit épuisé',
-          body: 'Il sera bientôt renouvelé. Connectez-vous avec un compte Nous gratuit pour obtenir un quota plus élevé.'
+          body: 'Connectez-vous ou inscrivez-vous sur Nous Portal pour continuer, ou connectez un autre fournisseur.'
         },
         free_tier_at_capacity: {
           title: 'Offre gratuite très sollicitée',
@@ -5320,6 +5388,7 @@ export const frOverrides = {
       errorRetryScheduledCancel: 'Annuler',
       errorStartNewSession: 'Démarrer une nouvelle session',
       errorSwitchProvider: 'Changer de fournisseur',
+      errorConnectProvider: 'Utiliser un autre fournisseur',
       errorChooseModel: 'Choisir un modèle',
       errorCompressConversation: 'Compresser la conversation',
       errorCompressFailed: 'Impossible de compresser la conversation',
@@ -5327,7 +5396,7 @@ export const frOverrides = {
       errorOpenHermesFolderFailed: "Impossible d'ouvrir le dossier Hermes",
       errorUpdateApiKey: 'Mettre à jour la clé API',
       errorSignInAgain: provider => `Se reconnecter à ${provider}`,
-      errorSignInFreeTier: 'Se connecter avec un compte Nous',
+      errorSignInFreeTier: 'Se connecter ou s’inscrire sur Nous Portal',
       errorOauthExpired: provider =>
         `Votre connexion à ${provider} a expiré ou a été révoquée. Reconnectez-vous pour continuer la conversation.`,
       errorOpenLogs: 'Ouvrir les journaux',
@@ -5343,6 +5412,11 @@ export const frOverrides = {
       copyFullResponse: 'Copier la réponse complète',
       readAloudFullResponseHint: 'Maj+clic : lire la réponse complète',
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
+      failedTurnRetry: {
+        before: "Votre requête n'a pas été traitée. ",
+        action: 'Renvoyez-la',
+        after: " si vous voulez toujours que je l'exécute."
+      },
       editMessage: 'Modifier le message',
       expandMessage: 'Développer le message',
       pinPrompts: 'Épingler les messages',
@@ -5408,6 +5482,16 @@ export const frOverrides = {
       toolCount: count => (count === 1 ? '1 outil' : `${count} outils`),
       launchCommand: target => `Exécute : ${target}`,
       launchRemote: target => `Se connecte à : ${target}`,
+      updateTitle: 'Mettre à jour des serveurs MCP',
+      updated: server => `${server} mis à jour`,
+      disableTitle: 'Désactiver des serveurs MCP',
+      removeTitle: 'Supprimer des serveurs MCP',
+      updateAction: 'Mettre à jour',
+      disableAction: 'Désactiver',
+      removeAction: 'Supprimer',
+      disabled: server => `${server} désactivé`,
+      removed: server => `${server} supprimé`,
+      launchPrevious: target => `Précédent : ${target}`,
       launchEnv: keys => `Environnement : ${keys}`,
       launchCwd: dir => `Dossier de travail : ${dir}`,
       envRequired: "Renseignez d'abord les identifiants requis",
@@ -5729,6 +5813,8 @@ export const frOverrides = {
     openImage: "Ouvrir l'image",
     downloadImage: "Télécharger l'image",
     savingImage: "Enregistrement de l'image en cours",
+    previousImage: 'Image précédente',
+    nextImage: 'Image suivante',
     imagePreviewFailed: "Échec de l'aperçu de l'image",
     imageAttach: 'Image jointe',
     imageWriteFailed: "Échec de l'écriture de l'image sur le disque.",

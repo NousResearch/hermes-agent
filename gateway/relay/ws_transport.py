@@ -1,7 +1,7 @@
 """Production WebSocket RelayTransport — the gateway's live link to the connector.
 
 The gateway dials OUT to the connector's relay endpoint and speaks the
-newline-delimited JSON frame protocol of ``website/docs/developer-guide/relay-connector-contract.md``:
+newline-delimited JSON frame protocol of ``apps/docs/content/en/developer-guide/relay-connector-contract.md``:
 gateway -> connector: hello, outbound, interrupt, going_idle, inbound_ack;
 connector -> gateway: descriptor, inbound, outbound_result, interrupt_inbound,
 going_idle_ack, passthrough_forward. Outbound calls block on a per-request future
@@ -20,19 +20,43 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.session import SessionSource
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
+from hermes_cli.urllib_security import require_tls_or_loopback
 
 logger = logging.getLogger(__name__)
 
 try:  # lazy/optional dep — mirrors gateway/platforms/feishu.py
     import websockets
+    from websockets.asyncio.client import ClientConnection as _ClientConnection
+
+    class _LoopbackConnect(websockets.connect):
+        async def create_connection(self):
+            # websockets updates uri between redirects, but reuses the same connect object.
+            self.proxy = True if self.uri.lower().startswith("wss://") else None
+            return await super().create_connection()
+
 except ImportError:  # pragma: no cover - exercised only when the extra is absent
     websockets = None  # type: ignore[assignment]
+    _ClientConnection = object  # type: ignore[assignment,misc]
 
 WEBSOCKETS_AVAILABLE = websockets is not None
+
+
+class _TlsOrLoopbackHops(_ClientConnection):  # type: ignore[misc,valid-type]
+    """Connection for a credentialed dial: every handshake carries the bearer, and websockets
+    re-sends it on each redirect hop. It only refuses wss:// -> ws://, so a hop to plaintext
+    ws:// off loopback is refused here, after the TCP connect and before the request."""
+
+    async def handshake(self, *args: Any, **kwargs: Any) -> None:
+        uri = self.protocol.uri
+        if not uri.secure and not is_loopback_host(uri.host):
+            raise ConnectionError(
+                f"relay redirect to ws://{uri.host} refused: credentials go only over wss:// or to localhost")
+        await super().handshake(*args, **kwargs)
 
 _HANDSHAKE_TIMEOUT_S = 30.0
 _OUTBOUND_TIMEOUT_S = 30.0
@@ -476,6 +500,11 @@ class WebSocketRelayTransport:
         headers = self._upgrade_headers()
         if not headers and not self._handshake_succeeded and self._url in _CREDENTIALS_REQUIRED_URLS:
             raise RelayCredentialsMissing(_credentials_missing_message())
+        if headers:
+            try:
+                require_tls_or_loopback(self._url)
+            except ValueError as exc:
+                raise ConnectionError(f"relay not dialed with credentials: GATEWAY_RELAY_URL {exc}") from exc
         self._dialed_without_credentials = not headers
         # A handshake() still waiting on an earlier dial (its socket dropped before the
         # descriptor; this is the supervisor's re-dial) waits on this one: keep its future,
@@ -496,9 +525,15 @@ class WebSocketRelayTransport:
         # walk over AAAA then A): race IPv6/IPv4 so a blackholed IPv6 route costs
         # 250 ms, not the connect timeout (#114265).
         kwargs: dict[str, Any] = {"ping_interval": 30, "ping_timeout": 60, "happy_eyeballs_delay": 0.25}
+        connect = websockets.connect  # ty: ignore[missing-union-attribute]  # __init__ refuses without websockets
         if headers:
             kwargs["additional_headers"] = headers
-        self._ws = await websockets.connect(self._url, **kwargs)  # type: ignore[union-attr]
+            kwargs["create_connection"] = _TlsOrLoopbackHops
+            if self._url.lower().startswith("ws://"):
+                # Plaintext is allowed only to loopback (checked above): dial it directly so
+                # the bearer never reaches an HTTP proxy in clear text.
+                connect = _LoopbackConnect
+        self._ws = await connect(self._url, **kwargs)
         if self._auth_retry_pending:
             # The upgrade was ACCEPTED, so this connection's freshly minted token
             # reached an auth outcome: it is the fresh-token retry generation. A

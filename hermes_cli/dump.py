@@ -10,8 +10,10 @@ from pathlib import Path
 from hermes_cli.config import get_hermes_home, get_env_path, get_project_root, load_config
 from hermes_cli.credential_presence import pool_holds_credential_for
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.profile_env import load_env_file
 from hermes_constants import display_hermes_home
 from hermes_platform.resolver.git import inspect_git
+from agent.secret_scope import UnscopedSecretError, get_secret
 from agent.skill_utils import is_excluded_skill_path
 from datetime import UTC
 
@@ -25,22 +27,8 @@ def _dotenv_key_names() -> set[str]:
     mismatch (the exact trap behind #48504-style "no web_search" reports: key exported in the shell, absent
     from .env, invisible to the launchd backend).
     """
-    try:
-        env_path = get_env_path()
-        text = env_path.read_text(encoding="utf-8-sig", errors="ignore")
-    except (OSError, UnicodeError):
-        return set()
-    names: set[str] = set()
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.lower().startswith("export "):
-            line = line[len("export "):].lstrip()
-        name, _, value = line.partition("=")
-        if name.strip() and value.strip().strip("'\""):  # a bare `KEY=` is effectively unset for the backend
-            names.add(name.strip())
-    return names
+    # A bare `KEY=` is effectively unset for the backend.
+    return {name for name, value in load_env_file(get_env_path()).items() if value.strip()}
 
 
 def _git_output(project_root: Path, *args: str) -> str:
@@ -267,11 +255,22 @@ def _effective_terminal_backend(config: dict) -> str:
     return config_backend
 
 
+def _scoped_env(name: str) -> str:
+    """*name* as the profile being dumped sees it: the bound secret scope when a caller serves a
+    profile (the System page's ``?profile=`` debug share), else ``os.environ`` as before. Inside a
+    multi-profile process ``os.getenv`` holds the LAUNCH profile's values, so reading it there
+    would report another profile's keys and platforms; an unscoped read there fails closed."""
+    try:
+        return get_secret(name) or ""
+    except UnscopedSecretError:
+        return ""
+
+
 def _api_key_lines(show_keys: bool) -> list[str]:
     dotenv_keys = _dotenv_key_names()
     lines = []
     for env_var, label in _API_KEYS:
-        val = os.getenv(env_var, "")
+        val = _scoped_env(env_var)
         display = _redact(val) if show_keys and val else ("set" if val else "not set")
         # Set in this shell but absent from ~/.hermes/.env: a managed backend loads .env, not the login
         # shell, so it likely can't see this key — flag it so support doesn't chase a phantom "configured".
@@ -309,7 +308,7 @@ def run_dump(args):
     except Exception:
         profile = "(default)"
     toolsets = config.get("toolsets", ["hermes-cli"])
-    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if os.getenv(env)]
+    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if _scoped_env(env)]
     lines = [
         "--- hermes dump ---",
         f"version:          {_version_line(project_root)}",

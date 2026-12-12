@@ -327,3 +327,54 @@ def test_the_field_contract_has_one_source():
     css = f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-control); }}"
     assert _structure(css) == ["field-contract-scattered"]
     assert _structure(css, "app/redesign/portal-controls.css") == []
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        # Exact #165125 regression: descendant :has() inside :not() on [data-contrib-shell].
+        ":root[data-shell='portal'] [data-contrib-shell]:not(:has([data-slot='global-nav'])) [data-slot='layout-cover'] { margin: 0; }",
+        ":root:has([data-active]) .foo { color: red; }",
+        ".portal:root:has(.x) { color: red; }",
+        "html:has(.modal-open) body { overflow: hidden; }",
+        "body:not(:has(.banner)) main { padding: 0; }",
+        "[data-slot='layout-cover']:has(.banner) { margin-top: 0; }",
+        "[data-slot = 'layout-cover']:has(.nav) { margin-top: 0; }",
+        "[data-slot='layout-cover' i]:has(.nav) { margin-top: 0; }",
+        "[data-slot~='layout-cover']:has(.nav) { margin-top: 0; }",
+        "[data-slot='layout-cover']:has(+ [data-slot='developer-rail'], .bad) { margin: 0; }",
+        # Sibling combinator followed by a descendant/child combinator still walks a subtree.
+        "[data-slot='layout-cover']:has(+ [data-slot='developer-rail'] .active) { margin: 0; }",
+        "[data-slot='layout-cover']:has(+ .rail > .item) { margin: 0; }",
+        "[data-slot='aui_thread-viewport']:has(.streaming) { opacity: 1; }",
+        "[data-tree-split]:has(> .child) { gap: 0; }",
+        ":is([data-contrib-shell], .x):has(.y) { margin: 0; }",
+        # CSS nesting attaching &:has(...) onto a root/shell ancestor.
+        "[data-contrib-shell] { &:has([data-slot='global-nav']) { margin: 0; } }",
+        # Token-exempt comments do not silence the shell performance check.
+        "/* token-exempt: optical offset */ body:has(.banner) { margin: 3px; }",
+    ],
+)
+def test_shell_ancestor_has_flags_subtree_scanners(css):
+    assert [f.kind for f in GUARD.shell_has_findings("app/redesign/portal-shell.css", css)] == ["shell-ancestor-has"]
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        # Direct single-sibling :has(+ / ~) on layout-cover does not scan descendants.
+        ":root[data-shell='portal'] [data-slot='layout-cover']:has(+ [data-slot='developer-rail']) { margin-inline-end: 0; }",
+        # Class/attribute/negated references to `body` or `:root` are not shell subjects.
+        ".body:has(.badge) { opacity: 1; }",
+        "[data-slot='body']:has(.x) { opacity: 1; }",
+        ".row:not(body):has(.badge) { opacity: 1; }",
+        ":where(:root[data-shell='portal'] .card):has(.icon) { padding: 0; }",
+        # :root as an earlier ancestor, :has() scoped to a small descendant leaf control.
+        ":root[data-shell='portal'] [data-slot='composer-surface']:has(> .portal-composer-edge) { border: 0; }",
+        ":root[data-shell='portal'] .portal-session-item:has(.portal-row-action[data-state='open']) { opacity: 1; }",
+        # Static attribute replacement for [data-contrib-shell].
+        ":root[data-shell='portal'] [data-contrib-shell][data-auxiliary-window] [data-slot='layout-cover'] { margin: 0; }",
+    ],
+)
+def test_shell_ancestor_has_allows_sibling_and_leaf_selectors(css):
+    assert GUARD.shell_has_findings("app/redesign/portal-shell.css", css) == []

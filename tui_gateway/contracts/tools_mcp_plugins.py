@@ -647,6 +647,17 @@ class PluginsAction(WireEnum):
     check = "check"
 
 
+class PluginCapabilityConsent(Params):
+    sha: str
+    hash: str
+
+
+class PluginCapabilityDisclosure(Result):
+    declared: list[str]
+    hash: str
+    descriptions: dict[str, str]
+
+
 class PluginsManageParams(ProfileParams):
     """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
     (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
@@ -671,6 +682,7 @@ class PluginsManageParams(ProfileParams):
     force: bool | None = None
     ref: str | None = None
     inspected_sha: str | None = None
+    capability_consent: PluginCapabilityConsent | None = None
     accept_capabilities: bool | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
@@ -900,6 +912,7 @@ class PluginsManageResult(Result):
     missing_env: list[str] | None = None
     # ``install`` → the manifest's ``python_dependencies`` the installer applied (``[]`` when none).
     python_dependencies: list[str] | None = None
+    capabilities: PluginCapabilityDisclosure | None = None
     # ``install`` from the catalog → the entry's informational ``known_issues`` (``[]`` when none).
     known_issues: list[str] | None = None
     after_install_path: str | None = None

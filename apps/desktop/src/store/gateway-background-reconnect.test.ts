@@ -110,13 +110,17 @@ class NetworkSocket extends EventTarget {
     }, 1)
   }
 
-  private finishClose(code: number): void {
+  relayClose(code: number, reason: string): void {
+    setTimeout(() => this.finishClose(code, reason), 1)
+  }
+
+  private finishClose(code: number, reason = ''): void {
     if (this.readyState === NetworkSocket.CLOSED) {
       return
     }
 
     this.readyState = NetworkSocket.CLOSED
-    this.dispatchEvent(new CloseEvent('close', { code, wasClean: code === 1000 }))
+    this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean: code === 1000 }))
   }
 }
 
@@ -324,4 +328,28 @@ describe('background remote turn reconnect', () => {
       expect(sockets.filter(socket => socket.url === remoteUrl)).toHaveLength(2)
     }
   )
+
+  it.each([
+    { code: 4513, reason: 'gateway_unavailable: starting' },
+    { code: 4514, reason: 'gateway_lost' }
+  ])('logs relay close $code and runs reconnect backoff to reopen the secondary', async ({ code, reason }) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const opened = openGatewayForAgent(owner.connectionId, owner.profile)
+    await vi.advanceTimersByTimeAsync(10)
+    await opened
+
+    const initial = sockets.filter(socket => socket.url === remoteUrl)[0]
+    expect(initial.readyState).toBe(NetworkSocket.OPEN)
+
+    initial.relayClose(code, reason)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`code=${code}`))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(reason))
+
+    // Backoff timer runs and opens a replacement socket.
+    await vi.advanceTimersByTimeAsync(5_000)
+    const after = sockets.filter(socket => socket.url === remoteUrl)
+    expect(after).toHaveLength(2)
+    expect(after[1].readyState).toBe(NetworkSocket.OPEN)
+  })
 })

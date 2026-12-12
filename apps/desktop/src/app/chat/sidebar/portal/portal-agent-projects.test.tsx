@@ -1,15 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useStore } from '@nanostores/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
+import { AppContextMenu } from '@/app/context-menu/app-context-menu'
+import { $contextMenu } from '@/app/context-menu/store'
+import { StableNavigateProvider } from '@/app/stable-navigate'
+import { ConfirmHost } from '@/components/confirm-host'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $confirmRequest } from '@/store/confirm'
 import type * as GatewayStore from '@/store/gateway'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
+import { $portalProjectTrees, setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -22,9 +33,15 @@ import {
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
+import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
+import type { SidebarSessionGroup } from '../projects/workspace-groups'
+import { SimplifiedSessionList } from '../simplified-session-list'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { PortalAgentProjects } from './portal-agent-projects'
@@ -51,9 +68,12 @@ const remoteAgent = {
 function renderProjectList(opts: {
   owner?: { connectionId: null | string; profile: string }
   agent?: SimplifiedAgent
-  onResume?: (id: string, row: SessionInfo) => void
+  onResume?: (id: string, row?: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  onNewSessionSplit?: NewSessionSplitHandler
+  /** Render the project chats through the real row list, tag pills included. */
+  sessionRows?: boolean
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -70,9 +90,10 @@ function renderProjectList(opts: {
       agentProjects: entry,
       allAgentSessionsById: new Map(),
       archivedIds: new Set(),
-      backendEntry: cache[portalProjectCacheKey(owner, project.id)],
+      backendEntry: portalProjectSessionsEntry(project, owner, cache, $portalLocalProjectSessions.get()),
       isPinned: () => false,
       loadedProjectSessions: [],
+      owner,
       project,
       removedIds: new Set(),
       searching: false
@@ -89,31 +110,57 @@ function renderProjectList(opts: {
     projectCounts.set(projectId, sessions.length)
   }
 
-  return render(
+  const list = (
     <TooltipProvider>
       <PortalAgentProjects
         agent={opts.agent ?? remoteAgent}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
+        onNewSessionSplit={opts.onNewSessionSplit}
         owner={owner}
         projectCounts={projectCounts}
         projectFailed={projectFailed}
         projectHydrated={projectHydrated}
         projectLoading={projectLoading}
         projects={entry.projects}
-        renderChats={chats => (
-          <div>
-            {chats.map(chat => (
-              <button key={chat.id} onClick={() => opts.onResume?.(chat.id, chat)} type="button">
-                {chat.title}
-              </button>
-            ))}
-          </div>
-        )}
+        renderChats={(chats, worktreeTags) =>
+          opts.sessionRows ? (
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              branchTags={worktreeTags}
+              onArchiveSession={() => {}}
+              onBranchSession={() => {}}
+              onDeleteSession={() => {}}
+              onResumeSession={(id, row) => opts.onResume?.(id, row)}
+              onUpdate={() => {}}
+              pinnedIds={new Set()}
+              sessions={chats}
+            />
+          ) : (
+            <div>
+              {chats.map(chat => (
+                <button key={chat.id} onClick={() => opts.onResume?.(chat.id, chat)} type="button">
+                  {chat.title}
+                </button>
+              ))}
+            </div>
+          )
+        }
         searching={false}
         sessionsByProject={sessionsByProject}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
+  )
+
+  return render(
+    opts.sessionRows ? (
+      <MemoryRouter>
+        <StableNavigateProvider>{list}</StableNavigateProvider>
+      </MemoryRouter>
+    ) : (
+      list
+    ),
     opts.wrapper ? { wrapper: opts.wrapper } : undefined
   )
 }
@@ -121,15 +168,30 @@ function renderProjectList(opts: {
 beforeEach(() => {
   window.localStorage.clear()
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   $portalAgentProjects.set({})
+  $portalLocalProjectSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
+  $portalProjectTrees.set({})
   $portalProjectOrderByAgent.set({})
+  $projectTree.set([])
   requestGatewayForAgent.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 afterEach(() => {
+  $contextMenu.set(null)
   cleanup()
+  previewInterfaceMode(null)
+  $portalProjectTrees.set({})
+  $projectTree.set([])
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
+  $confirmRequest.set(null)
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -290,6 +352,22 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
   })
 
+  it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local archive', 'older-1')!
+    moveSessionToPortalProject(localOwner, 'older-2', created.project.id)
+    $portalProjectExpanded.set({ [created.project.id]: false })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner
+    })
+
+    const row = screen.getByRole('button', { name: /^Local archive/i })
+    expect(row.querySelector('.portal-project-count')?.textContent).toBe('2')
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
   it('fetches immediately when a backend project is already expanded at boot', async () => {
     mergeBackendPortalProjects(remoteOwner, [
       {
@@ -353,6 +431,91 @@ describe('PortalAgentProjects (HADESK-230)', () => {
   })
 })
 
+describe('PortalAgentProjects New chat (HADESK-437)', () => {
+  const projectWithPath = () =>
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/alpha' }],
+        id: 'p_alpha',
+        name: 'Alpha',
+        primary_path: '/srv/alpha'
+      }
+    ])
+
+  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+    projectWithPath()
+    renderProjectList({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('opens the project New chat as a tab once main already holds a chat', () => {
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+
+  it('opens a pathless project’s New chat as a tab with its agent and armed project', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    createPortalProject(localOwner, 'Local scratch')
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ agent: { ...remoteAgent, connectionId: null }, onNewSessionSplit, owner: localOwner })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Local scratch' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      profile: 'default',
+      route: null
+    })
+  })
+
+  it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('always opens a new tab on a ⌘/⌃-click, even with an empty main', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }), { ctrlKey: true })
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+})
+
 describe('PortalAgentProjects reordering', () => {
   const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
   const localOwner = { connectionId: null, profile: 'default' }
@@ -411,6 +574,29 @@ describe('PortalAgentProjects reordering', () => {
     expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
   })
 
+  it('offers Reveal for a project folder only where this computer has a file manager', async () => {
+    createPortalProject(localOwner, 'Atlas', undefined, '/srv/atlas')
+    const reveal = () => screen.queryByRole('menuitem', { name: /reveal/i })
+
+    const view = renderProjectList({ agent: localAgent, owner: localOwner })
+    openMenu('Atlas')
+    expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+    expect(reveal()).toBeTruthy()
+    view.unmount()
+
+    // A Webapp tab: the folder is on the gateway serving it, and the tab cannot reveal it.
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      renderProjectList({ agent: localAgent, owner: localOwner })
+      openMenu('Atlas')
+      expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+      expect(reveal()).toBeNull()
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
+  })
+
   it('moves projects from the ⋯ menu and disables the edge moves', async () => {
     const [alphaId, betaId, gammaId] = seedProjects('Alpha', 'Beta', 'Gamma')
 
@@ -453,9 +639,7 @@ describe('PortalAgentProjects reordering', () => {
     const rendered = renderProjectList({
       agent: localAgent,
       owner: localOwner,
-      sessionsByProject: new Map([
-        [alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]
-      ])
+      sessionsByProject: new Map([[alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]])
     })
     const orderKey = agentSidebarKey(localOwner)
     const dataTransfer = transfer()
@@ -490,6 +674,121 @@ describe('PortalAgentProjects reordering', () => {
 
     expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
   })
+
+  it('right-clicking a project row opens the project context menu without bubbling to the zone fallback (HADESK-331)', async () => {
+    const [alphaId] = seedProjects('Alpha', 'Beta')
+    const parentContextMenu = vi.fn()
+
+    function LiveProjects() {
+      const projects = agentPortalProjectsFor(useStore($portalAgentProjects), localOwner).projects
+
+      return (
+        <MemoryRouter>
+          <TooltipProvider>
+            <AppContextMenu />
+            <div data-slot="context-menu-trigger" data-zone-body="sessions" onContextMenu={parentContextMenu}>
+              <PortalAgentProjects
+                agent={localAgent}
+                allAgentSessionIds={[]}
+                gatewayOpen
+                owner={localOwner}
+                projects={projects}
+                renderChats={() => null}
+                searching={false}
+                sessionsByProject={new Map()}
+              />
+              <ConfirmHost />
+            </div>
+          </TooltipProvider>
+        </MemoryRouter>
+      )
+    }
+
+    render(<LiveProjects />)
+
+    const alphaRow = item('Alpha')
+
+    fireEvent.contextMenu(alphaRow, { button: 2 })
+
+    expect(await screen.findByRole('menuitem', { name: 'New chat' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Attach folder…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Appearance' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move up' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move down' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /reload|toggle tabs|(show|hide) tabs/i })).toBeNull()
+    expect(parentContextMenu).not.toHaveBeenCalled()
+    expect($contextMenu.get()).toBeNull()
+
+    // Selecting Rename from the right-click menu keeps focus on the inline input and commits on Enter.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // While renaming, right-clicking the input opens edit verbs instead of the project menu without aborting rename,
+    // and dismissing the edit menu with Escape returns keyboard focus to the rename input (PR #165345 review).
+    fireEvent.contextMenu(input, { button: 2 })
+    expect(await screen.findByRole('menuitem', { name: /paste/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Delete project' })).toBeNull()
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect($contextMenu.get()).toBeNull())
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // Normal keyboard typing & blur commit work again once focus returns to the rename input.
+    fireEvent.change(window.document.activeElement!, { target: { value: 'Alpha Renamed' } })
+    fireEvent.blur(window.document.activeElement!)
+
+    await waitFor(() => expect(projectNames()).toEqual(['Alpha Renamed', 'Beta']))
+    expect(
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+    ).toBe('Alpha Renamed')
+
+    // Move down works from the project right-click menu too.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move down' }))
+
+    await waitFor(() => expect(projectNames()).toEqual(['Beta', 'Alpha Renamed']))
+
+    // Delete project opens its confirmation dialog from the right-click menu.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
+
+    expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
+  })
+
+  it('ignores IME composition Enter while renaming but commits on a plain Enter (HADESK-570)', async () => {
+    const [alphaId] = seedProjects('Alpha')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    fireEvent.contextMenu(item('Alpha'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'Alpha Composed' } })
+
+    // Composition commits carry isComposing or the legacy VK_PROCESSKEY keyCode;
+    // neither may double as the rename shortcut.
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    const projectName = () =>
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+
+    expect(projectName()).toBe('Alpha')
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(projectName()).toBe('Alpha Composed'))
+  })
 })
 
 it('offers the legacy project-filing import in the selected language', async () => {
@@ -512,4 +811,296 @@ it('offers the legacy project-filing import in the selected language', async () 
   expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
   expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
   expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
+})
+
+describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
+  const localOwner = { connectionId: null, profile: 'default' }
+  const localAgent = { ...remoteAgent, connectionId: null }
+  const projectPath = '/home/me/projects/hermes-agent'
+
+  const chat = (id: string, title: string, cwd: string): SessionInfo =>
+    makeSessionInfo({ cwd, id, last_active: 100, message_count: 1, started_at: 100, title })
+
+  function seedProject(groups: readonly SidebarSessionGroup[], owner = localOwner): string {
+    const created = createPortalProject(owner, 'Hermes Agent')!
+    const count = groups.reduce((n, group) => n + group.sessions.length, 0)
+
+    setPortalProjectTrees(owner, [
+      {
+        id: created.project.id,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          { groups: [...groups], id: projectPath, label: 'hermes-agent', path: projectPath, sessionCount: count }
+        ],
+        sessionCount: count
+      }
+    ])
+    $portalProjectExpanded.set({ [created.project.id]: true })
+
+    return created.project.id
+  }
+
+  function renderTagged(
+    sessions: SessionInfo[],
+    groups: readonly SidebarSessionGroup[],
+    onResume?: (id: string, row?: SessionInfo) => void
+  ) {
+    const projectId = seedProject(groups)
+
+    return renderProjectList({
+      agent: localAgent,
+      onResume,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, sessions]])
+    })
+  }
+
+  const twoLanes = (main: SessionInfo, feature: SessionInfo, kanbanLabel = 'branch') => [
+    { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] },
+    {
+      id: `${kanbanLabel}-lane`,
+      label: kanbanLabel,
+      path: `/home/me/.worktrees/${kanbanLabel}`,
+      sessions: [feature]
+    }
+  ]
+
+  it('renders name · branch tag · time for every row when Advanced spans two worktrees', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    const branchTag = screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })
+    const rowButton = screen.getByRole('button', { name: 'Feature work, branch fix-dark-mode' })
+    const row = rowButton.closest('.portal-session-row')!
+    const meta = row.querySelector('.portal-session-meta')!
+
+    // Chat name (inside its button), then the tag, then the time meta.
+    expect(rowButton.querySelector('.portal-session-title')?.textContent).toBe('Feature work')
+    expect(rowButton.compareDocumentPosition(branchTag) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(branchTag.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // The tag never becomes a button of its own; the row and its name stay the click target.
+    expect(branchTag.closest('button')).toBeNull()
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
+  })
+
+  it('shows no tags when every chat shares one worktree lane', () => {
+    const first = chat('one', 'First', '/home/me/.worktrees/fix-dark-mode')
+    const second = chat('two', 'Second', '/home/me/.worktrees/fix-dark-mode')
+
+    const { container } = renderTagged(
+      [first, second],
+      [
+        {
+          id: 'feature-lane',
+          label: 'fix-dark-mode',
+          path: '/home/me/.worktrees/fix-dark-mode',
+          sessions: [first, second]
+        }
+      ]
+    )
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+  })
+
+  it('shows no tags for a folder project with no git repo', () => {
+    const first = chat('one', 'First', '/home/me/notes')
+    const second = chat('two', 'Second', '/home/me/notes/sub')
+
+    const { container } = renderTagged(
+      [first, second],
+      [{ id: 'notes', isGit: false, label: 'notes', path: '/home/me/notes', sessions: [first, second] }]
+    )
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+  })
+
+  it('shows no tags anywhere in Simple mode', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    previewInterfaceMode('simple')
+    const { container } = renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Feature work' })).toBeTruthy()
+  })
+
+  it('gives kanban task worktrees one shared lane tag', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const taskA = chat('task-a', 'Task A', `${projectPath}/.worktrees/t_abc123`)
+    const taskB = chat('task-b', 'Task B', `${projectPath}/.worktrees/t_def456`)
+    const kanban = {
+      id: `${projectPath}::kanban`,
+      isKanban: true,
+      label: 'kanban',
+      path: `${projectPath}/.worktrees`,
+      sessions: [taskA, taskB]
+    }
+
+    const { container } = renderTagged(
+      [main, taskA, taskB],
+      [{ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] }, kanban]
+    )
+
+    expect(screen.getAllByText('kanban', { selector: '.portal-session-branch' })).toHaveLength(2)
+    expect(container.querySelectorAll('.portal-session-branch')).toHaveLength(3)
+  })
+
+  it('keeps the branch pill out of the tab order and drives its hoverable tip from row focus', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    const branchTag = screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })
+    const rowButton = screen.getByRole('button', { name: 'Feature work, branch fix-dark-mode' })
+
+    // The branch is already in the row's accessible name: the pill is visual only and adds no
+    // extra tab stop to ArrowUp/ArrowDown row focus.
+    expect(branchTag.getAttribute('aria-hidden')).toBe('true')
+    expect(branchTag.getAttribute('tabindex')).toBeNull()
+    expect(branchTag.tabIndex).toBe(-1)
+
+    // A real Tab puts the document in keyboard modality before focus lands on the row button;
+    // jsdom never matches `:focus-visible`, so state the ring Chromium would paint.
+    fireEvent.keyDown(rowButton, { key: 'Tab' })
+    const nativeMatches = rowButton.matches.bind(rowButton)
+
+    Object.defineProperty(rowButton, 'matches', {
+      configurable: true,
+      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
+    })
+
+    act(() => rowButton.focus())
+
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip.textContent).toBe('~/.worktrees/fix-dark-mode')
+    expect(tooltip.className).toContain('pointer-events-auto')
+
+    fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('reads lanes from its own owner store instead of the global active-profile tree', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const projectId = seedProject(twoLanes(main, feature, 'fix-dark-mode'))
+    const count = 2
+
+    // Decoy global tree for the active profile: one lane owns both chats, so using it would hide
+    // every tag. The local owner's own lanes must win.
+    $projectTree.set([
+      {
+        id: projectId,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          {
+            groups: [{ id: 'main-only', isMain: true, label: 'main', path: projectPath, sessions: [main, feature] }],
+            id: projectPath,
+            label: 'hermes-agent',
+            path: projectPath,
+            sessionCount: count
+          }
+        ],
+        sessionCount: count
+      }
+    ])
+
+    renderProjectList({
+      agent: localAgent,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, [main, feature]]])
+    })
+
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
+    expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
+  })
+
+  it('carries hydrated lane rows into a fresh projects.tree lane structure', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', projectPath)
+    const created = createPortalProject(localOwner, 'Hermes Agent')!
+    const projectId = created.project.id
+    const count = 2
+
+    $portalProjectExpanded.set({ [projectId]: true })
+    setPortalProjectTrees(
+      localOwner,
+      [
+        {
+          id: projectId,
+          label: 'Hermes Agent',
+          path: projectPath,
+          repos: [
+            {
+              groups: [
+                { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] },
+                { id: 'feature-lane', label: 'fix-dark-mode', path: projectPath, sessions: [feature] }
+              ],
+              id: projectPath,
+              label: 'hermes-agent',
+              path: projectPath,
+              sessionCount: count
+            }
+          ],
+          sessionCount: count
+        }
+      ],
+      true
+    )
+
+    // A full tree refresh owns the lane structure (same-root lanes share a path here), so only the
+    // carried hydrated rows can tell main and feature apart.
+    setPortalProjectTrees(localOwner, [
+      {
+        id: projectId,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          {
+            groups: [
+              { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [] },
+              { id: 'feature-lane', label: 'fix-dark-mode', path: projectPath, sessions: [] },
+              { id: 'new-lane', label: 'new-branch', path: projectPath, sessions: [] }
+            ],
+            id: projectPath,
+            label: 'hermes-agent',
+            path: projectPath,
+            sessionCount: count
+          }
+        ],
+        sessionCount: count
+      }
+    ])
+
+    renderProjectList({
+      agent: localAgent,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, [main, feature]]])
+    })
+
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
+    expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
+  })
+
+  it('keeps the row click opening its chat when the tag is clicked', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const onResume = vi.fn()
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'), onResume)
+
+    fireEvent.click(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' }))
+
+    expect(onResume).toHaveBeenCalledWith('feature-chat', expect.objectContaining({ id: 'feature-chat' }))
+  })
 })

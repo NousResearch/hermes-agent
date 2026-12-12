@@ -318,7 +318,7 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _seed_dedup(tmp_path, task_id):
-        from tools.file_tools_read_tracking import _read_tracker, _read_tracker_lock, _task_data
+        from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
         from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 
         skill_md = tmp_path / "SKILL.md"
@@ -334,7 +334,7 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _dedup_state(task_id):
-        from tools.file_tools_read_tracking import _read_tracker
+        from tools.builtin.files.tracking import _read_tracker
         from tools.skills_tool_dedup import _skill_view_tracker
 
         skill_stubbed = ("bigskill", "") in _skill_view_tracker.get(task_id, {})

@@ -41,6 +41,10 @@ class SessionEvents:
         self.durable_sequence = 0
         self._public_id = None
         self.execution = {}
+        # Active turn's ``(generation, TurnSegments)`` minted at ``message.start``; deltas and interim
+        # seals share its ``turn_id`` (tui_gateway/stream_segments.py). Read and advanced only under
+        # ``lock``, by ``SessionAuthority._stamp_claim`` and ``SessionAuthority.publish_execution``.
+        self.turn_segments = None
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
         # cannot lose a frame to a detach that races the writer thread.
         self.observers = set()

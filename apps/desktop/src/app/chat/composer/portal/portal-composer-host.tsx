@@ -20,6 +20,8 @@ interface PortalComposerHostProps {
   canSubmit: boolean
   cardWaiting: boolean
   cancelDictation: () => void
+  /** True while an IME owns the editor; the Portal placeholder must stand down. */
+  composing: boolean
   conversation: {
     levelStore: ReadableAtom<number>
     muted: boolean
@@ -41,6 +43,7 @@ interface PortalComposerHostProps {
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onQueue: () => void
@@ -69,6 +72,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       canSteer={props.canSteer}
       canSubmit={props.canSubmit}
       cardWaiting={props.cardWaiting}
+      composing={props.composing}
       conversation={{
         active: props.conversationActive,
         levelStore: props.conversation.levelStore,
@@ -96,6 +100,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       onInsertText={props.onInsertText}
       onOpenUrlDialog={props.onOpenUrlDialog}
       onPickFiles={props.onPickFiles}
+      onPickFilesOrPhotos={props.onPickFilesOrPhotos}
       onPickFolders={props.onPickFolders}
       onPickImages={props.onPickImages}
       onQueue={props.onQueue}

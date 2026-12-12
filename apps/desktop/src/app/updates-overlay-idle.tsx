@@ -20,7 +20,8 @@ import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/upd
 import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { retryBackendUpdatePreflight, setUpdateOverlayOpen, sourceUpdateChannel } from '@/store/updates'
+import { retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'
@@ -207,7 +208,7 @@ function BackendPreflightStatusFallback({
   }
 
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
       <BackendUpdatePreflightNotice
         error={backendWait.preflightError}
         forcing={backendWait.forcing}
@@ -330,7 +331,11 @@ export function UpdatesOverlayIdleView({
 
   // Only where Settings shows a selector: a custom branch or an older runtime gets the label alone.
   const details = version ? (
-    <VersionDetails channelAction={sourceUpdateChannel(status) ? changeChannel : undefined} version={version} />
+    <VersionDetails
+      channelAction={sourceUpdateChannel(status, target) ? changeChannel : undefined}
+      target={target}
+      version={version}
+    />
   ) : null
 
   // App-installer check-unknown (OS checker unavailable): NOT "no updates"
@@ -365,7 +370,7 @@ export function UpdatesOverlayIdleView({
   // check/retry actions (its "Check now" covers the old Try-again button).
   if (!status.supported || status.error || !updateAvailable) {
     return (
-      <div className="grid gap-4 px-6 pb-6 pt-1 pr-8">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 px-6 pb-6 pt-1 pr-8">
         <VersionHero
           renderHeading={heading => (
             <DialogTitle className="text-lg font-semibold tracking-tight">{heading}</DialogTitle>
@@ -445,7 +450,7 @@ export function UpdatesOverlayIdleView({
   }
 
   return (
-    <div className="grid gap-5 px-6 pb-6 pt-7 pr-8">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 px-6 pb-6 pt-7 pr-8">
       <div className="flex flex-col items-center gap-3 text-center">
         <BrandMark className="size-16" />
 

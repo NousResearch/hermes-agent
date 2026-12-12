@@ -189,6 +189,7 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
     if env is None:
         return None
     from hermes_cli.profiles import get_active_profile, normalize_profile_name, profile_root_for_env_home
+    from hermes_constants import profile_layout_root
     argv = argv_reader(pid)
     if require_launch_identity and argv is None:
         # The dashboard argv reader has no Windows implementation; psutil does.
@@ -206,7 +207,7 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
         if not env_home and (not anchor or not Path(anchor).is_absolute()):
             return None
     if profile is None and env_home and (
-        Path(env_home).parent.name == "profiles" or env.get("HERMES_UPDATE_POST_SWAP") == "1"
+        profile_layout_root(Path(env_home)) != Path(env_home) or env.get("HERMES_UPDATE_POST_SWAP") == "1"
     ):
         return env_home
     if sys.platform == "win32":

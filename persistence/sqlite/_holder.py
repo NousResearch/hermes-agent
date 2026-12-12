@@ -310,7 +310,8 @@ class StoreHolder:
             logger.warning("%s close failed for %s: %s", label, self.db_path, exc)
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
-                 read_patience_s: Optional[float] = None, check_drift: bool = False):
+                 read_patience_s: Optional[float] = None, check_drift: bool = False,
+                 record_init_error: bool = True):
         self.db_path = db_path
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
@@ -318,6 +319,7 @@ class StoreHolder:
         self._read_busy_timeout_s = _READ_BUSY_TIMEOUT_S if read_patience_s is None else read_patience_s
         # A browse's read-only open: also refuses a store behind the declared schema (DeclarativeDrift).
         self._check_drift = check_drift
+        self._record_init_error = record_init_error
         # Keep only the opening call site, never a frame (which pins caller locals).
         self._creation_site = creation_site or "unknown"
         caller = None
@@ -404,8 +406,9 @@ class StoreHolder:
             initialization_complete = True
         except Exception as exc:
             # Surface WHY via /resume and friends; callers keep their ``_session_db = None`` path. A browse open
-            # (check_drift) reports its own failure to its caller and leaves the process's record alone.
-            if not self._check_drift:
+            # (check_drift) and an open with record_init_error=False report their own failure to their caller and
+            # leave the process's record alone.
+            if self._record_init_error and not self._check_drift:
                 set_last_init_error(f"{type(exc).__name__}: {exc}")
             raise
         finally:
@@ -680,31 +683,37 @@ class StoreHolder:
             return None
         wait_s = 0.0 if getattr(self._thread_read_conn, "no_wait", False) else _readpool._READ_POOL_WAIT_S
         if wait_s > 0 and _fd_headroom_ok():
-            deadline = time.monotonic() + wait_s
-            while True:
-                remaining = deadline - time.monotonic()
-                notified = _readpool.wait_for_slot_since(gen, remaining)
-                with self._read_conns_lock:
-                    if self._read_conns_closed:
+            started = time.monotonic()
+            deadline = started + wait_s
+            conn = None
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    notified = _readpool.wait_for_slot_since(gen, remaining)
+                    with self._read_conns_lock:
+                        if self._read_conns_closed:
+                            return None
+                    gen = _readpool.slot_generation()
+                    try:
+                        conn = self._read_pool.get_nowait()
+                        return conn
+                    except queue.Empty:
+                        pass
+                    conn = self._get_read_conn(warn=False)
+                    if conn is not None:
+                        return conn
+                    # If the retry hit a SQLite open error (backoff) or fd-headroom ceiling, degrade
+                    # immediately without waiting out the rest of wait_s or logging pool saturation.
+                    with self._read_conns_lock:
+                        failed_at = self._read_open_failed_at
+                        backing_off = failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS
+                        closed = self._read_conns_closed
+                    if closed or backing_off or not _fd_headroom_ok():
                         return None
-                gen = _readpool.slot_generation()
-                try:
-                    return self._read_pool.get_nowait()
-                except queue.Empty:
-                    pass
-                conn = self._get_read_conn(warn=False)
-                if conn is not None:
-                    return conn
-                # If the retry hit a SQLite open error (backoff) or fd-headroom ceiling, degrade
-                # immediately without waiting out the rest of wait_s or logging pool saturation.
-                with self._read_conns_lock:
-                    failed_at = self._read_open_failed_at
-                    backing_off = failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS
-                    closed = self._read_conns_closed
-                if closed or backing_off or not _fd_headroom_ok():
-                    return None
-                if not notified or time.monotonic() >= deadline:
-                    break
+                    if not notified or time.monotonic() >= deadline:
+                        break
+            finally:
+                self._read_budget.note_wait(time.monotonic() - started, served=conn is not None)
         note_read_pool_exhausted(self.db_path)
         return None
 
@@ -735,6 +744,7 @@ class StoreHolder:
         self._thread_read_conn.conn = None
         if conn is None:
             return
+        self._read_budget.note_return()  # the lease ends here, before another thread can borrow the reader
         returned = False
         with self._read_conns_lock:
             if not self._read_conns_closed:
@@ -779,6 +789,7 @@ class StoreHolder:
         if conn is not None:
             self._thread_read_conn.conn = conn
             self._thread_read_conn.depth = 1
+            self._read_budget.note_borrow()
             try:
                 yield conn
             finally:
@@ -797,6 +808,8 @@ class StoreHolder:
                     conn = self._reopen_after_close_locked(context="read")
                 else:
                     conn = self._conn
+                if not self.read_only:  # a read-only handle's own connection blocks no writer
+                    self._read_budget.note_writer_read()
                 if self._wal_active or self.read_only:  # WAL: no SHARED-lock wait; ro: opened with the read budget
                     yield conn
                     return

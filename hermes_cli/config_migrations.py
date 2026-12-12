@@ -1,13 +1,12 @@
 """Table-driven config migration registry.
 
-Each step is ``_migrate_to_N(results, quiet)`` (a large topical step lives in a
-``config_migrations_<topic>.py`` sibling, registered here); the version gate and strict ascending
-order live in :func:`run_migrations`. Every write goes through ``hermes_cli.config._persist_migration`` so a
-step may only persist values that differ from the schema default (plus removals/renames).
+Steps transform private documents; :func:`run_migrations` gates and normalizes them in order.
+The caller runs the successful steps' queued effects, then writes the document at most once.
 """
 
 from __future__ import annotations
 
+import builtins
 import contextvars
 import copy
 import functools
@@ -59,12 +58,56 @@ def _cfg():
     return config
 
 
-def read_raw_config():
-    return _cfg().read_raw_config()
+_EFFECTS: contextvars.ContextVar[list[Callable[[], None]]] = contextvars.ContextVar("migration_effects")
 
 
-def _persist_migration(config):
+def _defer(effect: Callable[[], None]) -> None:
+    _EFFECTS.get().append(effect)
+
+
+_KEPT: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("migration_step_kept", default=None)
+
+
+def _keep() -> None:
+    """Keep the running step's document changes. A step that returns without reaching one leaves
+    the document as it found it, as when each step saved its own read of the file."""
+    kept = _KEPT.get()
+    if kept is not None:
+        kept.append(True)
+
+
+def _print(*args: Any, **kwargs: Any) -> None:
+    """A step's message, printed in step order with the step's other effects, before the write."""
+    _defer(functools.partial(builtins.print, *args, **kwargs))
+
+
+def finish_migration_effects(effects: list[Callable[[], None]], results: dict[str, Any]) -> None:
+    """Run the successful steps' effects in order; a failing one is a warning, not a failed step."""
+    if effects and _local_files_allowed():
+        _cfg()._secure_dir(_cfg().get_config_path().parent)  # match main: make a 0555 home writable before file effects
+    for effect in effects:
+        try:
+            effect()
+        except Exception as exc:
+            warning = f"config migration side effect failed: {exc}"
+            results.setdefault("warnings", []).append(warning)
+            logger.warning("%s", warning, exc_info=True)
+
+
+def commit_migration(config: dict[str, Any], original: dict[str, Any],
+                     stamp_to: Optional[int], current_ver: int, refused: bool) -> bool:
+    """Stamp and write the migrated document once when it changed; no-op when refused or unchanged.
+
+    Callers hold ``_CONFIG_LOCK`` across the read -> ladder -> write pass so in-process saves
+    cannot land in the gap; cross-process CAS/locking belongs to ConfigStore (Lane C Step 6)."""
+    if refused:
+        return False
+    if stamp_to is not None and current_ver < stamp_to:
+        config["_config_version"] = stamp_to
+    if config == original:
+        return False
     _cfg()._persist_migration(config)
+    return True
 
 
 def _dict_at(config: dict[str, Any], key: str) -> dict[str, Any]:
@@ -73,21 +116,21 @@ def _dict_at(config: dict[str, Any], key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _commit(
-    config: dict[str, Any],
+def _record(
     results: dict[str, Any],
     quiet: bool,
     added: Optional[str],
     message: Optional[str]) -> None:
-    """Persist *config*, record *added* under ``config_added`` and print *message* unless quiet."""
-    _persist_migration(config)
+    """Keep the step's changes, record *added* under ``config_added`` and queue *message* unless quiet."""
+    _keep()
     if added:
         results["config_added"].append(added)
     if message and not quiet:
-        print(message)
+        _print(message)
 
 
 def _rewrite_key(
+    config: dict[str, Any],
     results: dict[str, Any],
     quiet: bool,
     *,
@@ -101,7 +144,6 @@ def _rewrite_key(
     create_section: bool = False) -> None:
     """Rewrite ``<section>.<key>`` to *new* (None = delete) when ``match(current)`` holds; a
     missing section is skipped unless *create_section*."""
-    config = read_raw_config()
     raw = config.get(section)
     if not isinstance(raw, dict):
         if not create_section:
@@ -113,21 +155,20 @@ def _rewrite_key(
         else:
             raw[key] = new
         config[section] = raw
-        _commit(config, results, quiet, added, message)
+        _record(results, quiet, added, message)
 
 
-def _rewrite_stale_default(*, old: Any, **kw: Any) -> Callable[[dict[str, Any], bool], None]:
+def _rewrite_stale_default(*, old: Any, **kw: Any) -> Callable[[dict[str, Any], dict[str, Any], bool], None]:
     """Step rewriting a key only while it still equals the OLD default — never clobbers a value
     the user customized; unset keys inherit the new default at read time."""
     return functools.partial(_rewrite_key, match=lambda cur: cur == old, **kw)
 
 
-def _rewrite_stale_defaults(results: dict[str, Any], quiet: bool, *, section: str,
+def _rewrite_stale_defaults(config: dict[str, Any], results: dict[str, Any], quiet: bool, *, section: str,
                             rows: Iterable[tuple[str, Any, Any, str, str]]) -> None:
     """Rewrite every ``<section>.<key>`` still equal to its OLD default to its new one (None =
-    delete) in ONE write: a failing step is retried whole, so a half-landed one would rewrite
+    delete) together: a failing step is retried whole, so a half-landed one would rewrite
     again a value the user set back since. *rows*: (key, old, new, added, message)."""
-    config = read_raw_config()
     raw = _dict_at(config, section)
     due = [row for row in rows if raw.get(row[0]) == row[1]]
     if not due:
@@ -137,22 +178,21 @@ def _rewrite_stale_defaults(results: dict[str, Any], quiet: bool, *, section: st
             del raw[key]
         else:
             raw[key] = new
-    _persist_migration(config)
+    _keep()
     for *_row, added, message in due:
         results["config_added"].append(added)
         if not quiet:
-            print(message)
+            _print(message)
 
 
 def _lower_is(word: str) -> Callable[[Any], bool]:
     return lambda cur: isinstance(cur, str) and cur.strip().lower() == word
 
 
-def _migrate_to_12(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_12(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 11 → 12: custom_providers list → providers dict.
     _custom_provider_entry_to_provider_config = _cfg()._custom_provider_entry_to_provider_config
 
-    config = read_raw_config()
     custom_list = config.get("custom_providers")
     if not (isinstance(custom_list, list) and custom_list):
         return
@@ -199,27 +239,30 @@ def _migrate_to_12(results: dict[str, Any], quiet: bool) -> None:
         config["providers"] = providers_dict
         # Runtime reads the list view via get_compatible_custom_providers().
         config.pop("custom_providers", None)
-        _persist_migration(config)
+        _keep()
         if not quiet:
-            print(f"  ✓ Migrated {migrated_count} custom provider(s) to providers: section")
+            _print(f"  ✓ Migrated {migrated_count} custom provider(s) to providers: section")
             for key in list(providers_dict.keys())[-migrated_count:]:
-                print(f"    → {key}: {providers_dict[key].get('api', '')}")
+                _print(f"    → {key}: {providers_dict[key].get('api', '')}")
 
 
-def _migrate_to_13(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_13(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env (written by the old setup wizard;
     # nothing reads them — config.yaml is the sole source of truth).
-    if not _local_files_allowed():
-        return  # .env only
+    if _local_files_allowed():
+        _defer(lambda: _clear_legacy_model_env(quiet))
+
+
+def _clear_legacy_model_env(quiet: bool) -> None:
     _c = _cfg()
     for dead_var in ("LLM_MODEL", "OPENAI_MODEL"):
         try:
             if _c.get_env_value(dead_var):
                 _c.save_env_value(dead_var, "")
                 if not quiet:
-                    print(f"  ✓ Cleared {dead_var} from .env (no longer used — config.yaml is source of truth)")
+                    builtins.print(f"  ✓ Cleared {dead_var} from .env (no longer used — config.yaml is source of truth)")
         except Exception:
-            pass
+            logger.debug("v13: could not clear %s from .env", dead_var, exc_info=True)
 
 
 _LOCAL_WHISPER_MODELS = frozenset({
@@ -230,18 +273,17 @@ _LOCAL_WHISPER_MODELS = frozenset({
     "large-v3-turbo", "turbo"})
 
 
-def _migrate_to_14(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_14(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 13 → 14: legacy flat stt.model → provider section. A provider-agnostic `stt.model` fed
     # OpenAI names to faster-whisper ("Invalid model size"). Only the raw (user-written) config
     # decides; a nested model the user already set is never overwritten.
-    raw_stt = read_raw_config().get("stt", {})
-    if not (isinstance(raw_stt, dict) and "model" in raw_stt):
+    if not (isinstance(config.get("stt"), dict) and "model" in config["stt"]):
         return
+    raw_stt = copy.deepcopy(config["stt"])
     legacy_model = raw_stt["model"]
     provider = raw_stt.get("provider", "local")
     if not isinstance(provider, str):  # a mapping/int provider has no valid target section
         provider = "local"
-    config = read_raw_config()
     stt = config.get("stt", {})
     stt.pop("model", None)
 
@@ -260,13 +302,11 @@ def _migrate_to_14(results: dict[str, Any], quiet: bool) -> None:
     else:
         _place(provider)
     config["stt"] = stt
-    _commit(
-        config, results, quiet, None, "  ✓ Migrated legacy stt.model to provider-specific config")
+    _record(results, quiet, None, "  ✓ Migrated legacy stt.model to provider-specific config")
 
 
-def _migrate_to_16(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_16(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 15 → 16: display.tool_progress_overrides → display.platforms.<plat>.tool_progress.
-    config = read_raw_config()
     display = _dict_at(config, "display")
     old_overrides = display.get("tool_progress_overrides")
     if not (isinstance(old_overrides, dict) and old_overrides):
@@ -281,16 +321,14 @@ def _migrate_to_16(results: dict[str, Any], quiet: bool) -> None:
     display["platforms"] = platforms
     config["display"] = display
     migrated = ", ".join(f"{p}={m}" for p, m in old_overrides.items())
-    _commit(
-        config, results, quiet,
+    _record(results, quiet,
         "display.platforms (migrated from tool_progress_overrides)",
         f"  ✓ Migrated tool_progress_overrides → display.platforms: {migrated}")
 
 
-def _migrate_to_17(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_17(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 16 → 17: remove legacy compression.summary_* keys; non-empty, non-default values move to
     # auxiliary.compression without overriding an explicit (non-"auto") aux value.
-    config = read_raw_config()
     comp = config.get("compression", {})
     if not isinstance(comp, dict):
         return
@@ -316,7 +354,7 @@ def _migrate_to_17(results: dict[str, Any], quiet: bool) -> None:
             "  ✓ Migrated compression.summary_* → auxiliary.compression: "
             f"{', '.join(migrated_keys)}"
             if migrated_keys else "  ✓ Removed unused compression.summary_* keys")
-        _commit(config, results, quiet, None, message)
+        _record(results, quiet, None, message)
 
 
 def _installed_user_plugins(disabled: set) -> list[str]:
@@ -347,10 +385,9 @@ def _installed_user_plugins(disabled: set) -> list[str]:
     return found
 
 
-def _migrate_to_21(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_21(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 20 → 21: plugins are now opt-in (loader requires ``plugins.enabled``). Grandfather installed
     # user plugins not already disabled; bundled plugins ship off and need explicit opt-in.
-    config = read_raw_config()
     plugins_cfg = _dict_at(config, "plugins")
     if "enabled" in plugins_cfg:
         return
@@ -364,12 +401,11 @@ def _migrate_to_21(results: dict[str, Any], quiet: bool) -> None:
         if grandfathered else
         "  ✓ Plugins now opt-in: no existing plugins to grandfather. "
         "Use `hermes plugins enable <name>` to activate.")
-    _commit(
-        config, results, quiet,
+    _record(results, quiet,
         f"plugins.enabled (opt-in allow-list, {len(grandfathered)} grandfathered)", message)
 
 
-def _migrate_to_23(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_23(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 22 → 23: seed curator defaults + create logs/curator/. Older configs never wrote the curator
     # section; deep-merge made it work but users could not see/edit it and `hermes curator status`
     # had no stable logs dir. Only keys the user hasn't set are written.
@@ -377,13 +413,13 @@ def _migrate_to_23(results: dict[str, Any], quiet: bool) -> None:
     DEFAULT_CONFIG = _c.DEFAULT_CONFIG
 
     if _local_files_allowed():
-        try:
+        def create_curator_dir() -> None:
             curator_dir = _c.get_hermes_home() / "logs" / "curator"
-            curator_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            results["warnings"].append(f"Could not create {curator_dir}: {e}")
-
-    config = read_raw_config()
+            try:
+                curator_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                results["warnings"].append(f"Could not create {curator_dir}: {exc}")
+        _defer(create_curator_dir)
 
     def _seed_missing(section: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
         added = [k for k in defaults if k not in section]
@@ -405,22 +441,21 @@ def _migrate_to_23(results: dict[str, Any], quiet: bool) -> None:
         config["auxiliary"] = raw_aux
 
     if added_curator or added_aux:
-        _persist_migration(config)
+        _keep()
         for label, added in (("curator", added_curator), ("auxiliary.curator", added_aux)):
             if not added:
                 continue
             results["config_added"].append(f"{label} ({len(added)} default key(s))")
             if not quiet:
-                print(
+                _print(
                     f"  ✓ {'Curator' if label == 'curator' else label} settings now available "
                     f"({', '.join(added)}) — edit via `hermes config set`")
 
 
-def _migrate_to_29(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_29(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 28 → 29: memory/skills tri-state write_mode (on|off|approve) → boolean write_approval.
     # Only "approve" carried gating intent → true; the old "off = block writes" mode is dropped
     # (memory_enabled: false disables memory). Only a persisted key is rewritten.
-    config = read_raw_config()
     touched = False
     for subsystem in ("memory", "skills"):
         sub = config.get(subsystem)
@@ -434,7 +469,7 @@ def _migrate_to_29(results: dict[str, Any], quiet: bool) -> None:
         results["config_added"].append(
             f"{subsystem}.write_mode → write_approval={sub['write_approval']}")
     if touched:
-        _commit(config, results, quiet, None,
+        _record(results, quiet, None,
                 "  ✓ Renamed write_mode → write_approval (boolean gate)")
 
 
@@ -442,10 +477,9 @@ def _migrate_to_29(results: dict[str, Any], quiet: bool) -> None:
 # at read time and persisting a default would only bloat a lean config. No registry entry.
 
 
-def _migrate_to_33(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_33(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 32 → 33: max_async_children is deprecated; fold a raised value into max_concurrent_children
     # (take the max so nobody loses headroom), then drop it.
-    config = read_raw_config()
     raw_deleg = config.get("delegation")
     if not (isinstance(raw_deleg, dict) and "max_async_children" in raw_deleg):
         return
@@ -465,14 +499,13 @@ def _migrate_to_33(results: dict[str, Any], quiet: bool) -> None:
                 f"delegation.max_concurrent_children={old_async_i} "
                 f"(folded from deprecated max_async_children)")
     config["delegation"] = raw_deleg
-    _commit(
-        config, results, quiet, None,
+    _record(results, quiet, None,
         "  ✓ Removed deprecated delegation.max_async_children — "
         "delegation.max_concurrent_children now caps background "
         "delegations too.")
 
 
-def _migrate_to_34(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_34(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 33 → 34: one-time personality reset. Persistence used to be split (TUI/desktop wrote the
     # NAME to display.personality, CLI/gateway wrote rendered TEXT to agent.system_prompt), so
     # once display.personality became authoritative, stale names resurrected personalities users
@@ -481,7 +514,6 @@ def _migrate_to_34(results: dict[str, Any], quiet: bool) -> None:
     from hermes_cli.personality import (
         available_personalities, normalize_personality_name, prompt_text, render_personality_prompt)
 
-    config = read_raw_config()
     touched = False
 
     raw_display = config.get("display")
@@ -509,28 +541,27 @@ def _migrate_to_34(results: dict[str, Any], quiet: bool) -> None:
 
     if not touched:
         return
-    _commit(config, results, quiet, "display.personality=none (one-time reset)", None)
+    _record(results, quiet, "display.personality=none (one-time reset)", None)
     if quiet:
         return
     if old_name:
-        print(
+        _print(
             f"  ✓ Personality reset to none (was '{old_name}'). Personality "
             "state was previously saved inconsistently across surfaces and "
             "could re-enable a personality you had turned off. "
             f"Run /personality {old_name} to turn it back on.")
     if scrubbed_text:
-        print(
+        _print(
             "  ✓ Removed personality text from agent.system_prompt (written "
             "by an older /personality). That field is now reserved for "
             "manual system prompts; personalities live in display.personality.")
 
 
-def _migrate_to_38(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_38(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 37 → 38: the bundled observability/nemo_relay plugin was removed (Relay lifecycle moved
     # into the agent core); drop it from plugins.enabled.
     from hermes_cli.relay_plugin_cutover import legacy_relay_plugin_keys
 
-    config = read_raw_config()
     plugins = config.get("plugins")
     if not isinstance(plugins, dict):
         return
@@ -541,20 +572,19 @@ def _migrate_to_38(results: dict[str, Any], quiet: bool) -> None:
 
     plugins["enabled"] = [value for value in enabled if value not in removed]
     config["plugins"] = plugins
-    _persist_migration(config)
+    _keep()
     message = (
         "Removed legacy Relay plugin from plugins.enabled: "
         f"{', '.join(removed)}. Configure a standard user or system Relay plugins.toml, or use "
         "HERMES_NEMO_RELAY_PLUGINS_TOML for an explicit user-file override.")
     results["warnings"].append(message)
     if not quiet:
-        print(f"  ⚠ {message}")
+        _print(f"  ⚠ {message}")
 
 
-def _migrate_to_39(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_39(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 38 → 39: strip the retired `bfl` toolset wherever a backfill/picker save wrote it, so stale
     # config can't resurrect an unknown toolset.
-    config = read_raw_config()
     changed = False
     for section in ("platform_toolsets", "known_builtin_toolsets"):
         mapping = config.get(section)
@@ -567,20 +597,23 @@ def _migrate_to_39(results: dict[str, Any], quiet: bool) -> None:
         if changed:
             config[section] = mapping
     if changed:
-        _commit(
-            config, results, quiet,
+        _record(results, quiet,
             "removed retired 'bfl' toolset from saved toolset lists",
             "  ✓ Removed the retired BFL FLUX 3 toolset from saved toolset "
             "lists — video generation now lives under `hermes tools` → "
             "Video Generation (Nous Subscription or FAL).")
 
 
-def _migrate_to_41(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 40 → 41: drop the plugin-era "## Messaging other agents" append from every SOUL.md. The
     # server injects the live Bot Mode section in Bot Chat sessions; the frozen SOUL copy taxed
     # every other session (~600 tok) and shadowed the live roster in Bot Chat itself.
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
+    _defer(lambda: _clean_legacy_souls(results, quiet))
+
+
+def _clean_legacy_souls(results: dict[str, Any], quiet: bool) -> None:
     from hermes_constants import get_hermes_home
     from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
 
@@ -597,11 +630,11 @@ def _migrate_to_41(results: dict[str, Any], quiet: bool) -> None:
     if cleaned:
         results["config_added"].append(f"removed legacy Bot Mode section from SOUL.md ({', '.join(cleaned)})")
         if not quiet:
-            print(f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "
+            builtins.print(f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "
                   f"({', '.join(cleaned)}) — Bot Chat sessions now get the live roster instead.")
 
 
-def _migrate_to_45(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 44 → 45: append `connections` to every saved `platform_toolsets` list that predates it
     # (an explicit list treats absence as unchecked). Skipped when `known_builtin_toolsets`
     # already records `connections` (a decline) or `agent.disabled_toolsets` names it (the
@@ -610,7 +643,6 @@ def _migrate_to_45(results: dict[str, Any], quiet: bool) -> None:
     from tools.toolsets import _configurable_keys, _get_plugin_toolset_keys
     from hermes_cli.toolset_scope import toolset_allowed_for_platform
 
-    config = read_raw_config()
     saved = config.get("platform_toolsets")
     if not isinstance(saved, dict):
         return
@@ -641,14 +673,13 @@ def _migrate_to_45(results: dict[str, Any], quiet: bool) -> None:
     if known:
         config["known_builtin_toolsets"] = known
     platforms = ", ".join(sorted(enabled_for))
-    _commit(
-        config, results, quiet,
+    _record(results, quiet,
         f"enabled the connections toolset for {platforms}",
         f"  ✓ Enabled the Connections toolset (Gmail, Linear, Notion, local MCP servers) for {platforms}. "
         "Uncheck Connections in `hermes tools` to turn it off.")
 
 
-def _migrate_to_46(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_46(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 45 → 46: the profile editor used to switch an MCP server off with `disabled: true`, a key no
     # runtime reader consults, so the server kept running. Carry that choice over to `enabled:
     # false` (the key every reader uses) and drop `disabled`, so the editor and runtime agree.
@@ -656,7 +687,6 @@ def _migrate_to_46(results: dict[str, Any], quiet: bool) -> None:
     # old editor only added `disabled`, so letting `enabled` win would skip nearly every server.
     from tools.mcp.models import _parse_boolish
 
-    config = read_raw_config()
     servers = config.get("mcp_servers")
     if not isinstance(servers, dict):
         return
@@ -668,13 +698,12 @@ def _migrate_to_46(results: dict[str, Any], quiet: bool) -> None:
         del legacy[name]["disabled"]
         legacy[name]["enabled"] = False
     names = ", ".join(map(str, turned_off))
-    _commit(
-        config, results, quiet,
+    _record(results, quiet,
         f"mcp_servers: disabled → enabled: false ({names})",
         f"  ✓ Turned off MCP servers the profile editor had marked disabled: {names}.")
 
 
-def _migrate_to_48(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_48(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 47 → 48: the container sandbox default gains a display stack (nousresearch/hermes-sandbox:
     # desktop) so Bot Screen / computer_use / the browser run inside the sandbox. A saved value
     # still equal to the OLD default is the template copied, not a choice: the key is DROPPED so
@@ -682,7 +711,7 @@ def _migrate_to_48(results: dict[str, Any], quiet: bool) -> None:
     # is a pin and a pin recreates a persisted Docker container without asking; unpinned, the
     # runtime keeps an existing sandbox and the CLI / Screen pane ask first. A pinned image stays.
     from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE, LEGACY_SANDBOX_IMAGES
-    _rewrite_stale_defaults(results, quiet, section="terminal", rows=[
+    _rewrite_stale_defaults(config, results, quiet, section="terminal", rows=[
         (key, old, None, f"terminal.{key} unset (follows the default, {DEFAULT_SANDBOX_IMAGE})",
          f"  ✓ terminal.{key}: was the old default; now follows the default sandbox image ({DEFAULT_SANDBOX_IMAGE})")
         for legacy in LEGACY_SANDBOX_IMAGES
@@ -693,13 +722,13 @@ def _migrate_to_48(results: dict[str, Any], quiet: bool) -> None:
 #: Registry of (target_version, step), strictly ascending (one step per version: a failing step
 #: is retried whole); simple default-flip steps are
 #: declared inline via _rewrite_stale_default / _rewrite_key partials. Later steps observe
-#: earlier steps' writes via read_raw_config() (filesystem state). v12 is the support floor:
+#: earlier steps' normalized documents. v12 is the support floor:
 #: configs already AT v12 still get every step below; only configs BELOW 12 are refused by the
 #: floor gate in run_migrations()'s caller. Versions absent here (15, 18-20, 22, 24, 26-28, 30)
 #: only added a schema default that runtime merging supplies without a write. When adding a step,
 #: decide whether it belongs in LEGACY_KEY_STEPS below (the only steps an unversioned file gets).
 
-def _migrate_to_49(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_49(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 48 → 49: Vercel deprecated sandbox runtimes in favour of images; the default moves from the
     # `node24` runtime to `vercel/sandbox/universal:latest`. A saved runtime still equal to the old
     # seeded default (config.yaml AND the .env mirror the setup wizard wrote) is the template copied,
@@ -712,14 +741,15 @@ def _migrate_to_49(results: dict[str, Any], quiet: bool) -> None:
         added=f"terminal.vercel_runtime unset (fresh sandboxes use terminal.vercel_image, {DEFAULT_VERCEL_IMAGE})",
         message=f"  ✓ terminal.vercel_runtime: was the old default; fresh sandboxes now use the managed image "
                 f"({DEFAULT_VERCEL_IMAGE})",
-    )(results, quiet)
-    _c = _cfg()
-    if not _local_files_allowed():
-        return  # the .env mirror is a local file
-    if (_c.get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") or "").strip() == LEGACY_VERCEL_RUNTIME:
-        _c.remove_env_value("TERMINAL_VERCEL_RUNTIME")
-        if not quiet:
-            print("  ✓ Cleared TERMINAL_VERCEL_RUNTIME from .env (was the old default; the image is used instead)")
+    )(config, results, quiet)
+    if _local_files_allowed():
+        def clear_vercel_env() -> None:
+            _c = _cfg()
+            if (_c.get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") or "").strip() == LEGACY_VERCEL_RUNTIME:
+                _c.remove_env_value("TERMINAL_VERCEL_RUNTIME")
+                if not quiet:
+                    builtins.print("  ✓ Cleared TERMINAL_VERCEL_RUNTIME from .env (was the old default; the image is used instead)")
+        _defer(clear_vercel_env)  # a failing removal is only a warning (finish_migration_effects), not retried
 
 
 # 43 → 44: curator prunes faster — stale 30→14 days, archive 90→30 days. A skill nobody has
@@ -737,10 +767,9 @@ _migrate_to_44 = functools.partial(_rewrite_stale_defaults, section="curator", r
 _RETIRED_TIRITH_KEYS = ("tirith_enabled", "tirith_path", "tirith_timeout", "tirith_fail_open")
 
 
-def _migrate_to_50(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_50(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 49 → 50: the bundled tirith scanner left Hermes. Nothing reads its keys now, so they are
     # dropped; nothing replaces them.
-    config = read_raw_config()
     security = config.get("security")
     if not isinstance(security, dict):
         return
@@ -749,7 +778,7 @@ def _migrate_to_50(results: dict[str, Any], quiet: bool) -> None:
         return
     for key in present:
         del security[key]
-    _commit(config, results, quiet, "removed security.tirith_* (scanner no longer bundled)",
+    _record(results, quiet, "removed security.tirith_* (scanner no longer bundled)",
             "  ✓ Removed security.tirith_* — the tirith scanner is no longer bundled with Hermes.")
 
 
@@ -786,11 +815,10 @@ def _prompt_caching_child_lines(text: str) -> list[str]:
     return block
 
 
-def _migrate_to_54(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_54(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (1h for human-paced sessions, 5m for
     # machine-paced ones). A "5m" still on the template's seeded line is Hermes' copy, not a choice,
     # and is dropped; any other "5m" may be the user's pin and stays (with a notice).
-    config = read_raw_config()
     section = config.get("prompt_caching")
     if not isinstance(section, dict) or section.get("cache_ttl") != "5m":
         return
@@ -803,17 +831,17 @@ def _migrate_to_54(results: dict[str, Any], quiet: bool) -> None:
         path.read_text(encoding="utf-8-sig")))  # config-reader: ok — comment bytes are the provenance; parsed docs drop them
     if not seeded:
         if not quiet:
-            print('  ℹ prompt_caching.cache_ttl: "5m" pins every session to the 5m cache tier; the '
+            _print('  ℹ prompt_caching.cache_ttl: "5m" pins every session to the 5m cache tier; the '
                   'default is now "auto" (1h for sessions you type into). Remove the line to follow it.')
         return
     del section["cache_ttl"]
-    _commit(config, results, quiet, 'removed prompt_caching.cache_ttl: "5m" (seeded by the config template)',
+    _record(results, quiet, 'removed prompt_caching.cache_ttl: "5m" (seeded by the config template)',
             '  ✓ Removed the template-seeded prompt_caching.cache_ttl: "5m". Prompt caching now follows '
             '"auto": the 1h tier for sessions you type into, 5m for subagents, cron and other '
             'machine-paced runs. Set cache_ttl: "5m" to pin the old behaviour.')
 
 
-def _migrate_to_55(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_55(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 54 → 55: the Hermes Labs platforms leaving core in this release (every LEFT_CORE row with left_at=55).
     # A home that ran one is recorded from its pre-v55 files, so its left-core row installs the plugin once; a
     # home from v55 on that sets one up is told the install command instead (Labs code is installed only when
@@ -823,9 +851,8 @@ def _migrate_to_55(results: dict[str, Any], quiet: bool) -> None:
     from hermes_cli.left_core_migration import record_core_use
     from hermes_constants import get_hermes_home
 
-    config = read_raw_config()
     if record_core_use(Path(get_hermes_home()), config, 55):
-        _persist_migration(config)
+        _keep()
 
 
 #: The default MoA preset's Codex advisor before v56, and OpenAI's named replacement for it.
@@ -833,7 +860,7 @@ _RETIRED_MOA_CODEX_DEFAULT = "gpt-5.5"
 _MOA_CODEX_REPLACEMENT = "gpt-6.1-sol"
 
 
-def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
+def _migrate_to_56(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 55 → 56: the default MoA preset's Codex advisor was gpt-5.5, which Codex with ChatGPT sign-in
     # retired on 2026-10-14 (HTTP 400 on every fan-out). The MoA editors save the whole preset map,
     # so Hermes' copy sits in config.yaml files where it reads as a choice. A Codex slot naming it is
@@ -841,7 +868,6 @@ def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
     from hermes_cli.model_retirement import model_retirement
     from hermes_cli.moa_config import _reference_slots
 
-    config = read_raw_config()
     moa = _dict_at(config, "moa")
     moved: list[str] = []
     # The legacy flat ``moa:`` mapping is a preset too: normalize_moa_config seeds the default
@@ -859,17 +885,25 @@ def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
                 preset["reference_models"] = refs
                 moved.append(str(name))
     if moved:
-        _commit(config, results, quiet,
+        _record(results, quiet,
                 f"moa.presets reference openai-codex:{_MOA_CODEX_REPLACEMENT} ({', '.join(dict.fromkeys(moved))})",
                 f"  ✓ MoA preset(s) {', '.join(dict.fromkeys(moved))}: the openai-codex {_RETIRED_MOA_CODEX_DEFAULT} "
                 f"advisor (retired from Codex with ChatGPT sign-in) now uses {_MOA_CODEX_REPLACEMENT}. "
                 "On Free/Go plans pick gpt-6-luna with `hermes moa configure`.")
 
 
-def disable_suspicious_mcp_servers(results: dict[str, Any], quiet: bool) -> None:
+def disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, Any], quiet: bool,
+                                   *, effects: list[Callable[[], None]]) -> None:
+    token = _EFFECTS.set(effects)
+    try:
+        _disable_suspicious_mcp_servers(config, results, quiet)
+    finally:
+        _EFFECTS.reset(token)
+
+
+def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     """Post-migration: disable exfiltration-shaped MCP stdio entries (hand-edited or from older
     installs). The stanza is preserved for auditability but marked disabled."""
-    config = read_raw_config()
     # Preserve the stanza for auditability but mark it disabled so the next startup will not spawn it.
     # (#45620)
     raw_mcp_servers = config.get("mcp_servers")
@@ -878,6 +912,7 @@ def disable_suspicious_mcp_servers(results: dict[str, Any], quiet: bool) -> None
     try:
         from hermes_cli.mcp_security import validate_mcp_server_entry
     except Exception:
+        logger.debug("MCP server check skipped: mcp_security did not import", exc_info=True)
         return
     mcp_touched = False
     for server_name, entry in raw_mcp_servers.items():
@@ -889,14 +924,13 @@ def disable_suspicious_mcp_servers(results: dict[str, Any], quiet: bool) -> None
         results["warnings"].append(f"Disabled suspicious MCP server '{server_name}'")
         if not quiet:
             for issue in issues:
-                print(f"  ⚠ {issue}")
-            print(f"  ⚠ Disabled MCP server '{server_name}' pending review")
+                _print(f"  ⚠ {issue}")
+            _print(f"  ⚠ Disabled MCP server '{server_name}' pending review")
     if mcp_touched:
         config["mcp_servers"] = raw_mcp_servers
-        _persist_migration(config)
 
 
-MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
+MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
     (14, _migrate_to_14),
@@ -1079,51 +1113,76 @@ LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51
 STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
 
 
+def migration_due(current_ver: int, latest_ver: int) -> bool:
+    """Whether a migration pass has work on the on-disk config: its stamp is behind, or it is AT
+    the latest stamp and a :data:`STAMP_INDEPENDENT_STEPS` step would still change it. Callers that
+    skipped the whole pass on ``current_ver >= latest_ver`` never reached those steps (#150362);
+    a clean current file stays a no-op with no write. A newer build's stamp is never due."""
+    if current_ver != latest_ver:
+        return current_ver < latest_ver
+    raw = _cfg().read_raw_config_readonly()
+    # Probe with the pass itself, stamped at the last step so only the stamp-independent steps run,
+    # on the config document only: no other file, no effect runs. A step that fails here is not
+    # due: a narrow process (the installer's publish stage) cannot import every step's helpers,
+    # and the step never ran at the latest stamp before, so nothing is lost.
+    return run_migrations(MIGRATIONS[-1][0], {"env_added": [], "config_added": [], "warnings": []}, True,
+                          config=raw, effects=[], config_only=True) != raw
+
+
 def run_migrations(
-    current_ver: int, results: dict[str, Any], quiet: bool, *, unversioned: bool = False,
-    config_only: bool = False, stop_at_failure: bool = True) -> Optional[int]:
-    """Apply every registered migration whose target version exceeds *current_ver* (plus
-    :data:`STAMP_INDEPENDENT_STEPS`); a config with no ``_config_version`` (*unversioned*) gets
-    only :data:`LEGACY_KEY_STEPS`.
+    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
+    effects: list[Callable[[], None]], unversioned: bool = False,
+    config_only: bool = False, stop_at_failure: bool = True) -> dict[str, Any]:
+    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
+    return the last successful document.
 
-    *current_ver* is the on-disk schema version captured ONCE before any step runs and does not
-    advance between steps — each step is gated on the same initial value.
-
-    Returns the target version of the first step that raised (also ``results["failed_step"]``,
-    with its warning in ``results["failed_warning"]``), else None. The ladder stops there: the
-    caller stamps no further than the step before it, so the next pass retries it, and the later
-    steps wait for it. Running them now would make that pass run them a second time, and a
-    one-time step would then overwrite a value the user set in between. A stamp-independent step
-    (46, 50) that raises stops the ladder too, so the later steps wait for it even though the stamp
-    is already past its number and does not move. *stop_at_failure* False
-    (an in-memory migration that is never written back) runs the rest anyway.
-
-    *config_only* transforms the config document alone (see :data:`_CONFIG_ONLY`).
+    Effects are queued for the caller, which runs them before it writes the document.
+    The first failed version is recorded in results["failed_step"].
     """
-    failed: Optional[int] = None
+    working = config
     token = _CONFIG_ONLY.set(config_only)
     try:
         for target_ver, migration_fn in MIGRATIONS:
             due = current_ver < target_ver or target_ver in STAMP_INDEPENDENT_STEPS
-            if due and (target_ver in LEGACY_KEY_STEPS or not unversioned):
-                try:
-                    migration_fn(results, quiet)
-                except Exception as exc:
-                    # A malformed nested value must not abort the pass (config loading itself
-                    # fails otherwise), nor be stamped over. Quiet callers (boot, profile
-                    # creation, unattended update) discard ``results``: this log line is the
-                    # pass's one warning.
-                    warning = (f"config migration to v{target_ver} failed: {exc}. It and the steps after "
-                               "it run again on the next start (`hermes doctor` shows it)")
-                    results.setdefault("warnings", []).append(warning)
-                    logger.warning("%s", warning)
-                    if not quiet:
-                        print(f"  ⚠ {warning}")
-                    if failed is None:
-                        failed = results["failed_step"] = target_ver
-                        results["failed_warning"] = warning
-                    if stop_at_failure:
-                        break
-        return failed
+            if not due or (unversioned and target_ver not in LEGACY_KEY_STEPS):
+                continue
+            candidate = copy.deepcopy(working)
+            before_results = copy.deepcopy(results)
+            step_effects: list[Callable[[], None]] = []
+            effect_token = _EFFECTS.set(step_effects)
+            kept: list[bool] = []
+            kept_token = _KEPT.set(kept)
+            try:
+                migration_fn(candidate, results, quiet)
+                if not kept:
+                    candidate = working
+                elif candidate != working and (cfg := _cfg()).supports_file_tooling():
+                    # The file save's normalization; an in-memory backend applies the document as is.
+                    candidate = cfg._strip_default_values(
+                        cfg._canonicalize_config(candidate), cfg.DEFAULT_CONFIG,
+                        preserve_keys=cfg._explicit_config_paths(working))
+            except Exception as exc:
+                results.clear()
+                results.update(before_results)
+                warning = (f"config migration to v{target_ver} failed: {exc}. It and the steps after "
+                           "it run again on the next start (`hermes doctor` shows it)")
+                results.setdefault("warnings", []).append(warning)
+                logger.warning("%s", warning)
+                if not quiet:
+                    step_effects.clear()
+                    _print(f"  ⚠ {warning}")
+                    effects.extend(step_effects)
+                if "failed_step" not in results:
+                    results["failed_step"] = target_ver
+                    results["failed_warning"] = warning
+                if stop_at_failure:
+                    break
+            else:
+                working = candidate
+                effects.extend(step_effects)
+            finally:
+                _KEPT.reset(kept_token)
+                _EFFECTS.reset(effect_token)
+        return working
     finally:
         _CONFIG_ONLY.reset(token)

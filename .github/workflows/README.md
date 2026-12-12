@@ -37,10 +37,12 @@ pull_request / push main
  │                                                   (+ the CI timing report steps)
  ├─ docker.yml   (own run; build/test, push :main on main)
  ├─ nix.yml      (own run; nix flake check)
- └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk
+ └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk,
+                    codeql-canaries
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
+PR comment /preview      → docker-preview.yml (a member's request: build and publish a preview image)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
                                                  └─ track-canary-red job → one `install-e2e-red` tracker issue
@@ -52,6 +54,7 @@ release.py release       → stable-release.yml ─┬─ ci.yaml (release: true
                                                ├─ desktop-bundled-release.yml (candidate / publish)
                                                └─ install-e2e-{windows,macos}-run.yml (signed upgrade)
 Stable Release completed (failed) → stable-release-publication.yml (rerun failed jobs / publish)
+Verified stable advance (either publisher) → canary-release.yml (catch_up=true)
 ```
 
 ---
@@ -99,8 +102,8 @@ The pattern repeats across files:
   (shared with `stable-release-publication`), `pages` (deploy),
   `docs-search-monitor`, `install-e2e-red-tracker`. All of them queue
   (`cancel-in-progress: false`).
-  GitHub keeps only one *pending* run per group, so a newer queued run
-  replaces an older queued one. `install-e2e-red-tracker-auto` serializes
+  GitHub keeps only one *pending* run per group unless the workflow sets
+  `queue: max`, as `canary-release` does. `install-e2e-red-tracker-auto` serializes
   automatic canary tracking (`stable-release.yml`'s `track-canary-red` job)
   together with live manual replays (`install-e2e-red.yml`, `dry-run=false`)
   so both cannot open a duplicate issue; dry-run previews get a group of
@@ -125,7 +128,8 @@ did not select it. In release mode a skipped required job **fails** the gate
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
   `archive-inputs`, the `canary-release` R2 prune, and
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
-  stays green and does not go red.
+  stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
+  `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
@@ -200,12 +204,12 @@ Then a gate step in `ci.yaml` rewrites the result:
 
 | Lane | Selected on a PR when the diff touches… (summary; see `classify_changes.py`) |
 |---|---|
-| `python` | anything not provably irrelevant to Python (includes `skills/`, `website/docs/`, `website/scripts/`, `website/static/oauth/`) |
+| `python` | anything not provably irrelevant to Python (includes `skills/`, `apps/docs/content/`, `apps/docs/scripts/`, `apps/docs/public/oauth/`, the model-catalog copies) |
 | `python_prod` | as `python`, excluding `tests/` |
-| `frontend` | `ui-tui/`, `web/`, `apps/`, `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
+| `frontend` | `ui-tui/`, `web/`, `apps/` (except `apps/docs/`), `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
 | `rust` | `.rs`, Cargo files, bootstrap-installer crate paths |
 | `catalog` | `plugin-catalog/*.yaml`, `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
-| `site` | the Docusaurus site |
+| `site` | the Fumadocs docs app (`apps/docs/`), the legacy `website/` model-catalog copy, `skills/`, `optional-skills/` |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
 | `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `scripts/install.ps1` and its suites, `hermes_cli/main_desktop.py`, `hermes_cli/windows_ssh_runtime.py`, `scripts/desktop-update/`, Windows build-dep scripts |
@@ -233,7 +237,7 @@ of every suite that reads it.
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
 | ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
-| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
+| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey (a file, or each module-fixture group of a file with several: `scripts/ci/windows_journeys.py`) | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
 | ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |
@@ -342,10 +346,12 @@ branch protection.
 | `docker.yml`, **Docker Build, Test, and Publish** | `pull_request`, `push: main`, `workflow_call` (stable) | **PR:** `mode` (phase + classification, one job) → `build` only when the `docker` slow lane is on (Docker meta, dependency manifests, `pm/`, `tests/docker/`, webapp build recipe, or the `run-e2e` label). Builds slim+desktop × amd64+arm64 and runs the docker integration tests. Never pushes. **Push to `main` on the upstream repo:** always builds, then `publish` (env `container-publish`) and `merge` push `:main` / `:main-desktop` only (never `:latest`). **Stable `release-phase: test`:** builds the claim commit, tests it (unless the claim has no `docker-tests` lane), and archives the exact image. **`release-phase: publish`:** pushes the archived bytes under the attempt ref and returns the manifest digest. No `release: published` trigger, on purpose. | none (`gh run rerun`) |
 | `nix.yml`, **Nix flake check** | `pull_request`, `push: main`, `workflow_call` | `flake-check` runs when the `nix` lane is on (`nix/`, `flake.*`, dependency/npm manifests, `.github/`, `run-e2e` label). Every push to `main` turns it on. `release: true` forces it. | none |
 | `pm-bundle.yml`, **PM Bundle** | `pull_request` on `pm/**` (not `*.md`), `scripts/bundles/**`, the Windows build deps, `uv.lock`, `pyproject.toml`, itself; `workflow_dispatch`; `workflow_call` (stable) | Stages and smoke-tests `hermes pm bundle` on linux-x64, linux-arm64, darwin-arm64, win32-x64, win32-arm64. There is no Intel macOS leg. | `gh workflow run pm-bundle.yml [-f ref=<sha>]` |
+| `desktop-deps-warm.yml`, **Desktop dependency cache warm** | every 6 h `schedule`; `push: main` on the dependency locks, the Windows build deps, `scripts/bundles/desktop_toolchain.py`, the desktop cache transport, itself; `workflow_dispatch` | Upstream `main` only. Prepares win32-arm64 dependencies for the `desktop` producer (release runner label) and `payload-test` (pm-bundle's) and saves the exact keys those legs restore, so a release never compiles native sdists (obstore, cryptography) or re-uploads the snapshot. | `gh workflow run desktop-deps-warm.yml` |
 | `termux-verify.yml`, **Termux verification** | `push: main` / `pull_request` on `scripts/termux/**`, `pm/**` (not `*.md`), `tests/scripts/test_termux*`, itself; `workflow_dispatch`; `workflow_call` (stable) | `contracts` and `tui` always run. `r2-provisioned` is skipped on PRs. `native-runtime` (arm64) runs only when R2 secrets exist or `release: true`. A release run fails loudly without R2. | `gh workflow run termux-verify.yml` |
 | `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
 | `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; `workflow_run` of a successful Stable Release; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`, plus `:v<version>-desktop` after a stable release) on those three, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
 | `windows-bundle-sdk.yml`, **Windows bundle SDK** | `pull_request` on the Windows bundle and signing scripts plus their tests; `workflow_dispatch` | Runs the real Windows SDK downloader on cold Windows runners. | `gh workflow run windows-bundle-sdk.yml --ref <branch>` |
+| `codeql-canaries.yml`, **CodeQL canaries** | `pull_request` on `.github/codeql/**`, `codeql.yml`, itself, `scripts/ci/check_codeql_canaries.py` and `scripts/ci/codeql_alert_drift.py`; weekly `schedule`; `workflow_dispatch` | Calls `codeql.yml` with `canaries: true`: one full scan with the detection canaries in `.github/codeql/canaries` included, fails if any case gives the wrong result, uploads nothing. Also compares the alert counts with main's last scan (advisory). | `gh workflow run codeql-canaries.yml` |
 
 ---
 
@@ -357,6 +363,183 @@ branch protection.
 | `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
+| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview <full head SHA>` builds that PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
+
+---
+
+## Preview images (`/preview`)
+
+`docker-preview.yml` builds the image of a pull request's head the way a release builds
+`Dockerfile`, and publishes it to Docker Hub, `docker.io/nousresearch/hermes-agent` (the release
+repository), as `v<base>-pr<N>-<sha7>` (slim) and `v<base>-pr<N>-<sha7>-desktop`, `linux/amd64`
+only. `<base>` is the newest release reachable from the PR's merge-base with `main`. These tags
+never move `latest`, `stable` or any release tag; release tooling refuses their shape. Preview
+tags stay until someone deletes them; no job here deletes anything.
+
+### Using it
+
+To request a preview, review the PR's head commit, then comment `/preview <sha>` on the open PR
+(forks included), where `<sha>` is that commit's full 40-character SHA in lowercase, as GitHub's
+copy button gives it. The comment must be exactly `/preview`, one space and the SHA, with nothing
+else: no other text or link, no space or line break before or after it. The commit must be the
+PR's head when `auth` reads it: an older commit of the PR, or any commit that is not the PR's,
+builds nothing. If you are an active `all-of-nous` member, the workflow replies once: "Preview
+build started …" with the commit and run link, and edits that same comment when the run ends
+(both image refs, a partial result, or failed/cancelled). A member's comment that starts with
+`/preview` in any other form (a short SHA, uppercase, extra text or lines, or `/preview` alone),
+or that names a commit that is not the PR's head, builds nothing and gets one short reply naming
+the PR's current head SHA and the command for it. Only one preview runs per PR at a time: a
+`/preview` while one is running is ignored with a short reply linking the running one; comment
+again after it finishes. Comments from others get no reply and start nothing. Re-running a run is
+refused and posts nothing; comment again. The run summary and the `preview-result` artifact carry
+the same refs and digests.
+
+The run builds only the commit named in the comment: if the head moved after the member reviewed
+it, `auth` refuses the request before anything is built. A push or a close after `auth` stops the
+publish if seen at the final check before tagging (see L11), and a new head gets new tags. This
+workflow never overwrites a tag it finds (see L11 for the remaining race). A run that waits long
+(for example for a runner) keeps the PR busy until it ends: cancel a stuck run to free the PR.
+
+### How it works
+
+| Job | Holds | Does |
+|---|---|---|
+| `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks that a newly created comment by a user (not a bot) on attempt 1 is `/preview` and the full SHA, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and that the named commit is the PR's head SHA (else no build, and the head for `notify`'s reply). |
+| `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
+| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
+| `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
+| `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
+| `report` | `contents: read` | Job summary and the `preview-result` artifact; red unless both images are published. |
+
+Security notes:
+
+- Every job runs this workflow file and its tools from `github.workflow_sha`, the default-branch
+  commit of the event, never from the PR. PR code runs only inside BuildKit on the `build`
+  runner, which has no token permission and no secret.
+- Nothing from the PR or the comment reaches a shell, an expression inside `run:` or a comment
+  body: values reach the scripts through `env:` only, and each script validates them again.
+- No job of this workflow can restore or save Actions caches (`cache-mode: none`);
+  `issue_comment` runs are read-only on main's caches by default anyway.
+- GitHub counts the members of child teams as team members
+  ([team membership](https://docs.github.com/en/rest/teams/members?apiVersion=2022-11-28#get-team-membership-for-a-user)), so members of child teams of all-of-nous are admitted.
+- Releases and previews share one Docker Hub credential (`DOCKERHUB_USERNAME` and
+  `DOCKERHUB_TOKEN` in `container-publish`). It can write, and depending on its token scope (not
+  readable without admin access) delete, tags in every repository that account can push: at
+  least `nousresearch/hermes-agent` (including `latest`, `stable` and `vX.Y.Z`) and
+  `nousresearch/hermes-sandbox` (`sandbox-image.yml`). The protections are code: only trusted
+  code from `github.workflow_sha` runs in `publish`; the destination is a constant; the tag is
+  re-rendered from trusted inputs; only validated archives are copied. The destination guard
+  permits only this run's preview tag and the validated manifest digest in the preview repository.
+  It does not guard against flaws in the archive parsers (`validate`, `skopeo`), which read the
+  build's untrusted output in the job that holds the credential.
+- Any active `all-of-nous` member's `/preview <sha>` can start a job holding that credential, by
+  design.
+- The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
+  whatever the token request asks for. `auth` runs no PR code and passes the key only to the
+  pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
+  read to every other workflow's token from that App (`catalog-core-imports.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `skills-index-freshness.yml`); the org owner should know this before accepting it.
+- Each `auth` and `publish` run records a deployment in `trusted-automation` and
+  `container-publish` next to the release deployments; nothing reads them.
+- Required reviewers added later to `container-publish` or `trusted-automation` would hold every
+  `/preview` run. Rotating `DOCKERHUB_TOKEN` or `APP_PRIVATE_KEY` affects releases and previews
+  alike.
+- Inherited, by design: anyone in all-of-nous can build any open PR; anyone who can push `v*`
+  tags moves the base release that later previews report. The run log, summary and artifact are
+  public and show the requester's login.
+
+### Maintainer setup (the workflow configures none of it)
+
+1. **App permission**: an org owner adds Organization permissions → Members: Read-only to the
+   repository's GitHub App (the one whose client id is `APP_CLIENT_ID` in `trusted-automation`,
+   key `APP_PRIVATE_KEY`) and accepts the updated permissions for the NousResearch installation.
+   This is the step that switches `/preview` on: until then every request fails closed in `auth`
+   and nothing is built. Adding the permission also gives every other workflow's token from that
+   App members read.
+
+2. **Fork previews**: a member's `/preview <sha>` on a fork PR publishes that fork's commit under
+   the official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it.
+   The member's comment is the only gate: it names the commit the member reviewed, and only that
+   commit is built. A push to the fork after the review makes the request build nothing. This is
+   a deliberate choice: the enterprise team works from forks.
+
+Nothing else to configure: `trusted-automation` and `container-publish`, with `APP_CLIENT_ID`,
+`APP_PRIVATE_KEY`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, already exist, and so does team
+`all-of-nous`.
+
+### After merge
+
+`issue_comment` runs only the default branch's workflow file, so none of this can run before the
+merge:
+
+- The first `/preview <sha>` starts (no `startup_failure`), `auth` gets `trusted-automation` and
+  `publish` gets `container-publish`, neither waits, and the "started" comment appears and is
+  edited at the end.
+- `/preview <sha>` by a member on a small PR and on a fork PR: both tags published, and the
+  `preview-result.json` digests equal an anonymous manifest HEAD on `registry-1.docker.io`.
+- A member's `/preview`, `/preview <sha7>`, `/preview <SHA>` in uppercase, or `/preview <sha>` of a
+  commit that is not the head (an older commit of the PR, or one pushed over): one reply naming
+  the current head, no build.
+- A non-member's `/preview <sha>`, `/Preview <sha>`, `/preview please`, an edited comment: no
+  reply, no build.
+- A comment with a link containing `/preview`, or text before `/preview`: no run of this workflow
+  starts.
+- "Re-run all jobs", "Re-run failed jobs" and re-running one job: refused, nothing posted or
+  edited.
+- Two members within seconds on one PR: one "started" comment and one build; the other gets one
+  "ignored" reply linking the first run.
+- A second `/preview <sha>` on the same head: already published, a metadata match. Cancelling a run
+  during `build`: its comment is edited to "cancelled".
+
+### Limitations
+
+- L1: Every comment creates a run. `issue_comment` has no body filter
+  ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)), so every new comment on an issue or PR creates a run whose jobs are skipped.
+- L2: `notify` reads `admit`'s outputs after `admit` failed, and `auth`'s `refusal` and
+  `current-head` after `auth` failed. GitHub does not state that a failed job keeps its outputs
+  ([outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs)); if they are empty, the reply is the generic "could not start", or, for a
+  command that named no head, there is no reply (nothing is built either way).
+- L3: GitHub does not document how current the filtered run list is ([runs](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow)). `admit`
+  fails closed while the list does not show its own run; the `publish` group and the write-once
+  check cover the rest.
+- L4: A concurrency group keeps at most 100 pending jobs ([concurrency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency)); an `admit` that
+  GitHub cancels gets a "could not start" reply from `notify`.
+- L5: More than 100 unfinished admitted candidates for one PR, or more than 300 unfinished runs per
+  status, fail closed.
+- L6: No exactly-once POST. If the "started" or reply POST times out after GitHub created the
+  comment, it is not retried and never searched for, so that comment keeps its first text. A
+  cancel during the ack POST can leave a "started" comment unedited.
+- L7: Ignored, refused and not-started requests end red (`auth` or `admit` fails), and GitHub may
+  email the commenter about the failed run.
+- L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next
+  `admit` of the same PR reads it. A view that still shows that job running fails closed ('could
+  not start'); only a view that does not list it at all could let two runs build, and then
+  `publish` stays serialized and write-once.
+- L9: `GITHUB_TOKEN` 1,000 requests/hour/repository is shared with all workflows
+  ([D10](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api?apiVersion=2022-11-28)). Exhaustion, or more than 100 runs of one PR, makes a member's request "could not
+  start". That is never an unsafe proceed and never a cancel of an active run.
+- L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that
+  job's runtime token, which can upload artifacts to the same run. `publish` validates them before
+  any credential is present. The token has no cache access (`cache-mode: none`).
+- L11: Docker Hub has no conditional push. `publish` pushes the layers and the manifest by digest
+  first, with no tag (minutes for desktop), then rechecks that the tag is absent and that the PR
+  is open at the same head, and only then writes the tag. This copy reuses the staged layers.
+  GitHub's PR check and Docker Hub's tag write aren't atomic: a push or close after the final
+  PR check can still leave a tag for the old head. A writer of the same tag
+  inside that window would be overwritten by this run, unnoticed, or overwrite it (then the HEAD
+  after the copy serves another digest and the variant ends `error`). Another run of the same PR
+  cannot be that writer: `admit` admits one run per PR and
+  the `publish` group `docker-preview-publish-pr-<N>` runs one `publish` of a PR at a time. A
+  preview of another PR cannot: its tag holds its own PR number, and the destination guard ties
+  every write to this run. The release pipeline cannot: its tag checks refuse the preview shape.
+  Anyone else holding the Docker Hub token and pushing that exact tag is outside this guarantee.
+  A run stopped before the tag leaves its staged manifest in the repository with no tag, reachable
+  only by its digest; no job deletes it.
+- L12: Checking an already-published tag reads its manifest and config anonymously; those reads
+  count toward Docker Hub's anonymous pull limit per runner IP, so a second `/preview <sha>` of a
+  published head can end `error` instead of `existing`. It never overwrites.
 
 ---
 
@@ -366,7 +549,7 @@ branch protection.
 |---|---|---|
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
-| `deploy-site.yml`, **Deploy Site** | `push: main` on `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 
 ---
@@ -379,6 +562,8 @@ branch protection.
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
+| `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
+| `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
 | `osv-scanner.yml` | Mondays 09:00 | dispatch | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab. Advisory (does not fail on vulnerabilities). Intentionally not per-PR. |
 | `sandbox-image.yml` | Mondays 04:23 | PR (paths), `workflow_run` after Stable Release, dispatch | Upstream only. Rebuilds `nousresearch/hermes-sandbox:desktop` without layer cache so base-image and apt security fixes land between releases. See [standalone](#standalone-pr--main-checks). |
 
@@ -395,26 +580,30 @@ There are three release paths, and none of them starts from a tag push:
 | Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
 | Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
 
-Long-form reference: `website/docs/developer-guide/stable-releases.md`.
+Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 
 ### Canary releases
 
 `canary-release.yml`, **Canary Release**
 
-- **Runs:** daily at 06:41 UTC, or on `workflow_dispatch` from the default branch.
+- **Runs:** daily at 06:41 UTC, after stable advances, or by manual dispatch from the default branch.
+- **Stable catch-up:** both stable publishers dispatch with `catch_up=true` and
+  `require_green=false` after a verified advance or a successful recovery that
+  finds the published head already in place. The tag job waits for any
+  running Canary build, then compares the published versions. If Stable is
+  ahead, it builds the later of the two published commits as a Canary, not
+  the current tip of `main`. A catch-up skips pruning.
 - **Skipped:** the `tag` job skips when dispatched from any branch other than
   the default branch (it would tag unmerged code). `prune` skips when `tag`
   was skipped or cancelled.
-- **No new commits:** `release.py --canary` resumes an unpublished canary
-  until its protected head is live, or does nothing.
+- **No new commits:** a nightly rebuilds the last claim's commit if Stable's version
+  has increased. Otherwise it resumes an unpublished claim or does nothing.
 - **Flow:** `tag` runs `release.py --canary --publish`, which pushes the
   `canary.<UTC>-v<stable>` claim tag, drafts the prerelease, and **dispatches
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
-- A queued dispatch that a newer one superseded ends as `cancelled`. Only
-  `failure` signals a canary failure.
 
 ### Canary E2E
 
@@ -592,9 +781,13 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
+| `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
+| `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
+| `desktop-deps-warm.yml` | Desktop dependency cache warm | cron 6 h, main (paths), dispatch | none |
+| `docker-preview.yml` | Docker preview image | issue_comment (created) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |

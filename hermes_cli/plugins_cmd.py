@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
+from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -428,10 +430,16 @@ def _looks_like_plugin_dir(target: Path) -> bool:
 
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
-    never overwriting an existing file so reinstall keeps user config."""
+    never overwriting an existing file so reinstall keeps user config. A symlinked example or
+    destination is skipped: copying through it would read or write outside the plugin directory."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
+        if example_file.is_symlink() or real_path.is_symlink():
+            from rich.markup import escape
+            console.print(f"[yellow]Warning:[/yellow] Skipped {escape(example_file.name)}: "
+                          f"{escape(real_name)} or its example is a symlink", emoji=False)
+            continue
         if real_path.exists():
             continue
         try:
@@ -488,10 +496,19 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
 
 
 def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
-    """``No plugin named ...`` with the exact-name rule and the two commands that resolve it."""
+    """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
+    entries = _discover_all_plugins()
+    from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
+    target = legacy_plugin_alias(name) or name
+    ambiguous = [entry for entry in entries if target == entry[0]]
+    if len(ambiguous) <= 1:
+        ambiguous = [entry for entry in entries if name == entry[5].split("/")[-1]]
+    if len(ambiguous) > 1:
+        listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
+        return (f"[red]Ambiguous plugin name '{name}'.[/red] Matches multiple plugins: {listing}. "
+                f"Use the full key (e.g. `{ambiguous[0][5]}`).")
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
-    from hermes_cli.left_core_migration import moved_plugin_hint
     if moved := moved_plugin_hint(name):
         return f"[red]No plugin named '{name}'.[/red] {moved}"
     return (f"[red]No plugin named '{name}'.[/red] Run `hermes plugins list` to see the exact names "
@@ -668,16 +685,26 @@ def _selection_lock() -> threading.Lock:
         return _SELECTION_LOCKS.setdefault(hermes_home_key(), threading.Lock())
 
 
+_INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
+
+
 def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
     names *name* in the selection this write is versioned against: a disable another writer lands after
-    that read races the write, so the retry reads it. True once written."""
+    that read races the write, so the retry reads it. True once written.
+
+    An unattended installer pass another process runs (the default-plugins child a fresh home starts) is
+    waited out first, bounded: its enables would otherwise land between this read and the write. Another
+    user command is never waited on, so the stale one of two concurrent commands is still refused."""
+    from hermes_cli.default_plugins import wait_out_other_pass
     from pm.plugins_state import read_home_selection
 
     if enable:
         _refuse_recalled_entry(_find_plugin_entry(name))
+    wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
+        "[dim]Waiting for the default plugin install to finish…[/dim]"))
     with _selection_lock():
         expected_config = _plugin_selection_version()
         config = read_home_selection(get_hermes_home()) or {}
@@ -737,15 +764,29 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
 def _find_plugin_entry(name: str) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
-    entry for a canonical key or manifest name; else a bare leaf (``exa`` ->
+    entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
     ``web/exa``) only when unique; else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
     entries = _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias
     target = legacy_plugin_alias(name) or name  # ``observability/langfuse`` -> its catalog plugin
-    exact = next((entry for entry in entries if target in (entry[0], entry[5])), None)
-    if exact is not None:
-        return exact
+    name_matches = [entry for entry in entries if target == entry[0]]
+    key_match = next((entry for entry in entries if target == entry[5]), None)
+    if key_match is not None:
+        if len(name_matches) > 1:
+            logger.warning(
+                "Multiple plugins declare manifest name '%s' (%s); using exact key '%s'",
+                target, ", ".join(f"{e[5]} ({e[4]})" for e in name_matches), key_match[5],
+            )
+        return key_match
+    if name_matches:
+        if len(name_matches) > 1:
+            logger.warning(
+                "Ambiguous plugin name '%s' matches multiple directories: %s",
+                target, ", ".join(f"{e[5]} ({e[4]})" for e in name_matches),
+            )
+            return None
+        return name_matches[0]
     leaf_matches = [entry for entry in entries if name == entry[5].split("/")[-1]]
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
@@ -855,7 +896,8 @@ def _read_manifest_info(d: Path, prefix: str):
             manifest = {}
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
-    return name, manifest.get("version", ""), manifest.get("description", ""), key
+    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
+    return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -959,13 +1001,17 @@ def _category_active_names() -> set:
 
 
 def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, source: str = "",
-                   dir_path=None, active: frozenset | set = frozenset()) -> str:
+                   dir_path=None, active: frozenset | set = frozenset(), keys=None) -> str:
     """User-facing activation state for a plugin name or key. Mirrors ``gate_manifest``: an explicit
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
     (*active*, see :func:`_category_active_names`)."""
-    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
-    names = plugin_identity(key or name, name)  # the loader's rule (``gate_manifest``)
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    # The loader's rule (``gate_manifest``): a nested copy's name that is another plugin's exact key (*keys*,
+    # every discovered key; a listing passes its own) is not its name.
+    if keys is None:
+        keys = {entry[5] for entry in _discover_all_plugins()} if key and key != name else frozenset()
+    names = keyed_identity(key or name, name, keys)
     if plugin_listed(names, disabled):
         return "disabled"
     if plugin_listed(names, enabled) or names & active:
@@ -980,7 +1026,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
 
 # memory.provider ("" = built-in) and context.engine config accessors.
 _get_current_memory_provider = functools.partial(_config_str, "memory", "provider", default="")
-_get_current_context_engine = functools.partial(_config_str, "context", "engine", default="compressor")
+def _get_current_context_engine() -> str:
+    """``context.engine`` as the loader takes it: the legacy ``default`` placeholder reads as the built-in."""
+    return normalize_engine_name(_config_str("context", "engine", default="compressor"))
+
+
 _save_memory_provider = functools.partial(_write_config_value, "memory", "provider")
 _save_context_engine = functools.partial(_write_config_value, "context", "engine")
 
@@ -999,7 +1049,7 @@ def _get_plugin_toolset_key(name: str) -> Optional[str]:
     def _from_loaded_plugin() -> Optional[str]:
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()  # idempotent — ensures plugins are loaded
-        for _key, loaded in get_plugin_manager()._plugins.items():
+        for _key, loaded in list(get_plugin_manager()._plugins.items()):
             if loaded.manifest.name == name or _key == name:
                 return _first_toolset(loaded.tools_registered)
         return None

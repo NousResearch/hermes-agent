@@ -66,17 +66,33 @@ class _Companions:
     nbytes: int = 0
 
 
-def _companions(entry) -> _Companions:
-    if entry is None:
+def _sideload_companions(gguf: Path | None) -> _Companions:
+    """A model without a catalog entry: its declared or co-located companions (sideload.py)."""
+    if gguf is None:
         return _Companions()
+    from hermes_cli.local_runtime import sideload
+
+    found = sideload.companions_for(gguf)
+    nbytes = 0
+    for path in found.values():
+        try:
+            nbytes += path.stat().st_size
+        except OSError:
+            pass
+    return _Companions(mmproj=found.get("mmproj"), mtp_head=found.get("mtp_head"), nbytes=nbytes)
+
+
+def _companions(entry, gguf: Path | None = None) -> _Companions:
+    if entry is None:
+        return _sideload_companions(gguf)
     mmproj, head = _asset_path(entry.mmproj), _asset_path(entry.mtp_head)
     nbytes = sum(a.size_bytes for a, p in ((entry.mmproj, mmproj), (entry.mtp_head, head)) if p)
     return _Companions(mmproj=mmproj, mtp_head=head, nbytes=nbytes)
 
 
 def _runs_mtp(entry, companions: _Companions) -> bool:
-    """MTP spec decode runs for a catalog entry: built-in heads, or a shipped head on disk."""
-    return entry is not None and (entry.mtp or companions.mtp_head is not None)
+    """MTP spec decode runs on built-in heads (catalog entries) or a head file on disk."""
+    return companions.mtp_head is not None or (entry is not None and entry.mtp)
 
 
 def _draft_fits(path: Path, profile, budget: HardwareBudget, window: int, overhead: int) -> bool:
@@ -188,8 +204,8 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     entry = entry_for_model(model_id)
     if entry is not None:
         profile = entry.as_measured(profile)
-    companions = _companions(entry)
-    is_mtp = _runs_mtp(entry, companions) if entry is not None else model_id in mtp_capable
+    companions = _companions(entry, gguf)
+    is_mtp = _runs_mtp(entry, companions) or (entry is None and model_id in mtp_capable)
 
     fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
     requested = load_window_overrides().get(model_id) if requested_window is None else requested_window
@@ -229,7 +245,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         # The price above leaves these tensors on disk; llama.cpp's own default loads them on
         # integrated GPUs.
         keys["lazy-mode"] = "on"
-    if entry is not None and is_mtp:
+    if is_mtp and (entry is not None or companions.mtp_head is not None):
         # Integrated-MTP targets sample on the backend, and so does the draft (pairing validated
         # against the vendor's published llama.cpp recipes).
         keys["backend-sampling"] = "on"
@@ -241,14 +257,16 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     # carrying neither runs llama.cpp defaults.
     for k, v in header.sampling_defaults.items():
         keys.setdefault(k, v)
+    # Companions attach whether or not the catalog knows the model: a sideloaded GGUF's projector
+    # and MTP head come from sideload.py.
+    if companions.mmproj is not None:
+        keys["mmproj"] = str(companions.mmproj)
+    if companions.mtp_head is not None and dflash is None:
+        # The model carries no MTP layers: draft-mtp drafts from the shipped head instead.
+        keys["model-draft"] = str(companions.mtp_head)
     if entry is not None:
         for k, v in (entry.sampling or {}).items():
             keys.setdefault(k, v)
-        if companions.mmproj is not None:
-            keys["mmproj"] = str(companions.mmproj)
-        if companions.mtp_head is not None:
-            # The model carries no MTP layers: draft-mtp drafts from the shipped head instead.
-            keys["model-draft"] = str(companions.mtp_head)
         if dflash is not None:
             keys["model-draft"] = str(_runs_dflash(entry))
             keys["spec-type"] = "draft-dflash"
@@ -280,7 +298,7 @@ def resident_footprint(gguf: Path, budget: HardwareBudget, window: int, *, draft
     entry = entry_for_model(model_id)
     if entry is not None:
         profile = entry.as_measured(profile)
-    companions = _companions(entry)
+    companions = _companions(entry, gguf)
     fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
     if drafting and _runs_dflash(entry) is not None:
         lean = replace(profile, kv_scale=1.0)
@@ -308,7 +326,7 @@ def _launch_footprint(gguf: Path, budget: HardwareBudget, engine_tag: str | None
     entry = entry_for_model(model_id)
     if entry is not None:
         profile = entry.as_measured(profile)
-    companions = _companions(entry)
+    companions = _companions(entry, gguf)
     fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
     requested = load_window_overrides().get(model_id)
     plan = plan_launch(profile, budget, mtp_capable=_runs_mtp(entry, companions),

@@ -800,7 +800,9 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
       entry.stalledDials += 1
 
       if (entry.stalledDials >= SECONDARY_STALLED_DIAL_BUDGET) {
-        console.warn(`[gateway] parking scope="${entry.scope}" after ${entry.stalledDials} stalled dials; the keeper retries it slowly`)
+        console.warn(
+          `[gateway] parking scope="${entry.scope}" after ${entry.stalledDials} stalled dials; the keeper retries it slowly`
+        )
         parkStalledSecondary(entry)
       }
     }
@@ -816,7 +818,10 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
-  const gateway = new HermesGateway({ dialTarget: () => secondaryDialTarget(entry), workingSessionCount: () => secondaryWorkCount(entry) })
+  const gateway = new HermesGateway({
+    dialTarget: () => secondaryDialTarget(entry),
+    workingSessionCount: () => secondaryWorkCount(entry)
+  })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {
@@ -1377,7 +1382,6 @@ import { acceptExecutionEvent } from '@/lib/execution-authority'
 
 const TURN_LEASE_SETTLE_DELAY_MS = 500
 const turnExecutionAuthorities = new Map()
-
 
 /**
  * Keep a routed Desktop prompt's socket alive after prompt.submit ACKs.

@@ -166,6 +166,16 @@ jobs:
           sparse-checkout: |
             scripts/releases/pick_tags.py
           sparse-checkout-cone-mode: false
+      # The sampling policy (which releases are still in support) comes from the
+      # workflow's own revision, not the candidate: a rerun of an older candidate
+      # must sample the same baselines, and its tree may predate this picker.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-picker
+          sparse-checkout: |
+            scripts/releases/pick_tags.py
+          sparse-checkout-cone-mode: false
       # Only reviewed code can feed a release run. A hand dispatch may name any fetchable
       # commit, so before anything runs from it (here, and in every job that waits for this
       # one: prepare-inputs saves the setup-pm tools cache from its checkout) it must be on the
@@ -235,7 +245,7 @@ jobs:
             git rev-parse --verify "refs/tags/$INSTALL_REF^{commit}" >/dev/null
             tags="$(jq -cn --arg ref "$INSTALL_REF" '[$ref]')"
           else
-            tags="$(python3 -m scripts.releases.pick_tags --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
+            tags="$(python3 .release-picker/scripts/releases/pick_tags.py --repo . --count "$TAG_COUNT" --exclude-ref "$EXCLUDE_REF")"
           fi
           echo "Testing updates from: $tags"
           # Annotate each tag with what its own tree supports, so run

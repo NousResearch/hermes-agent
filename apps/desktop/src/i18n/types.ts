@@ -3246,6 +3246,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     subagent: string
     goalActive: string
     goalBlocked: string
+    goalNeedsYou: string
     goalDone: string
     goalPaused: string
     goalWaiting: string
@@ -3713,6 +3714,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     customModel: string
     addCustomModelAction: string
     customModelPlaceholder: string
+    /** A search with no match offered as a custom model id on one provider. */
+    customModelUse: (model: string, provider: string) => string
     today: string
     week: string
     month: string
@@ -4196,6 +4199,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       worked: string
       workedFor: (duration: string) => string
       turnDuration: (duration: string) => string
+      reviewGroup: (count: number) => string
       today: (time: string) => string
       yesterday: (time: string) => string
       copy: string
@@ -4525,6 +4529,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionBusy: string
     branchStopCurrent: string
     branchNoText: string
+    branchHistoryMissing: string
+    branchHistoryTooLarge: string
+    branchHistoryUnreadable: string
     branchTitle: (n: number) => string
     branchFailed: string
     deleteFailed: string

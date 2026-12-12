@@ -13,6 +13,7 @@ import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
@@ -102,21 +103,25 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
-  const focusedSessionId = useStore($focusedStoredSessionId)
-  const tiles = useStore($sessionTiles)
 
-  // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
-  const draft = useStore($newChatRoute)
+  // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
+  // button (and its picker's every agent item) alone.
+  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+    const focusedSessionId = $focusedStoredSessionId.get()
+    // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
+    const viewedOwner = focusedSessionId
+      ? (tileOwnerRoute($sessionTiles.get(), sessions, focusedSessionId) ??
+        knownSessionOwner(sessions, focusedSessionId))
+      : ($newChatRoute.get() ?? undefined)
 
-  const viewedOwner = focusedSessionId
-    ? (tileOwnerRoute(tiles, sessions, focusedSessionId) ?? knownSessionOwner(sessions, focusedSessionId))
-    : (draft ?? undefined)
+    const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
+      typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
 
-  const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
-    typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
-
-  const viewedProfile = viewedRoute?.profile ?? profile
-  const viewedConnection = viewedRoute?.connectionId ?? owner
+    return agentSidebarKey({
+      connectionId: viewedRoute?.connectionId ?? owner,
+      profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
+    })
+  })
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -131,11 +136,6 @@ export function SimplifiedNewSession({
 
   useResizeObserver(measure, splitButton)
   const picked = useRef(false)
-
-  const viewedAgent = agentSidebarKey({
-    connectionId: viewedConnection,
-    profile: viewedRoute?.targetProfile || viewedProfile
-  })
 
   const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
 

@@ -21,6 +21,7 @@ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STA
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -465,28 +466,25 @@ def _recover_format_errors(
     ):
         return True
 
-    # Structured 400 naming ``context_management``: disable native compaction for the
-    # session, retry once; local compression takes over.
+    # A live config reload must not erase a rejection or turn it into a profile opt-out.
     if (
         agent.api_mode == "codex_responses"
-        and not _retry.native_compaction_reject_retry_attempted
-        and bool(getattr(agent, "codex_responses_native_compaction", False))
+        and _retry.native_compaction_reject_retry_visit != route_visit(agent)
+        and native_compaction_enabled(agent)
+        and is_native_compaction_rejection(api_error, classified.status_code)
     ):
-        from agent.native_compaction import is_native_compaction_rejection
-        if is_native_compaction_rejection(api_error, getattr(api_error, "status_code", None)):
-            _retry.native_compaction_reject_retry_attempted = True
-            agent.codex_responses_native_compaction = False
-            _vlines(
-                agent,
-                "⚠️  Provider rejected native compaction (context_management) — disabled for this session, "
-                "local compression stays active. Retrying...",
-            )
-            logger.warning(
-                "%sNative compaction rejection recovery: disabled "
-                "codex_responses_native for this session and retrying",
-                agent.log_prefix,
-            )
-            return True
+        _retry.native_compaction_reject_retry_visit = route_visit(agent)
+        agent._native_compaction_rejected = True
+        _vlines(
+            agent,
+            "⚠️  Provider rejected native compaction (context_management) — disabled for this route, "
+            "local compression stays active. Retrying...",
+        )
+        logger.warning(
+            "%sNative compaction rejection recovery: disabled codex_responses_native for this route and retrying",
+            agent.log_prefix,
+        )
+        return True
 
     # llama.cpp ``json-schema-to-grammar`` rejects regex escapes and most ``format``
     # values: strip ``pattern``/``format`` from ``agent.tools``, retry once.

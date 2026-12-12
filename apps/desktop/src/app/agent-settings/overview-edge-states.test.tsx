@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopAgentRoster } from '@/global'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import type * as FleetRoster from '@/store/fleet-roster'
+import { reconnectSecondaryGateways } from '@/store/gateway'
+import type * as Gateway from '@/store/gateway'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $gatewayState } from '@/store/session'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
@@ -56,6 +58,10 @@ vi.mock('./data', async importOriginal => ({
 vi.mock('@/store/fleet-roster', async importOriginal => ({
   ...(await importOriginal<typeof FleetRoster>()),
   refreshFleetRoster: vi.fn(async () => undefined)
+}))
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof Gateway>()),
+  reconnectSecondaryGateways: vi.fn()
 }))
 
 const owner = { connectionId: 'homelab', profile: 'research' }
@@ -135,6 +141,14 @@ describe('agent Overview · machine offline', () => {
     expect(refreshFleetRoster).toHaveBeenCalledWith({ force: true })
     expect(state.skills.refetch).toHaveBeenCalled()
     expect(state.config.refetch).toHaveBeenCalled()
+  })
+
+  it('Retry on another machine re-arms its parked kept connection', () => {
+    $fleetRoster.set(roster(false))
+    mount()
+
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }))
+    expect(reconnectSecondaryGateways).toHaveBeenCalledTimes(1)
   })
 
   it('shows no offline notice and keeps New chat while the machine is reachable', () => {

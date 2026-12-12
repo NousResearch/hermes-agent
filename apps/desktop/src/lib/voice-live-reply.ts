@@ -1,4 +1,5 @@
 import { sanitizeTextForSpeech } from './speech-text'
+import { SENTENCE_END_CHARS } from './voice-reply-length'
 
 /**
  * Hermes' reply as the sentences a live voice is handed. The reply is read from the chat on every
@@ -8,8 +9,8 @@ import { sanitizeTextForSpeech } from './speech-text'
  */
 
 // A sentence is complete at terminal punctuation (optionally closed by a quote or bracket).
-const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/
-const SENTENCE_SPLIT_RE = /(?<=[.!?…]["'”’)\]]*)\s+/
+const SENTENCE_END_RE = new RegExp(`[${SENTENCE_END_CHARS}]["'”’)\\]]*$`)
+const SENTENCE_SPLIT_RE = new RegExp(`(?<=[${SENTENCE_END_CHARS}]["'”’)\\]]*)\\s+`)
 
 export interface ReplyState {
   /** The turn has stopped writing (not pending, not busy). */
@@ -18,37 +19,37 @@ export interface ReplyState {
   sealed: boolean
 }
 
-/** The reply's speakable sentences, in order. While it streams the last sentence waits for its end;
- *  a paragraph that stops mid-sentence and is followed by another was cut off (a steer) and is not
- *  spoken; an unpunctuated ending is spoken only once the turn is sealed. */
+/** The reply's speakable sentences, in order. A paragraph break ends a sentence, so every paragraph
+ *  before the last is spoken whole, whatever it ends with (a quote, a bracket, a list item, nothing).
+ *  Only the trailing paragraph may still be streaming: its last sentence waits for the turn to stop
+ *  and for its end, and an unpunctuated ending is spoken once the turn is sealed. */
 export function replySentences(text: string, { final, sealed }: ReplyState): string[] {
   const paragraphs = text.split(/\n{2,}/)
-  const sentences: string[] = []
+  const last = paragraphs.length - 1
 
-  paragraphs.forEach((paragraph, index) => {
+  return paragraphs.flatMap((paragraph, index) => {
     const parts = sanitizeTextForSpeech(paragraph)
       .split(SENTENCE_SPLIT_RE)
       .map(part => part.trim())
       .filter(Boolean)
 
-    const lastParagraph = index === paragraphs.length - 1
+    const tail = parts.at(-1)
 
-    parts.forEach((sentence, at) => {
-      if (at < parts.length - 1) {
-        sentences.push(sentence)
+    if (index < last || tail === undefined || (final && (sealed || SENTENCE_END_RE.test(tail)))) {
+      return parts
+    }
 
-        return
-      }
-
-      const ended = SENTENCE_END_RE.test(sentence)
-
-      if (lastParagraph ? final && (ended || sealed) : ended) {
-        sentences.push(sentence)
-      }
-    })
+    return parts.slice(0, -1)
   })
+}
 
-  return sentences
+/** The unfinished sentence a streaming reply stops on ([] when it stops on a sentence end). A steer
+ *  cuts the answer there, and the redirected one follows after a paragraph break, so this fragment
+ *  would otherwise read as a whole paragraph. */
+export function unfinishedTail(text: string): string[] {
+  const whole = replySentences(text, { final: true, sealed: true })
+
+  return whole.slice(replySentences(text, { final: true, sealed: false }).length)
 }
 
 const UNHEARD_MAX_CHARS = 1_500

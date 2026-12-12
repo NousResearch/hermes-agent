@@ -13,7 +13,7 @@ import {
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
-import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
+import { replySentences, SpokenLedger, unfinishedTail, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
@@ -599,6 +599,8 @@ export function useVoiceLiveConversation({
         if (options?.action === 'steer' && busyRef.current && onSteer) {
           // The redirect restarts the turn: a longer quiet spell before it counts as over.
           idleHoldMsRef.current = STEER_SETTLE_MS
+          // It also cuts the answer mid-sentence: that fragment is never spoken.
+          ledger.mark(unfinishedTail(latest.current.pendingResponse()?.text ?? ''))
           void Promise.resolve(onSteer(prompt))
             .catch(() => false)
             .then(accepted => {

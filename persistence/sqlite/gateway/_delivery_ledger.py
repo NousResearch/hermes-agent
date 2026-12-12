@@ -55,7 +55,13 @@ def _ensure_obligations_table(conn) -> None:
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
 def _prune_unlocked(conn, now: float) -> None:
-    """Retention DELETEs on the caller's open connection; must run inside the caller's transaction."""
+    """Retention DELETEs on the caller's open connection; must run inside the caller's transaction.
+
+    The ``OBLIGATION_MAX_ROWS`` budget is shared across delivery families: gateway reply obligations and
+    outbound-first send rows (``outbound:`` session keys) contend for it, and eviction is oldest-terminal-first
+    with no per-family quota — a sustained high-volume writer in one family ages out the other family's terminal
+    audit history. Non-terminal rows (pending/attempting/failed) sort last and are never picked while terminal
+    rows remain."""
     conn.execute(
         """DELETE FROM delivery_obligations
            WHERE state IN ('delivered', 'abandoned') AND updated_at < ?""", (now - OBLIGATION_RETENTION_SECONDS,))
@@ -142,6 +148,24 @@ class DeliveryObligationVerbs:
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
                  content, now, now, str(adapter_profile).strip() if adapter_profile else "default",
                  session_key, content, since))
+        with translated():
+            self._obligation_write(_do)
+
+    # Books a send that already reached the platform: born ``delivered``, so no sweep can claim it, then prunes.
+    def record_delivered_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+                                    thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+                                    owner: OwnerStamp) -> None:
+        now, (pid, started) = time.time(), (owner.pid, owner.started_at)
+        def _do(conn):
+            conn.execute(
+                """INSERT OR REPLACE INTO delivery_obligations
+                   (obligation_id, session_key, platform, chat_id, thread_id,
+                    content, state, attempts, created_at, updated_at,
+                    owner_pid, owner_started_at, adapter_profile)
+                   VALUES (?, ?, ?, ?, ?, ?, 'delivered', 0, ?, ?, ?, ?, ?)""",
+                (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
+                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default"))
+            _prune_unlocked(conn, now)
         with translated():
             self._obligation_write(_do)
 

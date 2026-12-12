@@ -6,14 +6,13 @@ A real agent talks HTTP to a loopback provider, so the assertion is on the reque
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from agent.voice_turn_route import VOICE_TURN_NOTE
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
 from tests.tui_gateway import test_tui_gateway_server as _base
+from tests.waiting import wait_until
 from tui_gateway import server
 
 
@@ -23,10 +22,7 @@ def _last_user_text(body: dict) -> str:
 
 
 def _wait_until_idle(session: dict) -> None:
-    deadline = time.monotonic() + 30
-    while session.get("running") and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not session.get("running"), "the turn never finished"
+    wait_until(lambda: not session.get("running"), timeout=30, what="the turn to finish")
 
 
 @pytest.mark.parametrize("voice_first", [True, False])

@@ -129,5 +129,53 @@ def test_resolve_worktree_falls_back_when_path_occupied(kanban_home, tmp_path):
     assert head == "wt/sibling"
 
 
+def test_a_card_whose_branch_git_refuses_still_spawns(kanban_home, tmp_path):
+    """A trailing dot in the branch name used to fail `git worktree add` on every retry."""
+    repo = _make_repo(tmp_path)
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="review the docs and OpenAPI.",
+            workspace_kind="worktree",
+            workspace_path=str(repo),
+        )
+        kbw.set_branch_name(conn, tid, "app/t_x-docs-index.")
+        task = kb.get_task(conn, tid)
+    assert task is not None
+
+    workspace, branch = kbw._resolve_worktree_workspace(task)
+
+    assert workspace == (repo / ".worktrees" / tid).resolve()
+    assert branch == "app/t_x-docs-index"
+    assert subprocess.run(
+        ["git", "check-ref-format", "--branch", branch], capture_output=True, check=False
+    ).returncode == 0
+    assert (workspace / "README.md").exists()
 
 
+def test_a_card_pinned_to_a_dotted_branch_keeps_that_branch(kanban_home, tmp_path):
+    """Dots are legal in a ref: rewriting them would move the card off its own branch."""
+    repo = _make_repo(tmp_path)
+    _git(repo, "branch", "release/v1.2")
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn,
+            title="hotfix the release",
+            workspace_kind="worktree",
+            workspace_path=str(repo),
+        )
+        kbw.set_branch_name(conn, tid, "release/v1.2")
+        task = kb.get_task(conn, tid)
+    assert task is not None
+
+    workspace, branch = kbw._resolve_worktree_workspace(task)
+
+    assert branch == "release/v1.2"
+    assert (workspace / "README.md").exists()
+    head = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert head == "release/v1.2"

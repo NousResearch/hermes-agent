@@ -1783,7 +1783,6 @@ def activate_delegated_runtime_fallback(agent: Any, result: dict[str, Any], *, r
 
 
 def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bool:
-    """Compatibility alias for :func:`activate_delegated_runtime_fallback`."""
     return activate_delegated_runtime_fallback(agent, result, runtime_label="Codex app-server")
 
 

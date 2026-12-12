@@ -20,9 +20,12 @@ _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)")
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)")
 _MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", flags=re.DOTALL)
-_MD_UNDERSCORE_BOLD_RE = re.compile(r"__(.+?)__", flags=re.DOTALL)
+# Underscore emphasis only counts at word boundaries (as in CommonMark), so the
+# underscores inside snake_case_name or _is_dense_identifier stay put. A single
+# word in double underscores is a dunder (__init__), not bold.
+_MD_UNDERSCORE_BOLD_RE = re.compile(r"(?<!\w)__(?![\s_])(.+?)(?<![\s_])__(?!\w)", flags=re.DOTALL)
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", flags=re.DOTALL)
-_MD_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!_)_(?!_)(.+?)(?<!_)_(?!_)", flags=re.DOTALL)
+_MD_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!\w)_(?![\s_])(.+?)(?<![\s_])_(?!\w)", flags=re.DOTALL)
 _MD_STRIKE_RE = re.compile(r"~~(.+?)~~", flags=re.DOTALL)
 _MD_HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", flags=re.MULTILINE)
 _MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?", flags=re.MULTILINE)
@@ -68,7 +71,7 @@ def strip_markdown_for_tts(text: str) -> str:
     text = _MEDIA_PATH_RE.sub(" ", text)
     text = _MD_INLINE_CODE_RE.sub(r"\1", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
-    text = _MD_UNDERSCORE_BOLD_RE.sub(r"\1", text)
+    text = _MD_UNDERSCORE_BOLD_RE.sub(lambda m: m.group(0) if m.group(1).isidentifier() else m.group(1), text)
     text = _MD_ITALIC_RE.sub(r"\1", text)
     text = _MD_UNDERSCORE_ITALIC_RE.sub(r"\1", text)
     text = _MD_STRIKE_RE.sub(r"\1", text)

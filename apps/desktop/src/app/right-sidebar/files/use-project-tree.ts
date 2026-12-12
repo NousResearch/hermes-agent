@@ -7,7 +7,7 @@ import { $connection } from '@/store/session'
 import { $workspaceChangeTick, consumeWorkspaceChange } from '@/store/workspace-events'
 
 import { clearProjectDirCache, type ProjectTreeEntry, readProjectDir } from './ipc'
-import { $showIgnoredRoots, setShowIgnoredFiles, showsIgnoredFiles } from './prefs'
+import { $showHiddenFiles, $showIgnoredRoots, setShowHiddenFiles, setShowIgnoredFiles, showsHiddenFiles, showsIgnoredFiles } from './prefs'
 
 export interface TreeNode {
   /** Absolute filesystem path. Doubles as react-arborist node id. */
@@ -105,12 +105,15 @@ export interface UseProjectTreeResult {
   openState: Record<string, boolean>
   rootError: string | null
   rootLoading: boolean
+  /** True while dotfiles and dot-directories are displayed. */
+  showHidden: boolean
   /** True while this project's gitignored entries are displayed. */
   showIgnored: boolean
   collapseAll: () => void
   loadChildren: (id: string) => Promise<void>
   refreshRoot: () => Promise<void>
   setNodeOpen: (id: string, open: boolean) => void
+  setShowHidden: (show: boolean) => void
   setShowIgnored: (show: boolean) => void
 }
 
@@ -312,6 +315,7 @@ async function revalidateTree(
   // re-hide entries the toggle just revealed. Snapshot the policy, re-check it
   // on commit, same shape as the requestId / connectionKey guards.
   const filterAtRead = showsIgnoredFiles(rootPath)
+  const hiddenAtRead = showsHiddenFiles()
 
   if (!change.full && change.dirs.length) {
     // Only re-read changed dirs that are actually loaded (root, or an expanded
@@ -330,7 +334,8 @@ async function revalidateTree(
         latest.requestId !== state.requestId ||
         !latest.loaded ||
         desktopFsCacheKey() !== connectionKey ||
-        showsIgnoredFiles(rootPath) !== filterAtRead
+        showsIgnoredFiles(rootPath) !== filterAtRead ||
+        showsHiddenFiles() !== hiddenAtRead
       ) {
         return latest
       }
@@ -387,7 +392,8 @@ async function revalidateTree(
     latest.requestId === state.requestId &&
     latest.loaded &&
     desktopFsCacheKey() === connectionKey &&
-    showsIgnoredFiles(rootPath) === filterAtRead
+    showsIgnoredFiles(rootPath) === filterAtRead &&
+    showsHiddenFiles() === hiddenAtRead
       ? { ...latest, data: nextData }
       : latest
   )
@@ -408,9 +414,12 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
   // Subscribed so a toggle re-renders the header; the roots list itself is read
   // through showsIgnoredFiles so every caller shares one resolver.
   useStore($showIgnoredRoots)
+  // Same for the global hidden-files preference.
+  useStore($showHiddenFiles)
 
   const effectiveCwd = state.cwd === cwd && state.resolvedCwd ? state.resolvedCwd : cwd
   const showIgnored = showsIgnoredFiles(effectiveCwd)
+  const showHidden = showsHiddenFiles()
 
   const refreshRoot = useCallback(() => loadRoot(cwd, { connectionKey, force: true }), [connectionKey, cwd])
 
@@ -430,6 +439,20 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       void revalidateTree(cwd, { dirs: [], full: true }, connectionKey)
     },
     [connectionKey, cwd, effectiveCwd]
+  )
+
+  // Same full-reconcile dance as setShowIgnored: the hidden-files preference
+  // is global, so every loaded listing in every project is stale by
+  // construction once it flips.
+  const setShowHidden = useCallback(
+    (show: boolean) => {
+      if (!setShowHiddenFiles(show)) {
+        return
+      }
+
+      void revalidateTree(cwd, { dirs: [], full: true }, connectionKey)
+    },
+    [connectionKey, cwd]
   )
 
   const setNodeOpen = useCallback(
@@ -490,6 +513,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
 
       const rootPath = $projectTree.get().resolvedCwd || cwd
       const filterAtRead = showsIgnoredFiles(rootPath)
+      const hiddenAtRead = showsHiddenFiles()
       let entries: ProjectTreeEntry[] = []
       let error: string | undefined
 
@@ -508,7 +532,8 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
           current.cwd !== cwd ||
           current.requestId !== requestId ||
           desktopFsCacheKey() !== connectionKey ||
-          showsIgnoredFiles(rootPath) !== filterAtRead
+          showsIgnoredFiles(rootPath) !== filterAtRead ||
+          showsHiddenFiles() !== hiddenAtRead
         ) {
           return current
         }
@@ -604,7 +629,9 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       rootError: state.cwd === cwd ? state.rootError : null,
       rootLoading: state.cwd === cwd ? state.rootLoading : Boolean(cwd),
       setNodeOpen,
+      setShowHidden,
       setShowIgnored,
+      showHidden,
       showIgnored
     }),
     [
@@ -614,7 +641,9 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       loadChildren,
       refreshRoot,
       setNodeOpen,
+      setShowHidden,
       setShowIgnored,
+      showHidden,
       showIgnored,
       state.collapseNonce,
       state.cwd,

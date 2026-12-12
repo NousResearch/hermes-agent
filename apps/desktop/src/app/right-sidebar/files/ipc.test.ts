@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesReadDirEntry, HermesReadDirResult } from '@/global'
 
 import { clearProjectDirCache, readProjectDir } from './ipc'
-import { $showIgnoredRoots, setShowIgnoredFiles } from './prefs'
+import { $showHiddenFiles, $showIgnoredRoots, setShowIgnoredFiles } from './prefs'
 
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
 const readFileDataUrl = vi.fn<(path: string) => Promise<string>>()
@@ -37,6 +37,7 @@ function installBridge() {
 describe('readProjectDir', () => {
   beforeEach(() => {
     clearProjectDirCache()
+    $showHiddenFiles.set(false)
     readDir.mockReset()
     readFileDataUrl.mockReset()
     gitRoot.mockReset()
@@ -46,6 +47,7 @@ describe('readProjectDir', () => {
   afterEach(() => {
     clearProjectDirCache()
     $showIgnoredRoots.set([])
+    $showHiddenFiles.set(false)
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
@@ -306,7 +308,10 @@ describe('readProjectDir', () => {
 
     const result = await readProjectDir('/repo/dev/ownward-studio', '/repo')
 
-    expect(result.entries.map(entry => entry.name)).toEqual(['.gitignore', 'company-memory', 'README.md'])
+    // `.gitignore` itself is a dotfile, so the hidden-files filter drops it
+    // from the listing — its rules still load, because readGitignore probes
+    // the raw directory, not this filtered result.
+    expect(result.entries.map(entry => entry.name)).toEqual(['company-memory', 'README.md'])
   })
 
   it('a scoped clearProjectDirCache evicts that root’s subtree and leaves sibling roots cached', async () => {
@@ -382,5 +387,42 @@ describe('readProjectDir', () => {
     })
     expect(countCalls(gitRoot, '/repo2/src')).toBe(1)
     expect(countCalls(readFileDataUrl, '/repo2/.gitignore')).toBe(1)
+  })
+
+  it('hides dotfiles and dot-directories by default and reveals them on the global toggle', async () => {
+    readDir.mockResolvedValue(
+      ok([
+        { name: '.env', path: '/repo/.env', isDirectory: false },
+        { name: '.github', path: '/repo/.github', isDirectory: true },
+        { name: '.gitignore', path: '/repo/.gitignore', isDirectory: false },
+        { name: 'src', path: '/repo/src', isDirectory: true }
+      ])
+    )
+
+    await expect(readProjectDir('/repo')).resolves.toMatchObject({
+      entries: [{ name: 'src', path: '/repo/src', isDirectory: true }]
+    })
+
+    $showHiddenFiles.set(true)
+
+    await expect(readProjectDir('/repo')).resolves.toMatchObject({
+      entries: [{ name: '.env' }, { name: '.github' }, { name: '.gitignore' }, { name: 'src' }]
+    })
+  })
+
+  it('filters dotfiles even when the root opted into ignored files', async () => {
+    // The two toggles compose: the gitignore opt-in decides which ignored
+    // entries show, the hidden-files filter applies on top in both modes.
+    setShowIgnoredFiles('/repo', true)
+    readDir.mockResolvedValue(
+      ok([
+        { name: '.env', path: '/repo/.env', isDirectory: false },
+        { name: 'debug.log', path: '/repo/debug.log', isDirectory: false }
+      ])
+    )
+
+    await expect(readProjectDir('/repo')).resolves.toMatchObject({
+      entries: [{ name: 'debug.log', path: '/repo/debug.log', isDirectory: false }]
+    })
   })
 })

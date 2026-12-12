@@ -5048,6 +5048,8 @@ export const deOverrides = {
     collapseAll: 'Alle Ordner einklappen',
     showIgnored: 'Von Git ignorierte Dateien anzeigen',
     hideIgnored: 'Von Git ignorierte Dateien ausblenden',
+    showHidden: 'Versteckte Dateien anzeigen',
+    hideHidden: 'Versteckte Dateien ausblenden',
     previewUnavailable: 'Vorschau nicht verfügbar',
     couldNotPreview: path => `Konnte ${path} nicht vorab anzeigen`,
     noProjectTitle: 'Kein Projekt',

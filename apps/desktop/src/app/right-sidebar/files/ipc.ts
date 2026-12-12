@@ -5,7 +5,7 @@ import { desktopFsCacheKey, desktopGitRoot, readDesktopDir, readDesktopFileDataU
 import { ALWAYS_EXCLUDED, SHOW_IGNORED_EXCLUDED } from '@/lib/excluded-paths'
 import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
 
-import { showsIgnoredFiles } from './prefs'
+import { showsHiddenFiles, showsIgnoredFiles } from './prefs'
 
 export type ProjectTreeEntry = HermesReadDirEntry
 
@@ -209,8 +209,16 @@ export async function readProjectDir(dirPath: string, rootPath = dirPath): Promi
   // stay browsable in a project that opted into showing ignored files (#55169).
   const showIgnored = showsIgnoredFiles(rootPath)
   const filterSet = showIgnored ? SHOW_IGNORED_EXCLUDED : ALWAYS_EXCLUDED
+  // Dotfiles and dot-directories are the remaining noise, filtered
+  // independently of git: the hidden-files toggle is global and applies in
+  // both ignored-file modes. Names that are both dotfiles and transport noise
+  // (.git, .venv, …) never reach here — they are in either filter set — so
+  // this only removes what a person would call "hidden".
+  const showHidden = showsHiddenFiles()
   const result = await readDesktopDir(dirPath)
-  const entries = (result?.entries ?? []).filter(entry => !filterSet.has(entry.name))
+  const entries = (result?.entries ?? []).filter(
+    entry => !filterSet.has(entry.name) && (showHidden || !entry.name.startsWith('.'))
+  )
 
   return { ...result, entries: showIgnored ? entries : await filterIgnored(entries, rootPath, dirPath) }
 }

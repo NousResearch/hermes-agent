@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hermes_cli.active_sessions import _FileLock
+from persistence.core.errors import AuthorityRefusal
 from tools.context import run_async
 
 log = logging.getLogger(__name__)
@@ -37,7 +38,36 @@ def _bot_chat_tip(home: Path) -> str | None:
         return None
     with open_persistence_reader(home) as store:
         row = store.sessions.get_by_title('Bot Chat')
-        return store.lineage.tip(row.session_id) if row else None
+        if row is None:
+            return None
+        tip = store.lineage.tip(row.session_id)
+        return _bound_local_target(store, tip) or tip
+
+
+def _bound_local_target(store, sid):
+    """The routed transcript the gateway serves for *sid*'s bound local chat, or None.
+
+    A local reset (``/new``, the context-overflow auto-reset) advances the chat's creation receipt
+    and route to a fresh transcript but leaves the ``Bot Chat`` title on the ended one, and
+    compression-only ``lineage.tip`` cannot cross that edge (#155563). The gateway's ``_target``
+    serves the receipt's current target (``resolve_local_target``), so a pin on the ended row is
+    refused ``admission_conflict`` on every beat. Pin that target only when *sid* is a segment of
+    its own receipt's lineage, as ``resolve_local_target`` requires; anything else (an unbound row,
+    a legacy-only binding, a copied ``chat_id``) stays on the compression tip and the gateway decides."""
+    row = store.sessions.get(sid)
+    if row is None:
+        return None
+    owner = row.chat_id or sid
+    marks = store.bindings.binding_marks(owner, lineage_of=sid)
+    if not marks.policy or marks.lineage_owner != owner:
+        return None
+    try:
+        receipt = store.bindings.receipt(owner)
+    except AuthorityRefusal:
+        # An unreadable receipt is the gateway's to refuse (``storage_unavailable``); raised here, a
+        # producer would read it as an unreachable authority and park the output for good.
+        return None
+    return receipt.current_target if sid in receipt.lineage else None
 
 
 def find_canonical_live_owner(profile_home: Path | str) -> dict[str, Any] | None:

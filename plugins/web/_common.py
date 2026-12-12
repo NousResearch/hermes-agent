@@ -10,13 +10,28 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from agent.web_search_provider import WebSearchProvider
 
 SEARCH_LIMIT_CAP = 20  # every vendor here caps max_results at 20 server-side
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def provider_env(name: str) -> str:
@@ -219,6 +234,7 @@ def http_get_json(
 ) -> tuple[Any, Optional[dict[str, Any]]]:
     """GET ``url`` and parse JSON → ``(data, None)`` or ``(None, failure_dict)``.
     ``reach_target`` overrides the "Could not reach ..." subject (SearXNG includes its URL)."""
+    httpx = _httpx()
     try:
         resp = httpx.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()

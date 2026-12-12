@@ -17,11 +17,26 @@ import logging
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JSON_HEADERS,
@@ -137,7 +152,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         extra_data, extra_headers = self._token_endpoint_auth(disco)
         data = {"token": refresh_token, "token_type_hint": "refresh_token", "client_id": self._client_id, **extra_data}
         try:
-            httpx.post(endpoint, data=data, headers={**JSON_HEADERS, **extra_headers}, timeout=_TOKEN_ENDPOINT_TIMEOUT_SEC)
+            _httpx().post(endpoint, data=data, headers={**JSON_HEADERS, **extra_headers}, timeout=_TOKEN_ENDPOINT_TIMEOUT_SEC)
         except Exception as exc:
             logger.debug("self-hosted OIDC: revoke failed (ignored): %s", exc)
         return
@@ -207,6 +222,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         return disco
 
     def _fetch_discovery(self) -> dict[str, Any]:
+        httpx = _httpx()
         url = f"{self._issuer}/.well-known/openid-configuration"
         try:
             # follow_redirects=True: many IDPs answer discovery with a 3xx (Authentik

@@ -8,9 +8,10 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
 
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
@@ -23,6 +24,20 @@ from .storage import (
     xai_storage_notice_text)
 
 logger = logging.getLogger(__name__)
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _MODELS: dict[str, dict[str, Any]] = {
     "grok-imagine-image": {
@@ -76,7 +91,7 @@ def _fetch_live_models(creds: Optional[dict[str, Any]] = None) -> dict[str, dict
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError("no xAI credentials")
-    response = requests.get(
+    response = _requests().get(
         f"{_base_url(creds)}/image-generation-models",
         headers={"Authorization": f"Bearer {api_key}", "User-Agent": hermes_user_agent("Hermes-Agent")},
         timeout=_LIVE_TIMEOUT)

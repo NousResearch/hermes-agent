@@ -74,10 +74,7 @@ function openRouterKey(patch: Partial<EnvVarInfo> = {}): EnvVarInfo {
 
 // A mounted render of the redesign's API-keys view with OpenRouter configured. A provider with no
 // key yet lives behind the card's "+ Add key" row, so the unset case opens it.
-async function renderKeys(
-  patch: Partial<EnvVarInfo> = {},
-  { revealUnset = false }: { revealUnset?: boolean } = {}
-) {
+async function renderKeys(patch: Partial<EnvVarInfo> = {}, { revealUnset = false }: { revealUnset?: boolean } = {}) {
   getEnvVars.mockResolvedValue({ OPENROUTER_API_KEY: openRouterKey(patch) })
   let result: ReturnType<typeof render>
   await act(async () => {

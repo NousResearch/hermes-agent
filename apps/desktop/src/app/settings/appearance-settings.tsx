@@ -1477,10 +1477,7 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
   )
 
   const petRow = show('pet') && (
-    <div
-      className={cn(subpage === undefined ? 'mt-6' : 'global-settings-card-body')}
-      id={settingElementId(ids.pet)}
-    >
+    <div className={cn(subpage === undefined ? 'mt-6' : 'global-settings-card-body')} id={settingElementId(ids.pet)}>
       <PetSettings />
     </div>
   )
@@ -1516,9 +1513,7 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
           </>
         )}
 
-        <div className={subpage === undefined ? 'mt-2' : undefined}>
-          {bodyRows}
-        </div>
+        <div className={subpage === undefined ? 'mt-2' : undefined}>{bodyRows}</div>
       </div>
 
       {petRow}

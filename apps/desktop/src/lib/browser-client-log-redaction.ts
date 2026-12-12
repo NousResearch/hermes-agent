@@ -202,18 +202,15 @@ function redactUrlParams(input: string): string {
     })
 
     const encodedScrubbed = rawScrubbed.includes('%')
-      ? rawScrubbed.replace(
-          ENCODED_URL_PARAM_RE,
-          (match, sep: string, key: string, eq: string, value: string) => {
-            if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
-              return match
-            }
-
-            const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
-
-            return value === mask ? match : `${sep}${key}${eq}${mask}`
+      ? rawScrubbed.replace(ENCODED_URL_PARAM_RE, (match, sep: string, key: string, eq: string, value: string) => {
+          if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
+            return match
           }
-        )
+
+          const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
+
+          return value === mask ? match : `${sep}${key}${eq}${mask}`
+        })
       : rawScrubbed
 
     if (encodedScrubbed === text) {

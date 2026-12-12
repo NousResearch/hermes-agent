@@ -22,6 +22,7 @@ from utils.env import (
 from utils.files import (
     atomic_json_write,
     atomic_replace,
+    atomic_roundtrip_yaml_patch,
     atomic_roundtrip_yaml_save,
     atomic_roundtrip_yaml_update,
     atomic_write_bytes,
@@ -63,6 +64,7 @@ __all__ = [
     "TRUTHY_STRINGS",
     "atomic_json_write",
     "atomic_replace",
+    "atomic_roundtrip_yaml_patch",
     "atomic_roundtrip_yaml_save",
     "atomic_roundtrip_yaml_update",
     "atomic_write_bytes",

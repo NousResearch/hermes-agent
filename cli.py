@@ -774,17 +774,20 @@ def save_config_value(key_path: str, value: any) -> bool:
 
     Never the repo's cli-config.yaml: no config reader loads it, so the value would vanish.
     """
-    config_path = get_hermes_home() / 'config.yaml'
+    from hermes_cli.config_backend import ConfigIgnoredError
+    from hermes_cli.config_store import ConfigStore
 
-    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
+    store = ConfigStore.active()
     try:
-        from hermes_constants import mkdir_under_hermes_home
-        mkdir_under_hermes_home(config_path.parent)
-        write_config_key(config_path, key_path, value)
-        try:  # owner-only: config files contain API keys
-            os.chmod(config_path, 0o600)
-        except (OSError, NotImplementedError):
-            pass
+        if value is None:
+            store.unset_key(key_path)
+        else:
+            store.set_key(key_path, value)
+        if store.config_path.exists():
+            try:  # owner-only: config files contain API keys
+                os.chmod(store.config_path, 0o600)
+            except (OSError, NotImplementedError):
+                pass
         return True
     except ConfigIgnoredError as e:
         print(f"  {e}")

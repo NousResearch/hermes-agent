@@ -1,0 +1,92 @@
+/**
+ * The transcript a manual `/compress` leaves on screen.
+ *
+ * `session.compress` answers with the post-compression history, and the
+ * pre-compression transcript stays reachable in the active session (#105256).
+ * The two lists are one timeline, not an older page and a newer one: they share
+ * the turns compaction kept (the first prompt, the recent tail) and differ where
+ * the summary replaced the middle. Ids alone cannot line them up, because a row
+ * without a durable id is addressed by its position, and compaction moves every
+ * position after the summary. Merging them as a backfill page anchored the
+ * pre-compression rows on whichever id collided and spliced them into the
+ * middle of the new history, where the previous turn's reply landed beside an
+ * old tool-call row and folded into one "Worked for <session age>" line.
+ */
+
+import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+
+function toolCallIds(message: ChatMessage): string[] {
+  return message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
+}
+
+/** Same row on both sides: a durable or display id, one stored text row, or a shared tool call. */
+function sameRow(a: ChatMessage, b: ChatMessage): boolean {
+  if (a.id === b.id || (a.rowId !== undefined && a.rowId === b.rowId)) {
+    return true
+  }
+
+  if (a.role !== b.role) {
+    return false
+  }
+
+  const text = chatMessageText(a).trim()
+
+  if (text && a.timestamp === b.timestamp && text === chatMessageText(b).trim()) {
+    return true
+  }
+
+  const calls = new Set(toolCallIds(a))
+
+  return calls.size > 0 && toolCallIds(b).some(id => calls.has(id))
+}
+
+/** The copy to render for an aligned row. The compressed side is authoritative, except where
+ *  compaction cut a kept turn short: its copy then lacks the reply the earlier copy still holds. */
+function keptCopy(previous: ChatMessage, compressed: ChatMessage): ChatMessage {
+  const before = chatMessageText(previous).trim()
+
+  return before && !chatMessageText(compressed).trim().includes(before) ? previous : compressed
+}
+
+/**
+ * Align the pre-compression transcript (`previous`) with the post-compression
+ * history (`compressed`), keeping both in timeline order. Rows both lists hold
+ * are aligning points and render once, from `compressed` (see keptCopy). Between two aligning
+ * points, the rows only `previous` holds (what the summary replaced) come
+ * before the rows only `compressed` holds (the summary itself).
+ */
+export function mergeCompressedTranscript(compressed: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  if (!previous.length) {
+    return compressed
+  }
+
+  const merged: ChatMessage[] = []
+  let cursor = 0
+  let replaced: ChatMessage[] = []
+
+  for (const message of previous) {
+    let twin = -1
+
+    for (let index = cursor; index < compressed.length; index++) {
+      if (sameRow(message, compressed[index])) {
+        twin = index
+
+        break
+      }
+    }
+
+    if (twin < 0) {
+      replaced.push(message)
+
+      continue
+    }
+
+    merged.push(...replaced, ...compressed.slice(cursor, twin), keptCopy(message, compressed[twin]))
+    replaced = []
+    cursor = twin + 1
+  }
+
+  merged.push(...replaced, ...compressed.slice(cursor))
+
+  return merged
+}

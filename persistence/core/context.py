@@ -6,18 +6,36 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["ProfileScope", "canonical_home_key"]
 
+#: How long a resolved profile home is reused. ``Path.resolve`` walks and stats every path
+#: component: a warm build of one scope measured 0.118 ms here, and the change watcher builds a
+#: scope per signature per 0.5 s tick, so the same folder was resolved hundreds of times a tick.
+#: A minute keeps a symlink repoint visible without paying that walk on every tick (#168783).
+_RESOLVE_TTL_S = 60.0
+_RESOLVE_CACHE_MAX = 1024
+_resolve_cache: dict[str, tuple[float, Path]] = {}
+
 
 def _canonical_dir(path: Path) -> Path:
     expanded = Path(path).expanduser()
+    key = os.fspath(expanded)
+    now = time.monotonic()
+    hit = _resolve_cache.get(key)
+    if hit is not None and hit[0] > now:
+        return hit[1]
     try:
-        return expanded.resolve(strict=True)
+        resolved = expanded.resolve(strict=True)
     except OSError:
-        return expanded.resolve(strict=False)
+        resolved = expanded.resolve(strict=False)
+    if len(_resolve_cache) >= _RESOLVE_CACHE_MAX:
+        _resolve_cache.clear()
+    _resolve_cache[key] = (now + _RESOLVE_TTL_S, resolved)
+    return resolved
 
 
 def canonical_home_key(path: Path) -> str:

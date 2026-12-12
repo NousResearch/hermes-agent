@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part in 11 more. Another 24 cases concern damaged, inaccessible or contradictory data. In 30 cases it can only explain what remains. Including unfinished parts, there are 41 possible warnings: 19 differences or possible differences from an ordinary update, and 22 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
+The upgrade tool can do all the work in 12 cases and part in 11 more. Another 24 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts, there are 42 possible warnings: 19 differences or possible differences from an ordinary update, and 23 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -13,14 +13,14 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Configuration|4|3|1|0|3|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C01|
 |Credentials|2|4|4|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 A30 D03 H12 H13 H30|
 |Plugins and skills|2|1|1|4|5|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H09 H14 H15 H29 D06|
-|Scheduling|1|1|4|4|5|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20|
+|Scheduling|1|1|4|5|6|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20 J21|
 |Messaging gateway|0|2|0|1|3|3|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09 G28|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
 |Kanban|1|0|2|3|3|3|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01 K13 K14|
 |Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
-|Total|12|11|24|30|41|19|||
+|Total|12|11|24|31|42|19|||
 
 ## Silent no-write slots: long jumps
 
@@ -56,7 +56,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |C34|LOST|PULL-IN|I YAML definitions; R presets and renderer|A rendered text comparison needs no model or secret resolution.|
 |C45|LOST|PARTIAL|I explicit and known lists; R configurable keys; U registry|An installed directory does not establish a registered toolset.|
 |C49|LOST|PULL-IN|I YAML and home dotenv; R retired runtime|A shell-only value has no binding to remove.|
-|C52|LOST|PARTIAL|I scoped dotenv, YAML, PM layout; R conversion keys; M home and platform; U old cwd or launch-only values|Relative browser paths need the original base directory.|
+|C52|LOST|PARTIAL|I scoped dotenv, YAML, PM layout; R conversion keys; M home and platform; U old cwd or launch-only values|Unresolved PATH keeps stamp below 52 and leaves later rungs of that home owed; a proved PM-contained executable is skipped without debt.|
 |C55|BLOCKS|PARTIAL|I pre-stamp YAML, gateway JSON and dotenv; R platform rows; U managed or launch-only settings|Only affirmative use may survive the split as a use mark.|
 |C01|BLOCKS|INPUT-ERROR|I YAML and newest good copy; R read guard|A fallback is not the document to migrate.|
 |A01|BLOCKS|PARTIAL|I profile roster, tombstones, root dotenv; R identity rules; U creation era|A missing file does not date a profile.|
@@ -88,7 +88,8 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |J10|STILL-WORKS-IF|PULL-IN|I jobs and occurrence rows; R schedule semantics; M clock and zone|The due scan uses conversion time, not the original creation zone.|
 |J11|LOST|PARTIAL|I raw timestamps and pins; R older guards; M now; U past clock or override|Apply the historical guard now; do not simulate elapsed ticks.|
 |J20|—|INPUT-ERROR|I non-object item in bare or enveloped suggestions array; R request lookup order|Different live requests can fail or save the whole array with the junk retained. Preserve bytes, report scoped damage, no notice.|
-|J19|—|INPUT-ERROR|I executions SQL and actual status CHECK; R exact first replacement|If an unchanged declaration actually rejects `missed` or `cancelled`, report J19 without rebuilding. No status restriction or both accepted: no damage.|
+|J19|—|INPUT-ERROR|I executions SQL and actual status CHECK; R exact first replacement|Preserve unchanged declaration on proved rejection. Unknown is reported as unknown, with tagged literal rebuild, not J19.|
+|J21|STILL-WORKS-IF|NOTICE|I old queued mail grammar and absent admission evidence; R canonical-only handoff|Former fallback is gone; successful handoff requires live canonical owner. Same on an ordinary update; no failure claim.|
 |J14|BLOCKS|INPUT-ERROR|I jobs bytes; R tolerant parser|Some malformed containers have an explicit automatic repair.|
 |J16|LOST|NOTICE|I terminal mail, ledger and latest job; U lost outcome|The old transition is not rerun by boot.|
 |J17|BLOCKS|INPUT-ERROR|I pending records; R ordering key|Sorting can fail before per-record handling.|
@@ -175,6 +176,8 @@ Readers and boundaries: `v1.0.2:hermes_cli/config_migrations.py:731` · `v1.0.2:
 Residual: Undecided destination with relative profile or executable needing unknown cwd, or locally recorded unresolved reference to a launch-only value. The older caller could decide this with the missing input. Without it, preserve the affected evidence; see §§3 and 5(b).
 
 Readers and boundaries: `v1.0.2:hermes_cli/config_migrations_browser.py:22` · `v1.0.2:hermes_cli/config_migrations_browser.py:155` · `v1.0.2:hermes_cli/config_version_stamp.py:90` · `v1.0.2:hermes_cli/post_update.py:89` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v0.22.6:hermes_cli/config_migrations_browser.py:12-201` · `v1.0.2:hermes_cli/config_migrations_browser.py:22-122`.
+
+On an unresolved PATH conversion (relative profile needing release cwd, unknown PM roots, or an executable not proved outside them), preserve the source and deciding dotenv bytes/mode and stop this home’s stamp before 52 (at most 51; leave an unstamped home unstamped if no eligible prefix was saved). Report C52 once as completed with data left behind: #52 and all later rungs of this home are owed to Hermes. Never lower an already higher stamp. At 52 or higher later releases do not requeue this rung; #52 is not stamp-independent (`v1.0.2:hermes_cli/config_migrations.py:1067–1069,1103–1113,1145–1148`). An executable inside a proved PM store is the tagged skip, not debt; the stamp can advance.
 
 ### C55 — Split-use proof #52/#55
 
@@ -750,8 +753,8 @@ Before 0.20.0–1.0.2, **below floor**, unstamped only through 0.21.4; grandfath
 0.22.6–1.0.2. Datum `config.yaml`, reads home dotenv, former platform settings and environment-specific evidence. `needed`: either retired browser key, admissible env move, or newly provable Camofox use, within gate. `v0.22.6:hermes_cli/config_migrations_browser.py:12–201`; `Z:same:12–208`; `0.22.5__0.22.6.files.md:L38–51`.
 
 1. Work with raw `browser` map else `{}`. Pop `backend`, `extension_control` by membership. `backend:false`/trimmed case-insensitive `off` queues notice to disable `browser` toolset, does **not** auto-disable it. No arbitrary replacement `cloud_provider`.
-2. In order move `AGENT_BROWSER_{EXECUTABLE_PATH,PROFILE,ARGS,HEADED,ENGINE}` into `browser.{executable_path,user_data_dir,chromium_args,headed,engine}` respectively. Read scoped dotenv layers, then only launch home's process fallback; trim. Existing wins except empty/null/[]; `engine:auto` defers; `headed` already decided only for nonnull trimmed true/1/yes. Skip PM store executable. Profile relative to expanded home/cwd → original absolute resolved directory plus notice. Args split comma/newline, strip and omit empties. Headed only `1,true,yes,on` → true; engine only `auto,chrome,lightpanda`, lowercase. No `.env` deletion. E.g. `AGENT_BROWSER_ARGS=a, b` → `[a,b]`; explicit nonempty args win.
-3. Record proven pre-split Camofox use in sorted `_left_core_used` before stamp (not a plugin install). On the pre-step raw home, nonempty `browser.cdp_url`/`BROWSER_CDP_URL` or truthy `browser.use_gateway` veto; otherwise a stored `browser.cloud_provider` decides (trimmed lowercase `camofox` only); absent selection requires effective nonempty `CAMOFOX_URL`. Mere `browser.camofox` block is not evidence. `v0.22.6:hermes_cli/left_core_migration.py:219–238`; `Z:hermes_cli/left_core_migration/feature_use.py:99–122`. Set `browser` when changed. For launch-only fallback, relative cwd, unresolvable PM root or managed secrets use `owe`, never the upgrader's environment. Relative-path first-stamp notice destination changed 1.0.1. `Z:hermes_cli/left_core_migration/rows.py:198; hermes_cli/left_core_migration/migrate.py:127–143`.
+2. In order move `AGENT_BROWSER_{EXECUTABLE_PATH,PROFILE,ARGS,HEADED,ENGINE}` into `browser.{executable_path,user_data_dir,chromium_args,headed,engine}` respectively. Read scoped dotenv layers, then only launch home's process fallback; trim. Existing wins except empty/null/[]; `engine:auto` defers; `headed` already decided only for nonnull trimmed true/1/yes. Skip PM store executable. A live release pins a relative profile against its cwd; offline keep the source and hold the stamp below #52. Args split comma/newline, strip and omit empties. Headed only `1,true,yes,on` → true; engine only `auto,chrome,lightpanda`, lowercase. No `.env` deletion. E.g. `AGENT_BROWSER_ARGS=a, b` → `[a,b]`; explicit nonempty args win.
+3. Record proven pre-split Camofox use in sorted `_left_core_used` before stamp (not a plugin install). On the pre-step raw home, nonempty `browser.cdp_url`/`BROWSER_CDP_URL` or truthy `browser.use_gateway` veto; otherwise a stored `browser.cloud_provider` decides (trimmed lowercase `camofox` only); absent selection requires effective nonempty `CAMOFOX_URL`. Mere `browser.camofox` block is not evidence. `v0.22.6:hermes_cli/left_core_migration.py:219–238`; `Z:hermes_cli/left_core_migration/feature_use.py:99–122`. Set `browser` when changed. For unresolved path, launch-only fallback or managed decisions retain the source and hold the dependent stamp; report later rungs owed for that home. Never use the upgrader’s environment. Relative-path first-stamp notice destination changed 1.0.1. `Z:hermes_cli/left_core_migration/rows.py:198; hermes_cli/left_core_migration/migrate.py:127–143`.
 
 Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
 
@@ -1139,7 +1142,7 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 |A12|Address normalizes to empty|Reader strips trailing slashes; cannot establish a valid binding.|Use same normalized view, retain unbindable row without borrowing another endpoint; no repeated dirty write.|One pool entry|
 |H14|Eligible hermes-setup directory, no setup role, unreadable or nonmapping metadata|0.21.5 loader returns None; writer starts from an empty map, sets role and saves.|Preserve original in rollback image. At that target only, reproduce role: setup even for parse failure; keep other keys on valid maps. If save fails do not invent role.|Profile only on write failure|
 |J20|Mixed suggestion array|A live exact-ID mutation that reaches its match first can save the array; encountering junk first raises.|Leave file unchanged, no invented request, scoped damage diagnostic.|Suggestions file only|
-|J19|Unchanged tagged CHECK substitution and a CHECK proven to reject `missed` or `cancelled`|Rebuild repeats without widening the declaration.|Report the ledger, no rebuild or invented CHECK. No report if no status CHECK or both statuses pass.|Status rebuild only|
+|J19|Unchanged tagged CHECK substitution and proved rejecting status CHECK|Tag can repeat unchanged rebuild.|For proved rejection preserve and report J19; unknown dependencies are reported as unknown and use the literal tagged rebuild.|Status rebuild only|
 |J14|Malformed jobs.json|Final load retries strict=False, flattens jobs maps (id or key), wraps bare lists, replaces invalid nested jobs with [], drops nondicts, clamps invalid repeat.completed to nonnegative int or zero. Invalid top scalar, unreadable or failed retry raises.|Use target loader only, save repaired objects under jobs writer with replace only for unmergeable and failed peek. Keep preimage. Never save after hard failure, including nested settlement.|Jobs document on failure|
 |J17|Malformed record or incomparable sequence values|Unreadable records skipped; mixed sort keys can abort the drain.|Skip as reader does, never invent a sequence. On sort failure hold all ordered dispositions, including suppression write-back; independent job work may proceed.|One pending directory|
 |G11|Source access or copy failure|Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries.|Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy.|Source and dependent rooms|
@@ -1189,6 +1192,8 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 |O12|Honcho block with pinPeerName but no corresponding current pin|Review the old Honcho peer selection with the installed provider.|
 |O15|Selected Hindsight with legacy-only effective configuration and no replacement settings|Review the old Hindsight configuration and mode in the replacement provider.|
 |O16|Identified plugin-owned database with explicit pending vendor migration or incompatible-version marker, not merely a database extension|A plugin store needs its own migration. Follow that plugin’s upgrade instructions.|
+
+|J21|Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission|An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available.|
 
 ### (b) Differences from a real update (conditional unless directly proved)
 

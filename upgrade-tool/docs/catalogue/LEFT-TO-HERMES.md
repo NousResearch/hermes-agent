@@ -302,7 +302,7 @@ Evidence: `v1.0.2:hermes_cli/config_migrations.py:731` · `v1.0.2:hermes_cli/con
 
 **LOST** · `config.md:59–63,244–246,428; P1082,1135` · 0.22.6+ · gateway / first applicable home or store open. Needs: launch env, PM roots, original cwd.
 
-A first save or #52 moves known values only. After any stamp ≥52 the old env no longer selects the browser. The boot pending probe for an unstamped file does not rescue stamped files. Relative login directory or engine can change. No later migration derives that browser profile.
+On an unresolved PATH conversion (relative profile needing release cwd, unknown PM roots, or an executable not proved outside them), preserve the source and deciding dotenv bytes/mode and stop this home’s stamp before 52 (at most 51; leave an unstamped home unstamped if no eligible prefix was saved). Report C52 once as completed with data left behind: #52 and all later rungs of this home are owed to Hermes. Never lower an already higher stamp. At 52 or higher later releases do not requeue this rung; #52 is not stamp-independent (`v1.0.2:hermes_cli/config_migrations.py:1067–1069,1103–1113,1145–1148`). An executable inside a proved PM store is the tagged skip, not debt; the stamp can advance.
 
 **Notice:** “Set browser paths, arguments, engine and headed mode explicitly; verify the original profile directory and any disabled backend.”
 
@@ -1091,6 +1091,10 @@ Evidence: `v0.22.6:cron/jobs.py:3009` · `v1.0.2:cron/jobs.py:3012` · `v1.0.2:c
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
 Evidence: `v1.0.2:apps/desktop/src/plugins/hermes-bots/cron.tsx:125` · `v1.0.2:cron/jobs.py:2148`.
+
+### J21 — Retired local Bot Chat fallback
+
+**NOTICE (a)** · [cron §3](cron.md#cron-mail-disposition). Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission. From 0.22.1 through 1.0.2 the old local sender is gone; transfer requires live canonical admission, not merely a queued record. No failure claim or offline attempt.
 
 ### J13 — Retained error text
 

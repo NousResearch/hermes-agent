@@ -641,6 +641,11 @@ NOTICES = {
         'reclaims those subscriptions when you resume the former chat. The upgrade left the subscriptions'
         ' and their cursors unchanged.',
     ),
+    'cron-retired-local-fallback': (
+        'J21', 'mail-drain', '0.22.1', '1.0.2', '(a)',
+        'An older queued Bot Chat result now waits for a live owner of its chat. The former local '
+        'fallback sender is no longer available.',
+    ),
 }
 
 _HOME_ENSURE_0_20_1 = (

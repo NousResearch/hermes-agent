@@ -81,7 +81,7 @@ One row counts one creation contract, not one inode. H = each admitted home, R =
 |`desktop-plugins/`|R|D|Electron discovery and eligible profile tree, not Python serve `v2026.9.11:apps/desktop/electron/desktop-plugins-root.ts:81`|0.21.2|desktop-lift|
 |`profiles/hermes-setup/profile.yaml`|R|D|onboarding ensure, existing named profile and no setup role `v2026.9.24:hermes_cli/setup_profile.py:52`|0.21.5 only|setup-adopt|
 |`relay-plugins.toml`|H|E|legacy exporter variables plus compatible validation `v2026.9.21:hermes_cli/relay_plugin_migrate.py:152`|0.21.4|relay-exporters|
-|`cache/left-core-notices.jsonl`|H|I|Created by Hermes only when it actually defers a split notice. Offline first-stamp migration does not create it for unresolved relative profiles; it reports C52 (`v0.22.6:hermes_cli/config_migrations_browser.py:63–67,115–119,134–146`; `v1.0.2` same path `:134–151`).|0.22.6|left-core only (not the offline config writer)|
+|`cache/left-core-notices.jsonl`|H|I|Hermes first-stamp, boot maintenance and left-core recovery can defer results here. Offline update-tail model reports results itself and never creates or modifies this file; see config §1 and WRITERS.|0.22.6|live Hermes only|
 |`plugins/.install-metadata.json, plugin checkout`|H|E|real install; local nesting only on original metadata `v0.21.6:hermes_cli/plugins_cmd_git.py:37`|0.21.6 nesting|plugin-receipts, plugin-defaults|
 |`.room-link-grant-secret`|H|D|grant issue/validation; not startup `v2026.8.31:gateway/hosted_room_peer.py:59`, `v1.0.2:tui_gateway/methods_groups.py:295`|0.21.0|—|
 |`plugin-data/hermes-achievements/{scan_snapshot,scan_checkpoint,state}.json`|H|D|dashboard migration, corresponding legacy file present and destination absent `v2026.8.18:plugins/hermes-achievements/dashboard/plugin_api.py:164`|0.20.4|dashboard-scan-snapshot, dashboard-scan-checkpoint, dashboard-state|
@@ -278,7 +278,7 @@ One numbered item is one edit instruction, including its associated cells. Do **
 
 ### config.md
 
-1. `config-first-stamp` / `config-stamp-advance`: retain absent-read exclusions, add §3 YAML first-writer cases and explicitly re-evaluate subsequent writers on the staged mapping. Within `config-migration`, evaluate the independently enabled OTLP ID writer even without a stamp bump or ladder save; see config §3. No exporter launch.
+1. `config-first-stamp` / `config-stamp-advance`: retain absent-read exclusions, add §3 YAML first-writer cases and explicitly re-evaluate subsequent writers on the staged mapping. OTLP identity is live-only; do not mint an installation ID offline or launch the exporter.
 2. `config-backups-relocate` / `config-backups-permissions`: allow creation of parent and actual reason copy on eligible backup; include good-load branch from 0.21.3. Keep version-specific sweep and deduplication.
 
 ### credentials.md
@@ -288,7 +288,7 @@ One numbered item is one edit instruction, including its associated cells. Do **
 
 ### cron.md
 
-1. `executions-declared-schema`: the release can declare empty execution tables on reached recovery; under the current interim offline premise require an existing execution ledger as evidence of scheduler-owning boot. Incidents have a separate open and are not an idle-recovery seed.
+1. `executions-declared-schema`: the release can declare empty execution tables on reached recovery; under the current interim offline premise require an existing execution ledger as evidence of scheduler-owning boot. Incident DDL alone is pulled in on an existing ledger for absent/tagged shapes, not a separate idle-recovery open.
 2. `jobs-container` add a before-read directory branch even if absent; absence produces no JSON. `deliveries-declared-schema` and `notepad-declared-schema` admit fresh transactions but not idle drain.
 
 ### gateway.md

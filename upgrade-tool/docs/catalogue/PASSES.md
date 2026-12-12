@@ -285,7 +285,7 @@ Datum: fixed projects.db
 ### Pass `executions-open`
 Datum: fixed cron/executions.db
 **each-home** · sqlite connection · cron/executions.db  
-**Trigger:** Class (a), established scheduler-owning boot only under the interim premise in cron §3; existing execution ledger required as evidence. Retain table SQL and PRAGMA columns. Idle recovery does not open incidents.
+**Trigger:** Class (a), established scheduler-owning boot only under the cron §3 interim premise; existing execution ledger required. Incident DDL alone is class (c), on that ledger and only for an absent or tagged shape, independently of idle recovery. Apply J22/J23 on authorized work.
 
 **Operations / exact per-variant input, side effects and termination:** [executions-declared-schema](cron.md#executions-declared-schema), [executions-widen-status](cron.md#executions-widen-status), [executions-handoff-columns](cron.md#executions-handoff-columns), [executions-delivery-outcome](cron.md#executions-delivery-outcome), [executions-occurrence-column](cron.md#executions-occurrence-column), [executions-progress-column](cron.md#executions-progress-column).
 
@@ -565,7 +565,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `mail-drain`
 Datum: family cron/bot_chat_pending/*.json; key relative record path.
 **each-home** · file tree · FAMILY cron/bot_chat_pending/*.json; key relative record path.  
-**Trigger:** cron pre-dispatch housekeeping. Read target warning policy, state.db existence, bound delivery/evidence; from 1.0.0 settle each newly suppressed record immediately before the next file, consulting the queue owner’s deliveries and tombstones, updating eligible execution outcomes and loading and saving guarded jobs. Do not contact a live owner.
+**Trigger:** Tagged cron pre-dispatch housekeeping; currently no offline write pending the shared launch resolver for a reached scheduler tick. Evaluate J21 independently from stored evidence. No claim, send or terminal outcome replay. The release’s deterministic dispositions and per-record suppression settlement remain documented in cron §3.
 
 **Operations / exact per-variant input, side effects and termination:** [cron-mail-disposition](cron.md#cron-mail-disposition), [cron-mail-settle-suppression](cron.md#cron-mail-settle-suppression).
 
@@ -1336,6 +1336,7 @@ Kind (a) also occurs on an ordinary update. Kind (b) describes a difference from
 | `state-reset-excluded-children` | S23 | `reset-reopen` | 0.21.4..1.0.2 | On stored pre-reopen evidence in one admitted store, the 0.21.3 marker selector matches a writable child but the 0.21.4 selector excludes it for a branch/delegate marker, tool source or an earlier start than the parent; unreadable proof is not a match | Some older reset children no longer qualify for automatic lineage marking. Check the original conversation before resuming. | (b) |
 | `gateway-ledger-multiplex-pending` | G28 | `delivery-ledger` | 0.21.5..1.0.2 | The shared persisted launch selection proves a named profile is multiplex-served from a different physical home, and its own distinct admitted ledger contains pending, attempting or failed obligations | Undelivered replies remain in a profile ledger that the multiplexed gateway no longer reads. Check that profile before retrying. | (b) |
 | `kanban-tui-reclaim-narrowed` | K13 | `tui-reclaim` | 0.23.6..1.0.2 | An available in-installation board selected by the ordinary explicit-slug poll has a case-insensitive tui subscription with an exact chat ID in the old-but-not-new delegate-descendant set of the same positively evidenced stored seed. Require the actual created_source column, tagged preferred chains and a stored delegate marker or marked physical-child relationship. Before any board copy or open, every present SQLite family member must be a regular in-scope file with no leaf symlink | Some Kanban notifications may remain tied to an older TUI session. This release no longer reclaims those subscriptions when you resume the former chat. The upgrade left the subscriptions and their cursors unchanged. | (b) |
+| `cron-retired-local-fallback` | J21 | `mail-drain` | 0.22.1..1.0.2 | Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission | An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available. | (a) |
 
 Input errors are not notices. Consult the owning §3 damaged-input rules and §6 before changing any gate. A successful tagged repair holds nothing back.
 
@@ -1669,7 +1670,7 @@ The following are input errors, not additional user-facing notices. Apply the ow
 - H14 (home-layout §3): Profile only on write failure.
 - J20 (cron §3): Mixed suggestion array; keep the document byte-untouched. J12 is a live request/error boundary, not an offline diagnostic.
 - J14 (cron §3): Jobs document on failure.
-- J19 (cron §3): Non-progressing execution status rebuild with a CHECK proven to reject a target status; keep declaration and rows. No damage when both statuses are admitted.
+- J19 (cron §3): Non-progressing execution status rebuild with a CHECK proven to reject a target status; keep declaration and rows. Unknown witness means report unknown and follow the tagged literal rebuild, not a J19 finding.
 - J17 (cron §3): One pending directory.
 - G11 (gateway §3): Source and dependent rooms.
 - G13 (gateway §3): Unmatched rooms only.
@@ -1692,6 +1693,8 @@ The following are input errors, not additional user-facing notices. Apply the ow
 |---|---|---|
 |K11|`kanban-declared-schema`|Keep original board on unsuccessful partial REINDEX; discard staged repair but retain diagnostic backup.|
 |K12|`kanban-declared-schema`|Hash and copy the post-probe image from a private recovered family, never probe the original read/write.|
+|J22|`executions-widen-status`, `deliveries-declared-schema`|Reject whole release pair on newly introduced FK violation; retain preimage.|
+|J23|`executions-declared-schema`, `deliveries-declared-schema`|Stage authorized work on a readable read-only original; keep original mode at publish.|
 
 ### CATALOGUE ISSUES
 

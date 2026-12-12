@@ -310,7 +310,7 @@ Remove flat catalog_name/catalog_tier; nested name, repo (source before #), tier
 
 ### `cache/left-core-notices.jsonl`
 
-The tagged first-stamp append requires a relative profile pin using the release process’s cwd. The offline config pass does not invoke this writer; existing bytes and metadata remain untouched. See `v0.22.6` and `v0.23.5:hermes_cli/config_migrations_browser.py:63–67,115–119,134–146`; `v1.0.2` same path `:108–119,134–151`.
+Hermes can create or append this file on a first-stamp relative profile pin, on boot maintenance forwarding migration notices (including `backend: off`) or, from 0.23.2, a failed-rung warning, and during left-core startup recovery without a terminal sink. The offline tool models the update tail, reports its results directly, and never creates, appends or consumes the file; existing bytes and metadata stay untouched. `v0.22.6:hermes_cli/config_migrations_browser.py:134–146,168–177,198`; `v0.22.6` and `v0.23.1:hermes_cli/post_update.py:109–112`; `v0.23.2` and `v1.0.0` same path `:117–130`; `v1.0.1` and `v1.0.2` same path `:118–131`; `v0.22.6:hermes_cli/left_core_migration.py:1113–1136`; `v1.0.2:hermes_cli/left_core_migration/migrate.py:620–645`.
 
 | Release / operation | Trigger and output | Source |
 |---|---|---|

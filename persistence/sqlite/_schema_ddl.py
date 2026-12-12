@@ -33,15 +33,32 @@ def _sql_json_extract(expression: str, path: str) -> str:
 
 def _non_continuation_child_sql(child: str = "", parent: str = "?") -> str:
     """``  AND ...`` clauses rejecting children that are NOT compression continuations of *parent*
-    (branch/delegate/reset forks, tool sessions).  Markers are bound to the parent id: continuations
+    (branch/delegate/reset forks, tool forks).  Markers are bound to the parent id: continuations
     inherit ``model_config`` verbatim, so a marker naming another row is inherited, not a fork.
     ``child`` is the column prefix (``""``, ``"c."``); single owner so prune and compression agree."""
     return "".join(
         f"  AND COALESCE({_sql_json_extract(f'{child}model_config', f'$.{marker}')}, '') != {parent}\n"
         for marker in ("_branched_from", "_delegate_from", "_reset_from")
-    ) + f"  AND COALESCE({child}source, '') != 'tool'\n"
+    ) + f"  AND NOT {_tool_fork_sql(child)}\n"
 
 # ── Session lineage predicates ({a} = sessions alias) ───────────────────────
+
+# Bound to the immediate parent by compression publication, not inherited from an older segment.
+COMPRESSED_FROM_KEY = "_compressed_from"
+
+
+def _tool_fork_sql(child: str = "") -> str:
+    """A tool row is a separate conversation unless its compression marker names its own parent.
+
+    ``child`` is a column prefix (``""`` or ``"c."``). Require JSON text: SQLite's TEXT affinity
+    would otherwise let a numeric marker match a numeric-looking session id. Python twin:
+    ``_is_explicit_fork_child_row``.
+    """
+    marker = _sql_json_extract(f"{child}model_config", "$." + COMPRESSED_FROM_KEY)
+    return (f"(COALESCE({child}source, '') = 'tool' AND (COALESCE({child}parent_session_id, '') = ''"
+            f" OR typeof({marker}) != 'text'"
+            f" OR COALESCE({marker}, '') != {child}parent_session_id))")
+
 
 # /branch child (kept visible, never cascade-deleted): stable marker OR legacy end_reason heuristic.
 _BRANCH_CHILD_SQL = (f"{_sql_json_extract('{a}.model_config', '$._branched_from')} IS NOT NULL"

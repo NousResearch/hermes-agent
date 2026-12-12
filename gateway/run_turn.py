@@ -1414,11 +1414,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
         *, run_generation: Optional[int] = None,
     ) -> tuple[Any, Optional[str]]:
-        """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
-
-        Keyed by session_key (not source.chat_id) to match the adapter's storage keys."""
+        """Drain follow-ups by session key; the HTTP terminal event owns leftover API steers."""
         from gateway.run import _build_media_placeholder, _dequeue_pending_event, _is_control_interrupt_message
         from gateway.session_ingress import executing_admission
+        if source.platform == Platform.API_SERVER and result and "pending_steer" in result:
+            result = {key: value for key, value in result.items() if key != "pending_steer"}
         pending_event = None
         pending = None
         owns_queue = self._run_still_current_fn(session_key, run_generation)  # a /stop or /new hands it on (#126167)
@@ -1457,7 +1457,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if not owns_queue():  # invalidated during STT: the event left with the stopped conversation
                 return None, None
 
-        # Leftover /steer (arrived after the last tool batch): deliver as the next user turn.
         pending_event, pending = self._merge_leftover_steer(result, adapter, source, session_key, pending_event, pending)
 
         pending_event, pending = self._discard_pending_command(result, pending_event, pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

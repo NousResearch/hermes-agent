@@ -89,4 +89,30 @@ describe('mergeCompressedTranscript', () => {
       'tool:call_9+final answer#11'
     ])
   })
+
+  it('renders a long live reply once against its stored copy, stamped after the stream ended', () => {
+    // The live reply is stamped when it started streaming (300) and its text when it finished (340);
+    // the stored copy carries no live id and the server's end-of-stream time.
+    const live: ChatMessage = {
+      id: 'live-reply',
+      role: 'assistant',
+      parts: [{ type: 'text', text: 'a long streamed reply', timestamp: 300, completedAt: 340 }],
+      timestamp: 300
+    } as ChatMessage
+
+    const previous = [row('p1', 'user', 'old prompt', 100, 1), row('p2', 'user', 'latest', 299.9), live]
+
+    const compressed = [
+      row('c1', 'user', '[CONTEXT COMPACTION] summary', 400, 4),
+      row('c2', 'user', 'latest', 300.2, 5),
+      row('c3', 'assistant', 'a long streamed reply', 340.3, 6)
+    ]
+
+    expect(mergeCompressedTranscript(compressed, previous).map(label)).toEqual([
+      'old prompt#1',
+      '[CONTEXT COMPACTION] summary#4',
+      'latest#5',
+      'a long streamed reply#6'
+    ])
+  })
 })

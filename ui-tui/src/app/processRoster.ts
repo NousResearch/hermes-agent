@@ -63,7 +63,8 @@ export const processStatus = (entry: ProcessEntry): ProcessRow['status'] => {
 }
 
 const lastOutputLine = (preview: null | string | undefined): string => {
-  for (const line of (preview ?? '').split('\n').reverse()) {
+  // A progress bar redraws with \r, so the latest update is after the last \r, not the last \n.
+  for (const line of (preview ?? '').split(/[\r\n]/).reverse()) {
     const text = line.replace(/\s+/g, ' ').trim()
 
     if (text) {

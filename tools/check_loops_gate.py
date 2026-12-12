@@ -102,6 +102,36 @@ def main() -> int:
         f"scans={db.state_meta.scans} ids={[sid for sid, _ in rows]}",
     ))
 
+    # store_has_active_loop: the idle gate the wakeup watcher calls before list_active_loops.
+    c = FakeDb()
+    loops_mod._has_active_loop_memo = None
+    checks.append((
+        "has_active_loop: false on an empty store",
+        loops_mod.store_has_active_loop(c) is False and c.state_meta.scans == 1,
+        f"scans={c.state_meta.scans}",
+    ))
+    for _ in range(500):
+        loops_mod.store_has_active_loop(c)
+    checks.append(("has_active_loop: 500 calls add no scan", c.state_meta.scans == 1, f"scans={c.state_meta.scans}"))
+
+    # save_loop writes through the module's store handle, so point it at THIS stub before saving.
+    loops_mod._get_session_db = lambda: c  # type: ignore[assignment]
+    loops_mod.save_loop("has-check", loops_mod.LoopState.from_json(LOOP_JSON))
+    checks.append((
+        "has_active_loop: a save is seen after the bump",
+        loops_mod.store_has_active_loop(c) is True,
+        "",
+    ))
+
+    d = FakeDb()
+    d.state_meta.data["loop:broken"] = "{not json"
+    checks.append((
+        "has_active_loop: an unparseable row keeps the caller's full scan",
+        loops_mod.store_has_active_loop(d) is True and loops_mod.store_has_active_loop(d) is True
+        and d.state_meta.scans == 2,
+        f"scans={d.state_meta.scans}",
+    ))
+
     ok = True
     for name, passed, detail in checks:
         print(f"{'PASS' if passed else 'FAIL'}  {name}  [{detail}]")

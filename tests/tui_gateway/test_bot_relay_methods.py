@@ -279,29 +279,44 @@ def test_deliver_restamps_relayed_sender_with_a_reply_safe_handle(home, monkeypa
                     "plain text (@hermes): x"]
 
 
-@pytest.mark.parametrize("subdir", ["profiles/ops", "dev"])
-def test_gateway_drains_the_mailbox_the_tools_write_to(tmp_path, monkeypatch, subdir):
-    """Both ends of the relay mailbox derive the install root from HERMES_HOME with ONE formula.
-    The writer side (``message_agent``'s ``_hermes_root``) and the drain side
-    (``methods_bot_relay._relay_root``) must agree for a ``profiles/<name>`` home AND for an
-    arbitrary subdir of the native ``~/.hermes`` — a split here is silent non-delivery."""
-    from bots.roster_probe import _default_home, _hermes_root
-    from tui_gateway import methods_bot_relay
+@pytest.mark.parametrize("subdir", ["profiles/ops", "dev", ""])
+def test_gateway_relays_through_the_mailbox_message_agent_uses(tmp_path, monkeypatch, subdir):
+    """A real ``message_agent`` call reads the relay roster, queues its envelope and starts its reply
+    waiter in the sender's own folder: the agent's ``persistence.scope.profile_dir``, the ambient
+    ``profile_scope()`` an agent opens its store with. The stdio doors must use that same folder for a
+    named ``profiles/<name>`` home, a subdir of ``~/.hermes`` and the default home: a split is a remote
+    teammate the bot never sees and a DM nobody drains."""
+    from types import SimpleNamespace
+
+    from bots.roster_probe import _hermes_root
+    from persistence_assembly import profile_scope
+    from tools.message_agent_tool import message_agent_tool
 
     monkeypatch.setenv("HOME", str(tmp_path))
     home = tmp_path / ".hermes" / subdir
-    home.mkdir(parents=True)
+    home.mkdir(parents=True, exist_ok=True)
+    managed = _hermes_root(home) / "profiles" / "researcher"  # a Bot-Mode-managed teammate gates message_agent
+    managed.mkdir(parents=True)
+    (managed / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    shape: cloud\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    waiters = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda command, *a, **k: waiters.append(command) or json.dumps({"status": "queued"}))
+    agent = SimpleNamespace(session_id="s1", _session_title_hint="Bot Chat", _turn_author=None,
+                            persistence=SimpleNamespace(scope=profile_scope()))
 
-    writer_root = _hermes_root(Path(_default_home()))
     target = {"profile": "scout", "handle": "scout", "connection_id": "cloud-1",
               "connection_label": "", "title": "", "description": ""}
-    env = bot_relay.enqueue_envelope(
-        writer_root, target=target, message="m", sender_profile="default", sender_handle="hermes")
-
-    assert methods_bot_relay._relay_root() == writer_root
-    drained = _result(srv._methods["bot_relay.outbox.drain"](1, {}))
-    assert [e["id"] for e in drained["envelopes"]] == [env["id"]]
+    assert _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]})) == {"count": 1}
+    assert json.loads(message_agent_tool(target="scout", message="m", agent=agent)) == {"status": "queued"}
+    drained = _result(srv._methods["bot_relay.outbox.drain"](2, {}))
+    assert [e["target_profile"] for e in drained["envelopes"]] == ["scout"]
+    env_id = drained["envelopes"][0]["id"]
+    _result(srv._methods["bot_relay.reply"](3, {"id": env_id, "reply": "done"}))
+    [waiter] = waiters
+    reply = next(p for p in home.rglob(f"{env_id}.json") if p.parent.name == bot_relay.REPLIES_DIR)
+    assert reply.as_posix() in waiter
+    assert json.loads(reply.read_text(encoding="utf-8"))["reply"] == "done"
 
 
 @pytest.mark.parametrize("spelling", ["profiles/x/../w", "profiles/w/sub/.."])

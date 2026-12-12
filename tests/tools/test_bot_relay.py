@@ -551,24 +551,14 @@ def test_enqueue_fails_open_when_liveness_unknown(root):
         sender_profile="default", sender_handle="hermes",
     )
     assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env['id']}.json").exists()
-    # 2. stale roster missing the target → unknown → enqueue
-    bot_relay.write_remote_roster(root, _rows())
-    roster_path = bot_relay.relay_root(root) / bot_relay.ROSTER_FILE
-    old = _time2.time() - bot_relay.ROSTER_FRESH_SECONDS - 5
-    _os2.utime(roster_path, (old, old))
-    env2 = bot_relay.enqueue_envelope(
-        root, target=_target(), message="hi again",
-        sender_profile="default", sender_handle="hermes",
-    )
-    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env2['id']}.json").exists()
-    # 3. fresh roster listing the target without an online flag → enqueue
+    # 2. fresh roster listing the target without an online flag → enqueue
     bot_relay.write_remote_roster(root, _rows())
     target = bot_relay.read_remote_roster(root)[1]  # researcher@ssh-vps
-    env3 = bot_relay.enqueue_envelope(
+    env2 = bot_relay.enqueue_envelope(
         root, target=target, message="hello",
         sender_profile="default", sender_handle="hermes",
     )
-    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env3['id']}.json").exists()
+    assert (bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR / f"{env2['id']}.json").exists()
 
 
 def test_drain_expires_old_envelope_with_queued_expired_reply(root):
@@ -721,6 +711,37 @@ def test_message_agent_surfaces_runtime_offline_refusal(tmp_path, monkeypatch):
     assert "offline" in out.get("error", "")
     # fail-fast means no envelope was queued
     assert bot_relay.claim_pending_envelopes(home) == []
+
+
+@pytest.mark.parametrize(
+    ("age_s", "refused"), [(bot_relay.ROSTER_FRESH_SECONDS + 5, True), (30, False)], ids=["stale", "fresh"])
+def test_message_agent_refuses_a_stale_roster_instead_of_queueing_undrained(tmp_path, monkeypatch, age_s, refused):
+    """The Desktop re-pushes the roster to every route it relays every 60 s and drains the same routes.
+    A roster nobody refreshed for ROSTER_FRESH_SECONDS (the folder of a profile no Desktop route serves,
+    left behind by an earlier route) still lists the teammate, but nothing drains the outbox: a queued
+    DM would leave the sender's waiter running REPLY_WAIT_SECONDS with no reply. Refuse it at once.
+    A fresh roster listing the same teammate still queues and starts one waiter."""
+    home = _managed_home(tmp_path)
+    bot_relay.write_remote_roster(home, [
+        {"profile": "scout", "handle": "scout", "connection_id": "cloud-1", "connection_label": "Laptop"},
+    ])
+    then = _time2.time() - age_s
+    _os2.utime(bot_relay.relay_root(home) / bot_relay.ROSTER_FILE, (then, then))
+    spawned = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda *a, **k: spawned.append(a) or json.dumps({"status": "queued"}))
+    out = json.loads(message_agent_tool(target="scout", message="ping", agent=_FakeAgent(home)))
+    if not refused:
+        assert out == {"status": "queued"}
+        assert len(spawned) == 1
+        assert [e["target_profile"] for e in bot_relay.claim_pending_envelopes(home)] == ["scout"]
+        return
+    assert out.get("reason") == "runtime_offline"
+    assert "no Desktop has relayed for this profile" in out.get("error", "")
+    assert "Bot Mode is on" in out["error"]
+    assert spawned == []
+    outdir = bot_relay.relay_root(home) / bot_relay.OUTBOX_DIR
+    assert not outdir.exists() or list(outdir.glob("*.json")) == []
 
 
 # ── delivery turn author (HERMES_TURN_AUTHOR on the recipient turn) ──────────

@@ -49,6 +49,7 @@ import {
   readBundleShortVersion
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
+import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { ownAppImage } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
@@ -190,10 +191,44 @@ function resolveLinuxPayloadCopyPlan(
   }
 }
 
+type LockApp = Pick<App, 'requestSingleInstanceLock' | 'getPath'>
+
+function requestLockClearingStale(app: LockApp): boolean {
+  if (app.requestSingleInstanceLock()) {
+    return true
+  }
+
+  const stalePid = removeStaleSingletonLock(app.getPath('userData'))
+
+  if (stalePid !== null) {
+    console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
+
+    return app.requestSingleInstanceLock()
+  }
+
+  return false
+}
+
+// Set when this process deferred its lock request until `ready` (macOS live-GUI handoff only).
+let macLockDeferred = false
+
+export interface PrimaryOrSecondaryLock {
+  isPrimaryInstance: boolean
+  secondaryBundleHandoff: boolean
+  /** macOS only: the lock request was deferred until `ready`; claim it via {@link claimDeferredMacLock}. */
+  lockDeferred?: boolean
+}
+
+type HandoffCheckOverrides = Pick<SecondaryBundleHandoffCheck, 'homeDir' | 'access' | 'exists' | 'readBundleVersion'>
+
 /**
  * Acquire Electron's single-instance lock (clearing stale Linux/X11 locks from #78101)
  * and, when another instance holds the lock, decide whether this Stable bundle should
  * stay alive briefly for a secondary upgrade/downgrade handoff instead of exiting silently.
+ *
+ * macOS: a lock request that LOSES before `ready` suppresses `ready` for good, so a
+ * different-version Stable bundle facing a live GUI from another `.app` defers its
+ * request until `ready` (see {@link claimDeferredMacLock}) and runs the handoff prompt.
  */
 export function acquirePrimaryOrSecondaryLock(opts: {
   app: Pick<App, 'requestSingleInstanceLock' | 'getPath' | 'getVersion' | 'isPackaged' | 'exit'>
@@ -202,51 +237,51 @@ export function acquirePrimaryOrSecondaryLock(opts: {
   execPath?: string
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
-}): { isPrimaryInstance: boolean; secondaryBundleHandoff: boolean } {
-  const acquire = (): boolean => {
-    if (opts.app.requestSingleInstanceLock()) {
-      return true
+  handoffCheck?: HandoffCheckOverrides
+  readMacLockOwnerBundle?: (userDataDir: string) => string | null
+}): PrimaryOrSecondaryLock {
+  const env = opts.env ?? process.env
+  const argv = opts.argv ?? process.argv
+  const platform = opts.platform ?? process.platform
+  const execPath = opts.execPath ?? process.execPath
+  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
+  macLockDeferred = false
+  const isStable = (): boolean => isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })
+
+  const handoffEligible = (): boolean =>
+    shouldAttemptSecondaryBundleHandoff({
+      ...opts.handoffCheck,
+      isPackaged,
+      installStamp: opts.installStamp,
+      platform,
+      execPath,
+      userDataDir: opts.app.getPath('userData'),
+      appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
+      env,
+      argv
+    })
+
+  if (platform === 'darwin' && isStable() && handoffEligible()) {
+    const ownBundle = resolveMacAppBundle(execPath, 'darwin')
+    const userDataDir = opts.app.getPath('userData')
+    const ownerBundle = (opts.readMacLockOwnerBundle ?? (dir => readMacLiveLockOwnerBundle({ userDataDir: dir })))(
+      userDataDir
+    )
+
+    if (ownBundle && ownerBundle && path.posix.resolve(ownerBundle) !== path.posix.resolve(ownBundle)) {
+      console.error(`[hermes] ${ownerBundle} is running; deferring the single-instance lock until ready`)
+      macLockDeferred = true
+
+      return { isPrimaryInstance: false, secondaryBundleHandoff: true, lockDeferred: true }
     }
-
-    const stalePid = removeStaleSingletonLock(opts.app.getPath('userData'))
-
-    if (stalePid !== null) {
-      console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
-
-      return opts.app.requestSingleInstanceLock()
-    }
-
-    return false
   }
 
-  const isPrimaryInstance = acquire()
-
-  if (isPrimaryInstance) {
+  if (requestLockClearingStale(opts.app)) {
     return { isPrimaryInstance: true, secondaryBundleHandoff: false }
   }
 
-  const env = opts.env ?? process.env
-  const argv = opts.argv ?? process.argv
-  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
-
   // Fast-path non-Stable / dev / test stubs without touching optional Electron app getters.
-  if (!isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })) {
-    console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
-    opts.app.exit(0)
-
-    return { isPrimaryInstance: false, secondaryBundleHandoff: false }
-  }
-
-  const secondaryBundleHandoff = shouldAttemptSecondaryBundleHandoff({
-    isPackaged,
-    installStamp: opts.installStamp,
-    platform: opts.platform ?? process.platform,
-    execPath: opts.execPath ?? process.execPath,
-    userDataDir: opts.app.getPath('userData'),
-    appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
-    env,
-    argv
-  })
+  const secondaryBundleHandoff = isStable() && handoffEligible()
 
   if (!secondaryBundleHandoff) {
     console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
@@ -256,8 +291,26 @@ export function acquirePrimaryOrSecondaryLock(opts: {
   return { isPrimaryInstance: false, secondaryBundleHandoff }
 }
 
+/**
+ * Runs after `ready`: claims the lock only when {@link acquirePrimaryOrSecondaryLock} deferred it.
+ * A lost request notifies the running GUI (`second-instance`); a won one means the older GUI quit
+ * mid-handoff — the handoff still runs and exits, so this process never boots as primary.
+ */
+export function claimDeferredMacLock(app: LockApp, log: (message: string) => void): boolean | null {
+  if (!macLockDeferred) {
+    return null
+  }
+
+  macLockDeferred = false
+  const won = requestLockClearingStale(app)
+
+  log(`[install] deferred single-instance lock ${won ? 'acquired (older app already quit)' : 'held by running app'}`)
+
+  return won
+}
+
 export interface SecondaryBundleHandoffDeps {
-  app: Pick<App, 'getPath' | 'getVersion' | 'isInApplicationsFolder' | 'moveToApplicationsFolder' | 'exit'>
+  app: Pick<App, 'requestSingleInstanceLock' | 'getPath' | 'getVersion' | 'isInApplicationsFolder' | 'moveToApplicationsFolder' | 'exit'>
   dialog: Pick<Dialog, 'showMessageBox'>
   appName: string
   isPackaged: boolean
@@ -503,6 +556,7 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
     const homeDir = os.homedir()
 
     if (process.platform === 'darwin') {
+      claimDeferredMacLock(deps.app, deps.log)
       const result = await guardMacApplicationsLaunch(createMacGuardOptions(deps, homeDir))
 
       if (result.action === 'relaunching') {
@@ -538,7 +592,7 @@ export interface BundleLaunchGuardsResult {
 }
 
 export interface BundleLaunchGuardsDeps {
-  app: Pick<App, 'getPath' | 'getVersion' | 'isInApplicationsFolder' | 'moveToApplicationsFolder' | 'exit'>
+  app: Pick<App, 'requestSingleInstanceLock' | 'getPath' | 'getVersion' | 'isInApplicationsFolder' | 'moveToApplicationsFolder' | 'exit'>
   dialog: Pick<Dialog, 'showMessageBox'>
   appName: string
   isPackaged: boolean

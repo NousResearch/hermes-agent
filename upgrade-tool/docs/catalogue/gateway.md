@@ -176,7 +176,7 @@ Left for Hermes (G05): Preserve raw DB and mirror entries including held rows. B
 
 ### routing-restore-captured-owner
 
-Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
+Damaged input (S11): the release handles unreadable lineage markers through tagged guarded lookup (`v1.0.2:persistence/sqlite/_schema_ddl.py:24–42`); the tool applies the target rule: Preserve the raw input and hold only the affected capture-owner proof and its own route/reopen if its proof needs the damaged row. Continue independent candidates and work; this is not a store-wide or unrelated numbered-rung hold. See `state-schema.md` §3 for the separate numbered-stamp rule.
 
 Left for Hermes (G07): Preserve candidate route, parent markers and competing rows. Only validated child capture permits reopen and CAS. Do not let generic peer healing bypass undecided or competing ownership.
 

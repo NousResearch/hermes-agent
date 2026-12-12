@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part of the work in 11 more. Another 22 cases concern damaged, inaccessible or contradictory data. In 26 cases the tool can only explain what remains. Including the unfinished parts, that still makes 37 possible warnings. **Four** are opportunities a connected older release could have taken but the final release cannot repeat. **Ten more** depend on whether the older release had extra information, such as a service setting or a running plugin. One additional, directly checkable difference is the tool’s external-board scope boundary. That makes **15 differences or possible differences**, not 15 guaranteed losses. The other 22 warnings also apply to an ordinary update. No installation was examined. These are counts of situations, not messages every user will see. Normal silent deferrals (including S05, S19 and S20) do not count as warnings or damage.
+The upgrade tool can do all the work in 12 cases and part of the work in 11 more. Another 23 cases concern damaged, inaccessible or contradictory data. In 26 cases the tool can only explain what remains. Including the unfinished parts, that still makes 37 possible warnings. **Four** are opportunities a connected older release could have taken but the final release cannot repeat. **Ten more** depend on whether the older release had extra information, such as a service setting or a running plugin. One additional, directly checkable difference is the tool’s external-board scope boundary. That makes **15 differences or possible differences**, not 15 guaranteed losses. The other 22 warnings also apply to an ordinary update. No installation was examined. These are counts of situations, not messages every user will see. Normal silent deferrals (including S05, S19 and S20) do not count as warnings or damage.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -17,10 +17,10 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Messaging gateway|0|2|0|0|2|2|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
 |Kanban|1|0|1|2|2|2|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01|
-|Conversation store|0|0|6|2|2|0|Broken records stay isolated; ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 Q01|
+|Conversation store|0|0|7|2|2|0|Broken records stay isolated; contradictory version rows hold only their store, and ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 Q01 Q06|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
-|Total|12|11|22|26|37|15|||
+|Total|12|11|23|26|37|15|||
 
 ### Decision register
 
@@ -85,12 +85,13 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |S07|BLOCKS|INPUT-ERROR|I cursor and done key; R integer parser|A corrupt cursor is not zero.|
 |S09|BLOCKS|INPUT-ERROR|I message IDs; R by-ID SQL|Ambiguous IDs can modify another session.|
 |S10|LOST|INPUT-ERROR|I display holes; R positive cursor|Pagination omits nonpositive IDs.|
-|S11|BLOCKS|INPUT-ERROR|I model_config and edges; R JSON guards|Unreadable metadata cannot safely receive lineage flags. Reopen damage applies only when a real reopen is being reproduced; numbered rungs remain independent.|
+|S11|BLOCKS|INPUT-ERROR|I model_config and edges; R JSON guards|Hold only the affected candidate and dependent proof or real reopen; numbered stamp remains withheld while a held numbered candidate remains. Independent work continues. The next stock stamp-capable open can close the retained rung.|
 |S21|—|INPUT-ERROR|I terminal API text parts and ordered media digests under a proved API startup; R single-sweep iterator|If the tagged transform would change inline images without complete correspondence, preserve those image parts; the independent history branch still applies. No notice.|
-|Q01|BLOCKS|INPUT-ERROR|I database family and snapshots; R repair gates; U unrecorded epoch|Restore authority changed across releases.|
+|Q01|BLOCKS|INPUT-ERROR|I database family and snapshots; R repair gates; U unrecorded epoch|Restore authority changed across releases. Final header quarantine moves entries; hold malformed catalogue until staged repair is safe.|
+|Q06|—|INPUT-ERROR|I all typed schema_version rows; R first-row read / whole-table write|Disagreement holds only this store family byte-for-byte; report its identity. Equal duplicate values are ordinary.|
 |F04|BLOCKS|INPUT-ERROR|I index definitions and shadows; R fail-open and rebuild paths|Fail-open is not permission to erase unknown tables.|
-|F05|LOST|NOTICE|I historical CJK tables; R tokenizer policy; U native extension|The final release retires this index even after an earlier successful build.|
-|F06|BLOCKS|INPUT-ERROR|I progress and trash objects; R maintenance guards|Existing unrelated names cannot be reused.|
+|F05|LOST|NOTICE|I exact native family, viable frontier or native detach; R tokenizer policy; U native extension|Carried targets only. Users staying on a capable release through 0.23.0 can run explicit optimize; clean retirement ends the notice.|
+|F06|BLOCKS|INPUT-ERROR|I consumed progress and trash objects; R maintenance guards|Existing unrelated names cannot be reused. A full rebuild that discards a frontier is not a consumer of it.|
 |O09|LOST|NOTICE|I legacy pickle presence; U client device keys|The adapter deletes rather than imports the old format.|
 |O10|LOST|NOTICE|I shard files; U provider and embedding model|Schema migration is not vector generation.|
 |O11|LOST|NOTICE|I pending rows; R oldest-first cap; U provider and network|The old provider could enqueue pending messages before extraction.|
@@ -534,7 +535,7 @@ Readers and boundaries: `v1.0.2:persistence/sqlite/conversation/_store/messages.
 
 **INPUT-ERROR** · `state-backfills.md:128–129; state-schema:132,145,156; P1094,1103` · 0.20.1+; numbered 0.23.1+. I model_config and edges; R JSON guards. Unreadable metadata cannot safely receive lineage flags.
 
-Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. At schema 35 numbered repairs are closed. sessions-compression-source, routing-restore-captured-owner, messages-refusal-tail and kanban-tui-subscription-reclaim could cross a missing boundary.
+Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. Only the dependent candidate/proof and numbered stamp are held; unrelated work continues. The next ordinary stamp-capable Hermes open can advance anyway and close the retained rung. sessions-compression-source, routing-restore-captured-owner, messages-refusal-tail and kanban-tui-subscription-reclaim could cross a missing boundary.
 
 Readers and boundaries: `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` · `v1.0.2:persistence/sqlite/_schema.py:1264` · `v1.0.2:persistence/sqlite/_schema.py:1312` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:28` · `v1.0.2:persistence/sqlite/_schema.py:1220`.
 
@@ -558,7 +559,7 @@ Readers and boundaries: `v1.0.2:persistence/sqlite/_schema.py:573` · `v1.0.2:pe
 
 **NOTICE** · `state-fts.md:105–107,162,216; P1157` · F–0.23.0. I historical CJK tables; R tokenizer policy; U native extension. The final release retires this index even after an earlier successful build.
 
-0.23.1 retires C entirely. fts-retire-cjk accepts unbuilt shadows and keys without loading native code; W/T independent. Historical unavailable branch cannot finish at Z; not an outstanding Z rebuild.
+A capable ordinary open with a viable claim ensures marker-gated C triggers, but does not drain the cursor. A still-present family with `fts_cjk_stale` remains detached; `hermes sessions optimize-storage` performs native reset/reseed or claim completion on a capable supported release. 0.23.1 retires C without loading its tokenizer, so clean retirement leaves no outstanding C rebuild.
 
 Readers and boundaries: `v0.23.0:hermes_state_fts.py:102` · `v0.23.1:hermes_state_fts.py:165` · `v1.0.2:persistence/sqlite/_schema.py:1779`. `v0.23.0:hermes_state_fts.py:102` · `v0.23.1:hermes_state_fts.py:165` · `v1.0.2:persistence/sqlite/_schema.py:1779`.
 
@@ -1125,11 +1126,12 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 |S07|Bad UID progress with no done key|Integer conversion can raise; done-key presence bypasses it. Later rowid scan fixes text MAX, not invalid cursor.|Honor genuine done, resume valid chunks; never zero a bad cursor. Stop dependent layout and version advance.|State store ladder|
 |S09|Duplicate or coercion-colliding IDs|Display update addresses ID, refusal logic converts IDs; no uniqueness repair here.|Reject ambiguous writes, preserve queue and counts. Permit read projection, hold completion when skipped work cannot be represented.|Affected IDs and queue|
 |S10|Unfilled display slots at nonpositive IDs|Increasing page scan begins at zero; legacy projection can still read.|Finish reachable pages, preserve unreachable rows; bound loop and do not fabricate positive IDs or full coverage.|Unreachable display rows|
-|S11|Malformed or nonobject JSON on an eligible edge|Guarded writes may still fail or not apply flags.|For real reopen preserve input and selected parent boundary; for numbered rungs preserve progress and do not close unresolved dependent traversal.|Affected reopen/lineage or dependent rung|
+|S11|Malformed or nonobject JSON on an eligible edge|Guarded writes may still fail or not apply flags; stock numbered stamp can close the repair.|Keep raw JSON; block only the dependent candidate/proof or real reopen and the applicable numbered stamp. Probe independently of writes; unrelated work and S07 still run when reached.|Candidate, dependent proof/rung and shared numbered stamp|
 |S21|Some tagged media substitutions lack full ordered one-to-one correspondence|One tagged sweep may change just a subset of decodable inline parts; further sweeps can reuse the same reference.|Keep suspect inline media, apply independently due history scrub only, do not change digest, references or retained files.|Affected admission payload|
-|Q01|Corrupt main store or candidate replacement|Final writer quarantines zero-byte/headerless files and opens fresh only on success. One backed-up malformed-schema repair attempt then reopen; otherwise raise (`v1.0.2:persistence/sqlite/_holder.py:524-544`, `v1.0.2:persistence/sqlite/_holder.py:457-469`). At 0.23.5 try reverse-sorted snapshot directories until first valid image, verify before and after safe restore; from 0.23.6 require this update’s snapshot and table checks.|Stage quarantine and fresh initialization, or one guarded schema repair, as applicable. Preserve original and sidecars. Do not equate inaccessible with corrupt; recheck before replacement. Use historical selection only within its window with exact evidence. Check integrity and required tables; no discretionary doctor or arbitrary rollback. If no verified image stop before dependent work.|Home; whole pair if shared authority|
+|Q01|Corrupt main store or candidate replacement|Final writer renames the damaged entry and moves only WAL/SHM before opening fresh. Malformed-schema repair is a different branch.|Follow staged quarantine without clobbering older backups (Q05); hold malformed catalogue until staged repair is safe. Use snapshot policy only in its owning path.|Affected store, or shared authority|
+|Q06|Disagreeing typed schema versions|First-row gates and a later whole-table UPDATE can erase contradictory evidence.|Read all rows before writes; hold the affected family with a named damage diagnostic, not a §4 notice.|Affected store family only|
 |F04|Broken index or orphan shadows|Known stale layout can rebuild or detach for fail-open; structural damage can escape recovery.|Stage tagged stale recovery, detach only recognized objects, preserve messages and deferred recovery state. Unknown collision stops destructive DDL and dependent stamp.|Index and dependent rung|
-|F06|Bad cursor or occupied trash destination|Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail.|Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer.|Index and dependent layout|
+|F06|Bad consumed cursor or occupied trash destination|Recognized interrupted teardown can continue; full rebuild can replace an obsolete frontier without reading it.|Run tagged full replacement first. Stop at nonprogress in the actual consumer; preserve progress, no overwrite or unconditional optimizer.|Reached cursor consumer/dependent layout or trash destination|
 
 ## 5. Notices
 
@@ -1157,7 +1159,7 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 |J16|Terminal disposition and matching execution still queued with no reconstructible settlement evidence|A delivery result is missing. Check the destination and run history; no resend was attempted.|
 |S04|Persisted pending cross-home import with retired or rejected identifiers|Some conversations remain in the original profile. Review them there.|
 |S06|Unadopted worker child below nonworker parent with a still-unresolved continuation or subscription across that edge|Worker history remains separate. Check the conversation and its subscription.|
-|F05|Legacy CJK rebuild pending at a carried target with unavailable tokenizer; suppress after clean retirement unless reporting intermediate work|The retired search index was not rebuilt. Current search does not use it.|
+|F05|At a carried target through 0.23.0 with native tokenizer unavailable and an admitted external word layout: viable native claim (positive integer high-water and runnable integer cursor) the worker cannot finish, or this pass detached native triggers and wrote their native stale marker. Exclude inline-only and malformed or nonpositive frontiers; suppress after clean retirement.|The CJK search index still needs work. If you stay on Hermes 0.23.0 or earlier, run `hermes sessions optimize-storage` with the native tokenizer installed.|
 |O09|Legacy Matrix crypto_store.pickle present without proof of equivalent migrated keys|Old Matrix encryption keys cannot be imported here. Back up the original store and verify the device.|
 |O10|Selected Holographic provider with unrecognized shards or facts demonstrably missing required vectors|Holographic data was kept. Verify the store with its matching provider.|
 |O12|Honcho block with pinPeerName but no corresponding current pin|Review the old Honcho peer selection with the installed provider.|

@@ -532,7 +532,8 @@ NOTICES = {
     ),
     'state-fts-retired-tokenizer': (
         'F05', 'state-open', '0.20.1', '0.23.0', '(a)',
-        'The retired search index was not rebuilt. Current search does not use it.',
+        'The CJK search index still needs work. If you stay on Hermes 0.23.0 or earlier, run `hermes '
+        'sessions optimize-storage` with the native tokenizer installed.',
     ),
     'other-stores-matrix-keys': (
         'O09', 'auth-open', '0.20.1', '1.0.2', '(a)',

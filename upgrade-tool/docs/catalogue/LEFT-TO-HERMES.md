@@ -168,7 +168,7 @@
 | Q01 | Damaged main store and historical snapshot | verified recovery image | BLOCKS | Writable holder can attempt guarded repair, not guaranteed. |
 | Q02 | Locks, pools and checkpoint | live connection | STILL-WORKS | Holder accepts rollback and WAL, manages contention and checkpoint on use. |
 | Q03 | Reference schema cache | runtime probe | STILL-WORKS | Missing, stale or corrupt cache is derived again from canonical DDL. |
-| Q04 | Journal policy | actual SQLite build and filesystem | STILL-WORKS-IF | Keep current persistent mode including inherited WAL. |
+| Q04 | Journal policy | actual SQLite build and filesystem | STILL-WORKS-IF | Defer only the journal transition, not the open; preserve mode and re-evaluate on ordinary open, no notice. |
 | F01 | Opt-in externalization | explicit optimizer and disk | STILL-WORKS | Inline and v1 trigram still recognized; explicit optimizer demotes, installs external layout and seeds cursors. |
 | F02 | Trash, optimize and VACUUM | explicit maintenance | STILL-WORKS-IF | Keep trash and do not manufacture settlement. |
 | F03 | Merge and query fallback | real query | STILL-WORKS | Incremental merge and LIKE/gap fallback operate on actual layout/frontier. |
@@ -1547,7 +1547,7 @@ Evidence: `v1.0.2:persistence/sqlite/conversation/_store/messages.py:1213` · `v
 
 **BLOCKS** · `state-backfills.md:128–129; state-schema:132,145,156; P1094,1103` · 0.20.1+; numbered 0.23.1+ · gateway / first applicable home or store open. Needs: valid object and proof.
 
-Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. At schema 35 numbered repairs are closed. Report S11 for reopen only inside a proved real reopen, never for a speculative scan of ended parents. See the S11 hold in §4.
+Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. Only the affected proof/rung and shared numbered stamp are held, not other candidates or independent work. The next ordinary stamp-capable open closes those numbered repairs even if the damaged input remains. Report S11 for reopen only inside a proved real reopen, never for a speculative scan of ended parents. See the S11 hold in §4.
 
 Evidence: `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` · `v1.0.2:persistence/sqlite/_schema.py:1264` · `v1.0.2:persistence/sqlite/_schema.py:1312` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:28` · `v1.0.2:persistence/sqlite/_schema.py:1220`.
 
@@ -1707,7 +1707,7 @@ Evidence: `v0.23.0:hermes_state_fts.py:102` · `v0.23.1:hermes_state_fts.py:165`
 
 **BLOCKS** · `state-fts.md:45–46,157,223; P1456` · F+ · gateway / first applicable home or store open. Needs: repairable frontier or free destination.
 
-Explicit optimizer can recognize interrupted work, but malformed progress or collision cannot be assumed recoverable. fts-finish-rebuild can stall and fts-align-word-source can erase old claim; fts-retire-cjk cannot rename over unrelated trash safely. See the F06 hold in §4.
+Explicit optimizer can recognize interrupted work, but malformed progress or collision cannot be assumed recoverable. Validate only a cursor the reached consumer reads; full tagged alignment can supersede an obsolete claim without parsing it; fts-retire-cjk cannot rename over unrelated trash safely. See the F06 hold in §4.
 
 Evidence: `v1.0.2:persistence/sqlite/admin/_maintenance.py:180` · `v1.0.2:persistence/sqlite/_schema.py:1779` · `v1.0.2:persistence/sqlite/_schema.py:392`.
 
@@ -1949,7 +1949,7 @@ Before a destructive or gate-closing step, compute dependency holds across files
 | S01 | No offline sweep. Keep source and receipt untouched; exclude scoped unresolved worker candidates from chat repair, retain pending evidence and withhold affected done work. Do not block unrelated chats. See `state-backfills-worker-prefix`. |
 | S07 | Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity. | Repair UID progress first; no artificial done key or cursor reset. |
 | S09 | Block writes by the ambiguous ID across all matching sessions. Do not advance the refusal queue past unrepresented work. Retain active rows and counts together. | Repair ambiguous message identifiers before display or refusal updates; history was not renumbered. |
-| S11 | Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp. | Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred. |
+| S11 | Preserve raw JSON and affected edges. Withhold the affected candidate/proof and numbered stamp, not independent work. Do not reopen a closed rung. | Repair eligible damaged rows before the next ordinary stamp-capable Hermes open; stock can advance despite them. |
 | Q01 | Quarantine logically, not by moving live files. Refuse state-dependent changes, including imports and absence-based decisions in sibling stores. Require operator-validated image and epoch. | This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading. |
 | F04 | Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified. | Repair the affected search store before migration; no rebuild or coverage stamp was assumed. |
 | F06 | Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution. | Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved. |
@@ -1998,11 +1998,11 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | Q01 | Damaged main store and historical snapshot | Hold: verified recovery image. See §4. |
 | Q02 | Locks, pools and checkpoint | Use: Holder accepts rollback and WAL, manages contention and checkpoint on use. |
 | Q03 | Reference schema cache | Use: Missing, stale or corrupt cache is derived again from canonical DDL. |
-| Q04 | Journal policy | Retry: actual SQLite build and filesystem. Keep current persistent mode including inherited WAL. |
+| Q04 | Journal policy | Retry: actual SQLite build and filesystem. Defer only the journal transition, not the open; preserve mode and re-evaluate on ordinary open, no notice. |
 | S07 | Invalid UID cursor | Hold: valid range checkpoint. See §4. |
 | S11 | Unwritable lineage JSON | Hold: valid object and proof. See §4. |
 | F04 | Damaged index or orphan shadows | Hold: safe rebuild and healthy source. See §4. |
-| F05 | Native bigram rebuild | Manual: Historical native CJK indexing was unavailable and is now retired; use word, trigram or fallback search. |
+| F05 | Native bigram rebuild | Manual on a carried target: run `hermes sessions optimize-storage` with the native tokenizer if staying on 0.23.0 or earlier; no action after clean retirement. |
 | F06 | Unfinishable search cursor or trash collision | Hold: repairable frontier or free destination. See §4. |
 | S01 | Ambiguous Kanban worker source | No offline retag; preserve unresolved candidates and guard dependent refusal scanning. See §4. |
 | S08 | Retryable refusal queue | Retry: valid queue or repaired input. Leave done absent and last actually committed pending, cursor and scanned state on failure. |
@@ -2220,11 +2220,11 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | Q01 | Damaged main store and historical snapshot | Hold: verified recovery image. See §4. |
 | Q02 | Locks, pools and checkpoint | Use: Holder accepts rollback and WAL, manages contention and checkpoint on use. |
 | Q03 | Reference schema cache | Use: Missing, stale or corrupt cache is derived again from canonical DDL. |
-| Q04 | Journal policy | Retry: actual SQLite build and filesystem. Keep current persistent mode including inherited WAL. |
+| Q04 | Journal policy | Retry: actual SQLite build and filesystem. Defer only the journal transition, not the open; preserve mode and re-evaluate on ordinary open, no notice. |
 | S07 | Invalid UID cursor | Hold: valid range checkpoint. See §4. |
 | S11 | Unwritable lineage JSON | Hold: valid object and proof. See §4. |
 | F04 | Damaged index or orphan shadows | Hold: safe rebuild and healthy source. See §4. |
-| F05 | Native bigram rebuild | Manual: Historical native CJK indexing was unavailable and is now retired; use word, trigram or fallback search. |
+| F05 | Native bigram rebuild | Manual on a carried target: run `hermes sessions optimize-storage` with the native tokenizer if staying on 0.23.0 or earlier; no action after clean retirement. |
 | F06 | Unfinishable search cursor or trash collision | Hold: repairable frontier or free destination. See §4. |
 | S01 | Ambiguous Kanban worker source | No offline retag; preserve unresolved candidates and guard dependent refusal scanning. See §4. |
 | S08 | Retryable refusal queue | Retry: valid queue or repaired input. Leave done absent and last actually committed pending, cursor and scanned state on failure. |

@@ -1,7 +1,8 @@
 """Workspace and project-root resolution for LSP.
 
 1. **Workspace gate** — LSP only runs when the cwd (or the edited file) sits inside a git
-   worktree, so gateway users on user-home cwd's never spawn daemons.
+   worktree below ``$HOME``, so gateway users on user-home cwd's never spawn daemons, and a
+   home-level dotfiles repo or a git-tracked Hermes root is never handed to a language server.
 2. **Workspace trust** — whether a server may load code the project itself ships.
 3. **nearest_root** — the per-server project-root walk: up from a start path looking for marker
    files (``pyproject.toml``, ``Cargo.toml``, ...), optionally bailing if an exclude marker
@@ -134,10 +135,33 @@ def nearest_root(
     return None
 
 
+def _at_or_above_home(root: str) -> bool:
+    """True when ``root`` is ``$HOME`` or one of its ancestors: a dotfiles repo, not a project."""
+    return is_inside_workspace(normalize_path("~"), root)
+
+
+def _project_root(root: Optional[str]) -> Optional[str]:
+    """``root`` when it may anchor a language server, else ``None``.
+
+    A worktree at or above ``$HOME`` (a dotfiles repo) or exactly the Hermes root (a git-tracked
+    config directory) is configuration, not a project: anchored there, pyright indexes the whole
+    tree.  Repos below either one, ``~/src/app`` or a plugin checkout under the Hermes root, are
+    unaffected.
+    """
+    if root is None or _at_or_above_home(root):
+        return None
+    from hermes_constants import get_default_hermes_root
+
+    if root == normalize_path(str(get_default_hermes_root())):
+        return None
+    return root
+
+
 def resolve_workspace_for_file(file_path: str, *, cwd: Optional[str] = None) -> tuple[Optional[str], bool]:
     """Return ``(workspace_root, gated_in)`` for a file.  The cwd's worktree wins when the file is
     inside it; otherwise the file's own worktree is the fallback anchor (monorepos / unrelated
-    checkouts).  ``(None, False)`` when neither is in a git worktree."""
+    checkouts).  ``(None, False)`` when neither is in a git worktree, or when the only worktree is
+    a home-level or Hermes-root repo (see ``_project_root``): such a file gets no language server."""
     try:
         cwd_anchor = cwd or os.getcwd()
     except OSError:
@@ -145,10 +169,10 @@ def resolve_workspace_for_file(file_path: str, *, cwd: Optional[str] = None) -> 
         # card completion); getcwd keeps raising even after the path is recreated, so
         # there is simply no cwd anchor — fall through to the file's own worktree.
         cwd_anchor = None
-    cwd_root = find_git_worktree(cwd_anchor) if cwd_anchor else None
+    cwd_root = _project_root(find_git_worktree(cwd_anchor)) if cwd_anchor else None
     if cwd_root is not None and is_inside_workspace(file_path, cwd_root):
         return cwd_root, True
-    file_root = find_git_worktree(file_path)
+    file_root = _project_root(find_git_worktree(file_path))
     if file_root is not None:
         return file_root, True
     return None, False
@@ -171,14 +195,13 @@ def operator_workspace_roots() -> set[str]:
     anchors = [os.getcwd]
     if not is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         anchors.append(resolve_agent_cwd)
-    home = normalize_path("~")
     roots: set[str] = set()
     for anchor in anchors:
         try:
             root = find_git_worktree(str(anchor()))
         except (OSError, TerminalPolicyUnavailable):  # a deleted cwd; a profile whose terminal policy failed
             continue
-        if root is not None and not is_inside_workspace(home, root):
+        if root is not None and not _at_or_above_home(root):
             roots.add(root)
     return roots
 

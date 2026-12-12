@@ -236,6 +236,10 @@ class StepContext(Protocol):
         """Report progress inside a long step. Cheap; call it as often as convenient."""
         ...
 
+    def external(self, external_id: str) -> ExternalView:
+        """The view of an ``External`` declared by the running migration. KeyError otherwise."""
+        ...
+
     def owe(self, kind: str, message: str) -> None:
         """Record something the run leaves behind, reported at its end: work only Hermes itself can
         do (it needs release files or the network), or damaged input the step left as it was
@@ -307,6 +311,43 @@ class Hold:
 
 
 @dataclass(frozen=True, slots=True)
+class External:
+    """A Hermes file OUTSIDE the installation that the target release writes when it converts
+    (DESIGN.md section 4.7). The only way a migration may touch a path outside the overlay.
+
+    ``locations`` is called lazily and performs no I/O: it returns absolute paths, the first being
+    the one the release writes, the others ones it also reads. A migration declares every external
+    it may write, so ``plan`` names the paths before anything runs and preflight can refuse.
+    """
+
+    id: str
+    description: str
+    locations: Callable[[], tuple[Path, ...]]
+
+
+class ExternalView(Protocol):
+    """One declared external file as a step sees it. Whole small files only; never a directory."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def locations(self) -> tuple[str, ...]:
+        """Display paths, in declaration order."""
+        ...
+
+    def read_bytes(self, index: int = 0) -> bytes | None:
+        """Content of location ``index``; ``None`` when it is absent, not a regular file or
+        unreadable. Location 0 shows what an earlier step of this transaction wrote."""
+        ...
+
+    def write_bytes(self, data: bytes) -> None:
+        """Replace location 0 at commit, creating its parent directories as the release does.
+        Staged inside the working directory until then; rollback restores what was there."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
 class Migration:
     """The upgrade from one release to the very next one. ``steps`` is empty for a NOP."""
 
@@ -316,6 +357,7 @@ class Migration:
     markers: tuple[Marker, ...] = ()
     notices: tuple[Notice, ...] = ()
     holds: tuple[Hold, ...] = ()
+    externals: tuple[External, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

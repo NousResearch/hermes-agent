@@ -64,6 +64,14 @@ ends at 1.0.2.
      reconciliation of in-flight work (deliveries, leases, receipts, interrupted runs); retention
      and pruning; opt-in maintenance; anything that needs the network, plugins or the new
      release's files (reported as owed).
+   - **Bundled skills (user decision).** The tool carries each release's stock skill inventory,
+     fingerprints and discontinued lists, never the skill files. It does the bookkeeping the
+     release's sync would do with the files already in the home (manifest, cleanup of discontinued
+     unmodified stock skills, provenance of optional skills already installed); installing and
+     updating stock skill files is left to Hermes's next start and announced by a notice.
+   - **Unknown columns (user decision).** Where the release rebuilds a table from its declared
+     columns, a column it does not declare is dropped with its data, as a real update drops it,
+     without a report. The original store is retained until `finalize`.
    - **Nothing left to Hermes may be lost.** Every routine left to Hermes must still exist, and
      still accept the oldest shape the tool can leave behind, in the release the run ends at (and
      in 1.0.2). A routine that a later release dropped or narrowed, or whose untouched data would
@@ -244,7 +252,30 @@ operations, `UNDO_DONE`): pre-images are restored, created paths removed, moves 
 forced, when one of them has changed since (Hermes ran on the upgraded data). `finalize` deletes the
 baseline and writes `FINALIZED`.
 
-### 4.7 Failure
+### 4.7 External files
+
+Hermes keeps a few files outside every installation (the per-OS-user machine marker that releases
+0.22.0 and later write beside no data root). The user decided that the tool writes them as Hermes
+would. They are the only paths outside the installation the tool may change, and only so:
+
+- A migration **declares** each one (`Migration.externals`: id, description, the candidate
+  locations as the target release resolves them; the first is written, the others are only read).
+  `plan` lists the resolved paths of every migration in the chain before anything runs, and
+  `status` lists the ones a retained baseline covers.
+- A step reaches one through `ctx.external(id)`: whole-file reads of any location, a whole-file
+  write of the first. The write is **staged** in the working directory and journaled like any other
+  operation; at commit the engine writes a temporary file beside the destination (it may be on
+  another filesystem), flushes and renames it, creating missing parent directories as the release
+  does. Recovery completes or reverts it with the rest of the transaction.
+- The first pre-image (or the fact that the file was absent) is retained until `finalize`.
+  `rollback` restores it when the file still holds what the tool wrote. Such a file is shared by
+  every installation of the OS user, so when something else has changed it since, `rollback` leaves
+  it alone, says so, and still rolls the installation back; a changed external file never makes
+  `rollback` refuse. Directories the tool created for it are removed again when empty.
+- Preflight refuses a chain whose external destination can be neither written nor created. Tests
+  inject the locations; no test may resolve or touch a real one.
+
+### 4.8 Failure
 
 A step that raises aborts its transaction: the stage is removed, `TXN_ROLLED_BACK` is written, the
 run stops with a non-zero exit. Earlier migrations of the run stay committed. Re-running continues.
@@ -322,7 +353,8 @@ Rules for steps:
    release takes one scan instant for a whole pass, so does the step. Nothing else enters: not
    the shell environment of the tool, not a reconstructed past launch.
 4. **Scoped.** Touch only paths named in the migration's research spec.
-5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay.
+5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay;
+   a file outside the installation only through a declared external (section 4.7).
 6. **Stopped means stale.** Preflight established that nothing is running (section 7), so a step
    treats every lock, lease, claim and holder record in the data the way the target release treats
    one whose holder is proven dead. It never waits for an expiry and never asks the OS about a pid.

@@ -16,8 +16,6 @@ from urllib.parse import urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from hermes_constants import get_hermes_home
-from tools.mcp.auth.coordinator import interactive_login, staged_sign_in
-from tools.mcp.auth.flows import login_connect_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +36,8 @@ def probe_with_rollback(
     ``on_commit`` runs right after the configuration is saved: a card install persists its setup
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
-    from tools.mcp.auth.flows import exception_message
+    from tools.mcp.auth.coordinator import staged_sign_in  # health: allow PLC0415 -- defer MCP until the sign-in probe
+    from tools.mcp.auth.flows import exception_message, login_connect_timeout
     details: dict[str, Any] = {}
     tools: list = []
     discovery_error = ""
@@ -210,6 +209,7 @@ def run_worker(
     try:
         from agent.secret_scope import (
             build_profile_secret_scope, reset_secret_scope, set_secret_scope)
+        from tools.mcp.auth.coordinator import interactive_login  # health: allow PLC0415 -- avoid importing mcp/uvicorn at tool registration
         from tools.mcp.auth.flows import dashboard_oauth_flow
         home_token = secret_token = None
         try:

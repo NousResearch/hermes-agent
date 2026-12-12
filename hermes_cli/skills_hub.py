@@ -1036,11 +1036,13 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     from tools.skills_hub import HubLockFile, ensure_hub_dirs
     from tools.skills_sync import _read_manifest
     from tools.skills_tool import _skill_catalog
-    from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names
+    from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_LOCAL, TIER_PROJECT, get_disabled_skill_names
     from agent.skill_commands import skill_command_collision_note
     c = console or _console
     ensure_hub_dirs()
-    hub_installed = {e["name"]: e for e in HubLockFile().list_installed()}
+    # The lock tracks directories in the profile, not frontmatter names or aliases in other roots.
+    hub_by_path = {e["install_path"]: e for e in HubLockFile().list_installed()
+                   if isinstance(e.get("install_path"), str)}
     builtin_names = set(_read_manifest())
     # Rows are what skill_view loads: shadowed copies hidden, same-tier duplicates under their exact path.
     all_skills = [{**s, "name": s["load_name"]} for s in _skill_catalog(skip_disabled=True) if s["load_name"]]
@@ -1054,7 +1056,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     enabled_count = disabled_count = 0
     for skill in sorted(all_skills, key=lambda s: (s.get("category") or "", s["name"])):
         name = skill["name"]
-        hub_entry = hub_installed.get(name)
+        hub_entry = hub_by_path.get(skill["relative_path"]) if skill["tier"] == TIER_LOCAL else None
         if hub_entry:
             source_type, source_display = "hub", hub_entry.get("source", "hub")
             trust = hub_entry.get("trust_level", "community")

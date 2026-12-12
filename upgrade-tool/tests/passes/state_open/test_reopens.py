@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, call
 
+import harness
 import pytest
 from test_damage import apply
 from test_state_open import execute
@@ -47,6 +48,11 @@ def test_unstamped_and_base_failure(tmp_path: Path) -> None:
         assert "parent_session_id" not in {r[1] for r in db.execute("pragma table_info(sessions)")}
 
 
+# Tightening a sidecar's mode is work only where the filesystem has POSIX modes.
+posix_modes = pytest.mark.skipif(not harness.compare_modes(), reason="no POSIX modes on this filesystem")
+
+
+@posix_modes
 @pytest.mark.parametrize("also_schema", [False, True])
 @pytest.mark.parametrize("suffix", ["-wal", "-shm"])
 def test_sidecar_only(tmp_path: Path, suffix: str, also_schema: bool) -> None:
@@ -64,6 +70,7 @@ def test_sidecar_only(tmp_path: Path, suffix: str, also_schema: bool) -> None:
     assert execute(root) == [True]
 
 
+@posix_modes
 @pytest.mark.parametrize("bad", ["-wal", "-shm"])
 def test_one_inspection(tmp_path: Path, bad: str) -> None:
     root = tmp_path / "home"

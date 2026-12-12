@@ -122,8 +122,13 @@ def test_create(tmp_path: Path) -> None:
 
     # The seed also calls delivery-ledger (DRIVER.md:1651); seed identities have no masks.
     differences = harness.compare(root, lineage, TARGET, data=["state.db"])
+    # The bytes of an EMPTY FTS5 index (its structure record) depend on the SQLite library that
+    # created it; a host whose library differs from the reference builder's is checked below by
+    # the index's own integrity check instead of byte equality.
+    shadow = ("messages_fts_data", "messages_fts_trigram_data")
     assert all(
         d.startswith(("state.db::delivery_obligations DDL/", "state.db::state_meta only "))
+        or d.startswith(tuple(f"state.db::{name} only " for name in shadow))
         for d in differences
     ), differences
 
@@ -131,10 +136,16 @@ def test_create(tmp_path: Path) -> None:
         return name != "delivery_obligations"
 
     assert actual["sqlite_master"] == [row for row in expected["sqlite_master"] if owned(row["tbl_name"])]
-    assert actual.get("mode") == expected.get("mode")
+    if harness.compare_modes():
+        assert actual.get("mode") == expected.get("mode")
     assert set(actual["tables"]) == {t for t in expected["tables"] if owned(t)}
     for table, data in actual["tables"].items():
-        if table != "state_meta":
+        if table in shadow and data != expected["tables"][table]:
+            with closing(sqlite3.connect(root / "state.db")) as db:
+                index = table.removesuffix("_data")
+                db.execute(f"insert into {index}({index}) values('integrity-check')")
+                assert db.execute(f"select count(*) from {index}_docsize").fetchone() == (0,)
+        elif table != "state_meta":
             assert data == expected["tables"][table], table
 
     def keys(entry: dict) -> dict:

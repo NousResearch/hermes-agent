@@ -181,8 +181,6 @@ def handle_api_interrupt(
     """``InterruptedError`` during the provider call: a pending redirect keeps its correction
     queued for the outer-loop rebuild; otherwise keep any streamed partial text so the next
     turn has a record of the half-finished reply."""
-    from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
-
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
     # redirect() cancelled only this request: keep the correction queued, clear the
     # cancellation bit, let the outer loop rebuild. Never materialize incomplete
@@ -191,7 +189,7 @@ def handle_api_interrupt(
         _retry.restart_with_redirected_messages = True
         return ApiInterruptVerdict("break", thinking_spinner, interrupted, final_response)
     api_elapsed = time.time() - api_start_time
-    agent._vprint(f"{agent.log_prefix}⚡ Interrupted during API call.", force=True)
+    agent._vprint(f"{agent.log_prefix}⚡ Interrupted during API call after {api_elapsed:.1f}s.", force=True)
     interrupted = True
     # A Stop during the empty-response nudge request leaves the synthetic assistant+nudge
     # pair after an executed tool result; strip it so the row appended below follows the tool
@@ -213,7 +211,7 @@ def handle_api_interrupt(
         })
         final_response = _partial
     else:
-        final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
+        final_response = ""
     agent._persist_session(messages, conversation_history)
     return ApiInterruptVerdict("break", thinking_spinner, interrupted, final_response)
 

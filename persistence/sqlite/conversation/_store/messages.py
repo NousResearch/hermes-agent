@@ -449,6 +449,23 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
     return holder._execute_write(_do)
 
 
+def set_message_turn_outcome(holder: StoreHolder, session_id: str, row_id: int, outcome: dict) -> Optional[dict]:
+    """Settle a durable turn once on its last visible transcript row."""
+    sql, params = _reaction_row_query(holder, session_id, row_id)
+    def _do(conn):
+        row = conn.execute(sql, params).fetchone()
+        if row is None:
+            return None
+        meta = _decode_display_metadata(row[0]) or {}
+        previous = meta.get("turn_outcome")
+        if isinstance(previous, dict):
+            return previous if previous.get("id") == outcome["id"] else None
+        meta["turn_outcome"] = outcome
+        conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row_id))
+        return outcome
+    return holder._execute_write(_do)
+
+
 def _reaction_list(holder: StoreHolder, meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     """Well-formed (dict) reactions stored under ``REACTIONS_METADATA_KEY``."""
     reactions = (meta or {}).get(REACTIONS_METADATA_KEY)

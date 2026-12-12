@@ -732,6 +732,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         <div
           aria-busy={snapshotRefreshing || undefined}
           className="portal-sidebar-sections"
+          // One shift-click range scope: ranges extend over the rows actually
+          // rendered here, in DOM order (selection.ts `visibleSidebarRowKeys`).
+          data-sidebar-selection-scope=""
           hidden={nothingFound}
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}

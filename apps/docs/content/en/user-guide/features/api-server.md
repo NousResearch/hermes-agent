@@ -552,7 +552,10 @@ Tool lifecycle events carry `tool.started` (`tool`, `preview` of the arguments) 
 already-parsed object. The completion `preview` is the result text (structured results are
 JSON-encoded), passed through forced secret redaction and then truncated to 500 characters, so a
 client can tell an approval refusal (`BLOCKED: ...`) from an ordinary failure without receiving
-the unbounded tool payload.
+the unbounded tool payload. Two tools add structure a client can render natively: a todo-list
+completion carries the whole plan as `todos` (`id`, `content`, `status`), and a `patch`
+completion carries its unified `diff`, both after forced secret redaction (the diff is cut at
+20,000 characters).
 
 When the agent delegates work to background subagents, the stream also carries
 `subagent.start` and `subagent.complete` lifecycle events, so clients can

@@ -196,6 +196,51 @@ def _tool_completed_preview(result: Any, redact_sensitive_text: Callable[..., st
     return preview if len(preview) <= limit else preview[: limit - 3] + "..."
 
 
+_TOOL_DIFF_MAX_CHARS = 20_000
+
+
+def _tool_completed_structure(tool: str | None, result: Any, redact_sensitive_text: Callable[..., str]) -> dict[str, Any]:
+    """What a client renders natively (ACP's plan and diff), beyond the bounded preview: the
+    todo tool's full list as ``todos``, and the patch tool's unified diff as ``diff``."""
+    from tools.todo_tool import is_todo_tool_name
+
+    todo = is_todo_tool_name(tool)
+    if not todo and tool != "patch":
+        return {}
+    data = result if isinstance(result, dict) else None
+    if isinstance(result, str):
+        with suppress(ValueError):
+            data = json.loads(result)
+    if not isinstance(data, dict):
+        return {}
+    if todo and isinstance(data.get("todos"), list):
+        return {"todos": [
+            {"id": str(item.get("id") or ""),
+             "content": redact_sensitive_text(str(item.get("content") or ""), force=True),
+             "status": str(item.get("status") or "pending")}
+            for item in data["todos"] if isinstance(item, dict)]}
+    diff = data.get("diff")
+    if tool == "patch" and isinstance(diff, str) and diff.strip():
+        diff = redact_sensitive_text(diff, force=True)
+        return {"diff": diff if len(diff) <= _TOOL_DIFF_MAX_CHARS else diff[:_TOOL_DIFF_MAX_CHARS] + "\n... diff truncated"}
+    return {}
+
+
+def _admission_tool_callbacks(tool_cb: Callable[..., None]) -> tuple[Callable[..., None], Callable[..., None]]:
+    """An admitted turn's tool observers as run-stream events. The result rides along, as on the
+    direct path, so ``tool.completed`` carries its preview, plan and diff."""
+    def _tool_start(call_id, name, args):
+        from agent.display import build_tool_preview
+        tool_cb("tool.started", name, build_tool_preview(name, args or {}) or "", args, tool_call_id=call_id)
+
+    def _tool_complete(call_id, name, args, result):
+        from agent.display import _detect_tool_failure
+        is_error, _ = _detect_tool_failure(name, result)
+        tool_cb("tool.completed", name, None, args, tool_call_id=call_id, is_error=bool(is_error), result=result)
+
+    return _tool_start, _tool_complete
+
+
 _RUN_STREAM_SUBSCRIBER_OVERFLOW = object()
 _RUN_STREAM_WRITE_TIMEOUT = 5.0
 
@@ -424,6 +469,8 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
             if event_type == "tool.completed":
                 event_fields["preview"] = _tool_completed_preview(
                     kwargs.get("result"), redact_sensitive_text)
+                event_fields.update(_tool_completed_structure(
+                    tool_name, kwargs.get("result"), redact_sensitive_text))
             _push(_run_event(run_id, event_type, **event_fields))
         elif event_type in {"subagent.start", "subagent.complete"}:
             event = _run_event(run_id, event_type)
@@ -1156,14 +1203,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
                 with suppress(Exception):
                     loop.call_soon_threadsafe(run.put_event, _run_event(run_id, event_type, **prompt))
 
-            def _tool_start(call_id, name, args):
-                from agent.display import build_tool_preview
-                tool_cb("tool.started", name, build_tool_preview(name, args or {}) or "", args, tool_call_id=call_id)
-
-            def _tool_complete(call_id, name, args, result):
-                from agent.display import _detect_tool_failure
-                is_error, _ = _detect_tool_failure(name, result)
-                tool_cb("tool.completed", name, None, args, tool_call_id=call_id, is_error=bool(is_error))
+            _tool_start, _tool_complete = _admission_tool_callbacks(tool_cb)
 
             with observe_api_controls(run.admission, _control_cb):
                 result, usage = await observe_api_turn(

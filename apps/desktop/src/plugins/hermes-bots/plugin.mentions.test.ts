@@ -472,6 +472,17 @@ describe('the mention middleware', () => {
     expect(result.userText).toBe('please @ops review the diff')
   })
 
+  it('resends a message that already carries a roster note without a second note', async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const note = '[@mentions resolved from the Bot Mode roster — the user is referring to: @ops = agent profile "ops".]'
+    const stored = `please @ops review the diff\n\n${note}`
+
+    // A message stored with its note (before the note stayed agent-only, or by a backend without api_text).
+    const result = await handler({ text: stored })
+
+    expect(result).toEqual({ text: stored })
+  })
+
   it('keeps a poisoned bot title inert prose', async () => {
     // Nothing here is a command line, so there is nothing to break out of —
     // the invariant that matters is that no hermes command is ever emitted.

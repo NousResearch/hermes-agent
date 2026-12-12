@@ -1887,7 +1887,9 @@ def _plugins_auto_update(rid, params):
 def _plugins_check(rid, params):
     """Read-only update check; records results and returns refreshed rows."""
     cadence, pdir = _tools_mod("hermes_cli.plugins_cadence"), _tools_mod("hermes_cli.plugins_cmd")._plugins_dir()
-    checked, results = cadence.snapshot_installs(pdir), _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
+    checked = cadence.snapshot_installs(pdir)
+    with _tools_mod("hermes_cli.plugin_catalog").refresh_catalog_once():
+        results = _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
     cadence.record_check_results(results, checked)
     return _ok(rid, {"check_results": [r.to_json() for r in results], "plugins": _plugin_rows()})
 

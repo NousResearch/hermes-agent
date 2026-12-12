@@ -442,6 +442,7 @@ def run_checks(
     pip_installed_version: Callable[[str], str] = importlib.metadata.version,
     pip_pypi_latest: Optional[Callable[[str], Optional[str]]] = None,
     pip_entry_points: Optional[list] = None,
+    refresh_catalog: bool = False,
 ) -> list[CheckResult]:
     """All checks for one plugins dir. NEVER mutates anything.
 
@@ -453,10 +454,14 @@ def run_checks(
         fetch = default_fetch
     if ls_remote is None:
         ls_remote = default_ls_remote
-    results = [
-        check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
-        for p in plugins_provenance(plugins_dir)
-    ]
+    from contextlib import nullcontext
+    from hermes_cli.plugin_catalog import refresh_catalog_once
+
+    with refresh_catalog_once() if refresh_catalog else nullcontext():
+        results = [
+            check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
+            for p in plugins_provenance(plugins_dir)
+        ]
     if include_pip:
         if pip_pypi_latest is None:
             pip_pypi_latest = _default_pypi_latest

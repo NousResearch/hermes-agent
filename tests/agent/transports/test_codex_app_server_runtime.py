@@ -303,6 +303,47 @@ class TestSpawnEnvIsolation:
         assert "sandbox_workspace_write.network_access=false" in cmd
         assert all("danger" not in part for part in cmd)
 
+    def test_kanban_writable_root_is_valid_toml_for_a_windows_path(self, monkeypatch):
+        """A raw ``C:\\Users`` in the ``-c`` value is an invalid TOML ``\\U`` escape, so
+        codex would keep it as a string and exit at startup."""
+        import subprocess
+        import tomllib
+        from agent.transports import codex_app_server as cas
+
+        captured = {}
+
+        class FakePopen:
+            def __init__(self, cmd, *args, **kwargs):
+                captured["cmd"] = list(cmd)
+                self.stdin = self.stdout = self.stderr = None
+                self.pid = 1
+                self.returncode = None
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        root = r"C:\Users\x\kanban"
+        monkeypatch.setattr(subprocess, "Popen", FakePopen)
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "t_smoke")
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+        monkeypatch.setenv("HERMES_KANBAN_ROOT", root)
+
+        client = cas.CodexAppServerClient(codex_bin="codex")
+        client._closed = True
+
+        arg = next(p for p in captured["cmd"] if p.startswith("sandbox_workspace_write.writable_roots="))
+        value = arg.partition("=")[2]
+        assert tomllib.loads(f"v={value}")["v"] == [root]
+
 
 class TestSpawnEnvSecretStripping:
     """codex app-server routes its spawn env through hermes_subprocess_env(

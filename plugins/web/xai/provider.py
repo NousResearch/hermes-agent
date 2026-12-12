@@ -18,7 +18,7 @@ from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "grok-build-0.1"
+DEFAULT_MODEL = "grok-4.7"
 DEFAULT_TIMEOUT = 90
 _MAX_DOMAIN_FILTERS = 5  # xAI hard cap on allowed_domains / excluded_domains
 

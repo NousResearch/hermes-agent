@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import sys
 import threading
 import time
 from contextlib import nullcontext, suppress
@@ -37,6 +38,23 @@ _OVERRIDE_APPLY_KEYS = (
 def _first_agent(entry: Any) -> Any:
     """Unwrap a cache entry (``(agent, sig, ...)`` tuple or bare agent) to its agent."""
     return entry[0] if isinstance(entry, tuple) and entry else entry
+
+
+def _evict_caller_label() -> str:
+    """First stack frame outside the agent-cache eviction helpers, for log attribution (#168600)."""
+    try:
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name in (
+            "_evict_caller_label",
+            "_evict_cached_agent",
+            "_evict_cached_agent_at_boundary",
+        ):
+            frame = frame.f_back
+        if frame is not None:
+            return f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} ({frame.f_code.co_name})"
+    except Exception:
+        pass
+    return "unknown"
 
 
 def _tuple_agent(entry: Any) -> Any:
@@ -837,7 +855,8 @@ class GatewayAgentCacheMixin:
         return hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
 
     def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
-                            release_after_turn: bool = False) -> None:
+                            release_after_turn: bool = False,
+                            compact_before_release: bool = False) -> None:
         """Remove a cached agent (/new, /model, ...) and soft-release its LLM client pool (AIAgent
         holds reference cycles; without it RSS grows across /new). Soft = frees clients and child
         subagents but PRESERVES terminal sandbox / browser / bg processes since the session may
@@ -852,6 +871,8 @@ class GatewayAgentCacheMixin:
 
         ``release_after_turn``: an agent still mid-turn is released when that turn's running slot
         clears (``_release_running_agent_state``) instead of being left to the garbage collector.
+        ``compact_before_release``: route the evicted agent through ``_compact_then_release`` so a
+        due cache-edge compaction/offload runs before the agent is discarded (#168600).
         """
         from gateway.run import _AGENT_PENDING_SENTINEL
         # Prompt-stability state rides the agent-cache lifecycle: a fresh agent must re-render its
@@ -879,6 +900,14 @@ class GatewayAgentCacheMixin:
             if release_after_turn and state is not None:
                 state.turn.retired_agents.append(agent)
             return
+        logger.info(
+            "Evicting cached agent: session=%s caller=%s commit_memory=%s compact_before_release=%s",
+            session_key, _evict_caller_label(), commit_memory, compact_before_release,
+        )
+        if compact_before_release:
+            compact_release = getattr(self, "_compact_then_release", None)
+            if callable(compact_release) and compact_release(session_key, agent, boundary=commit_memory):
+                return
         if commit_memory:
             target, args = self._commit_then_release_soft, (agent, session_key, True)
         else:
@@ -886,10 +915,13 @@ class GatewayAgentCacheMixin:
         self._spawn_release_thread(target, args, f"agent-evict-{str(session_key)[:24]}", inline_fallback=True,
                                    session_key=session_key)
 
-    def _evict_cached_agent_at_boundary(self, session_key: str) -> None:
+    def _evict_cached_agent_at_boundary(self, session_key: str, *,
+                                        compact_before_release: bool = False) -> None:
         """Reset and compress end the conversation the provider was tracking, so the old agent's
         transcript is committed (``on_session_end``) before its clients go; a plain evict is not."""
-        self._evict_cached_agent(session_key, commit_memory=True)
+        self._evict_cached_agent(
+            session_key, commit_memory=True, compact_before_release=compact_before_release,
+        )
 
     def _spawn_release_thread(self, target, args: tuple, name: str, *, inline_fallback: bool,
                               session_key: Optional[str] = None) -> None:

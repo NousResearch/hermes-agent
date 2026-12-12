@@ -551,3 +551,29 @@ async def test_attaching_a_session_restored_on_demand_cancels_its_stored_close(t
     assert restarted.pending_closes == {} and db2.runtime.viewer_close('chat') is not None
     await _call(_viewer(restarted, tmp_path), 'session.resume', session_id='chat')
     assert db2.runtime.viewer_close('chat') is None and calls2 == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason,expected_compact', [
+    ('ws_orphan_reap', True),
+    ('startup_orphan_reap', True),
+    ('cli_close', False),
+    ('new_session', False),
+])
+async def test_orphan_close_requests_cache_edge_compaction_while_explicit_close_does_not(
+    tmp_path, monkeypatch, reason, expected_compact,
+):
+    """Orphan reaps route boundary eviction through cache-edge compaction; explicit closes do not (#168600)."""
+    from gateway.session_viewer_close import _run_close_lifecycle
+
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _viewer_conn, _sub = await _open(db, authority, tmp_path)
+    live = authority.sessions['chat']
+    evict_calls: list[tuple[str, bool]] = []
+
+    def _evict_at_boundary(key, *, compact_before_release=False):
+        evict_calls.append((key, compact_before_release))
+
+    authority.runner._evict_cached_agent_at_boundary = _evict_at_boundary
+    await _run_close_lifecycle(authority, live, 'chat', 'cli', reason)
+    assert evict_calls == [(live.route, expected_compact)]

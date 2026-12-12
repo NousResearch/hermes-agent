@@ -40,9 +40,11 @@ def is_malformed_schema_error(exc: BaseException) -> bool:
 
 
 # Every classify_persistence_error bucket; consumers enumerate this tuple.
+# Kept identical to persistence.core.errors.PERSISTENCE_ERROR_CAUSES (``owner_unavailable``
+# is the owner-wire-loss bucket: the owning gateway went away, storage is fine).
 PERSISTENCE_ERROR_CAUSES = (
     "locked", "compression", "compression_closed", "turn_lease", "corrupt", "fts_index",
-    "replaced", "deleted_wal", "disk", "session_row_missing", "unknown",
+    "replaced", "deleted_wal", "disk", "session_row_missing", "owner_unavailable", "unknown",
 )
 
 

@@ -148,6 +148,19 @@ _PERSISTENCE_CAUSE_BY_PHRASE = (
     (("foreign key constraint failed",), "session_row_missing"),
 )
 
+# Owner-wire-loss taxonomy: machine strings a managed worker raises when the gateway
+# that owns (saves) its session went away — restart or crash inside the owner wire
+# (raise sites: agent/runtime_session_store.py OwnerUnavailable/OwnerReceiptTimeout;
+# hermes_cli/owner_wire_loss.py owns the marker classes). The strings ARE the taxonomy,
+# so this classifier stays string-based — storage_errors must not import agent/.
+# EXACT whole-string match, never substring: quoted prose in a crash tail is forgeable
+# (t_de9e74d4 round 2) and hermes_cli.cron already raises GatewayClientError(
+# "owner_unavailable") for an unrelated condition.
+_OWNER_WIRE_LOSS_CAUSES = {
+    "owner_unavailable": "owner_unavailable",
+    "worker_receipt_timeout": "owner_unavailable",
+}
+
 
 def classify_persistence_error(exc_or_str) -> str:
     """Coarse cause bucket (PERSISTENCE_ERROR_CAUSES) so the user's guidance
@@ -158,9 +171,12 @@ def classify_persistence_error(exc_or_str) -> str:
     corruption to the FTS index (the transcript store is not damaged); "replaced" =
     main-file replacement; "deleted_wal" = a retired sidecar generation requiring
     capture inspection; "session_row_missing" = the session row was deleted under a
-    live agent (FK rejection; the flush recreates it).
+    live agent (FK rejection; the flush recreates it); "owner_unavailable" = the gateway
+    that owns this session went away (restart/crash) — the storage is healthy, the run is
+    requeued by the dispatcher.
 
-    A contract error that declares its cause answers with it; any other error or string is
+    A contract error that declares its cause answers with it; the owner-wire-loss machine
+    strings answer by exact match BEFORE any prose scan; any other error or string is
     classified by result code, then by phrase. Corruption comes BEFORE the lock/disk buckets
     ("disk image is malformed" contains "disk")."""
     if exc_or_str is None:
@@ -168,6 +184,10 @@ def classify_persistence_error(exc_or_str) -> str:
     cause = _typed_cause(exc_or_str)
     if cause is not None:
         return cause
+    text = str(exc_or_str).lower()
+    owner_wire_cause = _OWNER_WIRE_LOSS_CAUSES.get(text)
+    if owner_wire_cause is not None:
+        return owner_wire_cause
     # Provenance before prose: an FTS-scoped result code (or, without one, an fts5 report
     # naming messages_fts*) is index damage, never whole-file corruption (#97794).
     if is_fts_scoped_corruption_error(exc_or_str):
@@ -176,7 +196,6 @@ def classify_persistence_error(exc_or_str) -> str:
         return "locked"
     if getattr(exc_or_str, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
         return "session_row_missing"
-    text = str(exc_or_str).lower()
     for markers, cause in _PERSISTENCE_CAUSE_BY_PHRASE:
         if any(marker in text for marker in markers):
             return cause

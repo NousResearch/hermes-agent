@@ -149,9 +149,8 @@ class GatewayGoalManager(_Remote):
     def stop_waiting(self):
         return bool(self._rpc("stop_waiting"))
 
-    def check_blocker(self, last_response=""):
-        """The blocker check's judge call runs in the gateway, like ``evaluate_after_turn``."""
-        decision = self._rpc("check_blocker", last_response or "")
+    def start_blocker_verify(self):
+        decision = self._rpc("start_blocker_verify")
         return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
     def is_waiting(self):
@@ -171,10 +170,10 @@ class GatewayGoalManager(_Remote):
         return GoalCommandResult(**{k: v for k, v in result.items() if k in GoalCommandResult.__dataclass_fields__})
 
     def evaluate_after_turn(self, last_response, *, user_initiated=True, background_processes=None,
-                            active_delegations=0):
+                            active_delegations=0, count_reply_misses=True):
         """The judge runs in the gateway (``auxiliary.goal_judge``), with the gateway's background
         processes and delegations; the decision dict is main's."""
-        decision = self._rpc("evaluate_after_turn", last_response or "")
+        decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses)
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}

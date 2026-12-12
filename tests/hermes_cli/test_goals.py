@@ -962,27 +962,54 @@ class TestBlockedVerdict:
         judge.assert_not_called()
         assert decision["should_continue"] is False and blocked.state.status == "paused"
 
-    def test_needs_user_pause_holds_after_three_failed_checks(self, hermes_home):
-        """Checks are bounded: replies and idle re-checks share three; after the third miss the goal
-        is a plain hold, no fourth judge call, and the status names /goal resume."""
+    @staticmethod
+    def _paused_on_user(sid):
         from hermes_cli.goals import GoalManager
 
-        mgr = GoalManager(session_id="held-sid")
-        mgr.set("deploy the app")
-        with patch("hermes_cli.goals.judge_goal", return_value=("needs_user", "needs the production key", False, None, False)):
-            mgr.evaluate_after_turn("I need your production API key.")
-        assert mgr.state.next_blocker_check_at > 0
+        mgr = GoalManager(session_id=sid)
+        mgr.set("drive the three chat apps over VNC")
+        with patch("hermes_cli.goals.judge_goal", return_value=("needs_user", "sign in to ChatGPT over VNC", False, None, False)):
+            mgr.evaluate_after_turn("I need you to sign in to ChatGPT over VNC first.")
+        return mgr
 
-        with patch("hermes_cli.goals.judge_goal", return_value=("continue", "no key yet", False, None, False)) as judge:
-            mgr.evaluate_after_turn("Still waiting on the key.")
-            mgr.check_blocker("Still waiting on the key.")      # an idle re-check
-            held = mgr.evaluate_after_turn("Still waiting on the key.")
-            assert judge.call_count == 3
-            assert not mgr.blocker_check_due()
-            mgr.evaluate_after_turn("Still waiting on the key.")
-            assert judge.call_count == 3
-        assert "holds until /goal resume" in held["message"]
-        assert mgr.state.status == "paused"
+    def test_idle_verify_turn_resumes_the_goal_when_it_reports_the_blocker_cleared(self, hermes_home):
+        """Where idle re-checks exist (classic CLI) they are real checks: a short goal turn that
+        verifies the blocker, judged from its report. A reply's miss there costs no check."""
+        mgr = self._paused_on_user("verify-sid")
+        with patch("hermes_cli.goals.judge_goal", return_value=("continue", "not signed in yet", False, None, False)):
+            mgr.evaluate_after_turn("Okay, waiting.", count_reply_misses=False)
+        assert mgr.state.blocker_checks == 0
+
+        mgr.state.next_blocker_check_at = 1.0          # the first re-check delay has passed
+        start = mgr.start_blocker_verify()
+        assert start["should_continue"] is True
+        assert "sign in to ChatGPT over VNC" in start["continuation_prompt"]
+        assert "Take no other action" in start["continuation_prompt"]
+        assert not mgr.blocker_check_due()             # one verify turn at a time
+
+        with patch("hermes_cli.goals.judge_goal", return_value=("done", "the sign-in succeeds", False, None, False)) as judge:
+            decision = mgr.evaluate_after_turn("I checked: the ChatGPT sign-in succeeds now.", count_reply_misses=False)
+        assert "the ChatGPT sign-in succeeds now" in judge.call_args.args[1]
+        assert decision["should_continue"] is True and decision["message"] == "▶ Blocker cleared, resuming the goal."
+        assert mgr.state.status == "active" and mgr.state.turns_used == 2   # the verify turn spent budget
+
+    def test_three_failed_idle_verify_turns_hold_the_goal(self, hermes_home):
+        """Automatic checks are bounded: the third failed verify turn turns the pause into a plain hold
+        (no further verify turn, status names /goal resume), and the count survives a restart."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = self._paused_on_user("held-sid")
+        with patch("hermes_cli.goals.judge_goal", return_value=("continue", "still signed out", False, None, False)) as judge:
+            for _ in range(3):
+                mgr = GoalManager(session_id="held-sid")
+                mgr.state.next_blocker_check_at = 1.0
+                assert mgr.start_blocker_verify()["should_continue"] is True
+                decision = mgr.evaluate_after_turn("I checked: still signed out.", count_reply_misses=False)
+        assert judge.call_count == 3
+        assert "holds until /goal resume" in decision["message"]
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is False
+        assert mgr.state.status == "paused" and mgr.state.turns_used == 4
         line = GoalManager(session_id="held-sid").status_line()
         assert "/goal resume to continue" in line and "waiting on you" not in line
 

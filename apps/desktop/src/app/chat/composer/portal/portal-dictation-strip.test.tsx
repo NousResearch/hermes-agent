@@ -19,6 +19,7 @@ function wrapper({ children }: { children: ReactNode }) {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   window.window.document.body
     .querySelectorAll('[data-slot="tooltip-content"], [role="menu"]')
     .forEach(node => node.remove())
@@ -112,27 +113,43 @@ describe('PortalDictationStrip', () => {
     expect(screen.getByRole('button', { name: 'Stop and send' }).className).toContain('portal-composer-send')
   })
 
-  it('spans a wide lane with bars instead of leaving its left side empty (#167878)', () => {
-    const laneWidth = 838
+  it('spans a wide lane with bars instead of leaving its left side empty (#167878)', async () => {
+    const contentWidth = 826 // an 838px lane inside its 6px side padding
 
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.dataset.slot === 'portal-dictation-waveform' ? laneWidth : 0
-    })
+    // A delivering observer, installed before a fresh module graph builds the shared one.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+
+        observe(target: Element) {
+          this.callback([{ contentRect: { width: contentWidth }, target } as unknown as ResizeObserverEntry], this as never)
+        }
+
+        unobserve() {}
+
+        disconnect() {}
+      }
+    )
+    vi.resetModules()
+    const { I18nProvider: FreshI18n } = await import('@/i18n')
+    const { PortalDictationStrip: FreshStrip } = await import('./portal-dictation-strip')
 
     const view = render(
-      <PortalDictationStrip
-        activity={{ elapsedSeconds: 1, levelStore: atom(0.5), status: 'recording' }}
-        cancel={vi.fn()}
-        onStop={vi.fn()}
-        onStopAndSend={vi.fn()}
-      />,
-      { wrapper }
+      <FreshI18n configClient={null} initialLocale="en">
+        <FreshStrip
+          activity={{ elapsedSeconds: 1, levelStore: atom(0.5), status: 'recording' }}
+          cancel={vi.fn()}
+          onStop={vi.fn()}
+          onStopAndSend={vi.fn()}
+        />
+      </FreshI18n>
     )
 
     const bars = view.container.querySelectorAll('.portal-dictation-wave-bar').length
 
-    // 3px bars on a 6px pitch inside 6px of padding per side: the row covers the lane's content box.
-    expect(bars * 6 - 3).toBeGreaterThanOrEqual(laneWidth - 12)
+    // 3px bars on a 6px pitch: the row covers the lane's whole content box.
+    expect(bars * 6 - 3).toBeGreaterThanOrEqual(contentWidth)
   })
 
   it('keeps the three explicit controls working', () => {

@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { applyProgramStatus, parseProgramStatus, type ProgramStatusRecord, summarizeProgramStatus } from './program-status'
+import {
+  $terminalProgramStatus,
+  applyProgramStatus,
+  parseProgramStatus,
+  type ProgramStatusRecord,
+  reportTerminalProgramStatus,
+  summarizeProgramStatus,
+  watchReporterExit
+} from './program-status'
 
 const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
 
@@ -53,5 +61,41 @@ describe('OSC 7501 program status', () => {
     records = applyProgramStatus(records, { id: '', type: 'clear' })
     expect(records).toEqual({})
     expect(summarizeProgramStatus({ records: { '': { state: 'idle' } }, unseen: true })).toBeNull()
+  })
+})
+
+describe('reporter exit', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    $terminalProgramStatus.set({})
+  })
+
+  const run = async (foreground: (boolean | null)[]) => {
+    vi.useFakeTimers()
+    $terminalProgramStatus.set({})
+    const answers = [...foreground]
+    const watch = watchReporterExit('t1', async () => (answers.length ? answers.shift()! : true))
+
+    reportTerminalProgramStatus('t1', { id: '', record: { state: 'blocked' }, type: 'set' })
+    reportTerminalProgramStatus('t1', { id: 'job', record: { state: 'done' }, type: 'set' })
+    watch.reported()
+
+    for (let i = 0; i < foreground.length + 2; i++) {
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+
+    watch.dispose()
+
+    return Object.keys($terminalProgramStatus.get().t1?.records ?? {})
+  }
+
+  it('drops working/blocked once the job that reported leaves the foreground, keeping results', async () => {
+    // A job in front, still in front, then the shell is back: the reporter exited.
+    expect(await run([false, false, true])).toEqual(['job'])
+  })
+
+  it('leaves a report alone when no job was ever seen in front, or the platform cannot tell', async () => {
+    expect(await run([true, true, true])).toEqual(['', 'job'])
+    expect(await run([false, null])).toEqual(['', 'job'])
   })
 })

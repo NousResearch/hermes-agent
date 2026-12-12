@@ -321,11 +321,82 @@ function bindSeen(): void {
   })
 }
 
+const FOREGROUND_POLL_MS = 1000
+
+const hasLiveRun = (id: string) =>
+  Object.values($terminalProgramStatus.get()[id]?.records ?? {}).some(
+    record => record.state !== 'done' && record.state !== 'error'
+  )
+
+/** Retire a working/blocked/idle report once the program that sent it exits
+ *  without clearing (Ctrl+C, a crash), even when the shell emits no OSC 133
+ *  prompt marks. After a report, poll whether the shell holds the terminal's
+ *  foreground: seeing a job in front and then the shell back means that job
+ *  ended. A report sent by the shell itself (never a job in front) is left
+ *  alone. `shellForeground` resolving null means the platform cannot tell. */
+export function watchReporterExit(id: string, shellForeground: () => Promise<boolean | null>) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let jobSeen = false
+  let disposed = false
+
+  const stop = () => {
+    if (timer) {
+      clearTimeout(timer)
+    }
+
+    timer = null
+    jobSeen = false
+  }
+
+  const tick = async () => {
+    timer = null
+
+    if (disposed || !hasLiveRun(id)) {
+      return stop()
+    }
+
+    const shellInFront = await shellForeground().catch(() => null)
+
+    if (disposed || shellInFront === null || !hasLiveRun(id)) {
+      return stop()
+    }
+
+    if (shellInFront && jobSeen) {
+      endTerminalProgramRun(id)
+
+      return stop()
+    }
+
+    jobSeen ||= !shellInFront
+    timer = setTimeout(() => void tick(), FOREGROUND_POLL_MS)
+  }
+
+  return {
+    dispose: () => {
+      disposed = true
+      stop()
+    },
+    reported: () => {
+      if (!timer && !disposed) {
+        void tick()
+      }
+    }
+  }
+}
+
 /** Feed one xterm's OSC 7501 reports into the store. `reply` writes back to the
  *  shell; it answers the support query (always with ST: xterm does not expose
- *  which terminator the query used). OSC 133;A (prompt start) ends the run. */
-export function trackTerminalProgramStatus(id: string, term: Terminal, reply: (data: string) => void): () => void {
+ *  which terminator the query used). OSC 133;A (prompt start) ends the run, and
+ *  so does the reporting program leaving the foreground (`shellForeground`). */
+export function trackTerminalProgramStatus(
+  id: string,
+  term: Terminal,
+  reply: (data: string) => void,
+  shellForeground?: () => Promise<boolean | null>
+): () => void {
   bindSeen()
+
+  const exitWatch = shellForeground ? watchReporterExit(id, shellForeground) : null
 
   const handlers = [
     term.parser.registerOscHandler(7501, payload => {
@@ -335,6 +406,7 @@ export function trackTerminalProgramStatus(id: string, term: Terminal, reply: (d
         reply(QUERY_REPLY)
       } else if (report) {
         reportTerminalProgramStatus(id, report)
+        exitWatch?.reported()
       }
 
       return true
@@ -348,5 +420,8 @@ export function trackTerminalProgramStatus(id: string, term: Terminal, reply: (d
     })
   ]
 
-  return () => handlers.forEach(handler => handler.dispose())
+  return () => {
+    handlers.forEach(handler => handler.dispose())
+    exitWatch?.dispose()
+  }
 }

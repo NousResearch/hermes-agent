@@ -819,15 +819,16 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
     if 'T' in schedule or re.match(r'^\d{4}-\d{2}-\d{2}', schedule):
         try:
             dt = datetime.fromisoformat(schedule)
-            # Naive timestamps become aware in the job's pinned zone, else the CONFIGURED Hermes
-            # timezone (not server-local): the due-check compares against hermes_time.now().
-            # Make naive timestamps timezone-aware at parse time so the stored value doesn't depend on the
-            # system timezone matching at check time. UTC) while now() runs in Asia/Kolkata, the stored
-            # instant would land hours off from the user's wall-clock intent — far enough that one-shots
-            # never become due and recurring jobs fire at the wrong time. Using the configured zone makes
-            # "20:07" mean 20:07 on the same clock the scheduler checks against (#51021).
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=jobs_time.zone_for_job(timezone) or _hermes_now().tzinfo)
+            # A one-shot timestamp is WALL-CLOCK INTENT ("09:00 on the 27th"), not a machine
+            # instant: the calendar fields are what the user meant, and the zone attached to them
+            # is the job's pin or the CONFIGURED Hermes timezone (not server-local) — the due
+            # check compares against hermes_time.now() on that clock (#51021).
+            # Any UTC offset that came with the string is a rendering artifact: either the user
+            # typed a foreign one, or it is the offset the zone had when the value was written and
+            # a DST switch has since made it obsolete. Honouring it would move the fire off the
+            # wall clock (09:00+02:00 after a fall-back would fire at 08:00 local), so the wall
+            # clock always wins: keep the fields, re-attach the zone as it is NOW.
+            dt = dt.replace(tzinfo=jobs_time.zone_for_job(timezone) or _hermes_now().tzinfo)
             return {
                 "kind": "once",
                 "run_at": dt.isoformat(),
@@ -911,6 +912,24 @@ def _parse_aware(value: Any, zone: Optional[Any] = None) -> Optional[datetime]:
         return None
 
 
+def _oneshot_wall_clock(value: Any, zone: Optional[Any] = None) -> Optional[datetime]:
+    """A one-shot timestamp read as WALL CLOCK in the job's pinned zone (or the configured one),
+    or None when unparseable.
+
+    Diverges from ``jobs_time.oneshot_instant`` and ``_parse_aware`` on purpose: those treat an
+    aware string as an absolute instant (right for machine stamps like claims and ``last_run_at``),
+    while a one-shot's ``run_at``/``next_run_at`` encodes human intent — "09:00 on the 27th". Its
+    UTC offset is whatever the zone happened to be when the string was written, so a DST switch
+    between write and fire leaves it obsolete and the job fires an hour early (09:00+02:00 read as
+    an instant is 08:00+01:00). The wall clock always wins here: the calendar fields are kept
+    verbatim and the zone is re-attached as it is NOW, with no offset heuristic.
+    """
+    try:
+        return datetime.fromisoformat(str(value)).replace(tzinfo=zone or _hermes_now().tzinfo)
+    except (TypeError, ValueError):
+        return None
+
+
 def _timezone_offset_mismatch(stored: datetime, current: datetime) -> bool:
     """True when a stored aware timestamp uses a different UTC offset. Naive values return False:
     they are normalized by ``_ensure_aware`` and intentionally never take the offset-repair path."""
@@ -936,8 +955,13 @@ def _recoverable_oneshot_run_at(
     if not isinstance(schedule, dict) or schedule.get("kind") != "once" or last_run_at:
         return None
     run_at = schedule.get("run_at")
-    run_at_dt = jobs_time.oneshot_instant(run_at, zone) if run_at else None
+    # Wall clock, not the stored offset: a one-shot's run_at is human intent, and a DST switch
+    # between write and fire makes its offset obsolete. See _oneshot_wall_clock.
+    run_at_dt = _oneshot_wall_clock(run_at, zone) if run_at else None
     if run_at_dt is not None and _elapsed_seconds(now, run_at_dt) <= ONESHOT_GRACE_SECONDS:
+        # Grace is judged on the wall clock, but the stored string is returned verbatim:
+        # compute_next_run's contract is to echo the stored one-shot value, and the due-scan
+        # re-reads it through _oneshot_wall_clock when it decides to fire.
         return run_at
     return None
 
@@ -3200,13 +3224,20 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # occurrence look future-dated and re-anchor past it (the job then never fires).
     zone = jobs_time.zone_for_job(job)
     raw_next_run_dt = datetime.fromisoformat(next_run)
-    d = _DueJob(job, scan, next_run, raw_next_run_dt, _ensure_aware(raw_next_run_dt, zone))
-    kind = d.kind
-    recurring = kind in {"cron", "interval"}
     # Intentionally string-exact on raw stored values: trigger_job stamps the SAME isoformat string
     # into both fields, and any rewrite of next_run_at (edit, re-anchor, fire-claim advance) must
     # invalidate the marker. Do not "fix" this with _ensure_aware normalization.
     manual_run = job.get("manual_run_at") == next_run
+    # A scheduled one-shot's instant is its WALL CLOCK: the stored offset can be obsolete (a DST
+    # switch between write and fire) or foreign, and honouring it fires off the intended hour. A
+    # manual "run now" is a machine stamp and stays absolute. See _oneshot_wall_clock.
+    if job.get("schedule", {}).get("kind") == "once" and not manual_run:
+        next_run_dt = _oneshot_wall_clock(next_run, zone) or _ensure_aware(raw_next_run_dt, zone)
+    else:
+        next_run_dt = _ensure_aware(raw_next_run_dt, zone)
+    d = _DueJob(job, scan, next_run, raw_next_run_dt, next_run_dt)
+    kind = d.kind
+    recurring = kind in {"cron", "interval"}
     from cron.occurrences import completed_occurrence, scheduled_instant
 
     if not manual_run and completed_occurrence(job, next_run):

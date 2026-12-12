@@ -1146,6 +1146,45 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
   block-size: 2rem;
 }
+
+/* The pill is 2rem tall in a 3rem band, and the band around it moves the window: a press just below
+   the label or in the gap between two tabs dragged the window instead of opening the tab. An
+   invisible target covers the pill, the band below it and the gaps; the pill drawn stays the
+   same. The 0.5rem strip ABOVE the pills is left to the band on purpose: with a crowded strip it is
+   the only place that still drags the window (#126727), so the target never reaches it. The target
+   overshoots downward and the tab list, stretched to the band, clips it at the band's bottom edge. It
+   carries its own no-drag, because the window's drag rects come from each box's own app-region,
+   which a pseudo-element does not inherit. The tab becomes a stacking context so the target sits
+   under its own label and close button (which stay clickable) yet above the tab list behind it. */
+:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] [role='tablist'] {
+  align-self: stretch;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] {
+  z-index: 0;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0 -1rem;
+  /* Past half the strip's 0.25rem gap on each side, so neighbouring targets overlap: Electron snaps
+     each no-drag rect to whole pixels, and two targets that only touch at a fractional x leave a
+     one-pixel seam that still drags the window. Where they overlap, the later tab paints on top. */
+  inset-inline: -0.1875rem;
+  -webkit-app-region: no-drag;
+}
+
+/* The last tab ends flush with its box: past it, the target would widen the tab list's scroll width
+   and read as overflow when every tab fits. A tab with a context menu sits in a display: contents
+   wrapper, so the last tab is either the list's last child or that child's own tab; a bare
+   [role='tab']:last-child would match every wrapped tab and drop its half of the gap. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] > [role='tab']:last-child::after,
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] > :last-child > [role='tab']::after {
+  inset-inline-end: 0;
+}
+
 /* 1x14 vertical divider only between two adjacent inactive tabs (Figma 2366:20737; HADESK-604).
    Never drawn on either side of the active tab — its fill marks the boundary. */
 :root[data-shell='portal']

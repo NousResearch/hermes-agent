@@ -303,6 +303,28 @@ def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) ->
         assert isinstance(cancelled, dict)
 
 
+def test_dashboard_registration_failure_on_cimd_server_points_at_cli_login(hermes_home) -> None:
+    """#166949: a web sign-in cannot use CIMD (loopback redirects only), so a failed DCR must send
+    the user to the CLI, not tell them to create an OAuth client."""
+    cfg = OAuthServerConfig(cimd_supported=True, dcr_status=404)
+    for name, oauth, expects_hint in (("cimd_srv", {}, True), ("cimd_off", {"cimd": False}, False)):
+        with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
+            oauth_srv.config.resource_url = mcp_srv.url
+            mcp_srv.faults.require_bearer = "tok"
+            mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+            with pytest.raises(RuntimeError) as failed:
+                start_flow(
+                    str(hermes_home.path),
+                    name,
+                    {"url": mcp_srv.url, "auth": "oauth", "oauth": oauth},
+                    reconnect_live=False,
+                    persist_config=False,
+                    url_timeout=15.0,
+                )
+        message = str(failed.value)
+        assert (f"hermes mcp login {name}" in message and "Client ID Metadata Document" in message) is expects_hint, message
+
+
 def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
     assert entra_issuer_template_matches(
         SimpleNamespace(issuer="https://login.microsoftonline.com/{tenantid}/v2.0"),

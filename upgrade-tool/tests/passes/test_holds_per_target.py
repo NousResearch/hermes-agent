@@ -13,7 +13,8 @@ TARGET = "0.23.1"
 
 
 def registry(holds: object) -> Registry:
-    slots = {TARGET: {"state-open": plan.PLANS[TARGET]["state-open"]}}
+    # Every target of the pass: its variants for other targets must stay planned as it grows.
+    slots = {t: {"state-open": seq["state-open"]} for t, seq in plan.PLANS.items() if "state-open" in seq}
     return Registry(slots, plan.PASSES, {"state-open": BINDING}, VARIANTS, {"state-open": holds})
 
 

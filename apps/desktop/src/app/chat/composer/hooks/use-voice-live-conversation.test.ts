@@ -462,6 +462,70 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1)
     expect(hook.result.current.status).toBe('listening')
   })
+
+  // Recorded live (lvf-s2-04): Gemini called ask_hermes, then the same request again 0.92 s later
+  // while the turn ran. The second one interrupted the first ("Your request was not processed")
+  // and the chat showed the request twice.
+  it('the same request handed off twice while its turn runs is that turn, not a newer one', async () => {
+    vi.useFakeTimers()
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          mode: 'gemini-live',
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    try {
+      await act(async () => {
+        await hook.result.current.start()
+      })
+      const handlers = transport.geminiHandlers[0]
+      const heard = [
+        { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: "What's the weather like in Tokyo right now?" }
+      ]
+      transport.context = heard
+
+      act(() => {
+        handlers.onDelegation('gemini_del_1', heard, {
+          action: 'ask',
+          request: 'What is the current weather in Tokyo?'
+        })
+      })
+      hook.rerender({ busy: true })
+      act(() => {
+        vi.advanceTimersByTime(920)
+      })
+      act(() => {
+        handlers.onDelegation('gemini_del_2', heard, {
+          action: 'ask',
+          request: 'What is the current weather in Tokyo? '
+        })
+      })
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onInterrupt).not.toHaveBeenCalled()
+
+      // A different request still supersedes the running one.
+      act(() => {
+        handlers.onDelegation('gemini_del_3', heard, { action: 'ask', request: 'What about Osaka?' })
+      })
+
+      expect(onInterrupt).toHaveBeenCalledTimes(1)
+      expect(onSubmit).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('Grok Voice delegation → Hermes turn', () => {

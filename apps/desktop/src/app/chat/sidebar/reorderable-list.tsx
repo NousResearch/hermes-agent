@@ -144,7 +144,7 @@ export function ReorderableList({
 }: {
   children: React.ReactNode
   ids: string[]
-  onReorder: (ids: string[]) => void
+  onReorder?: (ids: string[]) => void
   outside?: OutsideDrop
   sensors?: ReturnType<typeof useSensors>
 }) {
@@ -234,7 +234,7 @@ export function ReorderableList({
       return
     }
 
-    if (!overItem || active.id === overItem.id) {
+    if (!onReorder || !overItem || active.id === overItem.id) {
       return
     }
 
@@ -260,7 +260,11 @@ export function ReorderableList({
       onDragStart={handleDragStart}
       sensors={sensors}
     >
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+      <SortableContext
+        disabled={{ draggable: false, droppable: !onReorder }}
+        items={ids}
+        strategy={verticalListSortingStrategy}
+      >
         {children}
       </SortableContext>
     </DndContext>

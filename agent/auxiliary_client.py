@@ -210,9 +210,9 @@ def _create_openai_client(*, api_key: str, base_url: str, bound_oauth: Any = Non
         from agent.process_bootstrap import install_bound_oauth_request_policy
 
         install_bound_oauth_request_policy(kwargs.get("http_client"), bound_oauth)
-    client = OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    client: Any = OpenAI(api_key=api_key, base_url=base_url, **kwargs)
     if bound_oauth is not None:
-        setattr(client, "_hermes_bound_oauth", bound_oauth)
+        client._hermes_bound_oauth = bound_oauth
     return client
 
 

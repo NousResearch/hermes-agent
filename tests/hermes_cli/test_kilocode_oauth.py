@@ -201,12 +201,13 @@ def _refresh_process(local, entry_id, ready, start, result):
     profile = get_provider_profile("kilocode")
     assert profile is not None and profile.auth_handler is not None
     oauth = importlib.import_module(profile.auth_handler.__module__)
-    setattr(oauth, "_client", lambda: _fixture_client(local))
-    pool = load_pool("kilocode")
-    ready.put(True)
-    if start.wait(8):
-        entry = pool.try_refresh_matching(credential_id=entry_id)
-        result.put(entry.access_token if entry else None)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(oauth, "_client", lambda: _fixture_client(local))
+        pool = load_pool("kilocode")
+        ready.put(True)
+        if start.wait(8):
+            entry = pool.try_refresh_matching(credential_id=entry_id)
+            result.put(entry.access_token if entry else None)
 
 
 def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, monkeypatch, capsys):

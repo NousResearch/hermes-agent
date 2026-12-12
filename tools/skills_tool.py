@@ -325,6 +325,22 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
+def _catalog_description(skill_md: Path, frontmatter: dict[str, Any], body: str) -> str:
+    description = frontmatter.get("description")
+    if isinstance(description, str) and description.strip():
+        return _truncate_description(description)
+
+    # The parser returns the entire file as the body for an unterminated header.
+    if not frontmatter and body.startswith("---\n"):
+        body = ""
+    for line in body.splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            return _truncate_description(text)
+    logger.warning("No description or usable body text in %s", skill_md)
+    return ""
+
+
 def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
@@ -362,15 +378,11 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, body = _parse_frontmatter(_read_skill_text(skill_md)[:4000])
-                    description = frontmatter.get("description", "")
-                    if not description:  # first non-heading body line (a null value stays null)
-                        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                                            if ln and not ln.startswith("#")), description)
+                    frontmatter, body = _parse_frontmatter(_read_skill_text(skill_md))
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
-                        _truncate_description(description),
+                        _catalog_description(skill_md, frontmatter, body),
                     ))
                 except (UnicodeDecodeError, PermissionError) as e:
                     logger.debug("Failed to read skill file %s: %s", skill_md, e)

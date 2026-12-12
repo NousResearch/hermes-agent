@@ -154,6 +154,17 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
   }
 }
 
+type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
+
+/** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
+const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
+  ({
+    code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
+    default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
+    read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
+    search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
+  }) as const
+
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
@@ -255,8 +266,6 @@ export function useVoiceConversation({
   const onSubmitRef = useRef(onSubmit)
   const onAsideRef = useRef(onAside)
   onAsideRef.current = onAside
-  const onSpokenLineRef = useRef(onSpokenLine)
-  onSpokenLineRef.current = onSpokenLine
   const voicePromptsRef = useRef(voicePrompts)
   voicePromptsRef.current = voicePrompts
   // The card asked aloud (its key): the next utterance answers it.
@@ -289,13 +298,7 @@ export function useVoiceConversation({
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
 
-  const progressCopy = () =>
-    ({
-      code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
-      default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
-      read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
-      search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
-    }) as const
+  const progressCopy = () => voiceProgressCopy(voiceCopy)
 
   // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
   const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()).flat(), voiceCopy.ackSteer]
@@ -311,7 +314,7 @@ export function useVoiceConversation({
         ...ownerRef.current,
         onFirstAudio: () => {
           timing.mark('ack_play')
-          onSpokenLineRef.current?.(text)
+          onSpokenLine?.(text)
         },
         prerendered: () => cachedVoiceAck(text, ownerRef.current, ackLines()),
         source: 'voice-conversation'

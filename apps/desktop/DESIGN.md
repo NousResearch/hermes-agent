@@ -514,7 +514,10 @@ turn. The button also shows at any width while prompts are unpinned, so the way 
 at 640px and wider a pinned prompt shows no pin. Retain the current branded
 body font, timestamp preference, and working message actions; enabled timestamps
 use caption ink and sit above the bubble. Collapsed tool runs, including
-single-tool runs, use the dashed [2,4] summary frame with a status dot. The stage is a
+single-tool runs, use the dashed [2,4] summary frame with a status dot. What Voice Chat said aloud that is not
+the answer (its acknowledgement, progress lines, a live engine's own words) is a quiet scaffold row
+under the prompt, or after the answer when it was said then: the wave glyph, italic scaffold label
+ink, the scaffold fade (`VoiceSpokenLines`, display-only lines from `store/voice-spoken-lines.ts`). The stage is a
 veil over the launch's artwork, lighter behind a new chat than behind a conversation. The composer has no ring: its static 2px spectrum edge
 is full strength while it holds focus and dims when focus leaves; its native base
 text is 14px before the

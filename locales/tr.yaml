@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server sıkıştırması tamamlanmadı — thread değişmedi. App-server günlüklerini kontrol edin, /compress komutunu yeniden deneyin veya temiz bir oturum için /reset kullanın."
   debug:
     upload_failed: "✗ Hata ayıklama raporu yüklenemedi: {error}"
+    upload_failed_hint: "Tam günlükleri bunun yerine özel olarak göndermek için Hermes'in çalıştığı makinedeki bir terminalde `hermes debug share --nous` komutunu çalıştırın (Nous'a ait dahili depolama, yalnızca Nous çalışanları ve izin verilmiş Discord moderatörleri görüntüleyebilir) veya masaüstü uygulamasındaki Send diagnostics seçeneğini kullanın. Raporu yüklemeden yazdırmak için orada `hermes debug share --local` komutunu çalıştırın."
     header: "**Hata ayıklama raporu yüklendi:**"
     auto_delete: "⏱ Paste'ler 6 saat içinde otomatik olarak silinecek."
     full_logs_hint: "Tam günlük yüklemeleri için CLI'dan `hermes debug share --nous` kullanın."

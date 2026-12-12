@@ -1,6 +1,7 @@
 """Tests for ``hermes debug`` CLI command and debug utilities."""
 
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -359,6 +360,55 @@ class TestRunDebugShare:
         assert "--- hermes debug summary ---" in summary
         assert "session started" not in summary and "connection lost" not in summary
         assert "gateway.run" in summary  # the ERROR's logger name is counted
+
+
+class TestRunDebugShareUploadFailure:
+    """Every public paste fails: point at --nous first, then --local (#161168)."""
+
+    _ERROR = ("Failed to upload to any paste service:\n  paste.rs: HTTP Error 400: Bad Request\n"
+              "  dpaste.com: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed>")
+
+    def _fail_upload(self, run):
+        with patch("hermes_cli.debug.upload_to_pastebin", side_effect=RuntimeError(self._ERROR)), \
+             patch("hermes_cli.debug._sweep_expired_pastes", return_value=(0, 0)), \
+             patch("hermes_cli.diagnostics_upload.share_to_nous") as nous, \
+             pytest.raises(SystemExit) as exit_info:
+            run()
+        return exit_info.value.code, nous
+
+    def test_upload_failure_suggests_nous_before_local(self, hermes_home, capsys):
+        from hermes_cli.debug import run_debug_share
+
+        args = SimpleNamespace(lines=50, expire=1, local=False, nous=False, no_redact=False, yes=True)
+        code, _ = self._fail_upload(lambda: run_debug_share(args))
+        captured = capsys.readouterr()
+        tail = captured.out.split("Uploading...", 1)[1]  # the privacy notice above also names both
+        assert code == 1
+        assert "Upload failed" in captured.err
+        assert tail.index("hermes debug share --nous") < tail.index("hermes debug share --local")
+        assert "Nous staff (and allowlisted Discord mods)" in tail
+        assert "logs included" in tail
+        assert "staff-only" not in tail
+
+    def test_upload_failure_never_uploads_to_nous(self, hermes_home):
+        from hermes_cli.debug import run_debug_share
+
+        args = SimpleNamespace(lines=50, expire=1, local=False, nous=False, no_redact=False, yes=True)
+        _, nous = self._fail_upload(lambda: run_debug_share(args))
+        nous.assert_not_called()
+
+    def test_slash_upload_failure_prints_the_same_hint(self, hermes_home, capsys):
+        from hermes_cli import debug
+
+        self._fail_upload(lambda: debug.run_debug_slash("/debug upload"))
+        assert debug._UPLOAD_FAILED_HINT.strip() in capsys.readouterr().out
+
+    def test_hint_names_the_same_viewers_as_the_nous_notice(self):
+        from hermes_cli import debug
+
+        viewers = "Nous staff (and allowlisted Discord mods)"
+        assert viewers in debug._NOUS_PRIVACY_NOTICE
+        assert viewers in debug._UPLOAD_FAILED_HINT
 
 
 # ---------------------------------------------------------------------------

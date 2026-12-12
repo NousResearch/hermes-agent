@@ -80,6 +80,14 @@ target release, which passes exist and which slots each has.
   were withdrawn after review for this: eager reset markers changed receipt validation and
   routing; inferred project roots differ from what Git reports; a board on disk does not prove a
   dispatcher swept it. A reviewer tests the classification before anything else.
+- A (b) VERDICT NEEDS THE LONG-JUMP PROOF (`docs/DESIGN.md` rule 6, 'Nothing left to Hermes may be
+  lost'): work the pass does not do must still be done by Hermes later, so show with tagged lines
+  that the routine still exists at EVERY later target through 1.0.2 and still accepts the oldest
+  stored shape this pass leaves behind (a format, cursor or layout version that only an
+  intermediate release converted is the usual trap). Where a later release dropped or narrowed
+  it, say so at once: the work is then pulled in at the last release that still did it, if (c)
+  holds there, or it becomes a notice the coordinator must register. A no-write pass without
+  this proof is not complete.
 - REMOVE AFTER CARRY: wherever a pass removes or replaces a row, block, file or list after
   carrying its content elsewhere, the report contains, per tag, the complete set of fields and
   aliases the tagged code carries, extracted from the tagged code, beside what the pass carries.

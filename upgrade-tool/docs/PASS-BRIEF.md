@@ -141,6 +141,21 @@ target release, which passes exist and which slots each has.
 - No whole-file read of a store; `home.read_prefix` for headers.
 - A pass with no witness in the reference data (`pass_pairs` empty) is proven by hand-built
   inputs alone: say so in the report.
+- SHARED READERS (use them; never a local substitute). A decision that the release takes from
+  its configuration is read with `lib.effective_config.read_home(ctx.target, home, machine)` and
+  `lookup`: the target's cold load of the user file, the administrator's scope and variable
+  expansion. Test for `UNRESOLVED` and `NOT_REPRODUCIBLE` before any coercion or default: both
+  mean "unknown", and unknown never authorises a write. The reader does not reproduce the
+  last-good snapshot that a cold load may fall back to from 0.21.3 when `config.yaml` does not
+  parse: a pass whose decision depends on configuration treats such a home as unknown. A `.env`
+  conversion consumes `lib.envfile.bindings` in order and applies the layer precedence before it
+  decides. Paths of the account and the installation come from `Machine.expand_user`,
+  `pm_store_roots` and `inside_install_tree`; `None` is unknown. A value from the administrator's
+  scope, or one derived from it, is never copied into user data, a log or a report: its names
+  and precedence may decide, nothing more.
+- SCOPED HOLD. `state.hold(..., blocks=(slot, ...))` withholds the named slots only; the rest of
+  the pass publishes. Use it where the catalogue holds one rung or one candidate; the plain hold
+  still withholds the whole home.
 
 ## AUTHOR: what to deliver
 

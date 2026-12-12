@@ -184,6 +184,43 @@ def scan_directory(
     return manifests
 
 
+def directory_entrypoint_precedence(
+    manifests: list[PluginManifest], entry_keys=(),
+) -> tuple[set[str], set[str]]:
+    """Return ``(keys, names)`` of directory manifests that displace an entry point.
+
+    Every directory key wins over an entry point with that key. A nested user
+    or project manifest also wins on its bare name, unless ``plugins.disabled``
+    names it under :func:`gate_manifest`'s rule. *entry_keys* are the entry
+    points' keys: with the directory keys they are the *keys* that rule reads,
+    so a bare ``plugins.disabled`` entry that is an entry point's exact key
+    names that entry point, not the nested copy. Bundled category plugins are
+    not name-matched.
+    """
+    keys = {manifest_key(manifest) for manifest in manifests}
+    known = keys | set(entry_keys)
+    disabled = _get_disabled_plugins()
+    names: set[str] = set()
+    for manifest in manifests:
+        key = manifest_key(manifest)
+        if (
+            manifest.name
+            and manifest.source in {"user", "project"}
+            and "/" in key
+            and not plugin_listed(keyed_identity(key, manifest.name, known), disabled)
+        ):
+            names.add(manifest.name)
+    return keys, names
+
+
+def entrypoints_after_directory(
+    manifests: list[PluginManifest], entry_manifests: list[PluginManifest],
+) -> list[PluginManifest]:
+    """Entry-point manifests that survive :func:`directory_entrypoint_precedence`."""
+    keys, names = directory_entrypoint_precedence(manifests, [manifest_key(m) for m in entry_manifests])
+    return [m for m in entry_manifests if manifest_key(m) not in keys and m.name not in names]
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment

@@ -4,30 +4,60 @@
 # stops it first. A release that ships hermes_cli/windows_package_update_gateways.py (#168133)
 # pauses it itself, and the leg must exercise that drain, so it is left running. An older release
 # (v1.0.0 to v1.0.2) cannot, and the update is performed by OLD's code, so the leg does what those
-# users are told to do: `hermes gateway stop`, run by OLD's own CLI code on OLD's own Python.
+# users are told to do: `gateway stop` through OLD's own CLI alias.
 # The capability is read from OLD's installed tree, not from a version list.
 param(
     [Parameter(Mandatory = $true)][string]$OldInstallLocation,
     # OLD's install-stamp.json (app/resources): tag and the payload's runtime layout.
     [Parameter(Mandatory = $true)]$Stamp,
+    # OLD's AppxManifest (Get-AppxPackageManifest): names the CLI's app execution alias.
+    [Parameter(Mandatory = $true)][xml]$Manifest,
     [Parameter(Mandatory = $true)][string]$ProofDir,
-    # A healthy stop takes seconds. A stuck one prints every thread's stack and fails here instead
-    # of using up the leg's clock (an unbounded stop once held a live leg until its timeout).
+    [string]$AliasDir = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
+    # A healthy stop takes seconds; a stuck one fails here instead of using up the leg's clock.
     [int]$StopTimeoutSeconds = 120
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'windows-process-records.ps1')
+
+# The alias a user types. Only it starts the launcher inside the package: started by path from
+# outside, the payload's Python is refused (Access is denied).
+function Get-CliAlias {
+    $launcher = ('app/resources/agent-payload/' + $Stamp.runtime.commands.hermes) -replace '/', '\'
+    foreach ($extension in @($Manifest.SelectNodes("//*[local-name()='Extension'][@Category='windows.appExecutionAlias']"))) {
+        if ($extension.GetAttribute('Executable') -ieq $launcher) {
+            $alias = @($extension.SelectNodes(".//*[local-name()='ExecutionAlias']"))[0]
+            return Join-Path $AliasDir $alias.GetAttribute('Alias')
+        }
+    }
+    throw "OLD's manifest has no app execution alias for $launcher"
+}
+
+function Get-ProcessTree([int]$RootId) {
+    $all = @(Get-CimInstance Win32_Process)
+    $ids = @($RootId)
+    $tree = @()
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+        foreach ($child in @($all | Where-Object { $_.ParentProcessId -eq $ids[$i] })) {
+            $ids += $child.ProcessId
+            $tree += Format-ProcessRecord $child
+        }
+    }
+    return $tree
+}
 
 $payload = Join-Path $OldInstallLocation 'app/resources/agent-payload'
-$repo = Join-Path $payload $Stamp.runtime.repoDir
-$drainModule = Join-Path $repo 'hermes_cli/windows_package_update_gateways.py'
+$drainModule = Join-Path (Join-Path $payload $Stamp.runtime.repoDir) 'hermes_cli/windows_package_update_gateways.py'
 $report = [ordered]@{
     oldTag      = $Stamp.tag
     drainModule = $drainModule
     hasDrain    = [bool](Test-Path -LiteralPath $drainModule)
+    cli         = $null
     stopped     = $false
     exitCode    = $null
     timedOut    = $false
+    stuck       = @()
 }
 New-Item -ItemType Directory -Force -Path $ProofDir | Out-Null
 try {
@@ -35,53 +65,36 @@ try {
         Write-Host "  [old gateway] OLD $($Stamp.tag) drains its gateway for a package update (#168133); leaving it running"
         return
     }
-    Write-Host "::notice title=OLD gateway stopped before the update::OLD $($Stamp.tag) has no package-update gateway drain (#168133), so its background gateway would hold the package (0x80073D02). Running what its users are told: hermes gateway stop"
-    # The payload's hermes launcher runs hermes_cli.main:main on this Python with this sys.path
-    # (scripts/build/launcher_wrapper.py); running it here adds the stack dump on a hang.
-    $entry = Join-Path $ProofDir 'old-gateway-stop.py'
-    Set-Content -LiteralPath $entry -Encoding ASCII -Value @(
-        'import faulthandler, sys',
-        'faulthandler.dump_traceback_later(int(sys.argv[1]), exit=True)',
-        "sys.argv = ['hermes', 'gateway', 'stop']",
-        'from hermes_cli.main import main',
-        'sys.exit(main())'
-    )
+    $report.cli = Get-CliAlias
+    Write-Host "::notice title=OLD gateway stopped before the update::OLD $($Stamp.tag) has no package-update gateway drain (#168133), so its background gateway would hold the package (0x80073D02). Running what its users are told: $(Split-Path -Leaf $report.cli) gateway stop"
     $stdin = Join-Path $ProofDir 'old-gateway-stop.stdin'
     $stdout = Join-Path $ProofDir 'old-gateway-stop.out.log'
     $stderr = Join-Path $ProofDir 'old-gateway-stop.err.log'
     Set-Content -LiteralPath $stdin -Value $null
-    $childEnv = @{
-        PYTHONPATH              = $repo + [IO.Path]::PathSeparator + (Join-Path $payload $Stamp.runtime.sitePackages)
-        PYTHONUNBUFFERED        = '1'
-        PYTHONDONTWRITEBYTECODE = '1'
-    }
-    $saved = @{}
-    foreach ($name in $childEnv.Keys) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $childEnv[$name])
-    }
+    $saved = [Environment]::GetEnvironmentVariable('PYTHONUNBUFFERED')
+    $env:PYTHONUNBUFFERED = '1'
     try {
         # No console input: a prompt reads end-of-file instead of waiting on the runner's stdin.
-        $stop = Start-Process -FilePath (Join-Path $payload $Stamp.runtime.storePython) `
-            -ArgumentList @(('"' + $entry + '"'), "$StopTimeoutSeconds") -PassThru -NoNewWindow `
+        $stop = Start-Process -FilePath $report.cli -ArgumentList @('gateway', 'stop') -PassThru -NoNewWindow `
             -RedirectStandardInput $stdin -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-        # Start-Process returns a process with no open handle; once it exits, ExitCode reads as $null.
-        $null = $stop.Handle
-        if (-not $stop.WaitForExit(($StopTimeoutSeconds + 30) * 1000)) {
-            Stop-Process -Id $stop.Id -Force
-            $stop.WaitForExit()
-        }
     } finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        [Environment]::SetEnvironmentVariable('PYTHONUNBUFFERED', $saved)
+    }
+    # Start-Process returns a process with no open handle; once it exits, ExitCode reads as $null.
+    $null = $stop.Handle
+    if (-not $stop.WaitForExit($StopTimeoutSeconds * 1000)) {
+        $report.timedOut = $true
+        $report.stuck = @(Get-ProcessTree $stop.Id)
+        foreach ($record in $report.stuck) { Write-Host "  [old gateway] still running: $(Format-ProcessLine $record)" }
+        & taskkill.exe /T /F /PID $stop.Id | Out-Null
     }
     foreach ($log in @($stdout, $stderr)) {
         Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  [old gateway stop] $_" }
     }
+    if ($report.timedOut) { throw "OLD's gateway stop did not finish within ${StopTimeoutSeconds}s" }
     $report.exitCode = $stop.ExitCode
-    $report.timedOut = [bool](Select-String -LiteralPath $stderr -SimpleMatch 'Timeout (' -Quiet)
-    if ($report.timedOut) { throw "OLD's hermes gateway stop did not finish within ${StopTimeoutSeconds}s (stacks above)" }
-    if ($stop.ExitCode -ne 0) { throw "OLD's hermes gateway stop exited $($stop.ExitCode)" }
+    if ($stop.ExitCode -ne 0) { throw "OLD's gateway stop exited $($stop.ExitCode)" }
     $report.stopped = $true
 } finally {
-    ConvertTo-Json -InputObject $report | Set-Content -LiteralPath (Join-Path $ProofDir 'old-gateway.json') -Encoding UTF8
+    ConvertTo-Json -InputObject $report -Depth 4 | Set-Content -LiteralPath (Join-Path $ProofDir 'old-gateway.json') -Encoding UTF8
 }

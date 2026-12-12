@@ -438,7 +438,7 @@ def merge_status(row: dict, disk: dict, state: State) -> dict:
                 ):
                     ttl = 60
                 until = disk_time + ttl
-            if until is None or until <= state.machine.now().timestamp():
+            if until is None or until <= machine.now().timestamp():
                 return row
         return {**row, **{key: disk.get(key) for key in status_fields}}
     except ValueError, TypeError, OverflowError, OSError:

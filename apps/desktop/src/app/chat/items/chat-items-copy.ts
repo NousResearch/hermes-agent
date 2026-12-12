@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The kinds of thing a chat makes or finds. */
@@ -184,10 +184,28 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: ChatItemsCopy = {
+  pane: 'Itens',
+  tabs: { all: 'Todos', artifacts: 'Biblioteca', files: 'Arquivos', web: 'Web' },
+  tabsLabel: 'Itens de chat',
+  seeAll: section => `Ver tudo em ${section}`,
+  seeAllShort: 'Ver tudo',
+  artifactsIntro:
+    'Páginas, gráficos e código longo criados neste chat. Uma nova versão do mesmo item permanece em um cartão.',
+  madeForYou: 'Feito para você',
+  allItems: 'Todos os itens',
+  itemsButton: count => `${count} ${count === 1 ? 'item' : 'itens'}`,
+  emptyTitle: 'Ainda não há nada aqui',
+  emptyDescription: 'Páginas, arquivos e links que o agente cria ou encontra neste chat aparecem aqui.',
+  noChat: 'Abra um chat para ver o que ele criou.',
+  version: version => `v${version}`,
+  close: 'Fechar'
+}
+
+const COPY: Record<BundledLocale | 'pt', ChatItemsCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function chatItemsCopy(locale: string): ChatItemsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useChatItemsCopy(): ChatItemsCopy {

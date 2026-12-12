@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesigned Routines page's own words (Figma "Routines final rev" 1081:29252). The redesign
@@ -207,7 +207,8 @@ const en: RoutinesCopy = {
   model: 'Model',
   modelDefault: 'Default model',
   runLimit: 'Run limit',
-  runLimitHint: 'Stops the routine for good after this many runs in total, over its whole life — not retries within a single run.',
+  runLimitHint:
+    'Stops the routine for good after this many runs in total, over its whole life — not retries within a single run.',
   stopAfter: 'Stop after',
   runsUnit: 'runs',
   rememberLastRun: 'Remember last run',
@@ -216,13 +217,21 @@ const en: RoutinesCopy = {
   runs: 'Run history',
   noRuns: 'No runs yet',
   startingRun: 'Starting a run…',
-  runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
+  runChips: {
+    running: 'Running',
+    failed: 'Failed',
+    delivery: 'Not delivered',
+    stopped: 'Stopped',
+    succeeded: 'Succeeded',
+    missed: 'Missed'
+  },
   deleteRoutine: 'Delete routine',
   agent: 'Agent',
   name: 'Name',
   namePlaceholder: 'Morning brief',
   instruction: 'Instruction',
-  instructionPlaceholder: 'What should the agent do each time? For example: summarize my unread email and list anything urgent.',
+  instructionPlaceholder:
+    'What should the agent do each time? For example: summarize my unread email and list anything urgent.',
   frequencies: {
     once: 'Once',
     hourly: 'Every hour',
@@ -351,7 +360,8 @@ const fr: RoutinesCopy = {
   model: 'Modèle',
   modelDefault: 'Modèle par défaut',
   runLimit: 'Limite d’exécutions',
-  runLimitHint: 'Arrête définitivement la routine après ce nombre total d’exécutions sur toute sa durée de vie — pas les nouvelles tentatives d’une même exécution.',
+  runLimitHint:
+    'Arrête définitivement la routine après ce nombre total d’exécutions sur toute sa durée de vie — pas les nouvelles tentatives d’une même exécution.',
   stopAfter: 'Arrêter après',
   runsUnit: 'exécutions',
   rememberLastRun: 'Se souvenir de la dernière exécution',
@@ -360,13 +370,21 @@ const fr: RoutinesCopy = {
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
   startingRun: 'Lancement d’une exécution…',
-  runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
+  runChips: {
+    running: 'En cours',
+    failed: 'Échec',
+    delivery: 'Non envoyée',
+    stopped: 'Arrêtée',
+    succeeded: 'Réussie',
+    missed: 'Manquée'
+  },
   deleteRoutine: 'Supprimer la routine',
   agent: 'Agent',
   name: 'Nom',
   namePlaceholder: 'Point du matin',
   instruction: 'Instruction',
-  instructionPlaceholder: 'Que doit faire l’agent à chaque fois ? Par exemple : résumer mes e-mails non lus et signaler ce qui est urgent.',
+  instructionPlaceholder:
+    'Que doit faire l’agent à chaque fois ? Par exemple : résumer mes e-mails non lus et signaler ce qui est urgent.',
   frequencies: {
     once: 'Une fois',
     hourly: 'Toutes les heures',
@@ -495,7 +513,8 @@ const de: RoutinesCopy = {
   model: 'Modell',
   modelDefault: 'Standardmodell',
   runLimit: 'Laufgrenze',
-  runLimitHint: 'Beendet die Routine endgültig nach dieser Gesamtzahl von Läufen über ihre gesamte Lebensdauer – nicht die Wiederholungen innerhalb eines Laufs.',
+  runLimitHint:
+    'Beendet die Routine endgültig nach dieser Gesamtzahl von Läufen über ihre gesamte Lebensdauer – nicht die Wiederholungen innerhalb eines Laufs.',
   stopAfter: 'Beenden nach',
   runsUnit: 'Läufen',
   rememberLastRun: 'Letzten Lauf merken',
@@ -504,13 +523,21 @@ const de: RoutinesCopy = {
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
   startingRun: 'Lauf wird gestartet…',
-  runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
+  runChips: {
+    running: 'Läuft',
+    failed: 'Fehlgeschlagen',
+    delivery: 'Nicht zugestellt',
+    stopped: 'Gestoppt',
+    succeeded: 'Erfolgreich',
+    missed: 'Verpasst'
+  },
   deleteRoutine: 'Routine löschen',
   agent: 'Agent',
   name: 'Name',
   namePlaceholder: 'Morgenbriefing',
   instruction: 'Anweisung',
-  instructionPlaceholder: 'Was soll der Agent jedes Mal tun? Zum Beispiel: meine ungelesenen E-Mails zusammenfassen und Dringendes auflisten.',
+  instructionPlaceholder:
+    'Was soll der Agent jedes Mal tun? Zum Beispiel: meine ungelesenen E-Mails zusammenfassen und Dringendes auflisten.',
   frequencies: {
     once: 'Einmal',
     hourly: 'Stündlich',
@@ -639,7 +666,8 @@ const es: RoutinesCopy = {
   model: 'Modelo',
   modelDefault: 'Modelo predeterminado',
   runLimit: 'Límite de ejecuciones',
-  runLimitHint: 'Detiene la rutina definitivamente tras este número total de ejecuciones a lo largo de su vida, no los reintentos dentro de una misma ejecución.',
+  runLimitHint:
+    'Detiene la rutina definitivamente tras este número total de ejecuciones a lo largo de su vida, no los reintentos dentro de una misma ejecución.',
   stopAfter: 'Detener tras',
   runsUnit: 'ejecuciones',
   rememberLastRun: 'Recordar la última ejecución',
@@ -648,13 +676,21 @@ const es: RoutinesCopy = {
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
   startingRun: 'Iniciando una ejecución…',
-  runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
+  runChips: {
+    running: 'En curso',
+    failed: 'Falló',
+    delivery: 'No entregada',
+    stopped: 'Detenida',
+    succeeded: 'Correcta',
+    missed: 'Perdida'
+  },
   deleteRoutine: 'Eliminar rutina',
   agent: 'Agente',
   name: 'Nombre',
   namePlaceholder: 'Resumen matutino',
   instruction: 'Instrucción',
-  instructionPlaceholder: '¿Qué debe hacer el agente cada vez? Por ejemplo: resumir mi correo sin leer y destacar lo urgente.',
+  instructionPlaceholder:
+    '¿Qué debe hacer el agente cada vez? Por ejemplo: resumir mi correo sin leer y destacar lo urgente.',
   frequencies: {
     once: 'Una vez',
     hourly: 'Cada hora',
@@ -783,7 +819,8 @@ const ja: RoutinesCopy = {
   model: 'モデル',
   modelDefault: 'デフォルトのモデル',
   runLimit: '実行回数の上限',
-  runLimitHint: 'ルーティンの寿命を通じた総実行回数に達すると完全に停止します。1回の実行内の再試行の上限ではありません。',
+  runLimitHint:
+    'ルーティンの寿命を通じた総実行回数に達すると完全に停止します。1回の実行内の再試行の上限ではありません。',
   stopAfter: '上限',
   runsUnit: '回で停止',
   rememberLastRun: '前回の実行を覚える',
@@ -792,7 +829,14 @@ const ja: RoutinesCopy = {
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
   startingRun: '実行を開始しています…',
-  runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
+  runChips: {
+    running: '実行中',
+    failed: '失敗',
+    delivery: '未配信',
+    stopped: '停止',
+    succeeded: '成功',
+    missed: '未実行'
+  },
   deleteRoutine: 'ルーティンを削除',
   agent: 'エージェント',
   name: '名前',
@@ -936,7 +980,14 @@ const zh: RoutinesCopy = {
   runs: '运行记录',
   noRuns: '还没有运行记录',
   startingRun: '正在开始运行…',
-  runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
+  runChips: {
+    running: '运行中',
+    failed: '失败',
+    delivery: '未送达',
+    stopped: '已停止',
+    succeeded: '成功',
+    missed: '已错过'
+  },
   deleteRoutine: '删除例行任务',
   agent: '智能体',
   name: '名称',
@@ -1080,7 +1131,14 @@ const zhHant: RoutinesCopy = {
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
   startingRun: '正在開始執行…',
-  runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
+  runChips: {
+    running: '執行中',
+    failed: '失敗',
+    delivery: '未送達',
+    stopped: '已停止',
+    succeeded: '成功',
+    missed: '已錯過'
+  },
   deleteRoutine: '刪除例行任務',
   agent: '智慧體',
   name: '名稱',
@@ -1231,7 +1289,8 @@ const ru: RoutinesCopy = {
   model: 'Модель',
   modelDefault: 'Модель по умолчанию',
   runLimit: 'Лимит запусков',
-  runLimitHint: 'Полностью останавливает регулярную задачу после такого общего числа запусков за всё время её работы — это не ограничение повторов внутри одного запуска.',
+  runLimitHint:
+    'Полностью останавливает регулярную задачу после такого общего числа запусков за всё время её работы — это не ограничение повторов внутри одного запуска.',
   stopAfter: 'Остановить после',
   runsUnit: 'запусков',
   rememberLastRun: 'Помнить прошлый запуск',
@@ -1240,13 +1299,21 @@ const ru: RoutinesCopy = {
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
   startingRun: 'Запуск начинается…',
-  runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
+  runChips: {
+    running: 'Выполняется',
+    failed: 'Ошибка',
+    delivery: 'Не доставлено',
+    stopped: 'Остановлен',
+    succeeded: 'Успешно',
+    missed: 'Пропущен'
+  },
   deleteRoutine: 'Удалить регулярную задачу',
   agent: 'Агент',
   name: 'Название',
   namePlaceholder: 'Утренняя сводка',
   instruction: 'Инструкция',
-  instructionPlaceholder: 'Что агенту делать каждый раз? Например: кратко пересказать непрочитанную почту и перечислить срочное.',
+  instructionPlaceholder:
+    'Что агенту делать каждый раз? Например: кратко пересказать непрочитанную почту и перечислить срочное.',
   frequencies: {
     once: 'Один раз',
     hourly: 'Каждый час',
@@ -1376,7 +1443,8 @@ const ar: RoutinesCopy = {
   model: 'النموذج',
   modelDefault: 'النموذج الافتراضي',
   runLimit: 'حد التشغيل',
-  runLimitHint: 'يوقف المهمة الروتينية نهائيًا بعد هذا العدد الإجمالي من مرات التشغيل طوال عمرها، وليس حدًّا لإعادة المحاولة داخل التشغيل الواحد.',
+  runLimitHint:
+    'يوقف المهمة الروتينية نهائيًا بعد هذا العدد الإجمالي من مرات التشغيل طوال عمرها، وليس حدًّا لإعادة المحاولة داخل التشغيل الواحد.',
   stopAfter: 'الإيقاف بعد',
   runsUnit: 'مرات تشغيل',
   rememberLastRun: 'تذكّر آخر تشغيل',
@@ -1385,7 +1453,14 @@ const ar: RoutinesCopy = {
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',
   startingRun: 'جارٍ بدء التشغيل…',
-  runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
+  runChips: {
+    running: 'قيد التشغيل',
+    failed: 'فشل',
+    delivery: 'لم يُرسل',
+    stopped: 'أُوقف',
+    succeeded: 'نجح',
+    missed: 'فات'
+  },
   deleteRoutine: 'حذف المهمة الروتينية',
   agent: 'الوكيل',
   name: 'الاسم',
@@ -1466,10 +1541,164 @@ const ar: RoutinesCopy = {
   openRoutines: 'فتح المهام الروتينية'
 }
 
-const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: RoutinesCopy = {
+  groups: { attention: 'Precisa de atenção', scheduled: 'Agendado', paused: 'Pausado', finished: 'Concluído' },
+  search: 'Pesquisar rotinas',
+  status: {
+    failed: 'Falhou',
+    delivery: 'Não entregue',
+    overdue: 'Atrasado',
+    running: 'Em execução',
+    on: 'Ativado',
+    paused: 'Pausado',
+    finished: 'Concluído'
+  },
+  notRunYet: 'Ainda não executado',
+  runningNow: 'Executando agora',
+  noMatchesDescription: 'Nenhuma rotina corresponde a esta busca.',
+  emptyDescription:
+    'Deixe um agente fazer algo sozinho nos horários que você escolher e enviar os resultados para você.',
+  banner: {
+    failed: {
+      today: () => 'A execução de hoje falhou',
+      yesterday: () => 'A execução de ontem falhou',
+      date: date => `A execução de ${date} falhou`,
+      last: 'A última execução falhou'
+    },
+    notDelivered: {
+      today: () => 'A execução de hoje não foi entregue',
+      yesterday: () => 'A execução de ontem não foi entregue',
+      date: date => `A execução de ${date} não foi entregue`,
+      last: 'A última execução não foi entregue'
+    },
+    failedStreak: runs => `As últimas ${runs} execuções falharam`,
+    overdue: 'Não foi executado desde o horário previsto',
+    overdueHint: 'O Hermes pode não estar em execução nesta máquina.',
+    retryAt: when => `Ele tentará novamente ${when}.`,
+    agentNotRunning: agent => `${agent} não está em execução neste computador no momento.`,
+    details: 'Detalhes'
+  },
+  actions: {
+    runNow: 'Executar agora',
+    retry: 'Tentar novamente',
+    change: 'Alterar',
+    view: 'Ver',
+    delete: 'Excluir',
+    runRoutine: 'Executar rotina',
+    runNowHint: 'Executar uma vez agora. Seu agendamento permanece o mesmo.',
+    viewError: 'Ver erro',
+    undo: 'Desfazer'
+  },
+  sendResultsTo: 'Enviar resultados para',
+  keptInRuns: 'Mantido apenas em Execuções',
+  scriptRoutine: 'Executa um script por conta própria, sem o agente.',
+  advanced: 'Avançado',
+  model: 'Modelo',
+  modelDefault: 'Modelo padrão',
+  runLimit: 'Limite de execução',
+  runLimitHint:
+    'Interrompe a rotina definitivamente após esse total de execuções ao longo de toda a sua vida — não se refere a novas tentativas dentro de uma única execução.',
+  stopAfter: 'Parar após',
+  runsUnit: 'execuções',
+  rememberLastRun: 'Lembrar da última execução',
+  rememberHint: 'Cada execução vê o que a execução anterior relatou. Ela pode continuar de onde parou.',
+  routineId: 'ID da rotina',
+  runs: 'Histórico de execuções',
+  noRuns: 'Ainda não há execuções',
+  startingRun: 'Iniciando uma execução…',
+  runChips: {
+    running: 'Em execução',
+    failed: 'Falhou',
+    delivery: 'Não entregue',
+    stopped: 'Parado',
+    succeeded: 'Concluído',
+    missed: 'Perdida'
+  },
+  deleteRoutine: 'Excluir rotina',
+  agent: 'Agente',
+  name: 'Nome',
+  namePlaceholder: 'Briefing matinal',
+  instruction: 'Instrução',
+  instructionPlaceholder:
+    'O que o agente deve fazer a cada vez? Por exemplo: resumir meus e-mails não lidos e listar o que for urgente.',
+  frequencies: {
+    once: 'Uma vez',
+    hourly: 'A cada hora',
+    daily: 'Todos os dias',
+    weekdays: 'Dias úteis',
+    weekly: 'Todas as semanas',
+    monthly: 'Todos os meses',
+    custom: 'Personalizado'
+  },
+  at: 'às',
+  onDay: 'no dia',
+  customPlaceholder: 'a cada 2 horas',
+  customHint: 'Diga em palavras simples, como “a cada 2 horas” ou “toda segunda-feira 9h”.',
+  customHintDeveloper: 'Palavras simples como “every 2 hours”, ou uma expressão cron como “0 9 * * 1-5”.',
+  everyRunKept: 'Toda execução também fica em Runs',
+  nothingSelected: 'Nada selecionado? Os resultados ainda são salvos em Execuções.',
+  agentChat: agent => `Chat com ${agent}`,
+  needsHomeChannel: 'Defina um canal principal primeiro',
+  noChannels: 'Ainda não há nenhum canal de mensagens conectado a este agente.',
+  instructionRequired: 'Diga ao agente o que fazer.',
+  scheduleRequired: 'Escolha quando ele é executado.',
+  schedule: {
+    once: (date, time) => `Uma vez, em ${date} às ${time}`,
+    hourly: 'A cada hora',
+    hourlyAt: minute => `A cada hora em :${minute}`,
+    daily: time => `Todos os dias às ${time}`,
+    weekdays: time => `De segunda a sexta às ${time}`,
+    weekly: (day, time) => `Toda ${day} às ${time}`,
+    monthly: (day, time) => `Dia ${day} de cada mês às ${time}`,
+    everyMinutes: count => `A cada ${count} ${plural(count, 'minute', 'minutes')}`,
+    everyHours: count => `A cada ${count} ${plural(count, 'hour', 'hours')}`,
+    everyDays: count => `A cada ${count} ${plural(count, 'day', 'days')}`,
+    custom: 'Com agendamento personalizado'
+  },
+  askInChatPrompt: 'Configure uma rotina que ',
+  railAttention: count => `${count} ${plural(count, 'rotina precisa', 'rotinas precisam')} de atenção`,
+  frequency: 'Frequência',
+  selectFrequency: 'Selecionar frequência',
+  lastRan: 'Última execução',
+  nextRunLabel: 'Próxima execução',
+  notScheduled: 'Não agendado',
+  missedRunsHint: 'O que fazer com execuções perdidas enquanto o Hermes não estava em execução.',
+  aboutField: label => `Sobre ${label}`,
+  runColumns: { when: 'Quando', duration: 'Duração', outcome: 'Resultado' },
+  loadingMoreRuns: 'Carregando mais execuções…',
+  newestRuns: count => `Mostrando as ${count} execuções mais recentes.`,
+  deleteConfirm: 'Excluir esta rotina?',
+  deleteConfirmHint: 'Seu histórico de execuções também será excluído.',
+  keepIt: 'Manter',
+  deleted: name => `${name} excluída.`,
+  deleteFailed: name => `Não foi possível excluir ${name}. Ele está pausado e ainda aparece na lista.`,
+  undoFailed: name => `${name} voltou, mas não pôde ser retomada. Está pausada.`,
+  createTitle: 'Criar uma nova rotina',
+  editTitle: name => `Editar “${name}”`,
+  startFrom: 'Iniciar a partir de',
+  blank: 'Em branco',
+  blankHint: 'Crie sua própria rotina',
+  template: 'Modelo',
+  templateHint: 'Escolher entre modelos',
+  searchTemplates: 'Pesquisar modelos',
+  noTemplates: 'Nenhum modelo corresponde.',
+  templatesFailed: 'Não foi possível carregar os modelos.',
+  templateCategories: { daily: 'Diariamente', weekly: 'Semanal', email: 'E-mail', general: 'Geral' },
+  fromTemplate: title => `A partir do template: ${title}`,
+  agentLocked: 'Um agente não pode ser alterado depois que uma rotina é criada.',
+  optional: '(opcional)',
+  firstRun: when => `Primeira execução: ${when}`,
+  runsOnce: when => `Executa uma vez: ${when}`,
+  createInChat: 'Criar no chat',
+  saveRoutine: 'Salvar e atualizar rotina',
+  agentRoutinesHint: 'As rotinas são criadas e alteradas na página Rotinas.',
+  openRoutines: 'Abrir Rotinas'
+}
+
+const COPY: Record<BundledLocale | 'pt', RoutinesCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function routinesCopy(locale: string): RoutinesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useRoutinesCopy(): RoutinesCopy {

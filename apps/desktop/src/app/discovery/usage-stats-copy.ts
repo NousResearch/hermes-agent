@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesign's usage-stats offer (Figma 1335:32952, 1365:34379): the sidebar card, its short
@@ -264,10 +264,36 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: UsageStatsCopy = {
+  card: {
+    title: 'Compartilhar estatísticas de uso?',
+    body: 'Ajude a melhorar sua experiência compartilhando o uso do Hermes.',
+    details: 'Detalhes',
+    share: 'Compartilhar com Nous',
+    decline: 'Não, obrigado',
+    later: 'Mover para notificações'
+  },
+  dialog: {
+    title: 'Ajude a melhorar o Hermes',
+    intro:
+      'Compartilhe estatísticas de uso para que possamos encontrar bugs e ver o que funciona. Suas conversas e arquivos nunca são compartilhados.',
+    sending: 'Enviado uma vez por dia com um ID aleatório. Desative quando quiser nas Configurações.',
+    seeShared: 'Veja o que está compartilhado',
+    share: 'Compartilhar estatísticas',
+    notNow: 'Agora não'
+  },
+  tray: {
+    title: 'Compartilhar estatísticas de uso?',
+    description: 'Ajude a melhorar o Hermes. Suas conversas e arquivos nunca são compartilhados.',
+    action: 'Revisar',
+    clear: 'Limpar'
+  }
+}
+
+const COPY: Record<BundledLocale | 'pt', UsageStatsCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function usageStatsCopy(locale: string): UsageStatsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useUsageStatsCopy(): UsageStatsCopy {

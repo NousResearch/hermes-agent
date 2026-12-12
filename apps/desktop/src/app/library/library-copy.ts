@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { ArtifactFilter } from '../artifacts/artifact-utils'
@@ -410,10 +410,54 @@ const ar: LibraryCopy = {
   imageUnavailable: 'الصورة غير متاحة'
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: LibraryCopy = {
+  summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Atualizado ${time}` : ''}`,
+  tabs: { all: 'Todos', image: 'Imagens', file: 'Arquivos', link: 'Links' },
+  search: {
+    all: 'Pesquisar na biblioteca',
+    image: 'Pesquisar imagens',
+    file: 'Pesquisar arquivos',
+    link: 'Pesquisar links'
+  },
+  refresh: 'Atualizar',
+  refreshing: 'Atualizando',
+  viewAll: 'Ver tudo',
+  columns: { name: 'Nome', location: 'Localização', path: 'Caminho', url: 'URL', chat: 'Chat' },
+  range: (start, end, total, tab) =>
+    `${start}–${end} de ${total} ${{ all: 'items', image: 'images', file: 'files', link: 'links' }[tab]}`,
+  pages: 'Páginas',
+  page: page => `Página ${page}`,
+  previousPage: 'Página anterior',
+  nextPage: 'Próxima página',
+  position: (index, total) => `${index} de ${total}`,
+  previousImage: 'Imagem anterior',
+  nextImage: 'Próxima imagem',
+  meta: { chat: 'Chat', created: 'Criado', path: 'Caminho' },
+  copyPath: 'Copiar caminho',
+  download: 'Baixar',
+  openChat: 'Abrir chat',
+  close: 'Fechar',
+  zoomIn: 'Aumentar zoom',
+  zoomOut: 'Diminuir zoom',
+  fit: 'Ajustar',
+  enlarge: 'Abrir em tamanho real',
+  imageSource: (type, chat, when) => `${type} · De “${chat}” · ${when}`,
+  thumbnails: 'Imagens',
+  emptyTitle: 'Ainda não há nada aqui',
+  emptyDescription: 'Imagens, arquivos e links dos seus chats recentes aparecem aqui.',
+  noMatchesTitle: 'Nenhum resultado',
+  noMatchesDescription: query => `Nada aqui corresponde a “${query}”.`,
+  errorTitle: 'Não foi possível carregar a biblioteca',
+  errorDescription: 'Não foi possível verificar seus chats. O que foi encontrado antes continua aqui.',
+  retry: 'Tentar novamente',
+  loading: 'Carregando a biblioteca',
+  imageUnavailable: 'Imagem indisponível'
+}
+
+const COPY: Record<BundledLocale | 'pt', LibraryCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function libraryCopy(locale: string): LibraryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useLibraryCopy(): LibraryCopy {

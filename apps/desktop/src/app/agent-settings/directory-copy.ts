@@ -13,7 +13,21 @@ interface AgentDirectoryCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+const pt: AgentDirectoryCopy = {
+  addSection: 'Adicionar seção',
+  importAgent: 'Importar agente de arquivo…',
+  createAgent: 'Criar agente',
+  sectionDialog: {
+    title: 'Adicionar seção',
+    name: 'Nome da seção',
+    create: 'Criar seção',
+    helper:
+      'Organize agentes sob um título, como Clientes. Depois de criar a seção, use o menu de um agente para movê-lo para cá.'
+  }
+}
+
+const COPY: Record<BundledLocale | 'pt', AgentDirectoryCopy> = {
+  pt,
   en: {
     addSection: 'Add section',
     importAgent: 'Import agent from file…',
@@ -22,8 +36,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       title: 'Add section',
       name: 'Section name',
       create: 'Create section',
-      helper:
-        "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+      helper: "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
     }
   },
   fr: {

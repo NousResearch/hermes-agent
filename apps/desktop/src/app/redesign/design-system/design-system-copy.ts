@@ -1,4 +1,4 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { GalleryGroup } from './registry/types'
@@ -271,8 +271,7 @@ const ja: DesignSystemCopy = {
   notShown: '表示していないもの',
   notShownIntro: 'このページで描画していない src/components/ui のファイルとその理由。',
   contentSystem: 'コンテンツシステム',
-  contentSystemIntro:
-    'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
+  contentSystemIntro: 'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
   stillToUnify: '統一が残っている箇所',
   stillToUnifyIntro: '実装がまだ言語と異なる箇所です。一覧は DESIGN.md が管理しています。'
 }
@@ -458,16 +457,65 @@ const ar: DesignSystemCopy = {
   notShown: 'غير معروضة',
   notShownIntro: 'ملفات src/components/ui التي لا تعرضها هذه الصفحة، وسبب ذلك.',
   contentSystem: 'نظام المحتوى',
-  contentSystemIntro:
-    'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
+  contentSystemIntro: 'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
   stillToUnify: 'ما زال بحاجة إلى توحيد',
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: DesignSystemCopy = {
+  title: 'Sistema de design',
+  description:
+    'Os tokens e primitivos a partir dos quais o redesign é construído, extraídos do código que os entrega. O Figma define a direção; esta página, os tokens e o DESIGN.md são a referência.',
+  contents: 'Conteúdo',
+  preview: 'Pré-visualização',
+  previewNote: 'Estes alteram sua configuração de aparência.',
+  mode: 'Modo',
+  light: 'Claro',
+  dark: 'Escuro',
+  accent: 'Acento',
+  tokens: 'Tokens',
+  tokensIntro:
+    'Todos os tokens em src/app/redesign/tokens, lidos do CSS. Os valores são resolvidos no tema atual; selecione um nome para copiá-lo.',
+  tokenCount: count => `${count} ${count === 1 ? 'token' : 'tokens'}`,
+  families: {
+    raw: 'Primitivos',
+    color: 'Cor',
+    type: 'Tipo',
+    space: 'Espaço e layout',
+    shape: 'Forma',
+    motion: 'Movimento',
+    layers: 'Camadas',
+    bridge: 'Ponte',
+    sidebar: 'Barra lateral do chat',
+    tailwind: 'Utilitários'
+  },
+  copyName: name => `Copiar ${name}`,
+  components: 'Componentes',
+  componentsIntro:
+    'Os primitivos em src/components/ui e a moldura da página, renderizados ao vivo em suas variantes e estados.',
+  groups: {
+    actions: 'Ações',
+    inputs: 'Entradas',
+    overlays: 'Sobreposições',
+    feedback: 'Feedback',
+    layout: 'Layout',
+    text: 'Texto',
+    icons: 'Ícones'
+  },
+  notShown: 'Não exibido',
+  notShownIntro: 'Arquivos em src/components/ui que esta página não renderiza, e por quê.',
+  contentSystem: 'Sistema de conteúdo',
+  contentSystemIntro:
+    'Como uma seção, suas linhas, um aviso e uma linha de uso compartilham uma mesma margem de texto, uma mesma família e dois tamanhos.',
+  stillToUnify: 'Ainda para unificar',
+  stillToUnifyIntro:
+    'Onde a implementação ainda difere da linguagem, segundo o DESIGN.md, que é o responsável pela lista.'
+}
+
+const COPY: Record<BundledLocale | 'pt', DesignSystemCopy> = { pt, en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function designSystemCopy(locale: string): DesignSystemCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return COPY[locale as keyof typeof COPY] ?? COPY.en
 }
 
 export function useDesignSystemCopy(): DesignSystemCopy {

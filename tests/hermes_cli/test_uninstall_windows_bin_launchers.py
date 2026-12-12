@@ -23,14 +23,12 @@ from hermes_cli import _launchers, gui_uninstall, uninstall
 
 def _write_cmd_launcher(bin_dir: Path, name: str, checkout: Path, python: Path) -> None:
     """The ``.cmd`` form ``_launchers`` publishes, starting *checkout*."""
-    import base64
-
-    script = _launchers._launcher_script(name, checkout, None)
-    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-    code = f"import base64; exec(base64.b64decode('{encoded}'))"
-    (bin_dir / f"{name}.cmd").write_text(
-        f'@echo off\r\n"{python}" -I -c "{code}" %*\r\n', encoding="utf-8"
-    )
+    with pytest.MonkeyPatch.context() as mp:
+        # Mint through the real publisher's ``.cmd`` fallback (no distlib).
+        mp.setattr(_launchers, "_is_windows", lambda: True)
+        mp.setattr(_launchers, "_load_script_maker", lambda: None)
+        mp.setattr(_launchers, "_store_script_maker", lambda _python: None)
+        assert _launchers.mint_launcher(name, checkout, bin_dir, python, None) is not None
 
 
 @pytest.fixture

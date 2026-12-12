@@ -10,6 +10,7 @@ import { DOUBLE_ESC_MS, TYPING_IDLE_MS } from '../config/timing.js'
 import { t } from '../i18n/runtime.js'
 import { isAction, isCopyShortcut, isMac, isMacActionFallback, isVoiceToggleKey } from '../lib/platform.js'
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
+import { handleTranscriptKey } from '../lib/transcriptKeys.js'
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
 
@@ -272,6 +273,7 @@ export const browseScrollRow = (
 ) => (key.ctrl || key.meta || key.shift ? 0 : key.upArrow || ch === 'k' ? -1 : key.downArrow || ch === 'j' ? 1 : 0)
 
 export function shouldFallThroughForScroll(key: {
+  ctrl?: boolean
   downArrow: boolean
   pageDown: boolean
   pageUp: boolean
@@ -289,6 +291,12 @@ export function shouldFallThroughForScroll(key: {
   }
 
   if (key.shift && (key.upArrow || key.downArrow)) {
+    return true
+  }
+
+  // Ctrl+↑ / Ctrl+↓ (turn jumps) must keep working while an approval/clarify prompt is up:
+  // the whole point is reading the turn the prompt is asking about.
+  if (key.ctrl && (key.upArrow || key.downArrow)) {
     return true
   }
 
@@ -820,21 +828,9 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return rows ? scrollTranscript(dir * rows * wheelStep) : undefined
     }
 
-    if (key.shift && key.upArrow) {
-      return scrollTranscript(-1)
-    }
-
-    if (key.shift && key.downArrow) {
-      return scrollTranscript(1)
-    }
-
-    if (key.pageUp || key.pageDown) {
-      // Half-viewport keeps 50% continuity and stays under Ink's
-      // `delta < innerHeight` DECSTBM fast-path threshold.
-      const viewport = terminal.scrollRef.current?.getViewportHeight() ?? Math.max(6, (terminal.stdout?.rows ?? 24) - 8)
-      const step = Math.max(4, Math.floor(viewport / 2))
-
-      return scrollTranscript(key.pageUp ? -step : step)
+    // Shift+↑/↓ scroll a row, PgUp/PgDn half a viewport, Ctrl+↑/↓ jump turn to turn (lib/transcriptKeys).
+    if (handleTranscriptKey(key, terminal.jumpTurn, scrollTranscript, terminal)) {
+      return
     }
 
     // Escape-based voice bindings (ctrl/alt/super+escape) must win before the

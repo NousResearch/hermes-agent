@@ -44,8 +44,8 @@ import { createResizeCoalescer } from '../lib/resizeCoalescer.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
 import { formatAbandonedClarify, sameToolTrailGroup, toolTrailLabel } from '../lib/text.js'
+import { jumpTurnFor } from '../lib/turnJump.js'
 import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
-import { onUserWidgets } from '../sdk/userWidgets.js'
 import type { Msg, PanelSection } from '../types.js'
 
 import { applyAgentSnapshot } from './agentRoster.js'
@@ -87,6 +87,7 @@ import {
 } from './userMessages.js'
 import { useSessionLifecycle } from './useSessionLifecycle.js'
 import { useSubmission } from './useSubmission.js'
+import { useUserWidgetAnnouncements } from './useUserWidgetAnnouncements.js'
 
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
@@ -592,6 +593,8 @@ export function useMainApp(gw: GatewayClient) {
     [selection]
   )
 
+  const jumpTurn = jumpTurnFor(scrollRef, virtualRows, virtualHistory.offsets)
+
   const appendMessage = useCallback(
     (msg: Msg) => setHistoryItems(prev => appendTranscriptMessage(prev, msg)),
     [setHistoryItems]
@@ -599,25 +602,7 @@ export function useMainApp(gw: GatewayClient) {
 
   const sys = useCallback((text: string) => appendMessage({ role: 'system', text }), [appendMessage])
 
-  // Hot-loaded user widgets announce themselves — a silently-registered
-  // widget is indistinguishable from a failed one. Errors surface too.
-  useEffect(
-    () =>
-      onUserWidgets(({ added, errors, removed }) => {
-        for (const id of added) {
-          sys(t('session.main.widgetLive', id))
-        }
-
-        for (const id of removed) {
-          sys(t('session.main.widgetRemoved', id))
-        }
-
-        for (const err of errors) {
-          sys(t('session.main.widgetFailedToLoad', err.file, err.message))
-        }
-      }),
-    [sys]
-  )
+  useUserWidgetAnnouncements(sys)
 
   const page = useCallback(
     (text: string, title?: string) => patchOverlayState({ pager: { lines: text.split('\n'), offset: 0, title } }),
@@ -1021,7 +1006,7 @@ export function useMainApp(gw: GatewayClient) {
     },
     composer: { actions: composerActions, refs: composerRefs, state: composerState },
     gateway,
-    terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
+    terminal: { hasSelection, jumpTurn, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
       enabled: voiceEnabled,
       recordKey: voiceRecordKey,

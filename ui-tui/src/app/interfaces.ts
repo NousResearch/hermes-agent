@@ -520,6 +520,8 @@ export interface InputHandlerContext {
   gateway: GatewayServices
   terminal: {
     hasSelection: boolean
+    /** Ctrl+↑ / Ctrl+↓ land on the previous / next prompt (see lib/transcriptKeys.ts). */
+    jumpTurn?: (direction: -1 | 1) => void
     scrollRef: RefObject<null | ScrollBoxHandle>
     scrollWithSelection: (delta: number) => void
     selection: SelectionApi

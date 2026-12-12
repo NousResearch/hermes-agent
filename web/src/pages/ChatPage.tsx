@@ -815,14 +815,14 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     // xterm.js relies on native compositionstart/compositionend on its
     // internal textarea, not on keydown, so blocking the keyCode-229
     // keydown from reaching React's delegation layer is safe.  The listener
-    // sits in the *capture* phase on the terminal host so it fires before
-    // the event bubbles up to the React root.
+    // runs on the host during bubbling, after xterm receives the keydown
+    // and before the event reaches the React root.
     const _imeCompositionGuard = (e: KeyboardEvent) => {
       if (e.keyCode === 229 || e.key === "Process") {
         e.stopPropagation();
       }
     };
-    host.addEventListener("keydown", _imeCompositionGuard, true);
+    host.addEventListener("keydown", _imeCompositionGuard);
 
     const textarea = term.textarea;
     if (textarea) {
@@ -1571,7 +1571,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       wsRef.current?.close();
       wsRef.current = null;
       learnHandoff.onTransportTeardown();
-      host.removeEventListener("keydown", _imeCompositionGuard, true);
+      host.removeEventListener("keydown", _imeCompositionGuard);
       // Every reconnect rebuilds this terminal; the WebGL addon leaves its GL
       // context alive on dispose, so a reconnect storm hits the browser's
       // context cap and blanks the live terminal (#111909).

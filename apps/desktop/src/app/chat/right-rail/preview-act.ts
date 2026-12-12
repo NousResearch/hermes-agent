@@ -193,9 +193,19 @@ ${preamble()}
     // that is still outside the viewport after we scrolled to it is hidden, not
     // placed, and aiming at it would drive the cursor off into a corner and
     // click whatever happens to be under that coordinate.
+    // The wording carries a diagnosis on purpose. The agent driving this page
+    // may be doing so from a chat that is not on screen, and a bare "still
+    // off-screen" invited it to blame the pane — "it is parked, it cannot be
+    // driven" — and stop, when the pane had answered and only the target was
+    // hidden. Say which of the two is true.
     if (at && (at.x < 0 || at.y < 0 || at.x > window.innerWidth || at.y > window.innerHeight)) {
       return JSON.stringify({
-        error: 'That element is still off-screen after scrolling to it, so it is hidden rather than clickable. Call elements again for what is really on the page.',
+        error:
+          'That target is hidden: after scrolling to it, it still sits outside the page view ' +
+          '(x ' + at.x + ', y ' + at.y + ' in a ' + window.innerWidth + ' by ' + window.innerHeight + ' view), so it was not clicked. ' +
+          'The page itself is live and answering — the target is the problem (a collapsed panel, a closed toggle, ' +
+          'a hidden duplicate of a control that is on screen, or a stale ref), not the browser pane. ' +
+          'Call elements again and act by one of those refs.',
         success: false
       });
     }

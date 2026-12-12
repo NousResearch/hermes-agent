@@ -943,6 +943,52 @@ describe('the drain loop wires drain → deliver → reply', () => {
     stopBotRelay()
   })
 
+  it('revisits a route that still holds a pinned delivery, without a new outbox push', async () => {
+    // #147756: the push signal is consumed by the pass that claims the envelope, so a
+    // nonterminal delivery must not wait for an unrelated DM to the same route to signal
+    // again. The interval has to count the pinned envelope as work on its own.
+    let drains = 0
+    let attempts = 0
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        drains += 1
+
+        if (call.connectionId !== 'a' || drains > 1) {return { envelopes: [] }}
+
+        return { envelopes: [envelope] }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        attempts += 1
+
+        return { status: attempts === 1 ? 'queued' : 'settled', delivery_id: envelope.id,
+          admission_id: 'exact-admission', reply: attempts === 1 ? '' : 'exact reply' }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+
+    // The first pass claimed the envelope and the delivery did not settle.
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
+
+    // No second push: only the poll interval elapses.
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS + RELAY_PUSH_DEBOUNCE_MS + 10)
+
+    expect(attempts).toBe(2)
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(2)
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params)
+      .toEqual({id: envelope.id, reply: 'exact reply'})
+
+    stopBotRelay()
+  })
+
   it('posts a refused receipt back as the sender’s terminal answer, without an admission', async () => {
     // A same-id resend after the FIFO refused the delivery (nothing committed) answers the
     // declared refused result: terminal, so the refusal reaches the sender instead of staying retained.

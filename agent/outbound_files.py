@@ -96,7 +96,8 @@ def _open_source(path: str) -> int:
             os.close(fd)
             raise
     root, *parents, name = Path(path).parts
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    search = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(root, flags)
     try:
         for part in parents:

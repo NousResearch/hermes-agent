@@ -45,6 +45,19 @@ beforeEach(() => {
 
 const groupOf = (paneId: string) => findGroupOfPane($layoutTree.get() as LayoutNode, paneId)
 
+it.each([
+  { side: 'right', order: ['sessions', 'workspace', 'files', 'absent:pane'], pane: 'files', toggle: toggleRightSide },
+  { side: 'left', order: ['absent:pane', 'sessions', 'workspace', 'files'], pane: 'sessions', toggle: toggleLeftSide }
+])('folds and restores the $side column past an unregistered plugin group', ({ order, pane, toggle }) => {
+  $layoutTree.set(split('row', order.map(id => group([id]))))
+
+  toggle()
+  expect(groupOf(pane)?.minimized).toBe(true)
+
+  toggle()
+  expect(groupOf(pane)?.minimized).toBe(false)
+})
+
 describe('positional right-side toggle', () => {
   // User's arrangement: left stack holds sessions+files (dragged), browser
   // column is its own zone on the right of the root row.
@@ -150,6 +163,20 @@ describe('positional left-side toggle', () => {
 
     expect(Boolean(groupOf('sessions')?.minimized)).toBe(true)
     expect(Boolean(groupOf('files')?.minimized)).toBe(false)
+  })
+
+  it('updates the left toggle when its minimized edge pane unregisters', () => {
+    const id = 'plugin:temporary-pane'
+    const unregister = registry.register({ id, area: 'panes', title: id, render: () => null })
+    $layoutTree.set(split('row', [group([id], { minimized: true }), group(['sessions']), group(['workspace'])]))
+
+    try {
+      expect($leftSideOpen.get()).toBe(false)
+    } finally {
+      unregister()
+    }
+
+    expect($leftSideOpen.get()).toBe(true)
   })
 
   // Nothing left of main: the search must never cross main into the right

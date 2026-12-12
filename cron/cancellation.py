@@ -115,10 +115,20 @@ class _CancelEventLike(Protocol):
 class _CombinedCancelEvent:
     """Duck-typed ``threading.Event`` ORing several cancellation sources (fire-claim heartbeat
     ``lost_ownership`` + per-transport events). Workers only call is_set()/set(), so no pump thread.
+
+    ``transport_event``: the drain/transport source, tracked separately so the watchdog loop
+    can distinguish a pure transport cancel (gateway drain) from a genuine fire-claim loss or
+    operator cancel. A transport-only cancel never raises "lost its durable fire claim
+    ownership".
     """
 
-    def __init__(self, *events: Optional[_CancelEventLike]) -> None:
+    def __init__(
+        self,
+        *events: Optional[_CancelEventLike],
+        transport_event: Optional[_CancelEventLike] = None,
+    ) -> None:
         self._events = [event for event in events if event is not None]
+        self._transport_event = transport_event
 
     def is_set(self) -> bool:
         return any(event.is_set() for event in self._events)
@@ -126,6 +136,16 @@ class _CombinedCancelEvent:
     def set(self) -> None:
         for event in self._events:
             event.set()
+
+    @property
+    def non_transport_fired(self) -> bool:
+        """True when any cancel source OTHER than the transport event fired
+        (fire-claim heartbeat miss, operator cancel). False when only the transport
+        cancel (gateway drain) has fired."""
+        return any(
+            event.is_set() for event in self._events
+            if event is not self._transport_event
+        )
 
     @property
     def reason(self) -> Optional[str]:

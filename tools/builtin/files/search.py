@@ -411,14 +411,21 @@ def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
 
 
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
-_REGEX_CR_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\(?:r|x0[dD])")
+# Patterns rg refused under --crlf: they name the CR themselves (``bar\\r$``, ``\\x{0D}``, ``[\\r]``,
+# the old workaround for CRLF files), which rg forbids in that mode. Bounded: cleared when full.
+_CRLF_REFUSED_PATTERNS: set[str] = set()
 
 
 def _rg_crlf_flag(pattern: str) -> str:
     """``--crlf`` so ``$`` also matches before ``\\r\\n``: without it a Windows-line-ending file
-    misses every end-anchored match (``foo$``, ``^$``). A pattern that names the CR itself
-    (``bar\\r$``, the old workaround) keeps the default, because rg refuses ``\\r`` under ``--crlf``."""
-    return "" if "\r" in pattern or _REGEX_CR_ESCAPE_RE.search(pattern) else "--crlf"
+    misses every end-anchored match (``foo$``, ``^$``). A pattern rg refused under it keeps the
+    default flags (see ``_is_crlf_refusal``)."""
+    return "" if pattern in _CRLF_REFUSED_PATTERNS else "--crlf"
+
+
+def _is_crlf_refusal(error: Optional[str]) -> bool:
+    """rg's refusal of a pattern that matches a CR while ``--crlf`` is on."""
+    return bool(error) and 'literal "\\r" is not allowed' in error
 
 
 def _pattern_has_regex_newline(pattern: str) -> bool:
@@ -1505,6 +1512,12 @@ class Searcher:
             "so the regex can match across line boundaries."
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if "--crlf" in cmd_parts and _is_crlf_refusal(result.error):
+            if len(_CRLF_REFUSED_PATTERNS) >= 256:
+                _CRLF_REFUSED_PATTERNS.clear()
+            _CRLF_REFUSED_PATTERNS.add(pattern)  # the probes below then build the same command
+            cmd_parts.remove("--crlf")
+            result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
         return result

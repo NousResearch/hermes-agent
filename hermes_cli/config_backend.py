@@ -236,13 +236,27 @@ class FileBackend:
 
     @staticmethod
     def write_path(path: Path, changes: Changes) -> None:
-        from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
+        import utils
         if changes.document is not None:
-            atomic_roundtrip_yaml_save(path, changes.document, extra_content_on_create=changes.extra_content_on_create)
-        for key, value in changes.set.items():
-            atomic_roundtrip_yaml_update(path, key, value)
-        for key in changes.unset:
-            atomic_roundtrip_yaml_update(path, key, None)
+            utils.atomic_roundtrip_yaml_save(
+                path, changes.document, extra_content_on_create=changes.extra_content_on_create
+            )
+        if changes.set or changes.unset:
+            # Single non-null set or single unset routes through atomic_roundtrip_yaml_update so
+            # existing hooks/mocks on that symbol stay effective; multi-key batches and explicit
+            # YAML-null sets apply in ONE atomic round-trip load + replace.
+            if len(changes.set) == 1 and not changes.unset:
+                ((key, value),) = changes.set.items()
+                if value is not None:
+                    utils.atomic_roundtrip_yaml_update(path, key, value)
+                else:
+                    utils.atomic_roundtrip_yaml_patch(path, set_keys=changes.set)
+            elif len(changes.unset) == 1 and not changes.set:
+                utils.atomic_roundtrip_yaml_update(path, changes.unset[0], None)
+            else:
+                utils.atomic_roundtrip_yaml_patch(
+                    path, set_keys=changes.set, unset_keys=changes.unset
+                )
         drop_other_access(path)
 
     def config_path(self, home: Path) -> Path:

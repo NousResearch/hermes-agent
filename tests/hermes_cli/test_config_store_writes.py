@@ -1,0 +1,227 @@
+"""Tests for key-level writes on ConfigStore (#151791 Step 6) and atomic multi-key YAML patching."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import hermes_yaml as yaml
+import pytest
+
+from hermes_cli import config as cfg
+from hermes_cli import managed_scope
+from hermes_cli.config_backend import (
+    Changes,
+    ConfigIgnoredError,
+    ConfigLockedError,
+    ConfigValueError,
+    write_changes,
+)
+from hermes_cli.config_effective import RootConfigUnavailable
+from hermes_cli.config_store import ConfigLayer, ConfigStore
+
+
+@pytest.fixture
+def isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    ConfigStore.clear_all_caches()
+    yield home
+    ConfigStore.clear_all_caches()
+
+
+def test_patch_keys_single_atomic_write_preserves_comments_and_env_refs(isolated_home, monkeypatch):
+    """Multi-key patch_keys writes once atomically, keeps comments and ${VAR} untouched, and evicts caches."""
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text(
+        "# Top banner comment\n"
+        "model:\n"
+        "  default: old/model  # inline comment\n"
+        "  api_key: ${OPENAI_API_KEY}\n"
+        "display:\n"
+        "  skin: default\n"
+        "  obsolete: drop-me\n",
+        encoding="utf-8",
+    )
+
+    store = ConfigStore.active()
+    # Warm every in-process read cache before patching.
+    assert store.read(ConfigLayer.MERGED)["model"]["default"] == "old/model"
+    assert store.read(ConfigLayer.RAW)["display"]["obsolete"] == "drop-me"
+
+    replace_calls = 0
+    import utils.files as uf
+
+    real_dump = uf._roundtrip_dump
+
+    def counted_dump(*args, **kwargs):
+        nonlocal replace_calls
+        replace_calls += 1
+        return real_dump(*args, **kwargs)
+
+    monkeypatch.setattr(uf, "_roundtrip_dump", counted_dump)
+
+    store.patch_keys(
+        set_keys={"model.default": "new/model", "display.skin": "noir", "webapp.enabled": True},
+        unset_keys=("display.obsolete",),
+    )
+
+    assert replace_calls == 1, "multi-key patch must perform exactly one atomic dump"
+    text = config_path.read_text(encoding="utf-8")
+    assert "# Top banner comment" in text
+    assert "# inline comment" in text
+    assert "${OPENAI_API_KEY}" in text
+
+    reloaded = yaml.safe_load(text)
+    assert reloaded["model"]["default"] == "new/model"
+    assert reloaded["model"]["api_key"] == "${OPENAI_API_KEY}"
+    assert reloaded["display"] == {"skin": "noir"}
+    assert reloaded["webapp"] == {"enabled": True}
+
+    # In-process caches were evicted immediately.
+    assert store.read(ConfigLayer.MERGED)["model"]["default"] == "new/model"
+    assert "obsolete" not in store.read(ConfigLayer.RAW)["display"]
+
+
+def test_set_key_explicit_none_writes_yaml_null_while_unset_removes(isolated_home):
+    """set_key(..., None) stores YAML null (explicit masking); unset_key deletes the key."""
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  skin: noir\n  theme: dark\n", encoding="utf-8")
+
+    store = ConfigStore.active()
+    store.set_key("display.skin", None)
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert "skin" in data["display"]
+    assert data["display"]["skin"] is None
+    assert data["display"]["theme"] == "dark"
+
+    store.unset_key("display.skin")
+    data_after = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert "skin" not in data_after["display"]
+    assert data_after["display"]["theme"] == "dark"
+
+
+def test_unset_key_on_missing_file_does_not_create_empty_config(isolated_home):
+    config_path = isolated_home / "config.yaml"
+    assert not config_path.exists()
+    ConfigStore.active().unset_key("display.skin")
+    assert not config_path.exists()
+
+
+def test_write_changes_file_backend_preserves_explicit_null(isolated_home):
+    """Direct config_backend.write_changes(Changes(set={k: None})) writes null, not delete."""
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  skin: noir\n", encoding="utf-8")
+    write_changes(config_path, Changes(set={"display.skin": None}))
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert "skin" in data["display"] and data["display"]["skin"] is None
+
+
+@pytest.mark.parametrize("bad_key", ["", "   ", " display.skin", ".display", "display.", "display..skin"])
+def test_patch_keys_rejects_invalid_key_paths(isolated_home, bad_key):
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  skin: default\n", encoding="utf-8")
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ConfigValueError):
+        ConfigStore.active().set_key(bad_key, "x")
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_patch_keys_rejects_overlap_between_set_and_unset(isolated_home):
+    with pytest.raises(ConfigValueError, match="both set and unset"):
+        ConfigStore.active().patch_keys(
+            set_keys={"display.skin": "noir"},
+            unset_keys=("display.skin",),
+        )
+
+
+def test_patch_keys_refuses_managed_keys_atomically(isolated_home, tmp_path, monkeypatch):
+    """If ANY key in a multi-key batch is managed, nothing is written."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("display:\n  skin: corp\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  theme: dark\n", encoding="utf-8")
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ConfigLockedError) as exc_info:
+        ConfigStore.active().patch_keys(
+            set_keys={"display.theme": "light", "display.skin": "noir"},
+        )
+    assert exc_info.value.path == "display.skin"
+    assert config_path.read_text(encoding="utf-8") == before
+
+    # Explicit allow_managed=True permits writing when caller intentionally bypasses the guard.
+    ConfigStore.active().set_key("display.theme", "light")
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["theme"] == "light"
+
+
+def test_patch_keys_refuses_ignored_and_corrupt_config(isolated_home, monkeypatch):
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text("display:\n  skin: default\n", encoding="utf-8")
+
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    with pytest.raises(ConfigIgnoredError):
+        ConfigStore.active().set_key("display.skin", "noir")
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG")
+
+    corrupt = "display: [unterminated\n"
+    config_path.write_text(corrupt, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="has a formatting error"):
+        ConfigStore.active().set_key("display.skin", "noir")
+    assert config_path.read_text(encoding="utf-8") == corrupt
+
+
+def test_patch_keys_worker_and_root_isolation(tmp_path, monkeypatch):
+    from agent import safe_worker_policy
+
+    root = tmp_path / "root"
+    named = tmp_path / "named"
+    root.mkdir()
+    named.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(named))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr(safe_worker_policy, "worker_config_snapshot", lambda: {"model": {"default": "frozen"}})
+
+    with pytest.raises(RootConfigUnavailable):
+        ConfigStore.root().set_key("display.skin", "noir")
+    with pytest.raises(PermissionError):
+        ConfigStore.for_home(root).set_key("display.skin", "noir")
+
+
+def test_migrated_callers_preserve_unrelated_sections_and_comments(isolated_home):
+    """write_platform_config_field, plugins_cmd._write_config_value, and webapp_access._write_config
+    all edit only their target keys in place without rewriting unrelated config or comments."""
+    from hermes_cli import plugins_cmd, webapp_access
+
+    config_path = isolated_home / "config.yaml"
+    config_path.write_text(
+        "# Keep my comment\n"
+        "model:\n"
+        "  default: custom/model\n"
+        "  api_key: ${MY_KEY}\n",
+        encoding="utf-8",
+    )
+
+    cfg.write_platform_config_field("telegram", "enabled", True)
+    plugins_cmd._write_config_value("context", "engine", "lcm")
+    webapp_access._write_config(enabled=True, host="127.0.0.1", port=9123, public_url="https://x.test")
+    webapp_access._write_config(enabled=True, host="127.0.0.1", port=9123, public_url="")
+    webapp_access.turn_off()
+
+    text = config_path.read_text(encoding="utf-8")
+    assert "# Keep my comment" in text
+    assert "${MY_KEY}" in text
+    data = yaml.safe_load(text)
+    assert data["platforms"]["telegram"]["enabled"] is True
+    assert data["context"]["engine"] == "lcm"
+    assert data["webapp"]["enabled"] is False
+    assert data["webapp"]["host"] == "127.0.0.1"
+    assert data["webapp"]["port"] == 9123
+    assert "public_url" not in data["webapp"]

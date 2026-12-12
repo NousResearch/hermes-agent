@@ -187,11 +187,14 @@ def _config_str(*keys: str, default: str) -> str:
 
 
 def _write_config_value(section: str, key: str, value: Any) -> None:
-    """Persist ``config[section][key] = value`` to config.yaml (creating the section)."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    config.setdefault(section, {})[key] = value
-    save_config(config)
+    """Persist ``config[section][key] = value`` to config.yaml via key-level write."""
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
+
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"{section}.{key}", value)
 
 
 def _scan_on_install_enabled() -> bool:

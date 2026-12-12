@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import type { DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { Download, Loader2 } from '@/lib/icons'
+import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connections'
 import {
   $managedUpdates,
@@ -78,6 +79,22 @@ export function ManagedUpdatesSection() {
     }
   }
 
+  // The remote update restarts the host's gateway, which can serve other
+  // clients too, so the one-row Update asks first, as Update all does.
+  const confirmAndUpdate = async (connection: DesktopRegistryConnection) => {
+    const confirmed = await confirm({
+      cancelLabel: t.common.cancel,
+      confirmLabel: m.update,
+      description: m.confirmDesc,
+      destructive: true,
+      title: m.confirmTitle(connection.label)
+    })
+
+    if (confirmed) {
+      await runManagedUpdate(connection.id)
+    }
+  }
+
   const receiptLine = (state: ManagedUpdateState): string | null => {
     if (!state.receipt) {
       return null
@@ -114,7 +131,7 @@ export function ManagedUpdatesSection() {
                     <Loader2 className="animate-spin" /> {m.updating}
                   </Button>
                 ) : (
-                  <Button onClick={() => void runManagedUpdate(connection.id)} size="sm">
+                  <Button onClick={() => void confirmAndUpdate(connection)} size="sm">
                     <Download /> {m.update}
                   </Button>
                 )

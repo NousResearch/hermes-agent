@@ -26,6 +26,7 @@ import {
   recoverManagedSshScopes,
   refusedManagedSshUpdate,
   runManagedSshUpdate,
+  terminateManagedSshServe,
   waitForManagedRemoteClearance,
   waitForManagedRemoteUpdate,
   waitForManagedSshBootstrapFence,
@@ -1231,20 +1232,39 @@ test('a live Desktop-owned serve on a macOS remote is a per-row skip, not a batc
   assert.equal(row.error, undefined)
 })
 
-test('a connection attached to the remote host gateway is a per-row skip: Desktop never drains or restarts it', () => {
+test('a connection attached to the remote host gateway updates: it owns no serve to drain, on macOS too', () => {
+  assert.equal(
+    managedSshDrainBlocker([
+      { profile: 'default', state: { gateway: {}, remotePlatform: 'Darwin' } },
+      { profile: 'work', state: { gateway: {}, remotePlatform: 'Linux' } },
+      { profile: 'other', state: null }
+    ]),
+    null
+  )
+
+  // A Desktop-owned serve on the same macOS host still blocks.
   const blocker = managedSshDrainBlocker([
     { profile: 'default', state: { gateway: {}, remotePlatform: 'Darwin' } },
-    { profile: 'work', state: { gateway: {}, remotePlatform: 'Linux' } },
-    { profile: 'other', state: null }
+    { profile: 'work', state: { remotePlatform: 'Darwin' } }
   ])
 
-  assert.equal(blocker?.reason, 'remote-gateway-attached')
-  assert.match(blocker?.message || '', /gateway running on the remote \(default, work\)/)
-  assert.match(blocker?.message || '', /Run `hermes update` on the remote/)
+  assert.equal(blocker?.reason, 'darwin-drain-unsupported')
+  assert.match(blocker?.message || '', /macOS remote \(work\)/)
+})
 
-  const row: any = managedSshUpdateAllRow({ connectionId: 'box' }, refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason))
-  assert.equal(row.skipped, true)
-  assert.equal(row.error, undefined)
+test('terminateManagedSshServe dispatches the exact-terminate by remote platform', async () => {
+  const calls: string[] = []
+  const terminate = {
+    posix: async (_ssh: any, expected: any) => void calls.push(`posix:${expected.pid}`),
+    windows: async (_ssh: any, runtime: any, expected: any) => void calls.push(`windows:${runtime.python}:${expected.pid}`)
+  }
+
+  await terminateManagedSshServe({ remotePlatform: 'Darwin', pid: 1 }, terminate)
+  await terminateManagedSshServe({ remotePlatform: 'Linux', pid: 2 }, terminate)
+  await terminateManagedSshServe({ remotePlatform: 'Windows', pid: 3, pythonPath: 'py' }, terminate)
+  await assert.rejects(terminateManagedSshServe({ remotePlatform: 'Plan9', pid: 4 }, terminate), /Unsupported/)
+
+  assert.deepEqual(calls, ['posix:1', 'posix:2', 'windows:py:3'])
 })
 
 test('macOS remotes with no live serve and Linux remotes still update', () => {

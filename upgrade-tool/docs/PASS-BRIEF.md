@@ -85,6 +85,10 @@ target release, which passes exist and which slots each has.
   withdrawn earlier stay withdrawn on the first condition: inferred project roots differ from
   what Git reports; a board on disk does not prove a dispatcher swept it. A reviewer tests the
   classification before anything else.
+  NOT (c), whatever the policy (the project owner's decisions, 2026-12-12): a change of file
+  permissions is done exactly where a START that the pass models would do it (a), also on a store
+  whose content needs no change, and never as an early side effect of a conversion; a store that
+  only a live action creates (a connection, a request) is not created offline.
   WHICH STARTS COUNT for (a) (the project owner's decision, 2026-12-12): a gateway or scheduler
   start is modelled only where data stored in the installation establishes one (the launch
   premise of `docs/catalogue/gateway.md` and `cron.md`); never an assumed default-home boot.

@@ -58,11 +58,26 @@ class TestFatalNotifyIsDetached:
         monkeypatch.setattr(adapter, "_notify_fatal_error", fake_notify)
         monkeypatch.setattr(adapter, "_stop_sidecar", lambda: _noop())
 
-        async def degraded(_path: str, _payload: dict[str, Any]) -> dict[str, Any]:
-            return {"stream": {"ok": False, "state": "degraded", "degradedForMs": 4000,
-                               "lastIssue": "stream persistently failing"}}
+        class _HealthResp:
+            status_code = 200
+            text = ""
 
-        monkeypatch.setattr(adapter, "_sidecar_call", degraded)
+            @staticmethod
+            def json() -> dict[str, Any]:
+                return {"ok": True, "stream": {"ok": False, "state": "degraded",
+                        "degradedForMs": 4000, "lastIssue": "stream persistently failing"}}
+
+        class _HealthClient:
+            async def post(self, url: str, *args: Any, **kwargs: Any) -> _HealthResp:
+                assert url.endswith("/healthz")
+                return _HealthResp()
+
+            async def aclose(self) -> None:  # disconnect() closes the shared client
+                return None
+
+        # The health poll reuses the loop-local client (#165308); top-level
+        # ok=True keeps the payload a valid sidecar envelope.
+        adapter._http_client = _HealthClient()  # type: ignore[assignment]
 
         health = asyncio.create_task(adapter._monitor_sidecar_health())
         adapter._sidecar_health_task = health

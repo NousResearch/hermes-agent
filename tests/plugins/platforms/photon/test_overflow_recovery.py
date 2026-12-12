@@ -274,17 +274,26 @@ async def test_degraded_stream_health_raises_retryable_fatal(
     adapter._inbound_running = True
     adapter._sidecar_health_interval = 0.0
 
-    async def _fake_call(path: str, payload: dict[str, Any]) -> Any:
-        assert path == "/healthz"
-        return {
-            "ok": True,
-            "stream": {
-                "ok": False,
-                "state": "degraded",
-                "degradedForMs": 120000,
-                "lastIssue": "[spectrum.stream] stream interrupted; reconnecting",
-            },
-        }
+    class _HealthResp:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {
+                "ok": True,
+                "stream": {
+                    "ok": False,
+                    "state": "degraded",
+                    "degradedForMs": 120000,
+                    "lastIssue": "[spectrum.stream] stream interrupted; reconnecting",
+                },
+            }
+
+    class _HealthClient:
+        async def post(self, url: str, *args: Any, **kwargs: Any) -> _HealthResp:
+            assert url.endswith("/healthz")  # health poll hits /healthz
+            return _HealthResp()
 
     notified: list[bool] = []
 
@@ -292,7 +301,9 @@ async def test_degraded_stream_health_raises_retryable_fatal(
         notified.append(True)
         adapter._inbound_running = False
 
-    monkeypatch.setattr(adapter, "_sidecar_call", _fake_call)
+    # The health poll now reuses the adapter's loop-local client instead of
+    # _sidecar_call (which builds a fresh AsyncClient per call — #165308).
+    adapter._http_client = _HealthClient()  # type: ignore[assignment]
     monkeypatch.setattr(adapter, "_notify_fatal_error", _fake_notify)
 
     await adapter._monitor_sidecar_health()

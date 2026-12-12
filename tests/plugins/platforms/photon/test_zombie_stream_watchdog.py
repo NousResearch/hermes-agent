@@ -184,19 +184,32 @@ async def test_monitor_surfaces_zombie_suspected_without_fatal(
 
     polls = 0
 
-    async def _fake_call(path: str, payload: dict[str, Any]) -> Any:
-        nonlocal polls
-        assert path == "/healthz"
-        polls += 1
-        if polls >= 2:
-            adapter._inbound_running = False
-        return _healthz_payload(
-            silentForMs=1_200_000,
-            lastProbeOutcome="alive",
-            zombieSuspected=True,
-        )
+    class _HealthResp:
+        status_code = 200
+        text = ""
 
-    monkeypatch.setattr(adapter, "_sidecar_call", _fake_call)
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _HealthClient:
+        async def post(self, url: str, *args: Any, **kwargs: Any) -> _HealthResp:
+            nonlocal polls
+            assert url.endswith("/healthz")
+            polls += 1
+            if polls >= 2:
+                adapter._inbound_running = False
+            return _HealthResp(_healthz_payload(
+                silentForMs=1_200_000,
+                lastProbeOutcome="alive",
+                zombieSuspected=True,
+            ))
+
+    # The health poll reuses the loop-local client; _sidecar_call (fresh client
+    # per call) is reserved for cross-loop worker-thread sends (#165308).
+    adapter._http_client = _HealthClient()  # type: ignore[assignment]
 
     with caplog.at_level("WARNING"):
         await adapter._monitor_sidecar_health()

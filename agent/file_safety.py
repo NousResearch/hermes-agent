@@ -22,7 +22,7 @@ from hermes_cli.home_data_layout import (
 from hermes_platform.host.facts import os_family
 
 
-# The bundled google-workspace skill's OAuth stores at the HERMES_HOME root: the live refresh token,
+# The google-workspace skill's OAuth stores at the HERMES_HOME root: the live refresh token,
 # the OAuth client secret and the in-flight PKCE exchange state. Only the skill's own scripts touch
 # them (direct file I/O, never through these guards); terminal_backends.credential_files still mounts the two
 # the skill declares in required_credential_files.

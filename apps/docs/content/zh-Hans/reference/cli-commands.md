@@ -831,8 +831,8 @@ hermes skills install https://example.com/SKILL.md --name my-skill        # fron
 hermes skills check
 hermes skills update
 hermes skills config
-hermes skills reset google-workspace
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya
+hermes skills reset himalaya --restore --yes
 ```
 
 注意：

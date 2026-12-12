@@ -1241,6 +1241,12 @@ class Pnpm(BinaryPackage):
     on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `hermes dashboard` fetches pnpm to build the web UI"}
     build_only = True  # only the image's frontend build stages run it; the runtime ships prebuilt UIs
 
+    def is_optional(self, target: str) -> bool:
+        from pm.paths import repo_root, sealed_steward
+
+        # The Docker runtime ships the built frontends. Only its build stages use pnpm.
+        return super().is_optional(target) or sealed_steward(repo_root()) == "docker"
+
     def fetch_urls(self, version: str, target: str) -> list[str]:
         exe = self.exe_platforms.get(target, target)
         return [f"https://registry.npmjs.org/@pnpm/exe.{exe}/-/exe.{exe}-{version}.tgz",

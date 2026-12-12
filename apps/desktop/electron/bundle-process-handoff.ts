@@ -3,6 +3,7 @@
  * used by Stable bundled Desktop upgrade/migration handoffs (HACORE-860).
  */
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -387,7 +388,7 @@ export function rewriteSystemdBundlePayloadPaths(
 const PRIVATE_LAUNCHER_REL = 'hermes-agent/.hermes/bin/hermes'
 const SYSTEMD_EXEC_LINE = /^\s*(?:ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopPost|ExecReload)=/
 /** The switch scripts/build/launchers.py's posix_launcher ships in `<payload>/bin/hermes`. */
-const SHIPPED_RUN_MODULE_SWITCH = '= --run-module ]'
+const SHIPPED_RUN_MODULE_SWITCH = /=[ \t]+(['"]?)--run-module\1[ \t]+\]/
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -441,7 +442,7 @@ function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): 
 
     fs.accessSync(publicExe, fs.constants.X_OK)
 
-    if (usesRunModule && !fs.readFileSync(publicExe, 'utf8').includes(SHIPPED_RUN_MODULE_SWITCH)) {
+    if (usesRunModule && !SHIPPED_RUN_MODULE_SWITCH.test(fs.readFileSync(publicExe, 'utf8'))) {
       return { error: `${publicExe} does not support --run-module` }
     }
   } catch (error) {
@@ -451,57 +452,46 @@ function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): 
   return { text: lines.join('\n') }
 }
 
-/**
- * Put `before` back if `unitPath` still holds our rewrite (whole or a partial write of it). A unit
- * whose bytes are anything else (a concurrent user edit) is left alone.
- */
-async function restoreUnitIfOurs(
-  unit: { unitPath: string; name: string; before: string; after: string },
-  log: (message: string) => void
-): Promise<void> {
+type UnitRewrite = { unitPath: string; name: string; before: string; after: string }
+
+// Unlike an in-place save, a failed write must never expose a partial unit to systemd.
+async function replaceUnit(unitPath: string, expected: string, replacement: string): Promise<void> {
+  const { mode } = await fs.promises.stat(unitPath)
+  const temp = path.join(path.dirname(unitPath), `.hermes-unit-${randomUUID()}.tmp`)
+  const handle = await fs.promises.open(temp, 'wx', 0o600)
+
   try {
-    const current = await fs.promises.readFile(unit.unitPath, 'utf8')
-
-    if (current === unit.before) {
-      return
+    try {
+      await fs.promises.writeFile(handle, replacement, 'utf8')
+      await handle.chmod(mode & 0o777)
+      await handle.sync()
+    } finally {
+      await handle.close()
     }
 
-    if (!unit.after.startsWith(current)) {
-      log(`[install] systemd unit ${unit.name} changed since rewrite; not restoring it`)
-
-      return
+    // Check after staging: even a strict prefix can be a user's edit.
+    if ((await fs.promises.readFile(unitPath, 'utf8')) !== expected) {
+      throw new Error('unit changed; leaving it untouched')
     }
 
-    await fs.promises.writeFile(unit.unitPath, unit.before, 'utf8')
+    await fs.promises.rename(temp, unitPath)
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+async function restoreUnitIfOurs(unit: UnitRewrite, log: (message: string) => void): Promise<void> {
+  try {
+    await replaceUnit(unit.unitPath, unit.after, unit.before)
     log(`[install] restored systemd unit ${unit.name}; will retry next launch`)
   } catch (error) {
     log(`[install] could not restore systemd unit ${unit.name}: ${String(error)}`)
   }
 }
 
-/**
- * daemon-reload failed: systemd still holds the old units. Put back each unit's prior bytes so disk
- * matches what systemd loaded and the next launch retries the rewrite and reload.
- */
-/** Write a unit rewrite; a failed write may leave part of it behind, so the prior bytes go back first. */
-async function writeRewrittenUnit<T extends { unitPath: string; name: string; before: string; after: string }>(
-  unit: T,
-  log: (message: string) => void
-): Promise<T> {
-  try {
-    await fs.promises.writeFile(unit.unitPath, unit.after, 'utf8')
-  } catch (error) {
-    await restoreUnitIfOurs(unit, log)
-    throw error
-  }
-
-  return unit
-}
-
-async function restoreUnreloadedUnits(
-  written: Array<{ unitPath: string; name: string; before: string; after: string }>,
-  log: (message: string) => void
-): Promise<void> {
+/** Restore the prior bytes so the next launch retries the rewrite and reload. */
+async function restoreUnreloadedUnits(written: UnitRewrite[], log: (message: string) => void): Promise<void> {
   for (const unit of written) {
     await restoreUnitIfOurs(unit, log)
   }
@@ -573,7 +563,7 @@ export async function refreshLinuxBundledGatewayService(
   let failedAny = false
   // Units this call rewrote: their prior bytes are restored if systemd never reloads them, so the
   // next launch (upgrade or active repair) sees the same pending rewrite and reloads again.
-  const written: Array<{ unitPath: string; name: string; before: string; after: string }> = []
+  const written: UnitRewrite[] = []
 
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.startsWith('hermes-gateway') || !entry.name.endsWith('.service')) {
@@ -613,7 +603,8 @@ export async function refreshLinuxBundledGatewayService(
       rewritten = retargeted.text
 
       if (rewritten !== text) {
-        written.push(await writeRewrittenUnit({ unitPath, name: entry.name, before: text, after: rewritten }, opts.log))
+        await replaceUnit(unitPath, text, rewritten)
+        written.push({ unitPath, name: entry.name, before: text, after: rewritten })
         opts.log(`[install] updated systemd unit ${entry.name} to ${newPayloadRoot}`)
       }
     } catch (error) {

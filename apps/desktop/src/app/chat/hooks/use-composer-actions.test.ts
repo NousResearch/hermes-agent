@@ -290,9 +290,30 @@ describe('extractDroppedFiles', () => {
     await expect(stageDroppedFilePath(result[0]!)).rejects.toThrow("Folders can't be attached by dropping them")
   })
 
+  it('keeps each browser image once when items and files expose different File objects', () => {
+    // Two separate images may have the same name and size. Only the two views of each slot overlap.
+    const transfer = stubTransfer([
+      { path: 'image.png', isDirectory: false },
+      { path: 'image.png', isDirectory: false }
+    ])
+    stubBridge(transfer)
+    const originals = Array.from(transfer.items, item => item.getAsFile()!)
+    vi.spyOn(transfer.files, 'item').mockImplementation(index => {
+      const file = originals[index]
+
+      return file ? new File([file], file.name, { lastModified: file.lastModified + 10, type: file.type }) : null
+    })
+
+    const dropped = extractDroppedFiles(transfer)
+
+    expect(dropped).toHaveLength(2)
+    expect(dropped[0]?.file).toBe(originals[0])
+    expect(dropped[1]?.file).toBe(originals[1])
+  })
+
   it('does not duplicate a folder that appears in both items and files', () => {
     // Chromium lists a dropped folder in transfer.files too (as a size-0 File);
-    // the items pass claims its path first so the files fallback skips it.
+    // the items view carries the directory flag for that file slot.
     const transfer = stubTransfer([{ path: '/abs/project', isDirectory: true }]) as DataTransfer & {
       _pathByFile: Map<File, string>
     }

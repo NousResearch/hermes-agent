@@ -1101,6 +1101,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       desktopReadAloudTitle: string
       desktopReadAloudDesc: string
       showOptions: string
+      timeoutUnitLabel: string
+      timeoutUnitMinutes: string
+      timeoutUnitSeconds: string
     }
     hudModifier: {
       title: string

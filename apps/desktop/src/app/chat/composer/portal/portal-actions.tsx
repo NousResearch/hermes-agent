@@ -1,3 +1,5 @@
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
@@ -9,6 +11,7 @@ import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { sendButtonDisabled } from '../paused-reply'
+import { useTouchSendTap } from '../touch-send-tap'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -52,6 +55,35 @@ export function PortalPrimaryActions({
 }: PortalPrimaryActionsProps) {
   const { t } = useI18n()
   const c = t.composer
+  const touchSend = useTouchSendTap(() => recordAction('composer.send', 'click'))
+
+  // The primary slot is one React element in every state: after a touch send
+  // submits, React re-renders Stop (or Talk) into the same DOM button, and the
+  // trailing click would act on it. Drop that click — it belongs to the send.
+  const primaryClick = (event: ReactMouseEvent<HTMLButtonElement>, act: () => void) => {
+    if (touchSend.swallowTrailingClick(event)) {
+      return
+    }
+
+    act()
+  }
+
+  const touchPress = {
+    onPointerCancel: touchSend.onPointerCancel,
+    onPointerDown: touchSend.onPointerDown,
+    onPointerUp: touchSend.onPointerUp
+  }
+
+  // Only Send cancels its press default: it has the pointerup submit as a
+  // fallback if the canceled press costs the click. Stop and Talk have no such
+  // fallback, so their pointerdown must leave the click path untouched.
+  const sendPress = {
+    ...touchPress,
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      keepEditorFocus(event)
+      touchSend.onPointerDown(event)
+    }
+  }
 
   return (
     <>
@@ -96,10 +128,15 @@ export function PortalPrimaryActions({
             aria-label={c.stop}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-stop')}
             disabled={disabled}
-            onClick={() => {
-              recordAction('composer.cancel', 'click')
-              onStop()
-            }}
+            onClick={event =>
+              primaryClick(event, () => {
+                recordAction('composer.cancel', 'click')
+                onStop()
+              })
+            }
+            onPointerCancel={touchPress.onPointerCancel}
+            onPointerDown={touchPress.onPointerDown}
+            onPointerUp={touchPress.onPointerUp}
             type="button"
           >
             <Square className={cn('fill-current', iconSize.sm)} />
@@ -116,8 +153,11 @@ export function PortalPrimaryActions({
             aria-label={c.send}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-send')}
             disabled={sendButtonDisabled(disabled, canSubmit)}
-            onClick={() => recordAction('composer.send', 'click')}
+            onClick={event => primaryClick(event, () => recordAction('composer.send', 'click'))}
             onMouseDown={keepEditorFocus}
+            onPointerCancel={sendPress.onPointerCancel}
+            onPointerDown={sendPress.onPointerDown}
+            onPointerUp={sendPress.onPointerUp}
             type="submit"
           >
             <Codicon name="arrow-up" size="1rem" />
@@ -134,10 +174,15 @@ export function PortalPrimaryActions({
             aria-label={c.talkToHermes}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-talk')}
             disabled={disabled}
-            onClick={() => {
-              recordAction('composer.voice', 'click')
-              onStartConversation()
-            }}
+            onClick={event =>
+              primaryClick(event, () => {
+                recordAction('composer.voice', 'click')
+                onStartConversation()
+              })
+            }
+            onPointerCancel={touchPress.onPointerCancel}
+            onPointerDown={touchPress.onPointerDown}
+            onPointerUp={touchPress.onPointerUp}
             type="button"
           >
             <AudioLines className={iconSize.sm} />

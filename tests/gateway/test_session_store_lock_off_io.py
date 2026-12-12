@@ -251,7 +251,7 @@ def test_stale_turn_marker_candidate_cannot_overwrite_concurrent_route_replaceme
         with store._lock:
             store._entries[key] = SessionEntry(session_key=key, session_id="sid-replacement", created_at=now, updated_at=now, origin=source)
             data = store._routing_data_locked()
-            gen = store._next_routing_generation_locked()
+            gen = store._state.next_generation_locked()
         store._persist_routing_data(data, gen)
     finally:
         release_window.set()
@@ -289,7 +289,7 @@ def test_publish_external_route_fence_folds_cleanly_into_delayed_full_save(tmp_p
 
     with store._lock:
         older_snapshot = store._routing_data_locked()
-        older_gen = store._next_routing_generation_locked()
+        older_gen = store._state.next_generation_locked()
 
     store.publish_external_route(new_entry)
     store._persist_routing_data(older_snapshot, older_gen)
@@ -438,7 +438,7 @@ def test_route_publication_never_waits_on_worker_io_locks(owner):
     holding, release = threading.Event(), threading.Event()
 
     def stalled_worker():
-        with store._key_write_lock(key), store._save_lock:
+        with store._state.key_write_lock(key), store._save_lock:
             holding.set()
             release.wait(10.0)
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
+import os
 import random
 import re
 import secrets
@@ -734,6 +736,195 @@ def _refuse_dead_board_resurrection(path: Path, board: Optional[str]) -> None:
         raise ValueError(f"kanban board {slug!r} does not exist; create it with `hermes kanban boards create {slug}`")
 
 
+
+def _board_lifecycle_lock_path(db_path: Path) -> Optional[Path]:
+    """Stable POSIX lock outside a named board directory so rename cannot move it."""
+    if _kb._IS_WINDOWS or db_path.name != "kanban.db":
+        return None
+    parent = db_path.absolute().parent
+    root = _kb.boards_root().absolute()
+    if parent.parent != root:
+        return None
+    try:
+        slug = _kb._normalize_board_slug(parent.name)
+    except ValueError:
+        return None
+    if not slug or slug == _kb.DEFAULT_BOARD:
+        return None
+    return root / f".{slug}.lifecycle.lock"
+
+
+class _BoardConnectionLease:
+    """SQLite owns the callback until connection close, including GC-only close."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __call__(self):
+        return None
+
+    def __del__(self):
+        self.handle.close()
+
+
+_BOARD_REMOVAL_OVERRIDE_ENV = "HERMES_KANBAN_BOARD_REMOVAL_OVERRIDE"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _board_lifecycle_registry_path(lock_path: Path) -> Path:
+    """Holder registry beside the lock file: one record per live SH holder."""
+    return lock_path.with_suffix(".holders")
+
+
+def _board_removal_override_requested() -> bool:
+    return os.environ.get(_BOARD_REMOVAL_OVERRIDE_ENV, "").strip().lower() in _TRUTHY
+
+
+def _record_board_lock_holder(lock_path: Path) -> Optional[Path]:
+    """Record this process as a holder *before* taking LOCK_SH.
+
+    A holder that loses the race to a removal fence never blocks it, so writing
+    first can only add an entry for a process the fence was about to refuse
+    anyway; writing after would leave a window where a refused fence names
+    nobody. Any failure degrades to "no record", never to "no connection".
+    """
+    try:
+        registry = _board_lifecycle_registry_path(lock_path)
+        registry.mkdir(parents=True, exist_ok=True)
+        record = registry / f"{os.getpid()}-{secrets.token_hex(8)}.json"
+        record.write_text(
+            json.dumps({"pid": os.getpid(), "since": time.time()}), encoding="utf-8"
+        )
+        return record
+    except OSError:
+        return None
+
+
+def _forget_board_lock_holder(record: Optional[Path]) -> None:
+    if record is None:
+        return
+    try:
+        record.unlink()
+    except OSError:
+        pass
+
+
+def _board_lock_holders(lock_path: Path) -> list[tuple[int, float]]:
+    """Every live SH holder recorded beside *lock_path*, oldest first.
+
+    Several holders coexist by design (gateway, dashboard, workers), so this
+    never collapses them into one slot. Records left by a crashed process lose
+    their flock to the kernel and are pruned here rather than reported.
+    """
+    registry = _board_lifecycle_registry_path(lock_path)
+    try:
+        entries = sorted(registry.iterdir())
+    except OSError:
+        return []
+    holders: list[tuple[int, float]] = []
+    for entry in entries:
+        try:
+            raw = json.loads(entry.read_text(encoding="utf-8"))
+            pid, since = int(raw["pid"]), float(raw["since"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            _forget_board_lock_holder(entry)
+            continue
+        except OSError:  # alive but not ours (EPERM): still a real holder
+            pass
+        holders.append((pid, since))
+    return sorted(holders, key=lambda holder: holder[1])
+
+
+def _describe_board_lock_holders(slug: str, holders: list[tuple[int, float]]) -> str:
+    if holders:
+        who = ", ".join(
+            f"pid {pid} since {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))}"
+            for pid, since in holders
+        )
+        detail = f"{len(holders)} holder{'s' if len(holders) > 1 else ''}: {who}"
+    else:
+        # A holder predating the registry, or a non-Core flock on the lock file.
+        detail = "holder pid unknown: no live holder recorded"
+    return (
+        f"board {slug!r} has active SQLite connections ({detail}); "
+        f"close writers and retry ({_BOARD_REMOVAL_OVERRIDE_ENV}=1 removes anyway)"
+    )
+
+
+class _BoardLifecycleLease:
+    """One LOCK_SH hold plus the registry record that makes it nameable."""
+
+    def __init__(self, handle, record: Optional[Path]):
+        self.handle = handle
+        self.record = record
+
+    def close(self) -> None:
+        # Drop the record first: naming a holder that has already released is
+        # the same wrong-process failure as never recording it at all.
+        _forget_board_lock_holder(self.record)
+        self.record = None
+        self.handle.close()
+
+
+def _acquire_board_connection_lease(path: Path):
+    lock_path = _board_lifecycle_lock_path(path)
+    if lock_path is None:
+        return None
+    import fcntl
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Record before taking the lock so a refusal never misses a live holder, but
+    # never leave that record behind if the open or the flock fails: a holder
+    # that cannot exist would be named as the reason removal is refused.
+    record = _record_board_lock_holder(lock_path)
+    handle = None
+    try:
+        handle = lock_path.open("a+b")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        _forget_board_lock_holder(record)
+        raise
+    return _BoardLifecycleLease(handle, record)
+
+
+@contextlib.contextmanager
+def board_removal_fence(slug: str):
+    """Refuse removal while any Core connection to this named board is alive.
+
+    POSIX only: on Windows the fence yields unconditionally and the OS refusal
+    (sharing violation on the directory rename / db file) is the whole guard.
+    Readers that open the database without :func:`connect` -- the gateway
+    session watcher, turn recovery, notify, workspace probing and
+    ``kanban_transfer``'s ``backup()`` snapshot -- take no SH lock, so they are
+    not fenced here by design.
+    """
+    lock_path = _board_lifecycle_lock_path(_kb.board_dir(slug) / "kanban.db")
+    if lock_path is None:  # Windows already refuses rename/delete of open SQLite files.
+        yield
+        return
+    import fcntl
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            holders = _board_lock_holders(lock_path)
+            message = _describe_board_lock_holders(slug, holders)
+            if not _board_removal_override_requested():
+                raise ValueError(message) from None
+            # Logged escape hatch: the holder may be wedged beyond recovery and
+            # removing anyway is still better than telling the user to restart
+            # the gateway. Removal proceeds without LOCK_EX.
+            _kb._log.warning("%s; removing anyway at user request", message)
+        yield
+
 def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> sqlite3.Connection:
     """Open (and initialize if needed) the kanban DB. WAL is (re)enabled on
     every connection so a re-created file stays robust; the first connection
@@ -742,6 +933,31 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     :func:`kanban_db_path` (``HERMES_KANBAN_DB`` -> ``HERMES_KANBAN_BOARD`` ->
     ``<root>/kanban/current`` -> ``default``)."""
     path = db_path if db_path is not None else _kb.kanban_db_path(board=board)
+    # A fenced descendant reads with ``?mode=ro`` and cannot mutate the board, so
+    # the lease buys it nothing while costing it two things: ``lock_path.open("a+b")``
+    # raises ``EROFS``/``PermissionError`` under a read-only mount, turning a
+    # permitted read into a failure, and it registers a *writer* holder for a
+    # reader. Removal of that board is fenced by its owner (kvnloo review, #165895).
+    from agent.delegation_context import kanban_path_is_fenced
+
+    lease = None if kanban_path_is_fenced(path) else _acquire_board_connection_lease(path)
+    try:
+        conn = _connect_unleased(path, board=board)
+        if lease is not None:
+            try:
+                # SQLite releases this callback only after closing the DB handle.
+                conn.create_function("_hermes_board_lifecycle_lease", 0, _BoardConnectionLease(lease))
+            except BaseException:
+                conn.close()
+                raise
+            lease = None
+        return conn
+    finally:
+        if lease is not None:
+            lease.close()
+
+
+def _connect_unleased(path: Path, *, board: Optional[str]) -> sqlite3.Connection:
     from agent.delegation_context import kanban_path_is_fenced
     if kanban_path_is_fenced(path):
         # Reads must not enter schema/backfill write transactions. Never create a

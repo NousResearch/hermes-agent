@@ -3721,6 +3721,10 @@ _MAIL_DRAIN_1_0_0 = (
     Slot('cron-mail-settle-suppression', None, '1.0.0'),
 )
 
+_JOBS_DESKTOP_1_0_0 = (
+    Slot('jobs-pause-legacy-bot-routines', None, '1.0.0'),
+)
+
 _JOBS_REDACT_1_0_0 = (
     Slot('jobs-scrub-retained-errors', None, '1.0.0'),
 )
@@ -5788,7 +5792,7 @@ PLANS = {
         'mail-drain': _MAIL_DRAIN_1_0_0,
         'jobs-load': _JOBS_LOAD_0_21_6,
         'jobs-scan': _JOBS_SCAN_0_22_6,
-        'jobs-desktop': _JOBS_DESKTOP_0_21_3,
+        'jobs-desktop': _JOBS_DESKTOP_1_0_0,
         'jobs-redact': _JOBS_REDACT_1_0_0,
         'suggestions-save': _SUGGESTIONS_SAVE_0_21_6,
         'notify-identity': _NOTIFY_IDENTITY_0_21_4,
@@ -5869,7 +5873,7 @@ PLANS = {
         'mail-drain': _MAIL_DRAIN_1_0_0,
         'jobs-load': _JOBS_LOAD_0_21_6,
         'jobs-scan': _JOBS_SCAN_0_22_6,
-        'jobs-desktop': _JOBS_DESKTOP_0_21_3,
+        'jobs-desktop': _JOBS_DESKTOP_1_0_0,
         'jobs-redact': _JOBS_REDACT_1_0_0,
         'suggestions-save': _SUGGESTIONS_SAVE_0_21_6,
         'notify-identity': _NOTIFY_IDENTITY_0_21_4,
@@ -5950,7 +5954,7 @@ PLANS = {
         'mail-drain': _MAIL_DRAIN_1_0_0,
         'jobs-load': _JOBS_LOAD_0_21_6,
         'jobs-scan': _JOBS_SCAN_0_22_6,
-        'jobs-desktop': _JOBS_DESKTOP_0_21_3,
+        'jobs-desktop': _JOBS_DESKTOP_1_0_0,
         'jobs-redact': _JOBS_REDACT_1_0_0,
         'suggestions-save': _SUGGESTIONS_SAVE_0_21_6,
         'notify-identity': _NOTIFY_IDENTITY_0_21_4,

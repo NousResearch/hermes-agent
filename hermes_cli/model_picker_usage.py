@@ -35,11 +35,12 @@ def monthly_usage_payload() -> dict:
     usage: dict = {"unavailable": True}
     if snapshot and snapshot.available and snapshot.windows:
         window = snapshot.windows[0]
-        usage = {
-            "windows": [{"label": window.label, "used_percent": window.used_percent,
-                         "resets_at": window.reset_at.isoformat() if window.reset_at else None}],
-            "model_shares": [{"model_id": model, "percent": share} for model, share in snapshot.model_shares],
-        }
+        if window.used_percent is not None and math.isfinite(window.used_percent):
+            usage = {
+                "windows": [{"label": window.label, "used_percent": window.used_percent,
+                             "resets_at": window.reset_at.isoformat() if window.reset_at else None}],
+                "model_shares": [{"model_id": model, "percent": share} for model, share in snapshot.model_shares],
+            }
     return {"providers": [{"slug": slug, "name": "Google AI Ultra", "models": [], "usage": usage}]}
 
 

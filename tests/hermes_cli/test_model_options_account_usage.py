@@ -81,3 +81,23 @@ def test_monthly_usage_is_opt_in_single_login_and_normalized(monkeypatch):
     monkeypatch.setattr(auth, "read_credential_pool", lambda: {slug: [{}, {}]})
     assert not build_model_options_payload(ctx, picker_usage=True)["providers"]
     assert len(calls) == 2
+
+
+def test_monthly_usage_requires_finite_percent_on_the_wire(monkeypatch):
+    from hermes_cli.model_picker_usage import monthly_usage_payload
+    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+
+    slug = "google-ai-ultra"
+    monkeypatch.setattr("hermes_cli.auth.read_credential_pool", dict)
+    for used in (None, float("nan"), float("inf"), float("-inf"), 0.0):
+        snapshot = AccountUsageSnapshot(
+            slug, "test", datetime.now(UTC), windows=(AccountUsageWindow("Monthly allowance", used),),
+        )
+        monkeypatch.setitem(account_usage._USAGE_FETCHERS, slug, lambda *_, snap=snapshot: snap)
+        payload = monthly_usage_payload()
+        ModelOptionsResult.model_validate(payload)
+        usage = payload["providers"][0]["usage"]
+        if used == 0.0:
+            assert usage["windows"][0]["used_percent"] == 0.0
+        else:
+            assert usage == {"unavailable": True}

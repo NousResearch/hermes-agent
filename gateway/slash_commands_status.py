@@ -382,9 +382,12 @@ class GatewayStatusCommandsMixin:
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
         if fields["provider"] == "google-ai-ultra":
-            from hermes_cli.status_report import allowance_status_lines
-            with self._profile_scope_for_source(source):
-                lines += await asyncio.to_thread(allowance_status_lines, fields["provider"])
+            def allowance_lines() -> list[str]:
+                from hermes_cli.status_report import allowance_status_lines
+                with self._profile_scope_for_source(source):
+                    return allowance_status_lines(fields["provider"])
+
+            lines += await asyncio.to_thread(allowance_lines)
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
 

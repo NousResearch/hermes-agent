@@ -694,6 +694,44 @@ describe('AppContextMenu', () => {
     expect(item('Select all').getAttribute('data-disabled')).toBeNull()
   })
 
+  // A selection on plain text (a message body) hands off to Google beside Copy.
+  it('searches the selected text in Google', async () => {
+    installBridge()
+    mountMenu()
+    const host = attach('<p>the quick brown fox</p>')
+    const selection = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue({ toString: () => 'the quick brown fox' } as unknown as Selection)
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+
+    fireEvent.click(await screen.findByText('Search Google for “the quick brown fox”'))
+
+    expect(desktopWindow.hermesDesktop?.openExternal).toHaveBeenCalledWith(
+      'https://www.google.com/search?q=the%20quick%20brown%20fox'
+    )
+    selection.mockRestore()
+  })
+
+  // The query clamp must not leave half a surrogate pair for encodeURIComponent to throw on.
+  it('clamps a long selection without splitting an emoji', async () => {
+    installBridge()
+    mountMenu()
+    const host = attach('<p>long text</p>')
+    const selection = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue({ toString: () => `${'a'.repeat(511)}😀` } as unknown as Selection)
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+
+    fireEvent.click(await screen.findByText(`Search Google for “${'a'.repeat(32)}…”`))
+
+    expect(desktopWindow.hermesDesktop?.openExternal).toHaveBeenCalledWith(
+      `https://www.google.com/search?q=${'a'.repeat(511)}`
+    )
+    selection.mockRestore()
+  })
+
   it('enables cut and copy when the field has a selection', async () => {
     installBridge()
     mountMenu()

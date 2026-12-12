@@ -5222,7 +5222,8 @@ export const esOverrides = {
     page: {
       copyPageUrl: 'Copiar URL de la página',
       inspectElement: 'Inspeccionar elemento'
-    }
+    },
+    searchWeb: text => `Buscar ${text} en Google`
   },
   assistant: {
     thread: {

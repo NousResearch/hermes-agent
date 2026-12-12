@@ -121,9 +121,16 @@ def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str,
         )
         agent._delegated_mcp_lease = lease
         cl._notify_stdio_lease_set(agent, lease)
+        # A delegated runtime thread takes no api_content sidecar and keeps every input, so only
+        # the spoken-reply note rides it (the reply must be brief); per-turn pre_llm_call context
+        # would pile up there.
+        user_input = s.user_message
+        spoken_reply_note = getattr(s, "_spoken_reply_note", None)
+        if isinstance(user_input, str) and spoken_reply_note:
+            user_input = f"{user_input}\n\n{spoken_reply_note}"
         delegated_result = spec.run_turn(
             agent,
-            user_message=s.user_message,
+            user_message=user_input,
             original_user_message=s.original_user_message,
             messages=s.messages,
             effective_task_id=s.effective_task_id,

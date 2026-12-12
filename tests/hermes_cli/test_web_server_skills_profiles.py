@@ -278,3 +278,38 @@ class TestProfileScopedHubActions:
         # ambient one it would inherit from a selector-less argv.
         env = _web_server_gateway._profile_action_environment(calls[0])
         assert env["HERMES_HOME"] == str(isolated_profiles["default"])
+
+    def test_profile_action_env_under_multiplex_with_passthrough_secret(
+        self, isolated_profiles, monkeypatch
+    ):
+        """Spawning a profile-scoped action (such as ``POST /api/skills/hub/install``)
+        on a multiplexed gateway must not fail closed with ``UnscopedSecretError``
+        when ``os.environ`` holds a ``terminal.env_passthrough`` secret, and must
+        never leak the launch profile's value into another profile's child env."""
+        from agent.secret_scope import is_multiplex_active, set_multiplex_active
+        from terminal_backends.env_passthrough import (
+            clear_env_passthrough,
+            register_env_passthrough,
+        )
+
+        monkeypatch.setenv("NOTION_API_KEY", "launch-notion-secret")
+        (isolated_profiles["default"] / ".env").write_text(
+            "NOTION_API_KEY=launch-notion-secret\n", encoding="utf-8"
+        )
+        register_env_passthrough(["NOTION_API_KEY"])
+        prev_multiplex = is_multiplex_active()
+        set_multiplex_active(True)
+        try:
+            alpha_env = _web_server_gateway._profile_action_environment(
+                ["-p", "worker_alpha", "skills", "install", "official/demo", "--yes"]
+            )
+            assert alpha_env["HERMES_HOME"] == str(isolated_profiles["worker_alpha"])
+            assert "NOTION_API_KEY" not in alpha_env
+
+            default_env = _web_server_gateway._profile_action_environment(
+                ["-p", "default", "skills", "install", "official/demo", "--yes"]
+            )
+            assert default_env["HERMES_HOME"] == str(isolated_profiles["default"])
+        finally:
+            set_multiplex_active(prev_multiplex)
+            clear_env_passthrough()

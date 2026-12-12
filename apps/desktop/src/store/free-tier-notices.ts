@@ -1,0 +1,164 @@
+/**
+ * Optional free-tier notices the backend may attach to the `free_tier.status`
+ * read. This module is a renderer-side cache only: it validates and holds
+ * whatever the backend sends and exposes one active notice per placement.
+ *
+ * Dormant by default — `$freeTierNotices` starts empty, so every surface that
+ * reads a selector here renders exactly as it did before any notice exists.
+ * Nothing in this module fetches, polls, or opens a connection of its own.
+ */
+
+import { atom, computed } from 'nanostores'
+
+import { Codecs, persistentAtom } from '@/lib/persisted'
+
+export type FreeTierNoticePlacement = 'limit_card' | 'sidebar' | 'tray'
+
+export interface FreeTierNotice {
+  id: string
+  placement: FreeTierNoticePlacement
+  title: string
+  body?: string
+  ctaLabel?: string
+  ctaUrl?: string
+  dismissible?: boolean
+  expiresAt?: number // epoch ms
+}
+
+const PORTAL_ORIGIN = 'https://portal.nousresearch.com'
+
+/**
+ * A notice's call to action may only leave for the Portal. Anything else
+ * (another origin, a non-web scheme, a malformed string) is refused here so a
+ * caller always has a safe default to fall back to.
+ */
+export function sanitizePortalNoticeUrl(raw: string | undefined): string | null {
+  if (!raw) {
+    return null
+  }
+
+  try {
+    const url = new URL(raw)
+
+    return url.origin === PORTAL_ORIGIN ? url.toString() : null
+  } catch {
+    return null
+  }
+}
+
+function text(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null
+  }
+
+  const trimmed = value.trim()
+
+  return trimmed ? trimmed : null
+}
+
+function sanitizeNotice(raw: unknown): FreeTierNotice | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null
+  }
+
+  const record = raw as Record<string, unknown>
+  const id = text(record.id)
+  const title = text(record.title)
+  const placement = record.placement
+
+  if (!id || !title || (placement !== 'limit_card' && placement !== 'sidebar' && placement !== 'tray')) {
+    return null
+  }
+
+  const notice: FreeTierNotice = { id, placement, title }
+  const body = text(record.body)
+  const ctaLabel = text(record.ctaLabel)
+  const ctaUrl = sanitizePortalNoticeUrl(typeof record.ctaUrl === 'string' ? record.ctaUrl : undefined)
+
+  if (body) {
+    notice.body = body
+  }
+
+  if (ctaLabel) {
+    notice.ctaLabel = ctaLabel
+  }
+
+  if (ctaUrl) {
+    notice.ctaUrl = ctaUrl
+  }
+
+  if (typeof record.dismissible === 'boolean') {
+    notice.dismissible = record.dismissible
+  }
+
+  if (typeof record.expiresAt === 'number' && Number.isFinite(record.expiresAt)) {
+    notice.expiresAt = record.expiresAt
+  }
+
+  return notice
+}
+
+/** The notices as the backend last sent them, sanitized. Empty until one arrives. */
+export const $freeTierNotices = atom<FreeTierNotice[]>([])
+
+/** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
+export function setFreeTierNotices(notices: readonly FreeTierNotice[]) {
+  const now = Date.now()
+  const seen = new Set<string>()
+  const next: FreeTierNotice[] = []
+
+  for (const entry of Array.isArray(notices) ? notices : []) {
+    const notice = sanitizeNotice(entry)
+
+    if (!notice || (notice.expiresAt !== undefined && notice.expiresAt <= now)) {
+      continue
+    }
+
+    const key = `${notice.placement}:${notice.id}`
+
+    if (seen.has(key)) {
+      continue
+    }
+
+    seen.add(key)
+    next.push(notice)
+  }
+
+  $freeTierNotices.set(next)
+}
+
+const DISMISSED_KEY = 'hermes.desktop.freeTierNotices.dismissed.v1'
+const DISMISSED_KEPT = 50
+
+/** IDs the person put away, newest last. Persisted per browser like the tray's own clears. */
+export const $dismissedFreeTierNoticeIds = persistentAtom<string[]>(DISMISSED_KEY, [], Codecs.stringArray)
+
+export function dismissFreeTierNotice(id: string) {
+  if (!id) {
+    return
+  }
+
+  const kept = $dismissedFreeTierNoticeIds.get().filter(dismissed => dismissed !== id)
+
+  $dismissedFreeTierNoticeIds.set([...kept, id].slice(-DISMISSED_KEPT))
+}
+
+function activeNotice(placement: FreeTierNoticePlacement) {
+  return computed([$freeTierNotices, $dismissedFreeTierNoticeIds], (notices, dismissed) => {
+    const now = Date.now()
+    const putAway = new Set(dismissed)
+
+    return (
+      notices.find(
+        notice =>
+          notice.placement === placement &&
+          !putAway.has(notice.id) &&
+          (notice.expiresAt === undefined || notice.expiresAt > now)
+      ) ?? null
+    )
+  })
+}
+
+export const $trayFreeTierNotice = activeNotice('tray')
+export const $sidebarFreeTierNotice = activeNotice('sidebar')
+export const $limitCardFreeTierNotice = activeNotice('limit_card')

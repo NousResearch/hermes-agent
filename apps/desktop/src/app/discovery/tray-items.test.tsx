@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
+import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
@@ -52,12 +53,17 @@ beforeEach(() => {
   $trayCleared.set([])
   $cronJobs.set([])
   $routineSelection.set(null)
+  $freeTierNotices.set([])
+  $dismissedFreeTierNoticeIds.set([])
   resetUpdateApplyState()
   resetBackendUpdateWait()
   $updateOverlayOpen.set(false)
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe('the routine result in the notifications tray', () => {
   it('announces a finished, non-silent run and opens that routine, run history included', () => {
@@ -188,5 +194,40 @@ describe('backend update waiting card in the notifications tray', () => {
 
     expect($updateOverlayOpen.get()).toBe(true)
     expect($updateOverlayTarget.get()).toBe('backend')
+  })
+})
+
+describe('a free-tier notice in the notifications tray', () => {
+  it('lists it, opens its validated link, and dismisses it for good', () => {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'free-tier-notice',
+          placement: 'tray',
+          title: 'A free-tier note',
+          body: 'More on the Portal.',
+          ctaLabel: 'See details',
+          ctaUrl: 'https://portal.nousresearch.com/free-tier'
+        }
+      ])
+    )
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+
+    const entry = within(tray()).getByText('A free-tier note').closest('article')!
+    fireEvent.click(within(entry).getByRole('button', { name: 'See details' }))
+    expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/free-tier')
+
+    fireEvent.click(bell())
+    const reopened = within(tray()).getByText('A free-tier note').closest('article')!
+    fireEvent.click(within(reopened).getByRole('button', { name: copy.tray.dismiss }))
+
+    expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
+    expect($dismissedFreeTierNoticeIds.get()).toContain('free-tier-notice')
   })
 })

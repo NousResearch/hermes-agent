@@ -76,6 +76,7 @@ import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMor
 import { arrangeAgentChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
+import { FreeTierNoticeCard } from './free-tier-notice-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
@@ -984,6 +985,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       <WorktreeDialog />
       <CreateAccountCard />
       <UsageStatsCard />
+      <FreeTierNoticeCard />
       <PortalSidebarLiveRegion sessions={all} />
       <PortalSubagentPopoverHost />
     </Sidebar>

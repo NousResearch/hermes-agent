@@ -149,6 +149,39 @@ describe('voice spoken lines across windows', () => {
   })
 })
 
+describe('voice spoken lines across windows when storage is full', () => {
+  it("an unsaved line and another window's line in the same turn both survive the next write", () => {
+    recordVoiceSpokenLine('chat::turn-a', 'One moment.', 'work', { at: 1 })
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    recordVoiceSpokenLine('chat::turn-a', 'Still on it.', 'work', { at: 2 })
+    setItem.mockRestore()
+
+    // Another window adds to the same turn, then this window saves a different turn.
+    window.localStorage.setItem(
+      VOICE_SPOKEN_LINES_STORAGE_KEY,
+      JSON.stringify({
+        ...stored(),
+        'chat::turn-a': {
+          at: 3,
+          lines: [
+            { at: 1, placement: 'work', text: 'One moment.' },
+            { at: 3, placement: 'after', text: 'Anything else?' }
+          ]
+        }
+      })
+    )
+    recordVoiceSpokenLine('chat::turn-b', 'Checking that now.', 'work', { at: 4 })
+
+    expect(stored()['chat::turn-a'].lines.map((line: { text: string }) => line.text)).toEqual([
+      'One moment.',
+      'Still on it.',
+      'Anything else?'
+    ])
+  })
+})
+
 describe('voice spoken lines are kept per chat', () => {
   it("a branch's new line stays out of the parent that shares its prompt", () => {
     // Branching copies the prompt rows with their submission ids into the child.

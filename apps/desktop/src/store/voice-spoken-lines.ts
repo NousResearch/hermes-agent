@@ -66,22 +66,40 @@ function readStored(): VoiceSpokenTurns {
   }
 }
 
-// Turns this window could not save (storage full or unavailable): kept in memory and laid over
-// what storage holds, so the next read never erases them.
-let unsaved: Record<string, VoiceSpokenTurn> = {}
+// Lines this window could not save (storage full or unavailable), per turn: kept in memory and
+// merged line by line into what storage holds, so neither the next read erases them nor they
+// erase lines another window added to the same turn meanwhile.
+let unsaved: Record<string, VoiceSpokenLine[]> = {}
 
-function writeStored(turns: VoiceSpokenTurns, changed: readonly string[]) {
+const sameLine = (a: VoiceSpokenLine, b: VoiceSpokenLine) => a.at === b.at && a.text === b.text
+
+function writeStored(turns: VoiceSpokenTurns, added: ReadonlyArray<readonly [string, VoiceSpokenLine]>) {
   try {
     window.localStorage.setItem(VOICE_SPOKEN_LINES_STORAGE_KEY, JSON.stringify(turns))
+    // What was written was read through `readTurns`, so it holds every unsaved line.
     unsaved = {}
   } catch {
-    unsaved = { ...unsaved, ...Object.fromEntries(changed.flatMap(key => (turns[key] ? [[key, turns[key]]] : []))) }
+    for (const [key, line] of added) {
+      unsaved[key] = [...(unsaved[key] ?? []), line]
+    }
   }
 }
 
-/** What storage holds now, with this window's unsaved turns laid over it. */
+/** What storage holds now, with this window's unsaved lines merged into their turns. */
 function readTurns(): VoiceSpokenTurns {
-  return { ...readStored(), ...unsaved }
+  const turns: Record<string, VoiceSpokenTurn> = { ...readStored() }
+
+  for (const [key, lines] of Object.entries(unsaved)) {
+    const saved = turns[key]?.lines ?? []
+    const missing = lines.filter(line => !saved.some(other => sameLine(other, line)))
+
+    if (missing.length) {
+      const merged = [...saved, ...missing].sort((a, b) => a.at - b.at).slice(-MAX_LINES_PER_TURN)
+      turns[key] = { at: Math.max(turns[key]?.at ?? 0, ...missing.map(line => line.at)), lines: merged }
+    }
+  }
+
+  return turns
 }
 
 const hasWindow = typeof window !== 'undefined'
@@ -162,7 +180,7 @@ export function recordVoiceSpokenLine(
   $voiceSpokenLines.set(next)
 
   if (hasWindow) {
-    writeStored(next, [turnId])
+    writeStored(next, [[turnId, line]])
   }
 }
 
@@ -186,7 +204,7 @@ export function migrateVoiceSpokenLines(from: string, to: string): void {
     $voiceSpokenLines.set(next)
     writeStored(
       next,
-      moved.map(([key]) => key)
+      moved.flatMap(([key, turn]) => turn.lines.map(line => [key, line] as const))
     )
   }
 }

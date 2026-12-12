@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { $workspaceIsPage } from '@/app/routes'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
-import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -284,3 +284,63 @@ it('leaves a preset terminal band where it is when opened at phone width', () =>
     $hiddenTreePanes.set(new Set())
   }
 })
+
+// Wherever a layout puts the terminal, opening it on a phone leaves it above or below the chat,
+// never in a row beside it, nested rows included.
+it.each([
+  ['a side column', split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })])],
+  [
+    'a row nested in a column',
+    split('row', [
+      group(['sessions'], { id: 'side' }),
+      split('column', [
+        split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]),
+        group(['review'], { id: 'band' })
+      ])
+    ])
+  ],
+  [
+    'a band below the chat row',
+    split('column', [
+      split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID], { id: 'tools' })]),
+      group(['terminal'], { id: 'deck' })
+    ])
+  ]
+])('never leaves the terminal beside the chat at phone width (%s)', (_name, layout) => {
+  const joining = (node: LayoutNode): LayoutNode | null => {
+    if (node.type !== 'split') {
+      return null
+    }
+
+    const inner = node.children.find(child => ['workspace', 'terminal'].every(id => allPaneIds(child).includes(id)))
+
+    return inner ? (joining(inner) ?? inner) : node
+  }
+
+  $widthClass.set('compact')
+  $layoutTree.set(layout)
+  $hiddenTreePanes.set(new Set(['terminal']))
+
+  try {
+    render(
+      <MemoryRouter>
+        <PortalConversationHeader paneId="session-tile:chat" />
+      </MemoryRouter>
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: en.keybinds.categories.view }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.terminal }))
+
+    const joined = joining($layoutTree.get()!)
+    expect(isPaneVisible('terminal')).toBe(true)
+    expect(joined?.type === 'split' && joined.orientation).toBe('column')
+  } finally {
+    $widthClass.set('wide')
+    $hiddenTreePanes.set(new Set())
+  }
+})
+

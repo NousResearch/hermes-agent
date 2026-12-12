@@ -117,7 +117,7 @@ export function useComposerVoice({
   const { $messages } = useComposerScope()
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
-  const { beginSpokenLine, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
+  const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
     useSessionView().$transcriptStoredId
   )
 
@@ -519,9 +519,12 @@ export function useComposerVoice({
 
   useEffect(() => {
     if (!voiceConversationActive) {
+      // After the conversation hooks filed what the call was saying (their effects run first).
+      endSpokenLines()
       // Prefetch so the first press picks the right engine without a round trip.
       void refreshVoiceLiveStatus().catch(() => undefined)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the call's on/off edge only
   }, [voiceConversationActive])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- ownership token used only by unmount cleanup

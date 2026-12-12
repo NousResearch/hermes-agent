@@ -52,4 +52,21 @@ describe('useVoiceSpokenLineBinding', () => {
       await result.current.submitFromVoice(() => chatOpened($chat, 'next', 's2'))
     }).then(() => expect(stored()).toEqual({}))
   })
+
+  it("a call that ended in an empty draft leaves nothing for the next call's chat", async () => {
+    const $chat = atom<null | string>(null)
+    const { result } = renderHook(() => useVoiceSpokenLineBinding($chat))
+
+    // Small talk only, then hang up; "New chat" on an empty draft changes nothing.
+    result.current.beginSpokenLine()('Hey, what can I do for you?')
+    result.current.endSpokenLines()
+
+    // The next call's first request creates the chat.
+    result.current.beginSpokenLine()("Sure, I'll check the forecast.")
+    await act(() => result.current.submitFromVoice(() => chatOpened($chat, 'fresh', 's1')))
+
+    expect(stored()['fresh::s1'].lines.map((line: { text: string }) => line.text)).toEqual([
+      "Sure, I'll check the forecast."
+    ])
+  })
 })

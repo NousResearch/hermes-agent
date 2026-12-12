@@ -469,3 +469,22 @@ To keep fallback for a job, leave it unpinned and choose its model with `cron.mo
 | Triage specifier | Layered (see above) | `auxiliary.triage_specifier` |
 | Delegation | Uses `delegation.fallback_providers` when declared; otherwise only unpinned children inherit the parent chain | `delegation.provider` / `delegation.model` / `delegation.fallback_providers` |
 | Cron jobs | Unpinned jobs inherit the configured `fallback_providers` chain; a job with its own `provider` / `model` / `base_url` never falls back to it | Per-job `provider` / `model`, or `cron.model` / `cron.model_provider` |
+
+
+### Custom endpoint example
+
+For an OpenAI-compatible fallback endpoint, use a provider object with both a
+provider and model. For example, if `freellmapi` is configured as a named custom
+provider in `config.yaml`:
+
+```yaml
+fallback_providers:
+  - provider: custom:freellmapi
+    model: auto
+  - provider: google
+    model: gemma-4-31b-it:free
+```
+
+The provider and model must be supported by your configured endpoint and key.
+Use `hermes fallback check` (or `hermes fallback check --live`) to validate the
+chain; do not assume an arbitrary model name is allowed by a provider key.

@@ -1625,3 +1625,20 @@ Cron jobs run in a completely fresh agent session. The prompt must contain every
 Scheduled task prompts are scanned for prompt-injection and credential-exfiltration patterns at creation and update time. Prompts containing invisible Unicode tricks, SSH backdoor attempts, or obvious secret-exfiltration payloads are blocked.
 
 A `curl` that sends an `Authorization` header built from a secret variable is blocked for every host, `api.github.com` included. For GitHub API calls from a scheduled job, have the prompt use `gh api ...` (the `gh` CLI uses its own stored login; with a container or agent `HOME`, log in under that home), or put the request in a [script](#no-agent-mode-script-only-jobs) under `~/.hermes/scripts/` and give it a token through [`terminal.env_passthrough`](#giving-a-script-a-credential) under a name of your own (e.g. `MY_GITHUB_PAT`). `GITHUB_TOKEN` and `GH_TOKEN` are Hermes-managed credentials and are never passed through. Skill bodies attached with `--skill` get the looser assembled-prompt scan, so the bundled GitHub skills' authenticated `curl` examples still load.
+
+
+## Manual runs in split Web UI deployments
+
+When the Web UI and Agent/Gateway run in separate containers, the Web UI's
+loopback address is not the gateway. A manual Run Now implementation that opens
+a gateway client connection from the Web UI can fail with
+`GatewayClientError: Gateway connection failed; no local fallback` even while
+scheduled jobs work.
+
+For split deployments, queue a manual run into the gateway's in-process cron
+ticker when its heartbeat is healthy (`get_ticker_heartbeat_age() < 180s`) by
+calling `trigger_job(job_id)`. The ticker should claim and run it. In the
+profile's `cron/executions.db`, `source=builtin` indicates an in-process ticker
+run; check `status` and `error` to confirm the outcome. The Web UI image used in
+some deployments is populated from `/apptoo` at startup, so local route patches
+must also be reapplied to that durable source during upgrades.

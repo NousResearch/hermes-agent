@@ -85,6 +85,12 @@ def _begin_model_config(selected: str, provider: str) -> tuple[dict, dict]:
     from hermes_cli.auth import _save_model_choice
     _save_model_choice(selected)
     cfg, model = _load_config_model_section()
+    previous = model.get("provider")
+    if previous != provider and isinstance(previous, str) and "auth_mode" in model:
+        from providers import get_provider_profile
+
+        if (profile := get_provider_profile(previous)) is not None and profile.oauth_base_url:
+            model.pop("auth_mode")
     model["provider"] = provider
     return cfg, model
 

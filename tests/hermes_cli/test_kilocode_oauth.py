@@ -244,6 +244,8 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     assert (first["access_token"], first["label"]) == ("inference-1", "Account (Team)")
     assert "profile-only" not in str(first) and "balance" not in first
     assert not auth.resolve_api_key_provider_credentials("kilocode").get("api_key")
+    status = auth.get_auth_status("kilocode")
+    assert status["logged_in"] and status["base_url"] == GATEWAY
     cli("auth", "status", "kilocode")
     assert "logged in" in capsys.readouterr().out
     cli("auth", "add", "kilocode", "--api-key", "fake-api-key")

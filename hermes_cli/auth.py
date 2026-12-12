@@ -2126,7 +2126,32 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
         return globals()[status_fn_name]()
     pconfig = _registry_lookup(target)
     if pconfig and pconfig.auth_type in _STATUS_BY_AUTH_TYPE:
-        return globals()[_STATUS_BY_AUTH_TYPE[pconfig.auth_type]](target)
+        status = globals()[_STATUS_BY_AUTH_TYPE[pconfig.auth_type]](target)
+        if pconfig.auth_type == "api_key" and not status.get("logged_in"):
+            profile = _credential_profile(pconfig.id)
+            if profile and profile.oauth_base_url:
+                from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, PooledCredential
+                from agent.credential_pool_plugin import refresh_fence_state
+
+                rows = [
+                    PooledCredential.from_dict(pconfig.id, row)
+                    for row in read_credential_pool(pconfig.id)
+                    if isinstance(row, dict) and row.get("auth_type") == AUTH_TYPE_OAUTH
+                ]
+                if rows:
+                    now = time.time()
+                    usable = []
+                    for row in rows:
+                        state, _, deadline = refresh_fence_state(row)
+                        if row.last_status != STATUS_DEAD and (
+                            state == "ready" or (state == "cooldown_until" and now >= deadline)
+                        ):
+                            usable.append(row)
+                    live = any(row.access_token and (row.expires_at_ms or 0) > now * 1000 for row in usable)
+                    return {**status, "configured": True, "logged_in": live, "auth_type": AUTH_TYPE_OAUTH,
+                            "base_url": profile.oauth_base_url, "accounts": len(rows),
+                            "needs_refresh": not live and any(row.refresh_token for row in usable)}
+        return status
     return {"logged_in": False}
 
 
@@ -2321,8 +2346,8 @@ def _logout_default_provider_from_config() -> Optional[str]:
     OAuth provider (e.g. openai-codex) — otherwise logout said "No provider is currently logged in"
     and never reset model.provider."""
     provider = _get_config_provider()
-    if provider == "kilocode":
-        return provider
+    if _PROVIDER_ALIASES.get(provider or "", provider) == "kilocode":
+        return "kilocode"
     flow = OAUTH_PROVIDER_FLOWS.get(provider or "")
     return provider if flow and flow.logout_from_config else None
 
@@ -2376,12 +2401,12 @@ def logout_command(args) -> None:
     if not target:
         print("No provider is currently logged in.")
         return
-    if target == "kilocode":
+    if _PROVIDER_ALIASES.get(target, target) == "kilocode":
         from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
 
-        if dispatch_plugin_auth("logout", args, target):
+        if dispatch_plugin_auth("logout", args, "kilocode"):
             return
-        raise AuthError("The Kilo provider is unavailable; no credentials were changed.", provider=target)
+        raise AuthError("The Kilo provider is unavailable; no credentials were changed.", provider="kilocode")
     if target == "nous":
         from hermes_cli.anon_auth import FREE_TIER_NOT_SIGNED_IN, is_guest_state
         if is_guest_state(get_provider_auth_state("nous")):

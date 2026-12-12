@@ -164,6 +164,22 @@ describe('SessionsSettings archive load', () => {
     expect(await screen.findByText('archived room')).toBeTruthy()
     expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps a read that Hide interrupted, so the next View shows its rows without reading again', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    fireEvent.click(screen.getByRole('button', { name: copy.hide }))
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+    fireEvent.click(screen.getByRole('button', { name: copy.view }))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('SessionsSettings archive deep link', () => {

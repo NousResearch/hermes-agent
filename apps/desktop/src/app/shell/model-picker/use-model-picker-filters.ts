@@ -188,7 +188,6 @@ export function useModelPickerSearchTelemetry({
   }, [pickerOpenId, portal, resultCount, search])
 }
 
-
 type ModelSelectController = Pick<
   ModelMenuController,
   'allowSpeed' | 'applyPreset' | 'beginSelect' | 'presetFor' | 'select'
@@ -258,7 +257,6 @@ export function useSelectModelFamily({
   )
 }
 
-
 /** The catalog's provider rows, custom models merged in, resolved once. */
 export function usePickerProviders({
   customModels,
@@ -307,8 +305,7 @@ export function useCustomSlugProviders({
             .filter(provider => (provider.models ?? []).length > 0)
             .sort(
               (a, b) =>
-                Number(catalogProviderMatches(b, currentProvider)) -
-                Number(catalogProviderMatches(a, currentProvider))
+                Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider))
             )
         : [],
     [customSlug, providers, currentProvider]

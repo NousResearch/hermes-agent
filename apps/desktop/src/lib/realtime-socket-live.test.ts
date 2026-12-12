@@ -374,7 +374,10 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     installApi('')
     const { session, socket } = await connect()
     socket.receive({ response: { id: 'resp_call_1' }, type: 'response.created' })
-    socket.receive({ delta: "I'll grab the top three from Hacker News.", type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: "I'll grab the top three from Hacker News.",
+      type: 'response.output_audio_transcript.delta'
+    })
     finishCall(socket, { args: { request: 'top three Hacker News stories' }, callId: 'call_1', name: 'ask_hermes' })
 
     expect(socket.sent.filter(event => event.type === 'response.create')).toHaveLength(0)
@@ -518,7 +521,9 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     installApi('')
     const { session, socket } = await connect()
     const responses = () =>
-      socket.sent.filter(event => event.type === 'response.create' || (event.item as { type?: string })?.type === 'force_message')
+      socket.sent.filter(
+        event => event.type === 'response.create' || (event.item as { type?: string })?.type === 'force_message'
+      )
     // A silent hand-off: its completed call asks for a restating turn as soon as the response ends.
     finishCall(socket, { args: { request: 'what time is it in Tokyo' }, callId: 'c1', name: 'ask_hermes' })
     expect(responses()).toEqual([{ type: 'response.create' }])
@@ -569,7 +574,7 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     }
   })
 
-  it("marks what the voice reads for Hermes as relayed, never its own words", async () => {
+  it('marks what the voice reads for Hermes as relayed, never its own words', async () => {
     installApi('')
     const h = { ...handlers(), onTranscript: vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>() }
     const { session, socket } = await connect(h)
@@ -580,19 +585,34 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
 
     // Its own acknowledgement of the hand-off.
     socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
-    socket.receive({ delta: "I'll check the forecast.", item_id: 'item_ack', response_id: 'resp_ack', type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: "I'll check the forecast.",
+      item_id: 'item_ack',
+      response_id: 'resp_ack',
+      type: 'response.output_audio_transcript.delta'
+    })
     socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
 
     // Hermes' answer, read out as a forced message.
     session.speak('call_1', 'Saturday is the better day.')
     socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
-    socket.receive({ delta: 'Saturday is the better day.', item_id: 'item_say', response_id: 'resp_say', type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: 'Saturday is the better day.',
+      item_id: 'item_say',
+      response_id: 'resp_say',
+      type: 'response.output_audio_transcript.delta'
+    })
     socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
 
     // A progress line asked of the model is its own words again.
     session.progress('call_1', 'Searching trails.')
     socket.receive({ response: { id: 'resp_progress' }, type: 'response.created' })
-    socket.receive({ delta: 'Still on it.', item_id: 'item_progress', response_id: 'resp_progress', type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: 'Still on it.',
+      item_id: 'item_progress',
+      response_id: 'resp_progress',
+      type: 'response.output_audio_transcript.delta'
+    })
 
     expect(spoken()).toEqual([
       ["I'll check the forecast.", 'item_ack', false],
@@ -613,8 +633,16 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       clock.install()
       socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
       // The whole reply's transcript arrives ahead of its two seconds of audio.
-      socket.receive({ delta: 'Saturday has the better hiking conditions, ', item_id: 'item_1', type: 'response.output_audio_transcript.delta' })
-      socket.receive({ delta: 'sunny and dry with light wind.', item_id: 'item_1', type: 'response.output_audio_transcript.delta' })
+      socket.receive({
+        delta: 'Saturday has the better hiking conditions, ',
+        item_id: 'item_1',
+        type: 'response.output_audio_transcript.delta'
+      })
+      socket.receive({
+        delta: 'sunny and dry with light wind.',
+        item_id: 'item_1',
+        type: 'response.output_audio_transcript.delta'
+      })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
       socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
       clock.now = 0.52

@@ -328,7 +328,9 @@ describe('useGatewayRequest', () => {
     expect(desktop.getConnectionFor).toHaveBeenCalledTimes(2)
     expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId: 'ssh-source', profile: 'research' })
     expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledTimes(2)
-    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-source', profile: 'research' }))
+    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'ssh-source', profile: 'research' })
+    )
     expect(desktop.getConnection).not.toHaveBeenCalled()
     expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
     expect(gateway.connect).toHaveBeenLastCalledWith(expect.stringContaining('ticket=fresh-2'))

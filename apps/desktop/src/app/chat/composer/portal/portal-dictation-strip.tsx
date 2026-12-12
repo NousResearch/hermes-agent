@@ -1,9 +1,10 @@
 import type { ReadableAtom } from 'nanostores'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { iconSize, Loader2, Square } from '@/lib/icons'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
@@ -32,10 +33,10 @@ function formatElapsed(seconds: number) {
 
 /** Live loudness history. Sampling at 120ms (not subscribing at the meter's 60Hz) keeps the
  *  waveform cheap: only these 24 bars re-render, never the composer. Fast attack, slow decay. */
-/** Bars that span a lane `width` px wide (its 6px side padding excluded), so a wide composer is not
- *  left with an empty band on the left (#167878). */
-export function waveBarCount(width: number) {
-  return Math.max(WAVE_MIN_BARS, Math.ceil((width - WAVE_PADDING_PX + WAVE_GAP_PX) / WAVE_PITCH_PX))
+/** Bars that span a lane whose content box (inside its 6px side padding) is `contentWidth` px, so a
+ *  wide composer is not left with an empty band on the left (#167878). */
+export function waveBarCount(contentWidth: number) {
+  return Math.max(WAVE_MIN_BARS, Math.ceil((contentWidth + WAVE_GAP_PX) / WAVE_PITCH_PX))
 }
 
 /** Keep the newest `count` samples, padding a grown lane with silence on the left. */
@@ -51,26 +52,15 @@ function DictationWaveform({ levelStore }: { levelStore: ReadableAtom<number> })
   const [bars, setBars] = useState<number[]>(() => fitHistory([], WAVE_MIN_BARS))
   const smoothed = useRef(0)
 
-  useLayoutEffect(() => {
+  // The observer's entry carries the content box; with no observer (tests, old hosts) read the lane once.
+  const measure = useCallback((entries: readonly ResizeObserverEntry[]) => {
     const lane = laneRef.current
+    const width = entries[0]?.contentRect.width ?? (lane ? lane.clientWidth - WAVE_PADDING_PX : 0)
 
-    if (!lane) {
-      return
-    }
-
-    const measure = () => setCount(waveBarCount(lane.clientWidth))
-
-    measure()
-
-    if (typeof ResizeObserver === 'undefined') {
-      return
-    }
-
-    const observer = new ResizeObserver(measure)
-    observer.observe(lane)
-
-    return () => observer.disconnect()
+    setCount(waveBarCount(width))
   }, [])
+
+  useResizeObserver(measure, laneRef)
 
   useEffect(() => setBars(previous => fitHistory(previous, count)), [count])
 

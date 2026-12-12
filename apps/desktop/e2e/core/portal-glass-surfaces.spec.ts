@@ -150,6 +150,45 @@ async function measure(page: Page): Promise<Regions> {
   }, shot)
 }
 
+/** Mean per-channel difference of the content column between two captures of the same window. */
+async function contentDifference(page: Page, a: Buffer, b: Buffer): Promise<number> {
+  return page.evaluate(
+    async ([first, second]) => {
+      const pixels = async (png: string) => {
+        const image = new Image()
+        image.src = `data:image/png;base64,${png}`
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const context = canvas.getContext('2d')!
+        context.drawImage(image, 0, 0)
+
+        return context.getImageData(0, 0, image.width, image.height)
+      }
+
+      const [one, two] = await Promise.all([pixels(first!), pixels(second!)])
+      const edge = Math.round(document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect().right)
+      let total = 0
+      let count = 0
+
+      for (let y = 40; y < 560; y += 2) {
+        for (let x = edge + 20; x < 1080; x += 2) {
+          const i = (y * one.width + x) * 4
+
+          for (let c = 0; c < 3; c += 1) {
+            total += Math.abs(one.data[i + c]! - two.data[i + c]!)
+            count += 1
+          }
+        }
+      }
+
+      return total / count
+    },
+    [a.toString('base64'), b.toString('base64')]
+  )
+}
+
 test('the control: an opaque window keeps LCD text and hides what is behind it', async () => {
   const page = await glassWindow(null)
   const { content } = await measure(page)
@@ -178,5 +217,51 @@ test('Glass (window scope) shows the material across the whole field', async () 
 
   expect(sidebar.alpha).toBeLessThan(250)
   expect(content.alpha).toBeLessThan(250)
+  await page.close()
+})
+
+// The artwork keeps its ground under Window Glass (63865abe4e1): Glass trades the rail and the chat
+// sidebar for the material, never the picture the content column shows.
+test('Glass (sidebar scope) keeps the chosen artwork in the content column', async () => {
+  const page = await glassWindow(null)
+  // A new chat's stage takes the lighter veil, the one the picture shows through (02 · Composer).
+  const choose = (artwork: string) =>
+    page.evaluate(name => {
+      const root = document.documentElement
+      root.classList.remove('dark')
+      root.dataset.artworkLight = name
+      // The light theme's ink, so the glyph edges read on its lighter ground.
+      document.querySelectorAll('p').forEach(line => line.style.setProperty('color', '#202024'))
+      document.querySelector('[data-chat-surface]')!.setAttribute('data-chat-landing', 'true')
+    }, artwork)
+
+  await choose('ascend')
+  // The artwork is a background image: wait until it is decoded before reading pixels.
+  await page.evaluate(async () => {
+    const paint = getComputedStyle(document.querySelector('[data-contrib-shell]')!).backgroundImage
+    const src = /url\("([^"]+)"\)/.exec(paint)?.[1]
+
+    if (src) {
+      const image = new Image()
+      image.src = src
+      await image.decode()
+    }
+  })
+  const withoutGlass = await page.screenshot()
+
+  await page.evaluate(() => (window as unknown as FixtureWindow).setGlass('sidebar'))
+  const withGlass = await page.screenshot()
+  const { content, sidebar } = await measure(page)
+
+  await choose('none')
+  const noArtwork = await page.screenshot()
+
+  // The control: the artwork is visible in the column at all.
+  expect(await contentDifference(page, withGlass, noArtwork)).toBeGreaterThan(4)
+  // Under Glass the column shows the same picture as without it, its text keeps LCD antialiasing on
+  // the art, and the chat sidebar still shows the material.
+  expect(await contentDifference(page, withGlass, withoutGlass)).toBeLessThan(1)
+  expect(content.lcd).toBeGreaterThan(0.3)
+  expect(sidebar.alpha).toBeLessThan(250)
   await page.close()
 })

@@ -45,8 +45,12 @@ def convert(path, output_dir=None, output_format="markdown", use_llm=False):
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         for name, img_data in rendered.images.items():
             img_path = os.path.join(output_dir, name)
-            with open(img_path, "wb") as f:
-                f.write(img_data)
+            if hasattr(img_data, "save"):
+                # marker returns PIL images; the format is inferred from the file name
+                img_data.save(img_path)
+            else:
+                with open(img_path, "wb") as f:
+                    f.write(img_data)
         print(f"\nSaved {len(rendered.images)} image(s) to {output_dir}/", file=sys.stderr)
 
 

@@ -360,6 +360,108 @@ function appendText(content: string): string {
   return content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
 }
 
+/** The data-channel dialect a GPT-Live call speaks. `live` is the public Live API
+ *  (`/v1/live/sessions`); `frameless` is Codex's, which the ChatGPT-subscription lane
+ *  (`gpt-live-1-codex`) runs and which rejects the public `session.*.append` events
+ *  ("Invalid value … Supported values are: … 'session.context.append' …"). */
+export type LiveWire = 'frameless' | 'live'
+
+/** Codex caps one frameless context append at 500 UTF-8 bytes. */
+const FRAMELESS_APPEND_MAX_BYTES = 500
+
+function framelessChunks(text: string): string[] {
+  const encoder = new TextEncoder()
+  const chunks: string[] = []
+  let current = ''
+  let bytes = 0
+
+  for (const char of text) {
+    const size = encoder.encode(char).length
+
+    if (bytes + size > FRAMELESS_APPEND_MAX_BYTES && current) {
+      chunks.push(current)
+      current = ''
+      bytes = 0
+    }
+
+    current += char
+    bytes += size
+  }
+
+  if (current) {
+    chunks.push(current)
+  }
+
+  return chunks
+}
+
+/** Map one public-Live client event onto the frameless dialect (verified on a live call in
+ *  #168875; Codex
+ *  `codex-rs/codex-api/src/endpoint/realtime_websocket/protocol.rs`): thinking and
+ *  instructions become quiet `commentary`-channel context, commentary becomes `speakable`
+ *  context, a delegation id routes to `delegation.context.append`, mute/unmute become
+ *  `input_audio.pause|resume`. Everything else (e.g. `session.close`) passes through. */
+export function toFramelessWire(event: Record<string, unknown>): Array<Record<string, unknown>> {
+  const type = event.type
+
+  if (type === 'session.input_audio.mute' || type === 'session.input_audio.unmute') {
+    return [{ type: type === 'session.input_audio.mute' ? 'input_audio.pause' : 'input_audio.resume' }]
+  }
+
+  const channel =
+    type === 'session.commentary.append'
+      ? 'speakable'
+      : type === 'session.thinking.append' || type === 'session.instructions.append'
+        ? 'commentary'
+        : null
+
+  if (!channel) {
+    return [event]
+  }
+
+  const text = typeof event.content === 'string' ? event.content : ''
+  const delegationId = typeof event.delegation_id === 'string' && event.delegation_id ? event.delegation_id : null
+
+  return framelessChunks(text).map(chunk => ({
+    channel,
+    content: [{ text: chunk, type: 'input_text' }],
+    ...(delegationId
+      ? { delegation_item_id: delegationId, type: 'delegation.context.append' }
+      : { type: 'session.context.append' })
+  }))
+}
+
+/** Map one frameless server event onto the public-Live shape `handleEvent` reads. Seen on a
+ *  live ChatGPT-subscription call (#168875): transcripts arrive as `input_transcript.added` /
+ *  `output_transcript.added` with the text on `item.text`, and a hand-off as `delegation.created`
+ *  with `item: { id, type: 'delegation', target: 'client', … }`. Everything else passes through. */
+export function fromFramelessEvent(event: Record<string, unknown>): Record<string, unknown> {
+  const item = (event.item && typeof event.item === 'object' ? event.item : {}) as Record<string, unknown>
+  const timing = (key: 'end_ms' | 'start_ms') => (typeof event[key] === 'number' ? event[key] : item[key])
+
+  switch (event.type) {
+    case 'input_transcript.added':
+    case 'output_transcript.added':
+      return {
+        delta: typeof item.text === 'string' ? item.text : '',
+        end_ms: timing('end_ms'),
+        start_ms: timing('start_ms'),
+        type: event.type === 'input_transcript.added' ? 'session.input_transcript.delta' : 'session.output_transcript.delta'
+      }
+
+    case 'delegation.created':
+      return typeof item.id === 'string' && item.id
+        ? {
+            delegation: { id: item.id, target: typeof item.target === 'string' ? item.target : 'client', type: 'delegation' },
+            type: 'session.delegation.created'
+          }
+        : event
+
+    default:
+      return event
+  }
+}
+
 /** Split a reply into append-sized chunks on sentence boundaries. */
 export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): string[] {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -483,6 +585,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private started = false
   /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
+  private wire: LiveWire = 'live'
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
@@ -550,7 +653,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return false
     }
 
-    this.events.send(JSON.stringify(event))
+    for (const frame of this.wire === 'frameless' ? toFramelessWire(event) : [event]) {
+      this.events.send(JSON.stringify(frame))
+    }
 
     return true
   }
@@ -648,6 +753,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       ok: boolean
       session?: { id: string }
       transport?: { sdp: string; type: string }
+      wire?: string
     }>({
       ...ownerScoped(this.owner ?? undefined),
       body: { engine: 'gpt-live', history, sdp },
@@ -666,6 +772,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     this.sessionId = response.session?.id ?? null
     this.greeting = response.greeting?.trim() ?? ''
+    this.wire = response.wire === 'frameless' ? 'frameless' : 'live'
     const fallback = parseAuthFallback(response.auth_fallback)
 
     if (fallback) {
@@ -731,7 +838,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     let event: LiveServerEvent
 
     try {
-      event = JSON.parse(raw) as LiveServerEvent
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      event = (this.wire === 'frameless' ? fromFramelessEvent(parsed) : parsed) as unknown as LiveServerEvent
     } catch {
       return
     }

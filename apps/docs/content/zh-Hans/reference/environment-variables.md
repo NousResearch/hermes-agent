@@ -315,12 +315,12 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `EMAIL_IMAP_PORT` | IMAP 端口 |
 | `EMAIL_SMTP_HOST` | 邮件适配器的 SMTP 主机名 |
 | `EMAIL_SMTP_PORT` | SMTP 端口 |
-| `EMAIL_ALLOWED_USERS` | 允许向 bot 发送消息的逗号分隔邮箱地址 |
+| `EMAIL_ALLOWED_USERS` | 允许向 bot 发送消息的逗号分隔邮箱地址。**必填**：为空或未设置时邮件适配器拒绝启动（不轮询） |
 | `EMAIL_AUTHSERV_ID` | 接收服务器在最上层 `Authentication-Results` 中写入的精确 authserv-id；除非已禁用发件人认证（`EMAIL_TRUST_FROM_HEADER=true`），否则必须设置 |
 | `EMAIL_HOME_ADDRESS` | 主动邮件投递的默认收件人 |
 | `EMAIL_HOME_ADDRESS_NAME` | 邮件主目标的显示名称 |
 | `EMAIL_POLL_INTERVAL` | 邮件轮询间隔（秒） |
-| `EMAIL_ALLOW_ALL_USERS` | 允许所有入站邮件发送者 |
+| `EMAIL_ALLOW_ALL_USERS` | 允许所有入站邮件发送者。不能替代 `EMAIL_ALLOWED_USERS` |
 | `DINGTALK_CLIENT_ID` | 来自开发者门户的钉钉 bot AppKey（[open.dingtalk.com](https://open.dingtalk.com)） |
 | `DINGTALK_CLIENT_SECRET` | 来自开发者门户的钉钉 bot AppSecret |
 | `DINGTALK_ALLOWED_USERS` | 允许向 bot 发送消息的逗号分隔钉钉用户 ID |

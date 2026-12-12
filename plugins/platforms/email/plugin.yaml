@@ -30,7 +30,7 @@ optional_env:
     prompt: "IMAP host"
     password: false
   - name: EMAIL_ALLOWED_USERS
-    description: "Comma-separated email addresses allowed to talk to the bot"
+    description: "REQUIRED for inbound mail. Comma-separated email addresses allowed to talk to the bot. The adapter refuses to start (no polling) when this is empty or unset"
     prompt: "Allowed users (comma-separated)"
     password: false
   - name: EMAIL_HOME_ADDRESS

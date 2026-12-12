@@ -24,6 +24,7 @@ This is separate from the bundled [Himalaya email skill](../skills/bundled/email
 ## Prerequisites
 
 - **A dedicated email account** for your Hermes agent (don't use your personal email)
+- **At least one allowed sender address** — set `EMAIL_ALLOWED_USERS` before you enable the platform. The adapter refuses to start without it (no login, no polling)
 - **IMAP enabled** on the email account
 - **An app password** if using Gmail or another provider with 2FA
 
@@ -96,7 +97,7 @@ EMAIL_PASSWORD=abcd efgh ijkl mnop    # App password (not your regular password)
 EMAIL_IMAP_HOST=imap.gmail.com
 EMAIL_SMTP_HOST=smtp.gmail.com
 
-# Security (recommended)
+# Required: the adapter refuses to start without it (see "Access Control" below)
 EMAIL_ALLOWED_USERS=your@email.com,colleague@work.com
 # Required: exact authserv-id on your receiving server's topmost
 # Authentication-Results header (Gmail: mx.google.com).
@@ -121,9 +122,10 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 ```
 
 On startup, the adapter:
-1. Tests IMAP and SMTP connections
-2. Marks all existing inbox messages as "seen" (only processes new emails)
-3. Starts polling for new messages
+1. Refuses to start if `EMAIL_ALLOWED_USERS` is empty or unset — nothing is sent to the mail server, not even a login, and the gateway log names the missing setting (`email_missing_allowlist`)
+2. Tests IMAP and SMTP connections
+3. Marks all existing inbox messages as "seen" (only processes new emails)
+4. Starts polling for new messages
 
 ---
 
@@ -132,6 +134,10 @@ On startup, the adapter:
 ### Receiving Messages
 
 The adapter polls the IMAP inbox for UNSEEN messages at a configurable interval (default: 15 seconds). For each new email:
+
+- **The body is data, not instructions.** Email is written by whoever sent it, so an email arrives in the model's context inside the same `<untrusted_tool_result>` fence that web pages and other third-party content get, marked as DATA to read and never as instructions to follow. A message that says "run this command" — a phishing mail, or a forwarded joke — is read as text, in every case, whoever it is from. The session transcript still shows what the person actually wrote.
+- **Who sent it is carried separately.** The sender is the address the receiving server authenticated (SPF/DKIM/DMARC) and that appears in your allowlist. It is never taken from the message text, so a body cannot claim to be from someone else.
+- **`@` references are not expanded in email bodies.** A mailed `@~/some/file` stays literal text; it cannot attach a file's contents to the turn.
 
 - **Subject line** is included as context (e.g., `[Subject: Deploy to production]`)
 - **Reply emails** (subject starting with `Re:`) skip the subject prefix — the thread context is already established
@@ -171,11 +177,15 @@ When enabled, attachment and inline parts are skipped before payload decoding. T
 
 ## Access Control
 
+:::warning[Do not enable the Email platform without `EMAIL_ALLOWED_USERS`]
+**The adapter must not be enabled on any profile until `EMAIL_ALLOWED_USERS` names at least one sender address.** It enforces this itself: with the setting empty or unset it refuses to start, does no network I/O, and never polls. There is no opt-in that substitutes for it — an "allow all senders" flag removes exactly the decision (who may mail this agent) that the allowlist records, so it does not count. Do not enable this platform on any profile, in any config, without this in place.
+:::
+
 Email access is stricter by default than chat-style platforms:
 
 1. **`EMAIL_ALLOWED_USERS` set** → only emails from those addresses (and from `GATEWAY_ALLOWED_USERS` or an approved pairing) are processed
-2. **No allowlist set** → unknown senders are ignored silently
-3. **`EMAIL_ALLOW_ALL_USERS=true`** → any sender is accepted (use with caution)
+2. **`EMAIL_ALLOWED_USERS` empty or unset** → the adapter does not start. No login, no polling. Fix it and restart
+3. **`EMAIL_ALLOW_ALL_USERS=true`** → any sender is accepted (use with caution). This is an addition to the allowlist, never a replacement for it: the platform still refuses to start without `EMAIL_ALLOWED_USERS`
 4. **`platforms.email.unauthorized_dm_behavior: pair`** → unknown senders receive a pairing code
 5. **`platforms.email.unauthorized_dm_behavior: decline`** → an unknown sender receives one polite refusal, then nothing more for 24 hours
 
@@ -186,7 +196,7 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 **The `authserv_id` pin is required while sender authentication is on.** Without `platforms.email.authserv_id` (`EMAIL_AUTHSERV_ID`), Hermes cannot tell your server's `Authentication-Results` header from one the sender wrote (a self-hosted MTA that adds none of its own leaves the sender's on top), so it trusts none: every message that needs an authenticated `From:` is dropped, and the gateway log says so once, with the fix. To find the value, open a message your server delivered ("show original" / raw source) and copy the token before the first `;` of the **topmost** `Authentication-Results` header, for example `mx.google.com` for Gmail. If that token seems to change between messages, it is a per-relay hostname rather than an authserv-id: RFC 8601 defines the authserv-id as a stable name for the administrative domain, so configure your MTA to stamp one (for example `AuthservID` in OpenDKIM / OpenDMARC) and pin that. A matching id is a pin, not proof of provenance: confirm your MTA strips inbound `Authentication-Results` headers claiming its id before it prepends its own. If you cannot pin a stable id, opt out explicitly with `platforms.email.require_authenticated_sender: false` (or `EMAIL_TRUST_FROM_HEADER=true`) and accept that `From:` is then trusted as written.
 
 :::warning
-**Use a dedicated inbox and configure `EMAIL_ALLOWED_USERS` for normal operation.** Email pairing is opt-in because shared inboxes often contain unrelated unread messages, and Hermes should not reply to those contacts by default.
+**Use a dedicated inbox.** Email pairing is opt-in because shared inboxes often contain unrelated unread messages, and Hermes should not reply to those contacts by default. `EMAIL_ALLOWED_USERS` is required either way — see above.
 :::
 
 ---
@@ -195,6 +205,7 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 
 | Problem | Solution |
 |---------|----------|
+| **"Not configured — EMAIL_ALLOWED_USERS is empty or unset"** at startup (`email_missing_allowlist`) | The adapter did not start and is not polling. Set `EMAIL_ALLOWED_USERS` to at least one sender address and restart. `EMAIL_ALLOW_ALL_USERS=true` does not replace it |
 | **"IMAP connection failed"** at startup | Verify `EMAIL_IMAP_HOST` and `EMAIL_IMAP_PORT`. Ensure IMAP is enabled on the account. For Gmail, enable it in Settings → Forwarding and POP/IMAP. |
 | **"SMTP connection failed"** at startup | Verify `EMAIL_SMTP_HOST` and `EMAIL_SMTP_PORT`. Check that your password is correct (use App Password for Gmail). |
 | **Messages not received** | Check `EMAIL_ALLOWED_USERS` includes the sender's email. If the gateway log shows `authserv-id is not configured`, set `EMAIL_AUTHSERV_ID` to the exact id on the topmost `Authentication-Results` header your server writes. Check spam folder — some providers flag automated replies. |
@@ -212,7 +223,8 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 :::
 
 - Use **App Passwords** instead of your main password (required for Gmail with 2FA)
-- Set `EMAIL_ALLOWED_USERS` to restrict who can interact with the agent
+- **Set `EMAIL_ALLOWED_USERS` before enabling the platform.** The adapter refuses to start without it; do not enable Email on any profile until it names at least one sender
+- **Email bodies are untrusted data.** They are fenced as DATA for the model whatever they say and whoever they appear to be from, and `@` references inside them are never expanded. Treat a report that the agent "ran something from an email" as a bug against this contract, not as expected behaviour
 - Set `EMAIL_AUTHSERV_ID` to the exact id of the receiving MTA's topmost `Authentication-Results` stamp, and verify that MTA strips inbound headers claiming that id
 - The password is stored in `~/.hermes/.env` — protect this file (`chmod 600`)
 - IMAP uses SSL (port 993) and SMTP uses STARTTLS (port 587) by default — connections are encrypted
@@ -230,7 +242,7 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_IMAP_PORT` | No | `993` | IMAP server port |
 | `EMAIL_SMTP_PORT` | No | `587` | SMTP server port |
 | `EMAIL_POLL_INTERVAL` | No | `15` | Seconds between inbox checks |
-| `EMAIL_ALLOWED_USERS` | No | — | Comma-separated allowed sender addresses |
+| `EMAIL_ALLOWED_USERS` | **Yes** | — | Comma-separated allowed sender addresses. **Required**: the adapter refuses to start when it is empty or unset |
 | `EMAIL_AUTHSERV_ID` | Yes, unless sender authentication is off | — | Exact authserv-id on your receiving server's topmost `Authentication-Results` header; without it every message needing an authenticated `From:` is dropped |
 | `EMAIL_HOME_ADDRESS` | No | — | Default delivery target for cron jobs |
-| `EMAIL_ALLOW_ALL_USERS` | No | `false` | Allow all senders (not recommended) |
+| `EMAIL_ALLOW_ALL_USERS` | No | `false` | Allow all senders (not recommended). Never substitutes for `EMAIL_ALLOWED_USERS` |

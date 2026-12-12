@@ -141,13 +141,13 @@ platforms:
 电子邮件访问遵循与所有其他 Hermes 平台相同的模式：
 
 1. **设置了 `EMAIL_ALLOWED_USERS`** → 仅处理来自这些地址的邮件
-2. **未设置白名单** → 未知发件人会收到配对码
-3. **`EMAIL_ALLOW_ALL_USERS=true`** → 接受任意发件人（请谨慎使用）
+2. **`EMAIL_ALLOWED_USERS` 为空或未设置** → 适配器**拒绝启动**：不登录、不轮询。修正后重启
+3. **`EMAIL_ALLOW_ALL_USERS=true`** → 接受任意发件人（请谨慎使用）。它是对白名单的补充，不能替代：没有 `EMAIL_ALLOWED_USERS` 时平台同样拒绝启动
 
 **发件人认证开启时（默认），必须设置 `authserv_id` pin。** 未设置 `platforms.email.authserv_id`（`EMAIL_AUTHSERV_ID`）时，Hermes 无法区分你的服务器写入的 `Authentication-Results` 头与发件人伪造的头（自建 MTA 若不写入自己的结果，发件人的头就会位于最上层），因此不信任任何头部：所有需要已认证 `From:` 的邮件都会被丢弃，gateway 日志会给出一次带修复方法的警告。获取方法：打开一封服务器投递的邮件原文，复制**最上层** `Authentication-Results` 头中第一个 `;` 之前的标识，例如 Gmail 为 `mx.google.com`。若该标识随邮件变化，说明它是逐跳的主机名而非 authserv-id：RFC 8601 规定 authserv-id 是管理域的稳定名称，请让 MTA 写入固定值（例如 OpenDKIM / OpenDMARC 的 `AuthservID`）并 pin 该值。id 匹配只是 pin，并不证明来源：还须确认 MTA 会先移除声称该 id 的入站 `Authentication-Results` 头，再添加自己的头部。若无法 pin 稳定的 id，可显式设置 `platforms.email.require_authenticated_sender: false`（或 `EMAIL_TRUST_FROM_HEADER=true`）接受风险，此时 `From:` 将按原样被信任。
 
 :::warning
-**请务必配置 `EMAIL_ALLOWED_USERS`。** 若不配置，任何知道 Agent 邮箱地址的人都可以发送命令。Agent 默认具有终端访问权限。
+**在启用 Email 平台之前，必须先配置 `EMAIL_ALLOWED_USERS`（至少一个发件人地址）。** 适配器会自行强制：该项为空或未设置时拒绝启动、不进行任何网络 I/O、永不轮询。没有任何开关可以替代它。**在它就位之前，请勿在任何 profile 上启用此平台。** Agent 默认具有终端访问权限。
 :::
 
 ---
@@ -191,7 +191,7 @@ platforms:
 | `EMAIL_IMAP_PORT` | 否 | `993` | IMAP 服务器端口 |
 | `EMAIL_SMTP_PORT` | 否 | `587` | SMTP 服务器端口 |
 | `EMAIL_POLL_INTERVAL` | 否 | `15` | 收件箱检查间隔（秒） |
-| `EMAIL_ALLOWED_USERS` | 否 | — | 允许的发件人地址，逗号分隔 |
+| `EMAIL_ALLOWED_USERS` | **是** | — | 允许的发件人地址，逗号分隔。**必填**：为空或未设置时适配器拒绝启动 |
 | `EMAIL_AUTHSERV_ID` | 是（除非关闭发件人认证） | — | 接收服务器最上层 `Authentication-Results` 头中的精确 authserv-id；未设置时所有需要已认证 `From:` 的邮件都会被丢弃 |
 | `EMAIL_HOME_ADDRESS` | 否 | — | cron 任务的默认投递目标 |
 | `EMAIL_ALLOW_ALL_USERS` | 否 | `false` | 允许所有发件人（不推荐） |

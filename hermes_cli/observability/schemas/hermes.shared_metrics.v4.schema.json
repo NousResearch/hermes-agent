@@ -6404,7 +6404,8 @@
                 "superseded",
                 "text_changed",
                 "transcript_shorter",
-                "wait_timeout"
+                "wait_timeout",
+                "would_grow"
               ]
             },
             "wait_bucket": {

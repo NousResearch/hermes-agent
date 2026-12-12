@@ -24,7 +24,7 @@ PREPARED_COMPACTION_REASONS = frozenset({
     "agent_released", "aux_fallback_main", "compaction_aborted", "fresh_required", "head_moved", "host_cancelled",
     "none", "other_session", "pass_failed_while_waiting", "provider_context", "rewound",
     "running_not_fit", "session_boundary", "shape_changed", "superseded", "text_changed",
-    "transcript_shorter", "wait_timeout",
+    "transcript_shorter", "wait_timeout", "would_grow",
 })
 PREPARED_COMPACTION_WAIT_BUCKETS = frozenset({"none", "lt_1s", "1s_to_5s", "5s_to_30s", "30s_to_120s", "gte_120s"})
 _WAIT_THRESHOLDS = ((1, "lt_1s"), (5, "1s_to_5s"), (30, "5s_to_30s"), (120, "30s_to_120s"))

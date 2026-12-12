@@ -1,6 +1,7 @@
-// A finished answer is spoken even when the user talks as the turn ends. Rig e-bike run: the long
-// answer landed while "How far along are you?" was still being said; the words then went out as
-// the next turn and only that turn's one-line reply was heard, never the pick and comparison.
+// A finished answer the user talked over is never lost, and never read after a correction
+// abandoned it. Rig e-bike run: the long answer landed while "How far along are you?" was still
+// being said, and only the next turn's one-line reply was heard. Rig chained steer take: the Paris
+// answer landed while "Actually, swap Paris for Rome." was still being said, and was read first.
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -98,6 +99,7 @@ interface Reply {
 
 const ANSWER = 'My pick is the Aventon Level 4 REC.'
 const STATUS_REPLY = 'The research is complete: I picked the Aventon Level 4 REC.'
+const ROME_REPLY = 'Rome replaces Paris. Lisbon is still the warmest at 15 degrees.'
 
 /** The thread as the composer sees it: replies in order, the spoken anchor on the last one consumed. */
 function thread() {
@@ -124,8 +126,11 @@ async function researchTurn(onAside?: (text: string) => Promise<boolean>) {
   const submitted: string[] = []
   let setBusy: (busy: boolean) => void = () => undefined
 
-  const onSubmit = vi.fn(async (text: string) => {
+  const followUps: boolean[] = []
+
+  const onSubmit = vi.fn(async (text: string, followsUnheardAnswer?: boolean) => {
     submitted.push(text)
+    followUps.push(Boolean(followsUnheardAnswer))
     setBusy(true)
   })
 
@@ -156,7 +161,7 @@ async function researchTurn(onAside?: (text: string) => Promise<boolean>) {
   })
   await waitFor(() => expect(mocks.barge).toHaveLength(1))
 
-  return { chat, heard, hook, setBusy, submitted }
+  return { chat, followUps, heard, hook, setBusy, submitted }
 }
 
 beforeEach(() => {
@@ -174,10 +179,10 @@ afterEach(() => {
 })
 
 describe('chained Voice Chat: the answer that finishes while the user talks', () => {
-  it('is spoken first; the words then go out as the next turn', async () => {
-    const { chat, heard, setBusy, submitted } = await researchTurn()
+  it('the words go out at once as its follow-up, and the answer is not read before that reply', async () => {
+    const { chat, followUps, heard, setBusy, submitted } = await researchTurn()
 
-    heard.push('How far along are you?')
+    heard.push('Actually, swap Paris for Rome.')
     // The user starts talking while the task runs ...
     await act(async () => {
       mocks.barge[0].onSpeech(false)
@@ -192,13 +197,15 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     })
 
     await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 4_000 })
-    expect(submitted[1]).toBe('How far along are you?')
-    // Played to its end, before the next turn's "One moment." could cut it.
+    // The turn they start is told its answer was never heard, and says it again as changed.
+    expect(submitted[1]).toBe('Actually, swap Paris for Rome.')
+    expect(followUps).toEqual([false, true])
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 2_000))
+      chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
+      setBusy(false)
     })
-    expect(mocks.heard).toContain(ANSWER)
-    expect(mocks.heard.indexOf(ANSWER)).toBeLessThan(mocks.heard.indexOf('One moment.'))
+    await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
+    expect(mocks.heard).not.toContain(ANSWER)
   })
 
   it('waits for the user to stop talking before it starts playing', async () => {

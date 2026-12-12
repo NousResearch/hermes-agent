@@ -32,7 +32,7 @@ import { useComposerScope } from '../scope'
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
 import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
-import { owedNothing, takeOwedWords, waitsForUnheardAnswer } from './voice-conversation-owed'
+import { owedNothing, waitsForUnheardAnswer } from './voice-conversation-owed'
 import { boundVoiceResponse, feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
@@ -50,7 +50,9 @@ interface VoiceConversationOptions {
   /** Hand words said while a turn runs to that turn (a side question, "how's it going?") instead of
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
-  onSubmit: (text: string) => Promise<void> | void
+  /** Submit what the user said. `followsUnheardAnswer`: they said it as the turn finished and its
+   *  answer was never heard, so the turn it starts answers again (voice-conversation-owed.ts). */
+  onSubmit: (text: string, followsUnheardAnswer?: boolean) => Promise<void> | void
   /** The voice starts a line that is not the reply (acknowledgement, progress, "Got it, adding
    *  that."): where to show it once its audio starts (bound now, to the chat on screen), or null.
    *  Shown in the chat only (store/voice-spoken-lines.ts), never submitted. */
@@ -634,8 +636,7 @@ export function useVoiceConversation({
           // one arrives and barges in.
           consumePendingResponse()
           timing.mark('submit')
-          // Words still held behind an answer (OwedVoiceSpeech.held) are never dropped.
-          await onSubmit(takeOwedWords(owedRef.current, transcript))
+          await onSubmit(transcript)
           submitted = true
 
           if (live()) {
@@ -833,23 +834,6 @@ export function useVoiceConversation({
       // clears pendingStartRef before disabling the loop. While still enabled,
       // always re-arm so the user can speak immediately after cutting TTS.
       speechStartSequenceRef.current = 0
-      const conversation = conversationRef.current
-
-      // Words held behind the answer just said (OwedVoiceSpeech.held) go out as the next turn.
-      if (owedRef.current.held && conversation && !busyRef.current) {
-        owedRef.current.aside = false
-        awaitingSpokenResponseRef.current = true
-        consumePendingResponse()
-        timing.begin()
-        timing.mark('submit')
-        setStatus('thinking')
-        void Promise.resolve(onSubmitRef.current(takeOwedWords(owedRef.current, ''))).then(
-          () => conversationRef.current === conversation && ackGate.arm(!$autoSpeakReplies.get()),
-          error => notifyError(error, voiceCopy.transcriptionFailed)
-        )
-
-        return
-      }
 
       if (enabledRef.current) {
         pendingStartRef.current = true
@@ -857,7 +841,7 @@ export function useVoiceConversation({
 
       setStatus('idle')
     },
-    [ackGate, consumePendingResponse, timing, voiceCopy.transcriptionFailed]
+    [ackGate, consumePendingResponse, timing]
   )
 
   /**
@@ -888,26 +872,20 @@ export function useVoiceConversation({
       }
       const live = () => conversation !== null && conversationRef.current === conversation
 
-      /** The chat ended, or the turn ended while the user talked over it and its answer was never
-       *  heard: the words wait behind that answer (OwedVoiceSpeech.held). True when nothing else may
-       *  use them now. */
-      const endedOrHeld = (transcript: string, trippedMidTurn: boolean) => {
+      /** The turn ended while the user talked over it and its answer was never heard: their words
+       *  go out as that answer's follow-up, which says it again as changed by them (a correction
+       *  gets the corrected answer, "how far along are you?" the finished one). */
+      const followsUnheardAnswer = (trippedMidTurn: boolean) => {
         const answer = pendingResponse()
         const awaiting = awaitingSpokenResponseRef.current
 
-        if (!live() || !waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, trippedMidTurn })) {
-          return !live()
+        if (!waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, trippedMidTurn })) {
+          return false
         }
 
-        owedRef.current.held = transcript
-        // The trip was over the work, not over this answer: its speech must not settle as barged.
+        // The trip was over the work, not over an answer being said: nothing was interrupted.
         bargedRef.current = false
         takeVoicePlaybackInterrupted()
-
-        // No speech opened for it yet: 'thinking' lets the turn-drive effect open it.
-        if (responseIdRef.current === null) {
-          setStatus('thinking')
-        }
 
         return true
       }
@@ -1005,9 +983,11 @@ export function useVoiceConversation({
           return
         }
 
-        if (endedOrHeld(transcript, trippedMidTurn)) {
+        if (!live()) {
           return
         }
+
+        const followUp = followsUnheardAnswer(trippedMidTurn)
 
         interruptTurn()
 
@@ -1032,14 +1012,12 @@ export function useVoiceConversation({
           return
         }
 
-        // Words held behind the answer this barge cut go out with the new ones, first.
-        const words = takeOwedWords(owedRef.current, transcript)
         owedRef.current.aside = false
         awaitingSpokenResponseRef.current = true
         dropSpeechSession()
         consumePendingResponse()
         timing.mark('submit')
-        await onSubmitRef.current(words)
+        await (followUp ? onSubmitRef.current(transcript, true) : onSubmitRef.current(transcript))
         submitted = true
 
         if (live()) {

@@ -1,19 +1,20 @@
 /**
  * What chained Voice Chat still owes the user once a turn finished under their words.
  *
- * - `held`: words said as the turn finished, while its answer was never heard. They wait while the
- *   loop speaks that answer and go out as the next turn after it (startListening). Submitting them
- *   at once marked the answer spoken and only the reply to the words was heard.
  * - `aside`: an aside was handed to the running turn. One that reached the turn as it was finishing
  *   runs as its own follow-up turn (the agent's leftover steer); its reply answers the user's words,
  *   so the loop waits for it like a turn it submitted.
+ *
+ * Words said as the turn finished, while its answer was never heard (`waitsForUnheardAnswer`), go
+ * out at once as that answer's follow-up (`onSubmit(text, true)`, framed like an aside): that turn
+ * is told the answer was never heard and gives it again, as changed by what the user said. Speaking
+ * the answer first read an answer a correction had just abandoned ("swap Paris for Rome").
  */
 export interface OwedVoiceSpeech {
   aside: boolean
-  held: null | string
 }
 
-export const owedNothing = (): OwedVoiceSpeech => ({ aside: false, held: null })
+export const owedNothing = (): OwedVoiceSpeech => ({ aside: false })
 
 interface UnheardAnswerCheck {
   /** The loop submitted the turn and has not spoken its reply. */
@@ -26,15 +27,7 @@ interface UnheardAnswerCheck {
 }
 
 /** The capture started while the turn ran, the turn has ended since, and its finished answer was
- *  never spoken: the words wait behind it. */
+ *  never spoken. */
 export function waitsForUnheardAnswer({ answer, awaiting, busy, trippedMidTurn }: UnheardAnswerCheck): boolean {
   return trippedMidTurn && !busy && awaiting && answer !== null && !answer.pending
-}
-
-/** The words to submit now: any held words first, then these. Clears the held words. */
-export function takeOwedWords(owed: OwedVoiceSpeech, transcript: string): string {
-  const words = [owed.held, transcript].filter(Boolean).join(' ')
-  owed.held = null
-
-  return words
 }

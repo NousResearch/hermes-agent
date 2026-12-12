@@ -483,6 +483,96 @@ describe('Live engine work outlives the call', () => {
   })
 })
 
+describe('Each live call starts clean', () => {
+  beforeEach(() => {
+    resetToasts()
+    transport.sessions.length = 0
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('a call that ended while the user was talking does not keep the next call from speaking results', async () => {
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    // Hung up mid-sentence: the engine's VAD said "speaking" and never got to say "stopped".
+    act(() => transport.handlers.at(-1)!.onUserSpeaking?.(true))
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const session = transport.sessions.at(-1)!
+    act(() => {
+      transport.handlers.at(-1)!.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    reply = { id: 'a1', pending: false, text: 'Lisbon is 14 degrees and clear.' }
+    hook.rerender({ busy: false })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+
+    expect(session.speak).toHaveBeenCalledWith('d2', 'Lisbon is 14 degrees and clear.')
+  })
+
+  it('a steer refused after the user cancelled does not restart the cancelled task', async () => {
+    let refuse: (accepted: boolean) => void = () => undefined
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gemini-live',
+        onInterrupt: vi.fn(),
+        onSteer: () => new Promise<boolean>(resolve => (refuse = resolve)),
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.geminiHandlers.at(-1)!
+    await act(async () => {
+      handlers.onDelegation('d1', [], { action: 'steer', request: 'make it Thursday' })
+    })
+    await act(async () => {
+      handlers.onDelegation('d1', [], { action: 'cancel' })
+    })
+    await act(async () => {
+      refuse(false)
+    })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})
+
 describe('Live voice while Hermes works', () => {
   beforeEach(() => {
     resetToasts()

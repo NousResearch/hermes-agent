@@ -231,9 +231,12 @@ export function useVoiceLiveConversation({
   const progressNoteRef = useRef<null | string>(null)
   const sentNoteRef = useRef<null | string>(null)
   // Who is speaking (lib/voice-live-floor.ts), and when the voice last gave unprompted progress.
-  const floorRef = useRef<null | VoiceFloor>(null)
-  floorRef.current ??= new VoiceFloor()
-  const floor = floorRef.current
+  // A fresh floor per call: a call that ended mid-utterance must not leave the next one "talking"
+  // (GPT-Live has no VAD event to clear it), or no result would ever be spoken.
+  const [initialFloor] = useState(() => new VoiceFloor())
+  const floorRef = useRef(initialFloor)
+  // Bumped by every delegation: a steer refused after a newer request or a cancel must not resubmit.
+  const delegationGenRef = useRef(0)
   const lastProgressAtRef = useRef(0)
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
@@ -285,7 +288,7 @@ export function useVoiceLiveConversation({
           return
         }
 
-        if (now - settledAt >= FINISHED_NOTE_HOLD_MS && floorRef.current?.free(now)) {
+        if (now - settledAt >= FINISHED_NOTE_HOLD_MS && floorRef.current.free(now)) {
           sendFinishedNote()
         }
       }, FINISHED_NOTE_POLL_MS)
@@ -438,6 +441,9 @@ export function useVoiceLiveConversation({
       return
     }
 
+    const floor = new VoiceFloor()
+    floorRef.current = floor
+
     const handlers: VoiceLiveHandlers = {
       // The voice model answers a bare "stop" itself (it just goes quiet) and
       // never delegates it, so the spoken stop phrase is judged on the user
@@ -503,6 +509,8 @@ export function useVoiceLiveConversation({
         if (sessionRef.current !== session) {
           return
         }
+
+        const generation = ++delegationGenRef.current
 
         if (options?.action === 'cancel') {
           void latest.current.onInterrupt?.()
@@ -594,7 +602,7 @@ export function useVoiceLiveConversation({
           void Promise.resolve(onSteer(prompt))
             .catch(() => false)
             .then(accepted => {
-              if (!accepted && sessionRef.current === session) {
+              if (!accepted && sessionRef.current === session && delegationGenRef.current === generation) {
                 submit()
               }
             })
@@ -661,7 +669,6 @@ export function useVoiceLiveConversation({
   }, [
     answerAskedPrompt,
     end,
-    floor,
     ledger,
     levelStore,
     refreshStatus,
@@ -719,12 +726,12 @@ export function useVoiceLiveConversation({
       const prompts = latest.current.voicePrompts
       const prompt = prompts?.pending() ?? null
 
-      if (prompt && prompt.key !== askedPromptRef.current && floor.free(now)) {
+      if (prompt && prompt.key !== askedPromptRef.current && floorRef.current.free(now)) {
         askedPromptRef.current = prompt.key
         session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
-      if (!hasReply && !prompt && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
+      if (!hasReply && !prompt && ledger.empty && floorRef.current.progressDue(now, lastProgressAtRef.current)) {
         lastProgressAtRef.current = now
         session.progress(delegationId, progressNoteRef.current)
       }
@@ -742,7 +749,7 @@ export function useVoiceLiveConversation({
       )
       // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
       // newer delegation (submit clears the ledger and consumes this reply) drops them.
-      const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
+      const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
         session.speak(delegationId, unsaid.join(' '))
@@ -813,7 +820,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, floor, ledger, refreshStatus, scheduleFinishedNote, setDelegation, status])
+  }, [activeDelegation, busy, ledger, refreshStatus, scheduleFinishedNote, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

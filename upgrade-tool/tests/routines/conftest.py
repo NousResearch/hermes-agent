@@ -94,7 +94,10 @@ def _seed_search(db: sqlite3.Connection, *, legacy: bool = False) -> None:
 
 @pytest.fixture
 def exercise(request: pytest.FixtureRequest, db: sqlite3.Connection, state: State):
-    variant = next(v for v in VARIANTS if v.routine == request.path.parent.name.replace("_", "-"))
+    # The variant the target's plan selects, not the first registered for the routine.
+    routine = request.path.parent.name.replace("_", "-")
+    since = next(s.since for s in PLANS[state.target]["state-open"] if s.routine == routine)
+    variant = next(v for v in VARIANTS if (v.routine, v.since) == (routine, since))
 
     def run(connection: sqlite3.Connection, memory: State) -> None:
         if variant.run:

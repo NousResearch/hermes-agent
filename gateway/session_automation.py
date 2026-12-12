@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,6 +65,19 @@ def completion_admission(runner, event):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
+
+
+async def completion_admission_async(runner, event):
+    """Await :func:`completion_admission` off the event loop.
+
+    The lookup decodes every admission of the session (a folded batch's siblings are only
+    reachable by scanning its ``identities``), which on a long-lived conversation is a
+    synchronous SQLite read of thousands of rows. Run on the loop it stalls every adapter,
+    heartbeat and desktop backend call; three missed liveness probes make the shutdown
+    watchdog exit the gateway (exit 75). The ledger read uses the store's pooled read
+    connections (``check_same_thread=False``), so a worker thread is safe.
+    """
+    return await asyncio.to_thread(completion_admission, runner, event)
 
 
 async def deliver_heartbeat(runner, event):

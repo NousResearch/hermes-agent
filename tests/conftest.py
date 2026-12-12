@@ -709,10 +709,12 @@ def _capture_real_kanban_root() -> Path:
 
     Uses the pre-sandbox environment snapshot taken at the very top of this
     file (before the session HERMES_HOME sandbox rewired the env), so the
-    deny-list keeps pointing at the operator's actual root. Mirrors
+    deny-list keeps pointing at the operator's actual root. Follows
     ``kanban_db.kanban_home()`` resolution order:
     1. ``HERMES_KANBAN_HOME`` env var when set and non-empty
     2. the real (pre-sandbox) Hermes root otherwise
+    Unlike ``kanban_home()``, a pre-test probe home (``kanban_probe_root``) is
+    deliberately resolved to the real root here, so the guard keeps protecting it.
     """
     if _PRE_SANDBOX_KANBAN_OVERRIDE:
         return Path(_PRE_SANDBOX_KANBAN_OVERRIDE).expanduser().resolve()

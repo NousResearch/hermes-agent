@@ -577,10 +577,11 @@ def _codex_model_provider(agent) -> str | None:
     """codex's ``[model_providers.<id>]`` for a named custom provider (``providers.<name>``); None means codex's
     own provider. Only the stable id is sent and codex resolves base_url/env_key itself, so Hermes' credential
     never enters the JSON-RPC payload (#75186)."""
-    if str(getattr(agent, "provider", "") or "").strip().lower() != "custom":
+    provider = str(getattr(agent, "provider", "") or "").strip().lower()
+    if provider != "custom" and not provider.startswith("custom:"):
         return None
     from hermes_cli.runtime_provider_custom import codex_model_provider_id
-    return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or ""))
+    return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or provider))
 
 
 def _codex_wire_model(agent, model_provider: str | None) -> str | None:

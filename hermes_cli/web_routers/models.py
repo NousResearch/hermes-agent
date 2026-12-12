@@ -8,6 +8,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import logging
+import time
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +20,7 @@ from hermes_cli.web_server_config import (
 )
 from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
+from hermes_constants import get_hermes_home
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.config_worker_save import merge_partial_save
@@ -71,6 +73,11 @@ def _free_tier_pins_main_model(profile: Optional[str]) -> bool:
 # blackholed model.base_url can hold this response for tens of seconds — and the
 # Desktop Model Settings page waits on it (#63214).
 _MODEL_INFO_PROBE_BUDGET_S = 5.0
+# A route that exhausted the budget answers "unknown" this long without probing, so a burst of
+# Desktop re-reads pays the budget once. Only timeouts are remembered: a route that answers is
+# probed on every read, so a rotated key or edited config takes effect at once.
+_MODEL_INFO_TIMEOUT_BACKOFF_S = 60.0
+_MODEL_INFO_BACKOFF_UNTIL: dict[tuple[str, ...], float] = {}
 
 
 def _context_length_with_endpoint_key(model: str, model_cfg, base_url: str, provider: str,
@@ -101,6 +108,10 @@ def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider
     by its own per-request timeouts) while the response degrades to
     ``auto_context_length = 0`` ("auto-detected: unknown").
     """
+    # Home and profile name in the key: one process serves many profiles, each with its own keys.
+    route = (str(get_hermes_home()), profile or "", model, provider, base_url or "")
+    if time.monotonic() < _MODEL_INFO_BACKOFF_UNTIL.get(route, 0.0):
+        return 0
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-info-probe")
     try:
         # copy_context: an unnamed profile is the request's effective home, which may be a
@@ -110,6 +121,7 @@ def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider
             provider, profile,
         ).result(timeout=_MODEL_INFO_PROBE_BUDGET_S)
     except concurrent.futures.TimeoutError:
+        _MODEL_INFO_BACKOFF_UNTIL[route] = time.monotonic() + _MODEL_INFO_TIMEOUT_BACKOFF_S
         _log.warning(
             "GET /api/model/info: context-length probe for %r at %s exceeded %.1fs — returning unknown",
             model, base_url or "<default>", _MODEL_INFO_PROBE_BUDGET_S,

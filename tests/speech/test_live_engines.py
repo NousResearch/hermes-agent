@@ -11,12 +11,14 @@ import json
 
 import pytest
 
-from speech.voice import gemini_live, grok_live, live, live_engines
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live, live_engines, live_policy
 from speech.voice.live_engines import LiveSessionRequest, create_live_session, resolve_voice_live_status
 from speech.voice import live_auth
 from speech.voice.live_policy import DEFAULT_GREETING, LIVE_PERSONA, MissingLiveCredential
 
-_KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30}
+_KEYS = {"gpt-live": "sk-openai-test", "grok-live": "xai-test-key", "gemini-live": "AIza" + "x" * 30,
+         "elevenlabs-live": "sk_eleven_test"}
+_ENGINES = ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live"]
 _HANDOFF_TOOLS = ["ask_hermes", "steer_hermes", "cancel_hermes"]
 
 
@@ -51,6 +53,7 @@ def keys(monkeypatch):
         "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY)) else [], None, c))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
+    monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
     return state
 
 
@@ -71,9 +74,15 @@ def vendor(monkeypatch):
         sent["gemini-live"] = json.loads(req.data)
         return _Resp({"name": "auth_tokens/ephemeral-google"})
 
+    def eleven(req, timeout=0):
+        sent["elevenlabs-live"] = json.loads(req.data)
+        sent["elevenlabs-headers"] = dict(req.header_items())
+        return _Resp({"value": "ephemeral-eleven", "expires_at": 1})
+
     monkeypatch.setattr(live, "open_credentialed_url", openai)
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
     monkeypatch.setattr(gemini_live, "open_credentialed_url", google)
+    monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", eleven)
     return sent
 
 
@@ -81,13 +90,15 @@ def _use_config(monkeypatch, voice):
     monkeypatch.setattr(live_engines, "voice_section", lambda: voice)
     monkeypatch.setattr(live, "voice_section", lambda: voice)
     monkeypatch.setattr(gemini_live, "voice_section", lambda: voice)
-    monkeypatch.setattr(grok_live, "voice_section", lambda: voice)
+    monkeypatch.setattr(live_policy, "voice_section", lambda: voice)
 
 
 @pytest.mark.parametrize("available, expected", [
     ({"gpt-live", "grok-live", "gemini-live"}, "gpt-live"),
     ({"grok-live", "gemini-live"}, "grok-live"),
     ({"gemini-live"}, "gemini-live"),
+    # ElevenLabs is opt-in: a TTS key alone must never start billed live calls under auto.
+    ({"elevenlabs-live"}, "chained"),
     (set(), "chained"),
 ])
 def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
@@ -95,9 +106,9 @@ def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
     status = resolve_voice_live_status({"voice_chat_mode": "auto"})
     assert status["selected"] == "auto"
     assert status["mode"] == expected
-    assert status["available"] is bool(available)
+    assert status["available"] is (expected != "chained")
     assert {mode: row["available"] for mode, row in status["engines"].items()} == {
-        mode: mode in available for mode in ("gpt-live", "grok-live", "gemini-live")}
+        mode: mode in available for mode in _ENGINES}
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 
 
@@ -117,7 +128,7 @@ def test_mode_spellings(raw, expected):
     assert live_engines.voice_chat_mode({"voice_chat_mode": raw}) == expected
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypatch, engine):
     """The "answer simple things yourself, delegate real work" policy is in the instructions each
     vendor receives, and the function-calling engines declare the same hand-off tools."""
@@ -134,6 +145,7 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
                               [t["name"] for t in result["session_update"]["session"]["tools"]]),
         "gemini-live": lambda: (body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
                                 [d["name"] for d in body["bidiGenerateContentSetup"]["tools"][0]["functionDeclarations"]]),
+        "elevenlabs-live": lambda: (body["session"]["instructions"], [t["name"] for t in body["session"]["tools"]]),
     }[engine]()
     assert LIVE_PERSONA in instructions
     assert tools in (None, _HANDOFF_TOOLS)
@@ -141,7 +153,7 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
     assert _KEYS[engine] not in json.dumps(result)
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
     """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
     keeps answering side questions and status asks (from Hermes' progress notes, never invented),
@@ -156,6 +168,7 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
@@ -164,7 +177,7 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     assert "stay silent until the result" not in sent
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_as_done(
         keys, vendor, monkeypatch, engine):
     """Live runs: Grok said "Steered it to draft the invite" and "Hermes corrected it", and
@@ -181,13 +194,15 @@ def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]().lower()
     assert "one assistant" in sent and "first person" in sent
     assert "steered it" in sent and "never describe the mechanics" in sent
     assert "a status note is never a result" in sent and "that's done" in sent
 
 
-@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore")])
+@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore"),
+                                           ("elevenlabs-live", "brian")])
 def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine, voice):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
@@ -202,11 +217,12 @@ def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, mon
         "grok-live": lambda: result["session_update"]["session"]["voice"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["generationConfig"]["speechConfig"]
         ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+        "elevenlabs-live": lambda: body["session"]["audio"]["output"]["voice"],
     }[engine]()
     assert sent == voice
 
 
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine):
     """``voice.instructions`` is the user's words for every voice conversation, so each live engine's
     persona carries them, ahead of that engine's own ``instructions``."""
@@ -222,6 +238,7 @@ def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine
         "gpt-live": lambda: body["session"]["instructions"],
         "grok-live": lambda: result["session_update"]["session"]["instructions"],
         "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+        "elevenlabs-live": lambda: body["session"]["instructions"],
     }[engine]()
     assert instructions.index("Always reply in Indonesian.") < instructions.index("Speak slowly.")
 
@@ -247,9 +264,28 @@ def test_grok_waits_out_a_comma_pause_before_answering(keys, vendor, monkeypatch
     assert 650 <= vad["silence_duration_ms"] <= 1_000
 
 
+def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_socket_session(
+        keys, vendor, monkeypatch):
+    """The key goes only in the mint's ``xi-api-key`` header; the renderer gets the short-lived
+    secret, the OpenAI-Realtime socket URL and a ``session.update`` matching the minted session."""
+    keys.available = {"elevenlabs-live"}
+    _use_config(monkeypatch, {"elevenlabs_live": {"model": "eleven_realtime_v1_max", "voice": "rachel"}})
+    result = create_live_session(LiveSessionRequest(engine="elevenlabs-live"))
+    body = vendor["elevenlabs-live"]
+    assert vendor["elevenlabs-headers"]["Xi-api-key"] == _KEYS["elevenlabs-live"]
+    assert body["expires_after"] == {"anchor": "created_at", "seconds": elevenlabs_live.CLIENT_SECRET_SECONDS}
+    assert (body["session"]["type"], body["session"]["model"]) == ("realtime", "eleven_realtime_v1_max")
+    assert body["session"]["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 24_000}
+    assert (result["token"], result["url"]) == ("ephemeral-eleven", "wss://api.elevenlabs.io/v1/convai/realtime")
+    update = result["session_update"]
+    assert update["type"] == "session.update" and "model" not in update["session"]
+    assert {k: v for k, v in body["session"].items() if k != "model"} == update["session"]
+    assert _KEYS["elevenlabs-live"] not in json.dumps(result)
+
+
 @pytest.mark.parametrize("configured, expected", [(None, DEFAULT_GREETING), (True, DEFAULT_GREETING),
                                                    (False, ""), ("false", "")])
-@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_greeting_gate_rides_back_to_the_renderer_only(keys, vendor, monkeypatch, engine, configured, expected):
     keys.available = {engine}
     voice = {} if configured is None else {"greeting": configured}

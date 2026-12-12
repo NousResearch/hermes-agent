@@ -562,6 +562,11 @@ export const zhHantSettings = {
           voice: 'Grok Voice 音色',
           instructions: 'Grok Voice 角色設定'
         },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型',
+          voice: 'ElevenLabs Realtime 語音',
+          instructions: 'ElevenLabs Realtime 人設'
+        },
         geminiLive: {
           model: 'Gemini Live 模型',
           voice: 'Gemini Live 音色',
@@ -755,6 +760,11 @@ export const zhHantSettings = {
           model: '用於全雙工語音聊天的 xAI 即時語音模型。',
           voice: 'Grok Voice 模式使用的音色。',
           instructions: 'Grok Voice 角色設定的附加說明（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型：Mini 最快最便宜，Max 會先推理再回答。',
+          voice: 'ElevenLabs Realtime 模式的語音（ElevenLabs Realtime 語音名稱）。',
+          instructions: '為 ElevenLabs 語音人設追加的句子（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
         },
         geminiLive: {
           model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',

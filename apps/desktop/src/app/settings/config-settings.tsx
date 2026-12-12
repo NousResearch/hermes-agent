@@ -104,7 +104,8 @@ const VOICE_MODE_LABELS = {
   chained: 'Chained',
   'gpt-live': 'GPT-Live',
   'grok-live': 'Grok Voice',
-  'gemini-live': 'Gemini Live'
+  'gemini-live': 'Gemini Live',
+  'elevenlabs-live': 'ElevenLabs Realtime'
 }
 
 export function ConfigSettings({

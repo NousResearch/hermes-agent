@@ -745,6 +745,7 @@ export const frRedesign: RedesignOverlay = {
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à l’agent)',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à l’agent)',
     voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à l’agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à l’agent)',
     commandDescs: {
       '/export': 'Exporter un agent (configuration, skills, thème) dans une archive partageable',
       '/import': 'Importer une archive d’agent partagée comme nouvel agent',

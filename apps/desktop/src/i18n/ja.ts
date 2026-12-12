@@ -840,6 +840,11 @@ export const jaOverrides = {
           voice: 'Grok Voice の音声',
           instructions: 'Grok Voice ペルソナ'
         },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime モデル',
+          voice: 'ElevenLabs Realtime 音声',
+          instructions: 'ElevenLabs Realtime ペルソナ'
+        },
         geminiLive: {
           model: 'Gemini Live モデル',
           voice: 'Gemini Live 音声',
@@ -1015,6 +1020,11 @@ export const jaOverrides = {
           model: 'フルデュプレックス音声チャットで使用する xAI のリアルタイム音声モデル。',
           voice: 'Grok Voice モードで使用する音声。',
           instructions: 'Grok Voice の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime モデル：Mini は最速で最安、Max は答える前に推論します。',
+          voice: 'ElevenLabs Realtime モードの音声（ElevenLabs Realtime の音声名）。',
+          instructions: 'ElevenLabs 音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。'
         },
         geminiLive: {
           model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
@@ -2659,6 +2669,9 @@ export const jaOverrides = {
     voiceEngineAutoPicked: name => `自動 — ${name}`,
     voiceEngineGrokLive: 'Grok Voice（フルデュプレックス、Hermes に委任）',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: サインインするか xAI API キーを追加してください',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（フルデュプレックス、Hermes に委任）',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: ElevenLabs API キーを追加してください',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `${account} でサインイン`,
     voiceDictation: '音声口述',

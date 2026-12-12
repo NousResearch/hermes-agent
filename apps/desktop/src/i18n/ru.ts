@@ -797,6 +797,11 @@ export const ruOverrides = {
           voice: 'Голос Grok Voice',
           instructions: 'Персона Grok Voice'
         },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime',
+          voice: 'Голос ElevenLabs Realtime',
+          instructions: 'Персона ElevenLabs Realtime'
+        },
         geminiLive: {
           model: 'Модель Gemini Live',
           voice: 'Голос Gemini Live',
@@ -982,6 +987,11 @@ export const ruOverrides = {
           model: 'Голосовая модель реального времени от xAI для полнодуплексного голосового чата.',
           voice: 'Голос для режима Grok Voice.',
           instructions: 'Дополнительные фразы для голосовой персоны Grok Voice (тон, темп, язык). Hermes сохраняет свой системный промпт.'
+        },
+        elevenlabsLive: {
+          model: 'Модель ElevenLabs Realtime: Mini — самая быстрая и дешёвая, Max рассуждает перед ответом.',
+          voice: 'Голос для режима ElevenLabs Realtime (имя голоса ElevenLabs Realtime).',
+          instructions: 'Дополнительные фразы для голосовой персоны ElevenLabs (тон, темп, язык). Hermes сохраняет собственный системный промпт.'
         },
         geminiLive: {
           model: 'Нативная аудиомодель Gemini Live для полнодуплексного голосового чата.',
@@ -2886,6 +2896,9 @@ export const ruOverrides = {
     voiceEngineAutoPicked: name => `Авто — ${name}`,
     voiceEngineGrokLive: 'Grok Voice (полнодуплексный, делегирует Hermes)',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: войдите или добавьте API-ключ xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (полнодуплексный, делегирует Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: добавьте API-ключ ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `Войти через ${account}`,
     voiceDictation: 'Голосовая диктовка',

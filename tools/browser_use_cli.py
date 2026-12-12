@@ -32,9 +32,10 @@ from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
+from browser import harness_sandbox
+from browser.session import REAL_PROFILE_SUFFIX, build_browser_env, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command, inline_launcher
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -851,7 +852,6 @@ def _no_code_error(code: str) -> Optional[str]:
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
-    from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
@@ -863,6 +863,15 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     verdict = _code_url_verdict(code)
     if verdict.blocked:
         return tool_error(verdict.blocked)
+    if session and not _SESSION_RE.match(session):
+        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
+                          "dashes, or underscores (e.g. 'r7k2').")
+    try:
+        sandboxed = harness_sandbox.placement(_read_browser_cfg()) == harness_sandbox.SANDBOX
+    except harness_sandbox.SandboxHarnessError as exc:
+        return tool_error(str(exc))
+    if sandboxed:
+        return _browser_exec_in_sandbox(code, session, timeout_s, task_id, bool(local))
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
     # literal stays on the route the previous call took.
     route_key = _backend_cache_key(task_id, session)
@@ -875,10 +884,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     env = _base_subprocess_env()
     if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
-        env["BU_NAME"] = session
+        env["BU_NAME"] = session  # validated above
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
@@ -957,31 +963,79 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return dispatched["error_result"]
         return tool_result(dispatched)
     proc = dispatched["proc"]
+    return _exec_result(proc.stdout, proc.stderr, proc.returncode, workspace=workspace, session=session,
+                        extra=_take_real_profile_note(route_key),
+                        screenshot=_find_screenshot(proc.stdout, started))
 
+
+def _exec_result(stdout: str, stderr: Optional[str], returncode: int, *, workspace: Optional[str],
+                 session: str, extra: Optional[dict] = None, screenshot: Optional[str] = None):
+    """The browser_exec tool result, wherever the harness ran."""
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- same lazy import browser_exec had
+    from tools.registry import tool_result  # health: allow PLC0415 -- same lazy registry import as browser_exec
     # browser_vault fill registers injected values with this forced model-egress
-    # boundary. Preserve raw stdout only for screenshot-path detection below.
+    # boundary. Raw stdout is used only for screenshot-path detection by the caller.
     result = {
-        "success": proc.returncode == 0,
-        "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
+        "success": returncode == 0,
+        "exit_code": returncode,
+        "output": redact_sensitive_text(stdout, force=True),
     }
     if workspace:
         result["workspace"] = workspace
     if session:
         result["session"] = session
-    result.update(_take_real_profile_note(route_key))
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
+    result.update(extra or {})
+    stderr = redact_sensitive_text((stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
-    screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
             return native
     return tool_result(result)
+
+
+def _browser_exec_in_sandbox(code: str, session: str, timeout_s: Any, task_id: Optional[str], local: bool):
+    """browser_exec with ``browser.harness_placement: sandbox``: the harness runs inside the terminal sandbox,
+    next to the sandbox's browser (browser/harness_sandbox.py). Never falls back to the host harness."""
+    from tools.registry import tool_error  # health: allow PLC0415 -- same lazy registry import as browser_exec
+    try:
+        refusal = harness_sandbox.route_refusal(local, cdp_env_set=_has_cdp_env(build_browser_env()))
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: any lookup failure refuses
+        logger.warning("browser_exec: sandbox placement check failed; refusing", exc_info=True)
+        refusal = f"browser_exec could not confirm the browser runs in the terminal sandbox: {exc}"
+    if refusal:
+        return tool_error(refusal)
+    if session:
+        code = _OWN_TAB_PREAMBLE + code  # the sandbox browser is shared by every session in the container
+    cache_key = _backend_cache_key(task_id, session)
+    timeout = _clamp_timeout(timeout_s)
+    started = time.time()
+    try:
+        ran = harness_sandbox.run(code, cache_key=cache_key, session=session, task_id=task_id, timeout=timeout,
+                                  launcher_source=inline_launcher(ACTIVATE_NEVER))
+    except TimeoutError:
+        return tool_error(
+            f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
+            f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
+            "append to workspace files — anything already written to the workspace is preserved.")
+    except Exception as exc:  # health: allow BLE001 -- tool boundary: report, never crash the agent loop
+        if not isinstance(exc, harness_sandbox.SandboxHarnessError):
+            logger.warning("browser_exec: sandbox harness failed", exc_info=True)
+        return tool_error(str(exc))
+    if ran["created_targets"]:
+        record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
+    screenshot = None
+    for path in reversed(_IMAGE_PATH_RE.findall(ran["stdout"] or "")):
+        screenshot = harness_sandbox.copy_screenshot(
+            path, time.time() - started, Path(get_hermes_home()) / "cache" / "browser-use" / "sandbox-shots")
+        if screenshot:
+            break
+    return _exec_result(ran["stdout"], ran["stderr"], ran["returncode"], workspace=ran["workspace"],
+                        session=session, extra={"harness": "sandbox"}, screenshot=screenshot)
 
 
 _HEADER_BASE = (

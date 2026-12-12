@@ -421,10 +421,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # headed: visible Chromium window (local); skips per-turn cleanup, idle reaper still applies
         "headed": False,
         "allow_private_urls": False,  # legacy security.allow_private_urls; local/sidecar Chromium ignore it
-        # Local browser engine. "auto" = Chromium; "lightpanda" = `lightpanda serve` per session
-        # (faster navigation, no screenshots); "chrome" is read as "auto". Ignored while a cloud
-        # provider, cdp_url or use_real_profile is active.
+        # Local browser engine. "auto" = Chromium; "lightpanda" = `lightpanda serve` per session (faster navigation,
+        # no screenshots); "chrome" is read as "auto". Ignored while a cloud provider, cdp_url or use_real_profile is on.
         "engine": "auto",
+        "harness_placement": "host",  # browser_exec's Python: "host" | "sandbox" (browser/harness_sandbox.py)
         # Chromium binary for local sessions. "" = pm's chromium (`hermes pm install chromium`), the
         # Docker image's build, else a system chromium where pm builds none (Termux).
         "executable_path": "",

@@ -549,6 +549,37 @@ persistent browser profile per agent, so you can take over, sign in to a site, a
 the session back to the agent. See that page for the profile location and how
 `browser.executable_path` / `browser.user_data_dir` apply there.
 
+### Running `browser_exec` code inside the terminal sandbox
+
+When the Agent Screen is placed on a container terminal backend, the browser
+runs inside the sandbox, but by default the Python in each `browser_exec` call
+still runs on the Hermes host (`browser.harness_placement: host`). That code is
+full Python: it can read the host's files and credentials, whatever the
+terminal backend confines.
+
+To run that code inside the sandbox too, next to the sandbox's browser:
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  harness_placement: sandbox
+```
+
+With `sandbox`:
+
+- The code sees the sandbox's filesystem, network and credentials, never the
+  host's. The `workspace` path is inside the sandbox, and screenshots the code
+  prints are copied to the host so `screenshot_path` and native vision keep
+  working.
+- It never falls back to the host. A call is refused when the browser would
+  not be in the sandbox: no Agent Screen placement on the terminal backend, a
+  cloud provider, `/browser connect` / `browser.cdp_url`, or the `local` (real
+  profile) argument.
+- The sandbox image needs `browser-harness`; `nousresearch/hermes-sandbox:desktop`
+  ships it. A custom image can `pip install browser-harness` at the version
+  Hermes pins.
+- `browser_vault` fill is not available in this mode.
+
 ## Companion tools
 
 `browser_vault` operates on the same browser session `browser_exec` drives —

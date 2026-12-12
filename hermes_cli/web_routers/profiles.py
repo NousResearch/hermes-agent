@@ -41,7 +41,7 @@ from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
-    _fallback_profile_dicts, _hub_action_name,
+    _fallback_profile_dicts, _has_profile_avatar, _hub_action_name,
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
 from gateway.session_persistence import owner_rule
@@ -90,8 +90,9 @@ _spawn_hermes_action = late("_spawn_hermes_action", "hermes_cli.web_server_gatew
 
 def _profile_to_dict(info) -> dict[str, Any]:
     attr = functools.partial(getattr, info)
+    path = attr("path", "")
     return {
-        "name": attr("name", ""), "path": str(attr("path", "")),
+        "name": attr("name", ""), "path": str(path),
         "is_default": bool(attr("is_default", False)),
         "model": attr("model", None), "provider": attr("provider", None),
         "has_env": bool(attr("has_env", False)),
@@ -101,6 +102,7 @@ def _profile_to_dict(info) -> dict[str, Any]:
         "description_auto": bool(attr("description_auto", False)),
         "display_name": attr("display_name", "") or "",
         "bot_title": attr("bot_title", "") or "",
+        "has_avatar": _has_profile_avatar(path),
         # The Desktop's roster of a SECONDARY connection takes Bot Mode sections from here.
         "ui_meta": attr("ui_meta", {}) or {},
         "distribution_name": attr("distribution_name", None),

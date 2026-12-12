@@ -102,6 +102,29 @@ class TestMetaAndValidation:
         row = _get_api_profiles(profile_env, monkeypatch)[0]
         assert row["ui_meta"] == {} and row["bot_title"] == "NaN Bot"
 
+    @pytest.mark.parametrize("fallback", [False, True])
+    def test_api_profile_row_reflects_avatar_presence(self, profile_env, monkeypatch, fallback):
+        from hermes_cli import profiles
+        from hermes_cli.web_routers import profiles as router
+
+        if fallback:
+            def unavailable(*args, **kwargs):
+                raise OSError("profile enumeration unavailable")
+
+            monkeypatch.setattr(profiles, "list_profiles", unavailable)
+        else:
+            monkeypatch.setattr(router, "_fallback_profile_dicts", lambda _mod: pytest.fail("fallback served"))
+
+        assets = profile_env / "assets"
+        assets.mkdir()
+        (assets / "avatar.gif").touch()
+        avatar = assets / "avatar.png"
+        avatar.write_bytes(b"\x89PNG\r\n\x1a\n")
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["has_avatar"] is True
+
+        avatar.unlink()
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["has_avatar"] is False
+
     def test_empty_clears_key_from_file(self, profile_env):
         write_profile_meta(profile_env, display_name="Harumesu")
         write_profile_meta(profile_env, display_name="")

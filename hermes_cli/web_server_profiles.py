@@ -140,6 +140,16 @@ def _parse_model_ids(resp: Any) -> list[str]:
     return [entry["id"] for entry in _parse_model_entries(resp)]
 
 
+def _has_profile_avatar(profile_path: str | Path | None) -> bool:
+    if not profile_path:
+        return False
+    assets = Path(profile_path) / "assets"
+    try:
+        return any((assets / name).is_file() for name in ("avatar.png", "avatar.jpg", "avatar.webp"))
+    except OSError:
+        return False
+
+
 def _fallback_profile_entry(profiles_mod, name: str, home: Path, *, is_default: bool,
                             has_env: bool, gateway_running: Callable[[], bool]) -> dict[str, Any]:
     model, provider = _safe(lambda: profiles_mod._read_config_model(home), (None, None))
@@ -151,6 +161,7 @@ def _fallback_profile_entry(profiles_mod, name: str, home: Path, *, is_default: 
         "gateway_running": _safe(gateway_running, False),
         "description": meta("description", ""), "description_auto": meta("description_auto", False),
         "bot_title": meta("bot_title", ""), "ui_meta": meta("ui_meta", {}),
+        "has_avatar": _has_profile_avatar(home),
         "distribution_name": None, "distribution_version": None, "distribution_source": None,
         "has_alias": False}
 

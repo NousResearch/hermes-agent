@@ -1178,6 +1178,10 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
             "verdict": verdict, "reason": reason, "message": message}
 
 
+# Paused goals stay paused until the user resumes them; every surface's paused row names this.
+GOAL_RESUME_HINT = "/goal resume to continue"
+
+
 _JUDGE_CONFIG_HINT = (
     "~/.hermes/config.yaml:\n  auxiliary:\n    goal_judge:\n      provider: {provider}\n      model: {model}\n"
     "Then /goal resume to continue."
@@ -1248,8 +1252,10 @@ class GoalManager:
                 return f"⏳ Goal (parked {remaining}s — {wr}, {meta}): {s.goal}"
             return f"⊙ Goal (active, {meta}): {s.goal}"
         if s.status == "paused":
+            # No user turn re-judges a paused goal: name the way out ahead of the (often long,
+            # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            return f"⏸ Goal (paused, {meta}{extra}): {s.goal}"
+            return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"
         return f"Goal ({s.status}, {meta}): {s.goal}"
@@ -1686,7 +1692,8 @@ class GoalManager:
             # Desktop's goal badge keys "blocked" on this paused_reason prefix (goal-display-state.ts).
             return self._pause_decision(
                 f"judged unachievable: {reason}", "blocked", reason,
-                f"🚫 Goal judged unachievable — paused: {reason} Re-scope with /goal set, or override with /goal resume.",
+                f"🚫 Goal judged unachievable — paused: {reason} It stays paused until you /goal resume "
+                "(e.g. once you've unblocked it), or re-scope with /goal set.",
             )
 
         if verdict == "done":

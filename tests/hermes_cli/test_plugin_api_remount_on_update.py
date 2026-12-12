@@ -236,12 +236,14 @@ def test_an_activation_with_no_code_change_remounts_nothing(backend):
     assert web_server.app.router.routes == routes
 
 
-def test_an_update_that_does_not_import_keeps_the_previous_version_serving(backend):
+@pytest.mark.parametrize("error", ["RuntimeError", "SystemExit"])
+def test_an_update_that_does_not_import_keeps_the_previous_version_serving(backend, error):
     client, home = backend
     modules = {name: sys.modules[name] for name in ("hermes_dashboard_plugin_connector",
                                                     "hermes_dashboard_plugin_connector_push")}
     routes = list(web_server.app.router.routes)
-    _write_connector(home, "v2", "\nraise RuntimeError('broken update')\n")
+    revision = web_server_plugin_remount.mounted_api_revision("connector")
+    _write_connector(home, "v2", f"\nraise {error}('broken update')\n")
 
     response = client.post(ACTIVATE, json={"name": "connector", "home": str(home)})
 
@@ -249,6 +251,7 @@ def test_an_update_that_does_not_import_keeps_the_previous_version_serving(backe
     assert activation["dashboard_api_failed"] == ["connector"], activation
     assert "dashboard_apis" not in activation["live_now"]
     assert web_server.app.router.routes == routes
+    assert web_server_plugin_remount.mounted_api_revision("connector") == revision
     assert {name: sys.modules.get(name) for name in modules} == modules
     assert client.get("/api/plugins/connector/push/version").json() == {"version": "v1"}
     assert client.get("/api/plugins/steady/count").json() == {"calls": 2}
@@ -403,56 +406,94 @@ def test_the_secondary_forwarder_sends_its_copys_revision(daemon, monkeypatch):
     assert first and second == source_digest(dashboard) and first != second
 
 
-_COUNTING_API = '''
-import builtins
-
-from fastapi import APIRouter
-
-builtins.remount_test_imports.append(1)
-builtins.remount_test_gate.wait(10)
-router = APIRouter()
-count = 0
-
-
-@router.get("/count")
-async def count_calls():
-    global count
-    count += 1
-    return count
-'''
-
-
-def test_concurrent_requests_for_a_new_revision_share_one_app(tmp_path):
-    """Two requests arriving for a revision the host has not loaded used to import it twice and
-    publish two apps, each with its own module state. The check, the import and the publication are
-    one step now: the second request waits and gets the first one's app."""
-    import builtins
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    from starlette.testclient import TestClient
-
+def _host_api(tmp_path, name):
     from hermes_cli.plugin_host_child import HostRuntime
-    from tests.waiting import wait_until
 
-    dashboard = _write_plugin(tmp_path, "counting", {"plugin_api.py": _COUNTING_API}) / "dashboard"
+    dashboard = _write_plugin(tmp_path, name, {"plugin_api.py": _STEADY_API}) / "dashboard"
     runtime = HostRuntime.__new__(HostRuntime)
     runtime.asgi_apps = {}
-    params = {"plugin": "counting", "dashboard_dir": str(dashboard), "api_file": "plugin_api.py", "revision": "r1"}
-    builtins.remount_test_imports, builtins.remount_test_gate = [], threading.Event()
+    return runtime, {"plugin": name, "dashboard_dir": str(dashboard), "api_file": "plugin_api.py", "revision": "r1"}
+
+
+@pytest.mark.parametrize("same_api", [True, False])
+def test_concurrent_loads_share_one_import_per_api_without_delaying_other_apis(tmp_path, same_api):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from starlette.testclient import TestClient
+
+    runtime, params = _host_api(tmp_path, "counting")
+    second = params if same_api else _host_api(tmp_path, "independent")[1]
+    entered, attempted, release = threading.Event(), threading.Event(), threading.Event()
+    imports = []
+    load = runtime._import_asgi_app
+
+    class ObservedCache(dict):
+        def get(self, key, default=None, /):
+            state = super().get(key, default)
+            if entered.is_set() and state is not None:
+                assert state.lock.locked()  # second worker reached the contended load boundary
+                attempted.set()
+            return state
+
+    def gated_load(request):
+        imports.append(request["plugin"])
+        if request["plugin"] == "counting":
+            entered.set()
+            assert release.wait(15)
+        return load(request)
+
+    runtime.asgi_apps = ObservedCache()
+    runtime._import_asgi_app = gated_load
     try:
         with ThreadPoolExecutor(2) as pool:
-            jobs = [pool.submit(runtime._asgi_app, dict(params)) for _ in range(2)]
-            wait_until(lambda: builtins.remount_test_imports, timeout=10, what="the first import to start")
-            assert not builtins.remount_test_gate.wait(0.3)  # time for a second import to start, were it allowed
-            builtins.remount_test_gate.set()
-            first, second = [job.result(timeout=20) for job in jobs]
-        assert builtins.remount_test_imports == [1]
-        assert first is second
-        assert [TestClient(app).get("/count").json() for app in (first, second)] == [1, 2]
+            first = pool.submit(runtime._asgi_app, params)
+            try:
+                assert entered.wait(5)
+                other = pool.submit(runtime._asgi_app, second)
+                if same_api:
+                    assert attempted.wait(5)
+                else:
+                    assert other.result(timeout=5) is not None
+            finally:
+                release.set()
+            apps = first.result(timeout=10), other.result(timeout=10)
+        assert (apps[0] is apps[1]) == same_api
+        assert imports == (["counting"] if same_api else ["counting", "independent"])
+        assert [TestClient(app).get("/count").json()["calls"] for app in apps] == [1, 2 if same_api else 1]
     finally:
-        del builtins.remount_test_imports, builtins.remount_test_gate
-        sys.modules.pop("hermes_dashboard_plugin_counting", None)
+        for name in ("counting", "independent"):
+            sys.modules.pop(f"hermes_dashboard_plugin_{name}", None)
+
+
+def test_hosted_validation_preserves_active_and_candidate_state_across_delayed_requests(tmp_path):
+    from starlette.testclient import TestClient
+
+    runtime, old = _host_api(tmp_path, "interleaved")
+    new = {**old, "revision": "r2"}
+    name = "hermes_dashboard_plugin_interleaved"
+
+    def count(params):
+        return TestClient(runtime._asgi_app(params)).get("/count").json()["calls"]
+
+    try:
+        assert count(old) == 1
+        original = sys.modules[name]
+        # Unacknowledged validations (e.g. timeouts) must never displace the serving revision.
+        for revision in ("unused1", "unused2", "unused3", "r2"):
+            runtime.op_asgi_load({**old, "revision": revision})
+        assert count(old) == 2 and sys.modules[name] is original
+        # Promotion must reuse the validated import even if the next update has already landed.
+        _write_plugin(tmp_path, "interleaved", {"plugin_api.py": "raise RuntimeError('broken')"})
+        assert count(new) == 1
+        current = sys.modules[name]
+        assert current is not original
+        assert count(old) == 3 and count(new) == 2
+        assert sys.modules[name] is current
+        with pytest.raises(RuntimeError, match="broken"):
+            runtime.op_asgi_load({**new, "revision": "r3"})
+        assert count(new) == 3 and sys.modules[name] is current
+    finally:
+        sys.modules.pop(name, None)
 
 
 def test_a_validating_load_raises_and_leaves_the_loaded_app_published(tmp_path):
@@ -477,7 +518,7 @@ def test_a_validating_load_raises_and_leaves_the_loaded_app_published(tmp_path):
             sys.modules.pop(name, None)
 
 
-def test_a_failed_non_strict_load_does_not_cache_the_failed_revision(tmp_path):
+def test_failed_request_does_not_poison_later_validation_and_promotion(tmp_path):
     """A transient import error on a request falls back to the previous app without caching it under
     the failed revision, so a later request or strict validating load still imports the new version."""
     from hermes_cli.plugin_host_child import HostRuntime
@@ -503,12 +544,13 @@ def test_a_failed_non_strict_load_does_not_cache_the_failed_revision(tmp_path):
         # Once the transient failure clears, strict load imports v2 rather than hitting a poisoned cache.
         flag.touch()
         assert runtime.op_asgi_load({**params, "revision": "r2"}) is True
+        assert runtime._asgi_app({**params, "revision": "r2"}) is not old
         assert sys.modules["hermes_dashboard_plugin_transient-connector"].version == 2
     finally:
         sys.modules.pop("hermes_dashboard_plugin_transient-connector", None)
 
 
-def test_the_revision_reads_only_the_plugins_own_files(tmp_path):
+def test_revision_tracks_file_and_directory_links_but_not_their_contents(tmp_path):
     """A link inside the plugin names a file outside it: that file is not read, so an edit to it is
     not this plugin's update; re-pointing the link is. The plugin directory itself may be a link."""
     from hermes_cli.plugins_revision import source_digest
@@ -529,9 +571,16 @@ def test_the_revision_reads_only_the_plugins_own_files(tmp_path):
     (outside / "shared.py").write_text("label = 2\n", encoding="utf-8")
     assert source_digest(plugin) == linked
 
+    other = tmp_path / "other"
+    other.mkdir()
+    (plugin / "vendored").unlink()
+    (plugin / "vendored").symlink_to(other, target_is_directory=True)
+    repointed = source_digest(plugin)
+    assert repointed != linked
+
     (plugin / "linked.py").unlink()
     (plugin / "linked.py").symlink_to(outside / "other.py")
-    assert source_digest(plugin) != linked
+    assert source_digest(plugin) != repointed
 
     alias = tmp_path / "alias"
     alias.symlink_to(plugin, target_is_directory=True)

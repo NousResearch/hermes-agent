@@ -90,7 +90,7 @@ def _build_routes(plugin: dict, enabled_set: set, disabled_set: set) -> Optional
     scratch = FastAPI()
     try:
         mounted = _mount_one_plugin_api(scratch, plugin, enabled_set, disabled_set)
-    except Exception:  # health: allow BLE001 -- third-party plugin code; a failed remount keeps the old routes
+    except (Exception, SystemExit):  # health: allow BLE001 -- third-party plugin code; preserve old routes
         _log.warning("Plugin %s: API remount failed", name, exc_info=True)
         mounted = False
     fresh = [r for r in scratch.router.routes if _is_plugin_route(r, name)] if mounted else []

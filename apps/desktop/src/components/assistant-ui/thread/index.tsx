@@ -18,7 +18,7 @@ import { Intro, type IntroProps } from '@/components/chat/intro'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, messageRowIds } from '@/lib/chat-messages'
 import { $webappSignedOut } from '@/store/boot'
 import { notifyError } from '@/store/notifications'
 
@@ -60,12 +60,15 @@ interface ThreadProps {
 }
 
 // A history page (a timeline-rail jump) is a display window, not the live
-// transcript, so its bubbles are named to Branch by their durable row; the
-// branch is then cut from the full transcript at that row, never by the
-// bubble's position on the page. Null for a page bubble with no row (nothing
-// to branch from).
+// transcript, so its bubbles are named to Branch by the last durable row they
+// show; the branch is then cut from the full transcript at the bubble showing
+// that row, never by the bubble's position on the page. Null for a page bubble
+// with no row (nothing to branch from).
 function historyBranchRowId(page: readonly ChatMessage[], messageId: string): null | number {
-  return page.find(message => message.id === messageId)?.rowId ?? null
+  const message = page.find(candidate => candidate.id === messageId)
+  const rows = message ? messageRowIds(message) : []
+
+  return rows.length ? Math.max(...rows) : null
 }
 
 // memo'd on purpose, and load-bearing for session-switch cost. ChatView

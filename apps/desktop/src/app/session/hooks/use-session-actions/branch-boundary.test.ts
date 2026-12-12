@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 
+import { messageRowIds } from '@/lib/chat-messages'
 import { toChatMessages } from '@/lib/chat-messages/hydration'
 
 import { branchThroughRowId, selectMessageBranch } from './branch-boundary'
@@ -50,4 +51,28 @@ test('a history-page branch is the full transcript through the clicked row, neve
   expect(selectMessageBranch(live, null, clicked.id, clicked.rowId ?? null)).toEqual([])
   expect(selectMessageBranch(live, transcript, clicked.id, null)).toEqual([])
   expect(selectMessageBranch(live, transcript, clicked.id, 999)).toEqual([])
+})
+
+test('a reply whose long turn the history page cut branches through its whole turn in the full transcript', () => {
+  const rows = [
+    { row_id: 10, role: 'user', content: 'first question', timestamp: 1 },
+    { row_id: 11, role: 'assistant', content: 'checking first', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'terminal', arguments: '{}' } }], timestamp: 2 },
+    { row_id: 12, role: 'tool', content: 'ran', tool_call_id: 'c1', timestamp: 3 },
+    { row_id: 13, role: 'assistant', content: 'first answer', timestamp: 4 },
+    { row_id: 14, role: 'user', content: 'later question the branch must leave out', timestamp: 5 },
+    { row_id: 15, role: 'assistant', content: 'later answer', timestamp: 6 }
+  ]
+
+  const transcript = toChatMessages(rows as never)
+  // The page continuation starts mid-turn, so its reply bubble starts at row 13 while the full
+  // read folds row 13 into the commentary bubble that starts at row 11.
+  const page = toChatMessages(rows.slice(3) as never)
+  const clicked = page[0]
+  const branch = selectMessageBranch([], transcript, clicked.id, Math.max(...messageRowIds(clicked)))
+
+  expect(clicked.rowId).toBe(13)
+  expect(transcript[1].rowId).toBe(11)
+  expect(branch.map(message => message.role)).toEqual(['user', 'assistant'])
+  expect(branch[1].content).toContain('first answer')
+  expect(branchThroughRowId(branch)).toBe(13)
 })

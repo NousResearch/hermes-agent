@@ -12,6 +12,7 @@ export {
   finalizeInterruptedMessages,
   lastTextPartText,
   mergeFinalAssistantText,
+  messageRowIds,
   normalizeWs,
   partsText,
   reasoningPart,

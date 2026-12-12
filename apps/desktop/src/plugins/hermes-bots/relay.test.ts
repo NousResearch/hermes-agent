@@ -25,7 +25,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RELAY_DELIVER_TIMEOUT_MS } from './relay-budget'
+import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
 import type { ProfileRoute } from './types'
 
 const { clearBotAttentionMock, hostMock, noteBotAttentionMock, UnboundedCache } = vi.hoisted(() => ({
@@ -209,7 +209,10 @@ describe('push-notified drain (#93091)', () => {
     const { startBotRelay, stopBotRelay } = await loadRelay()
 
     startBotRelay()
-    await vi.advanceTimersByTimeAsync(0)
+    // The first tick asks each route once (#147756: a claim left by an earlier
+    // Desktop is announced by nothing). Idle cost is what follows it.
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
     calls.length = 0
 
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS - 1000)
@@ -324,7 +327,10 @@ describe('the 30s drain does not open a gateway socket with nothing to deliver (
     const { startBotRelay, stopBotRelay } = await loadRelay()
 
     startBotRelay()
-    await vi.advanceTimersByTimeAsync(0)
+    // The first tick asks each route once (#147756: a claim left by an earlier
+    // Desktop is announced by nothing). Idle cost is what follows it.
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
     calls.length = 0
 
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
@@ -339,7 +345,10 @@ describe('the 30s drain does not open a gateway socket with nothing to deliver (
     const { startBotRelay, stopBotRelay } = await loadRelay()
 
     startBotRelay()
-    await vi.advanceTimersByTimeAsync(0)
+    // The first tick asks each route once (#147756: a claim left by an earlier
+    // Desktop is announced by nothing). Idle cost is what follows it.
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
     calls.length = 0
 
     await pushAndSettle(1, { connectionId: 'a' })
@@ -1423,5 +1432,188 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
     } finally {
       window.history.replaceState(null, '', '/#/')
     }
+  })
+})
+
+describe('a reply that settles after admission reaches the sender on its own (#147756)', () => {
+  // Both gateways by contract, not scripted per call. The sender offers a fresh
+  // envelope once, then replays every claimed one without a reply, and keeps
+  // the first reply per id. The target admits one turn per id and answers
+  // `queued` until `finished` holds that turn's reply. The outbox signal fires
+  // for a new envelope only, so nothing below fires it after the send.
+  const MINUTE = 60_000
+  const first = { id: 'env-1', message: 'status?', target_connection: 'b', target_profile: 'default' }
+  const second = { ...first, id: 'env-2' }
+
+  function gateways() {
+    const state = {
+      claimed: [] as (typeof first)[],
+      dropNextDeliver: false,
+      finished: new Map<string, string>(),
+      outbox: [] as (typeof first)[],
+      replies: [] as Record<string, unknown>[],
+      turns: new Map<string, number>()
+    }
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
+        const answered = new Set(state.replies.map(reply => reply.id))
+        const offered = [...state.claimed.filter(row => !answered.has(row.id)), ...state.outbox]
+
+        state.claimed.push(...state.outbox.splice(0))
+
+        return { envelopes: offered }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        const id = String(call.params.id)
+
+        state.turns.set(id, state.turns.get(id) ?? 1)
+
+        if (state.dropNextDeliver) {
+          state.dropNextDeliver = false
+
+          throw new Error('socket closed')
+        }
+
+        const reply = state.finished.get(id)
+
+        return { status: reply === undefined ? 'queued' : 'settled', delivery_id: id, admission_id: `adm-${id}`, reply: reply ?? '' }
+      }
+
+      if (call.method === 'bot_relay.reply' && !state.replies.some(reply => reply.id === call.params.id)) {
+        state.replies.push(call.params)
+      }
+
+      return {}
+    })
+
+    return Object.assign(state, { deliveries: () => calls.filter(call => call.method === 'bot_relay.deliver').length })
+  }
+
+  async function send(state: ReturnType<typeof gateways>, envelope: typeof first) {
+    state.outbox.push(envelope)
+    await pushAndSettle(1, { connectionId: 'a' })
+  }
+
+  it('posts the reply under the same id with no further outbox event, and runs the turn once', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await send(state, first)
+    expect(state.replies).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(3 * MINUTE)
+    state.finished.set(first.id, 'all green')
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    expect(state.replies).toEqual([{ id: first.id, reply: 'all green' }])
+    expect(state.turns.get(first.id)).toBe(1)
+
+    const asked = state.deliveries()
+
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    expect(state.deliveries()).toBe(asked)
+    stopBotRelay()
+  })
+
+  it('survives a check that fails in transit', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await send(state, first)
+    state.dropNextDeliver = true
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    state.finished.set(first.id, 'all green')
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    expect(state.replies).toEqual([{ id: first.id, reply: 'all green' }])
+    stopBotRelay()
+  })
+
+  it('does not hold a second message to the same bot behind the first turn', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await send(state, first)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE)
+    await send(state, second)
+    state.finished.set(second.id, 'quick')
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(state.replies).toEqual([{ id: second.id, reply: 'quick' }])
+    stopBotRelay()
+  })
+
+  it('waits out a target connection that drops mid-turn instead of reporting it gone', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await send(state, first)
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('a'), route('c')])
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(state.replies).toEqual([])
+
+    state.finished.set(first.id, 'still here')
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('a'), route('b')])
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    expect(state.replies).toEqual([{ id: first.id, reply: 'still here' }])
+    stopBotRelay()
+  })
+
+  it('stops asking once the sender has stopped waiting', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await send(state, first)
+    await vi.advanceTimersByTimeAsync(RELAY_REPLY_WAIT_MS + MINUTE)
+
+    const asked = state.deliveries()
+
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(state.deliveries()).toBe(asked)
+    expect(state.replies).toEqual([])
+    stopBotRelay()
+  })
+
+  it('recovers a claim an earlier Desktop left, without rerunning its turn', async () => {
+    const state = gateways()
+
+    state.claimed.push(first)
+    state.turns.set(first.id, 1)
+    state.finished.set(first.id, 'done while you were away')
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    expect(state.replies).toEqual([{ id: first.id, reply: 'done while you were away' }])
+    expect(state.turns.get(first.id)).toBe(1)
+    stopBotRelay()
+  })
+
+  it('recovers a claim when its sender connection rejoins', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('b'), route('c')])
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    state.claimed.push(first)
+    state.finished.set(first.id, 'back')
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('a'), route('b')])
+    await vi.advanceTimersByTimeAsync(MINUTE)
+
+    expect(state.replies).toEqual([{ id: first.id, reply: 'back' }])
+    stopBotRelay()
   })
 })

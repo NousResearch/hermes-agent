@@ -767,12 +767,14 @@ def _prune_never_active_keyed(store, args):
                   "Use a bare number of days or a form like '2d' / '1w'.")
             return 1
         days = seconds / 86400.0
-    candidates = store.routing.never_active_keyed_sessions(older_than_days=days)
+    source = getattr(args, "source", None) or None
+    scope = f" from source '{source}'" if source else ""
+    candidates = store.routing.never_active_keyed_sessions(older_than_days=days, source=source)
     if not candidates:
-        print(f"No never-active keyed sessions older than {days:g} day(s).")
+        print(f"No never-active keyed sessions{scope} older than {days:g} day(s).")
         return
     shown = candidates if args.dry_run else candidates[:15]
-    print(f"{len(candidates)} never-active keyed session(s) older than {days:g} day(s) "
+    print(f"{len(candidates)} never-active keyed session(s){scope} older than {days:g} day(s) "
           "— no messages, tokens, tool calls or title:")
     for s in shown:
         print(f"  {s.session_id}  {format_epoch(s.started_at):<17} {(s.source or '-'):<10} "
@@ -790,13 +792,14 @@ def _prune_never_active_keyed(store, args):
         from hermes_cli.gateway_client import GatewayClientError
         from hermes_cli.sessions_owner import owner_prune, report_owner_failure
         try:
-            result = owner_prune(owner, never_active_days=days)
+            result = owner_prune(owner, never_active_days=days,
+                                **({"never_active_source": source} if source else {}))
         except (GatewayClientError, OSError, TimeoutError) as exc:
             return report_owner_failure(exc)
         deleted, routing_deleted, skipped = result["deleted"], result["routing_deleted"], result["skipped"]
     else:
         from session_retention import after_sessions_removed
-        outcome = store.routing.prune_never_active(older_than_days=days, media_root=_media_root())
+        outcome = store.routing.prune_never_active(older_than_days=days, source=source, media_root=_media_root())
         if outcome.deleted_ids or outcome.sessions_skipped:  # the delete ran: its post-commit work follows
             single = len(outcome.deleted_ids) == 1 and not outcome.sessions_skipped
             after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason="delete",

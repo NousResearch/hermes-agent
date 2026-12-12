@@ -71,3 +71,23 @@ async def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeyp
     authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=0, deleted_ids=())))
     assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 0}
     assert calls.cleanup == [[]]
+
+
+def _operator_connection():
+    authority = SimpleNamespace(profile_id="p")
+    actor = SimpleNamespace(profile_id="p", capabilities={"session:operator"})
+    return SimpleNamespace(authority=authority, actor=actor, native_owner=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [
+    {"never_active_source": "kanban"},                          # a source with no never-active mode
+    {"never_active_days": 30, "never_active_source": ""},       # empty source
+    {"never_active_days": 30, "never_active_source": 7},        # non-string source
+])
+async def test_never_active_source_is_refused_unless_it_narrows_a_never_active_prune(params):
+    from gateway.session_prune import prune
+    from persistence.core.errors import AuthorityRefusal
+    with pytest.raises(AuthorityRefusal) as refused:
+        await prune(_operator_connection(), None, params)
+    assert refused.value.reason == "invalid_params"

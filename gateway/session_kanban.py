@@ -5,10 +5,13 @@ from contextlib import closing
 from dataclasses import asdict, replace
 import threading
 import json
+import logging
 from pathlib import Path
 import sqlite3
 
 from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 
 def build_kanban_policy(connection, params, config):
@@ -62,6 +65,23 @@ def build_kanban_policy(connection, params, config):
                    request_json=json.dumps(request, sort_keys=True), kanban_json=json.dumps(context)), private
 
 
+def kanban_worker_turn_cap(config):
+    """``kanban.worker_max_turns`` as a launch ``max_turns`` param, or ``None`` to inherit
+    ``agent.max_turns``. Unset, blank or unreadable values inherit (logged), so a typo never
+    stops a card from spawning; "none"/"unlimited"/0 lift the cap like ``agent.max_turns``."""
+    from hermes_cli.config import resolve_turn_limit
+    section = config.get('kanban') if isinstance(config, dict) else None
+    raw = section.get('worker_max_turns') if isinstance(section, dict) else None
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    if not resolve_turn_limit(raw, default=0):
+        logger.warning("kanban.worker_max_turns=%r is not a turn count; workers inherit agent.max_turns", raw)
+        return None
+    return raw
+
+
 def kanban_launch_policy(task, cwd, config, private=None):
     """The launch policy a claimed card runs, its model resolved by ``task_model`` (shared with the
     dispatcher's pre-spawn refusal). Refuses ``invalid_params`` (field ``model``) only when nothing
@@ -72,6 +92,9 @@ def kanban_launch_policy(task, cwd, config, private=None):
     for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
         if value:
             params[name] = value
+    worker_cap = kanban_worker_turn_cap(config)
+    if worker_cap is not None:
+        params['max_turns'] = worker_cap
     policy = build_policy(params, config, private_secrets={} if private is None else private)
     if policy.model is None:
         model, unresolved = task_model(task, config)

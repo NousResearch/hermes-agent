@@ -2312,7 +2312,12 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
 
     # resolve_turn_limit() honors none/unlimited (sys.maxsize) and explicit 0 / null.
     from hermes_cli.config import resolve_turn_limit as _resolve_turn_limit
-    _mt = _cfg.get("agent", {}).get("max_turns")
+    # ``cron.max_turns`` caps unattended cron runs only; unset falls back to ``agent.max_turns``
+    # so chats can keep a high cap while scheduled runs stay bounded.
+    _cron_section = _cfg.get("cron")
+    _mt = _cron_section.get("max_turns") if isinstance(_cron_section, dict) else None
+    if _mt is None:
+        _mt = _cfg.get("agent", {}).get("max_turns")
     if _mt is None:
         _mt = _cfg.get("max_turns")
     setup.max_iterations = _resolve_turn_limit(_mt)

@@ -205,6 +205,15 @@ async def _generate_edge_tts(text: str, output_path: str, tts_config: dict[str, 
 
 
 # --- ElevenLabs ---
+_ELEVENLABS_MARKER_ONLY_RE = re.compile(r"(?:\s*\[[^\[\]\r\n]*\]\s*)+\Z")
+
+
+def _elevenlabs_has_speakable_text(text: str) -> bool:
+    """Whether ElevenLabs receives text beyond bracketed audio/control markers."""
+    stripped = text.strip()
+    return bool(stripped) and _ELEVENLABS_MARKER_ONLY_RE.fullmatch(stripped) is None
+
+
 def _elevenlabs_environment_kwargs(el_config: dict[str, Any]) -> dict[str, Any]:
     """SDK client kwargs for ``tts.elevenlabs.base_url``/``wss_url``; empty (SDK default) without a
     base_url. ``wss_url`` defaults to the base_url host with a ``ws(s)://`` scheme."""

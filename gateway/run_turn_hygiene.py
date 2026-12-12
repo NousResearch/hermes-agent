@@ -689,26 +689,33 @@ class GatewayTurnHygieneMixin:
                 "configured providers.", session_entry.session_id, exc, exc_info=True,
             )
         _hyg_session_db = getattr(self, "persistence", None)
-        # With compression.checkpoint_required on, load the memory provider so the checkpoint exists
-        # before any mutation; otherwise keep the fast path (no provider init).
-        from hermes_cli.config import load_config as _load_cfg
-        from utils import is_truthy_value as _is_truthy
 
-        _hyg_checkpoint_required = _is_truthy(
-            ((_load_cfg() or {}).get("compression") or {}).get("checkpoint_required"), default=False,
-        )
-        _hyg_agent = AIAgent(
-            **_hyg_runtime, model=_hyg_model, max_iterations=4, quiet_mode=True,
-            skip_memory=not _hyg_checkpoint_required, enabled_toolsets=["memory"],
-            session_id=session_entry.session_id, persistence=_hyg_session_db,
-        )
-        _seed_hygiene_system_prompt(_hyg_agent, _hyg_session_row)
-        # The stamp only marks this agent as no real surface. Since #104414 Platform is not a
-        # restore-identity field, so it no longer forces the next live turn to rebuild; the seed's
-        # retain flag is what keeps the reduced-toolset build out of the session row (#122822).
-        _hyg_agent.platform = _GATEWAY_HYGIENE_PLATFORM
-        refresh_auto_cache_ttl(_hyg_agent)
-        return _hyg_agent, _hyg_session_db
+        def _hyg_build():
+            # With compression.checkpoint_required on, load the memory provider so the checkpoint exists
+            # before any mutation; otherwise keep the fast path (no provider init).
+            from hermes_cli.config import load_config as _load_cfg
+            from utils import is_truthy_value as _is_truthy
+
+            _hyg_checkpoint_required = _is_truthy(
+                ((_load_cfg() or {}).get("compression") or {}).get("checkpoint_required"), default=False,
+            )
+            _hyg_agent = AIAgent(
+                **_hyg_runtime, model=_hyg_model, max_iterations=4, quiet_mode=True,
+                skip_memory=not _hyg_checkpoint_required, enabled_toolsets=["memory"],
+                session_id=session_entry.session_id, persistence=_hyg_session_db,
+            )
+            _seed_hygiene_system_prompt(_hyg_agent, _hyg_session_row)
+            # The stamp only marks this agent as no real surface. Since #104414 Platform is not a
+            # restore-identity field, so it no longer forces the next live turn to rebuild; the seed's
+            # retain flag is what keeps the reduced-toolset build out of the session row (#122822).
+            _hyg_agent.platform = _GATEWAY_HYGIENE_PLATFORM
+            refresh_auto_cache_ttl(_hyg_agent)
+            return _hyg_agent
+
+        # Construction binds the context engine (a plugin's clone_for_agent can open and repair its
+        # own database) and reads config from disk, so it runs off the loop as the live turn's build
+        # does; to_thread carries the caller's contextvars.
+        return await asyncio.to_thread(_hyg_build), _hyg_session_db
 
     async def _hmwa_hygiene_detached_attempt(
         self, attempt, hs, plan, history, _hyg_msgs, _hyg_model, _hyg_runtime,

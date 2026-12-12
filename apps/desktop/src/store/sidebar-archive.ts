@@ -226,6 +226,15 @@ export function refreshArchivedSessionsSoon(): void {
   )
 }
 
+/** A chat the user just archived (tile menu, the session.archive hotkey) shows in an open Archived
+ *  view at once: the sessions.changed its write sends is a background refetch, and those wait out
+ *  the coalescing gap. */
+export function reloadOpenArchivedView(): void {
+  if ($sidebarShowArchived.get()) {
+    void loadArchivedSessions()
+  }
+}
+
 // Rows from another connection/profile must not linger (or be acted on), and
 // nothing else reloads on a switch: the sidebar effect watches only the
 // Archived toggle and background sync waits for a backend sessions.changed.

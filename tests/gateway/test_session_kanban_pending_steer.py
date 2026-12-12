@@ -44,7 +44,7 @@ def test_goal_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
         seen.append(first_response)
         seen.append(run_turn("continue"))
 
-    monkeypatch.setattr("hermes_cli.goals.run_kanban_goal_loop", goal_loop)
+    monkeypatch.setattr("hermes_cli.kanban_goal_loop.run_kanban_goal_loop", goal_loop)
     agent = _Agent([dict(DONE), _with_steer(DONE, "!stop after this"), dict(DONE, final_response="steered")])
 
     result = session_kanban.run_worker_turns(agent, frame, [])
@@ -61,7 +61,7 @@ def _claim_proofs(monkeypatch, *answers):
 
 
 def _judge_continues(monkeypatch):
-    monkeypatch.setattr("hermes_cli.goals.judge_goal",
+    monkeypatch.setattr("hermes_cli.kanban_goal_loop.judge_goal",
                         lambda *a, **k: ("continue", "keep going", False, False, False))
 
 

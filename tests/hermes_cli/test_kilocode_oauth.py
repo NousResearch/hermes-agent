@@ -472,9 +472,53 @@ def test_fsync_failure_prevents_refresh_post(kilo, monkeypatch):
             raise OSError("directory sync failed")
         return original_sync(fd)
 
-    monkeypatch.setattr(os, "fsync", fsync)
-    assert _force_refresh(row["id"]) is None
-    assert backend.seq == 1
+    with monkeypatch.context() as failing:
+        failing.setattr(os, "fsync", fsync)
+        assert _force_refresh(row["id"]) is None
+    assert [form["grant_type"] for path, _, form in backend.requests if path == "/token"] == [
+        "urn:ietf:params:oauth:grant-type:device_code",
+    ]
+    restored, = oauth_rows()
+    assert restored["refresh_fence"] == row["refresh_fence"] == {"state": "ready", "generation": 0}
+    assert restored["refresh_token"] == row["refresh_token"]
+    reloaded = load_pool("kilocode").choose()
+    assert reloaded is not None and reloaded.access_token == "inference-1"
+    assert _force_refresh(row["id"]) == "inference-2"
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout])
+def test_refresh_transport_failure_only_retries_failed_connections(kilo, monkeypatch, error):
+    backend, oauth, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    row, = oauth_rows()
+    attempts = []
+
+    def fail(request):
+        attempts.append(parse_qs(request.content.decode())["refresh_token"])
+        raise error("fixture transport failure", request=request)
+
+    start = time.time()
+    with monkeypatch.context() as failing:
+        failing.setattr(oauth, "_client", lambda: httpx.Client(transport=httpx.MockTransport(fail)))
+        assert _force_refresh(row["id"]) is None
+        updated, = oauth_rows()
+        if error is httpx.ReadTimeout:
+            assert updated["refresh_fence"]["state"] == "reconnect_required"
+            assert not updated["access_token"] and not updated.get("refresh_token")
+            assert updated["revoke_refresh_token"] == row["refresh_token"]
+        else:
+            fence = updated["refresh_fence"]
+            assert (fence["state"], fence["generation"]) == ("cooldown_until", 0)
+            assert start + 5 <= fence["deadline"] <= time.time() + 5
+            assert updated["access_token"] == row["access_token"]
+            assert updated["refresh_token"] == row["refresh_token"]
+        assert _force_refresh(row["id"]) is None
+    assert attempts == [[row["refresh_token"]]]
+    if error is not httpx.ReadTimeout:
+        with monkeypatch.context() as advanced:
+            advanced.setattr(oauth.time, "time", lambda: updated["refresh_fence"]["deadline"] + 1)
+            assert _force_refresh(row["id"]) == "inference-2"
+        assert backend.seq == 2
 
 
 def test_borrowed_pool_never_forks_after_named_profile_adds_a_row(kilo, tmp_path, monkeypatch):

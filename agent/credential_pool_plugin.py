@@ -114,7 +114,8 @@ def refresh_fenced_row(
     index = next((i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == entry.id), None)
     if index is None:
         return None
-    stored = PooledCredential.from_dict(pool.provider, rows[index])
+    original = rows[index]
+    stored = PooledCredential.from_dict(pool.provider, original)
     pool._replace_entry(entry, stored)
     if stored.auth_type != AUTH_TYPE_OAUTH:
         return None
@@ -165,6 +166,10 @@ def refresh_fenced_row(
     try:
         commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: in_flight}))
     except OSError:
+        # Directory fsync can fail after rename. No request has been sent.
+        rows[index] = original
+        with contextlib.suppress(OSError):
+            auth._save_auth_store(store, target_path=root, strict_fsync=False)
         logger.warning("%s: could not durably fence OAuth refresh; no token was submitted.", pool.provider)
         return None
 

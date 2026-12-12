@@ -49,10 +49,14 @@ def _client() -> httpx.Client:
     return httpx.Client(follow_redirects=False, verify=_default_verify(), timeout=12.0)
 
 
+def _post_form(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
+    return client.post(f"{ISSUER}{path}", data={**fields, "client_id": CLIENT_ID},
+                       headers={"Accept": "application/json"})
+
+
 def _post(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
     try:
-        return client.post(f"{ISSUER}{path}", data={**fields, "client_id": CLIENT_ID},
-                           headers={"Accept": "application/json"})
+        return _post_form(client, path, fields)
     except httpx.HTTPError as exc:
         raise _error(f"Kilo sign-in endpoint did not respond. Start again with `{_SIGN_IN}`.") from exc
 
@@ -238,7 +242,10 @@ def refresh_credential(entry) -> dict[str, Any]:
 
     previous = _token(entry.refresh_token)
     with _client() as client:
-        response = _post(client, "/token", {"grant_type": "refresh_token", "refresh_token": previous})
+        try:
+            response = _post_form(client, "/token", {"grant_type": "refresh_token", "refresh_token": previous})
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise UnspentRefreshToken(5) from exc
         payload = _json(response)
     if response.status_code == 429 and payload.get("error") == "temporarily_unavailable":
         retry_after = parse_retry_after_seconds(response.headers)

@@ -247,6 +247,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
         return
       }
     }
+
+    // No renderer accepted this request. Leave authoritative replay eligible.
+    this.deliveredPrompts.delete(id)
   }
 
   private async recoverCanonicalPrompt(

@@ -236,19 +236,28 @@ def _systemd_timeout_stop_us(unit_name: str) -> Optional[int]:
     for flag in (["--user"], []):
         try:
             result = subprocess.run(
-                ["systemctl", *flag, "show", unit_name, "--property=TimeoutStopUSec"],
+                ["systemctl", *flag, "show", unit_name,
+                 "--property=LoadState", "--property=TimeoutStopUSec"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.0,
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
             continue
-        # Output: "TimeoutStopUSec=1min 30s" or "TimeoutStopUSec=90000000"
+        # ``systemctl show`` prints defaults and exits 0 even for a unit that does not
+        # exist, so require LoadState=loaded — otherwise the --user probe of a system
+        # unit reports systemd's default 90 s and fabricates a "stale unit" warning.
+        props = {}
         for line in result.stdout.splitlines() if result.returncode == 0 else ():
-            if line.startswith("TimeoutStopUSec="):
-                value = line.split("=", 1)[1].strip()
-                timeout_us = int(value) if value.isdigit() else parse_systemd_duration_to_us(value)
-                if timeout_us is not None:
-                    return timeout_us
+            key, _, val = line.partition("=")
+            if key in ("LoadState", "TimeoutStopUSec"):
+                props[key] = val.strip()
+        if props.get("LoadState") != "loaded":
+            continue
+        value = props.get("TimeoutStopUSec", "")
+        if value:
+            timeout_us = int(value) if value.isdigit() else parse_systemd_duration_to_us(value)
+            if timeout_us is not None:
+                return timeout_us
     return None
 
 

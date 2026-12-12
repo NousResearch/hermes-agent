@@ -236,6 +236,7 @@ version: "1.4.0"            # optional human label for the sha (quote it); shown
 image: ""                   # optional https image on a GitHub host, 2:1 (e.g. 1200x600), e.g.
                             # https://raw.githubusercontent.com/owner/repo/<sha>/docs/banner.png
 screenshots: []             # optional, up to 6 https images on a GitHub host; displayed by catalog clients
+tags: [transcript-editing]  # optional, relevant search terms for Desktop and CLI
 readme: true                # optional, default true; include the README at the PINNED SHA
 platforms: []               # optional, e.g. [linux, macos]; empty = all
 title: ""                   # optional human name on cards ("NVIDIA App"); default = name
@@ -322,6 +323,11 @@ live on `raw.githubusercontent.com`, `github.com` or `*.githubusercontent.com`
 so the Desktop catalog and the docs site never fetch from third-party hosts;
 pin the raw URL to the entry's commit and the picture is as immutable as the
 code.
+
+`tags` are optional search metadata for Desktop and `hermes plugins search`.
+Use at most 12 unique lowercase alphanumeric tags of up to 40 characters each,
+with hyphens between words (for example `transcript-editing`). Pick terms that
+describe the plugin's actual capabilities. Tags do not change what installs.
 
 Every entry gets a page on the Hermes Marketplace at
 `https://hermes-agent.nousresearch.com/marketplace/<name>`, built from these files. Catalog clients can display `screenshots`

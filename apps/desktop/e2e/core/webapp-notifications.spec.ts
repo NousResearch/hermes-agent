@@ -21,7 +21,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -29,6 +29,7 @@ import {
   currentSessionId,
   DESKTOP_ROOT,
   freePort,
+  launchCoreChromium,
   recordWebSockets,
   sandboxProcesses,
   send,
@@ -128,7 +129,7 @@ test('a Webapp notification shows through its worker where the constructor throw
     // CI's xvfb session does not run: on a host whose session has none, getNotifications() listed nothing.
     const args = ['--disable-blink-features=NotificationConstructor', '--disable-features=NativeNotifications']
 
-    browser = await chromium.launch(
+    browser = await launchCoreChromium(
       process.env.HERMES_E2E_CHROMIUM
         ? { args, executablePath: process.env.HERMES_E2E_CHROMIUM }
         : { args, channel: 'chromium' }

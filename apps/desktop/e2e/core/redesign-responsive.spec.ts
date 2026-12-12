@@ -1,8 +1,8 @@
 import { appendFileSync } from 'node:fs'
 
-import { chromium, expect, type Locator, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
-import { composer, createCoreSandbox, freePort, send, webappLaunchLink, writeProviderHome } from './harness'
+import { composer, createCoreSandbox, freePort, launchCoreChromium, send, webappLaunchLink, writeProviderHome } from './harness'
 import { startScriptedProvider } from './provider'
 
 test('redesigned web app stays usable on touch screens and restores the classic interface', async () => {
@@ -12,7 +12,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
   const sandbox = createCoreSandbox('redesign-responsive')
   writeProviderHome(sandbox.hermesHome, provider.url)
   appendFileSync(sandbox.hermesHome + '/config.yaml', `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\n`)
-  const browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM })
+  const browser = await launchCoreChromium()
 
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })

@@ -183,6 +183,8 @@ export function cutMicFrames(
 
 /** A voice silenced for talk-over comes back if the engine has not confirmed a barge-in by then. */
 export const TALK_OVER_CONFIRM_MS = 1_500
+/** A confirmed silence the engine never ends (it kept its reply going) lifts after this. */
+const TALK_OVER_CONFIRMED_MAX_MS = 3_000
 /** Talk-over is read at speech rate; nothing a tap reads is sent anywhere. */
 const TAP_RATE = 16_000
 
@@ -261,7 +263,8 @@ function openTapContext(): AudioContext {
 /**
  * One talk-over silence: the voice goes quiet the moment the mic hears the user over it, and comes
  * back after TALK_OVER_CONFIRM_MS unless the engine confirms the barge-in (a cough, a door). A
- * confirmed silence holds until `release` (the engine cut its reply, or the reply ended).
+ * confirmed silence holds until `release` (the engine cut its reply, or the reply ended), at most
+ * TALK_OVER_CONFIRMED_MAX_MS.
  */
 export class TalkOverHold {
   private readonly setSilenced: (silenced: boolean) => void
@@ -287,10 +290,15 @@ export class TalkOverHold {
     this.timer = setTimeout(() => this.release(), TALK_OVER_CONFIRM_MS)
   }
 
-  /** The engine heard it too: stay quiet until `release`. */
+  /** The engine heard words: stay quiet until `release`, but never past TALK_OVER_CONFIRMED_MAX_MS
+   *  (a backchannel, "mm-hmm", that the engine does not cut its reply for). */
   confirm(): void {
+    if (!this.held) {
+      return
+    }
+
     clearTimeout(this.timer)
-    this.timer = undefined
+    this.timer = setTimeout(() => this.release(), TALK_OVER_CONFIRMED_MAX_MS)
   }
 
   release(): void {

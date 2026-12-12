@@ -1,5 +1,6 @@
 import type { OwnerScope } from '@/api/client'
 
+import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
 import {
   chunkForCommentary,
@@ -41,13 +42,6 @@ const NOTICE_USER_WAIT_MAX_MS = 8_000
 const APPEND_CHAR_LIMIT = 1_400
 const FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
-/**
- * Tool-call text Gemini sometimes leaks into its output transcription while it calls a tool
- * (`াবাদcall:ask_hermes{request:What's the weather`), glued to a run of stray non-ASCII
- * characters: never words the voice said. An unclosed brace runs on to its `}` or the turn's end.
- */
-const TOOL_CALL_TEXT = /[^\s\p{ASCII}]*\bcall:\s*[a-z_]+\s*\{[^}]*(\}|$)/giu
-const NO_SPEECH_TEXT = /<no speech>(\{[^}]*\})?/gi
 
 const MIC_WORKLET_SOURCE = `
 class HermesGeminiMicCapture extends AudioWorkletProcessor {
@@ -252,8 +246,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
    *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
   private relayedAt = 0
-  /** Inside a leaked tool call's braces: transcription up to its `}` (or the turn's end) is the leak's tail. */
-  private toolTextOpen = false
+  /** Output transcription cleaned of leaked tool-call text (gemini-live-captions). */
+  private readonly captions = new GeminiCaptionFilter()
   private readonly cancelledCalls = new Set<string>()
 
   sessionId: null | string = null
@@ -443,6 +437,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.sessionId = `gemini_${Date.now()}`
     }
 
+    this.captions.reset()
     await this.openSocket(minted)
     const greeting = typeof minted.greeting === 'string' ? minted.greeting.trim() : ''
 
@@ -915,29 +910,6 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     return !this.talkOver.silenced && this.spans.some(([at, end]) => at <= now && now < end)
   }
 
-  /** What Gemini really said in one output transcription chunk (tool-call leaks dropped). */
-  private spokenText(text: string): string {
-    let rest = text
-
-    // A leak split across chunks runs to its closing brace (or the turn's end).
-    if (this.toolTextOpen) {
-      const close = rest.indexOf('}')
-
-      if (close < 0) {
-        return ''
-      }
-
-      this.toolTextOpen = false
-      rest = rest.slice(close + 1)
-    }
-
-    return rest.replace(NO_SPEECH_TEXT, '').replace(TOOL_CALL_TEXT, (_leak, brace: string) => {
-      this.toolTextOpen = !brace
-
-      return ''
-    })
-  }
-
   // ── Frame handling ──────────────────────────────────────────────────────────────────────────
 
   private setUserSpeaking(speaking: boolean): void {
@@ -1088,7 +1060,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.flushPlayback()
       this.turnOpen = false
       this.relaying = false
-      this.toolTextOpen = false
+      this.captions.reset()
 
       if (this.goAwayPending) {
         void this.runDeferredGoAway()
@@ -1104,18 +1076,18 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.pushTranscript('user', content.inputTranscription.text)
     }
 
+    const audio = (content.modelTurn?.parts ?? []).filter(
+      part => part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')
+    )
+
     if (content.modelTurn?.parts) {
       this.turnOpen = true
       this.setUserSpeaking(false)
-
-      for (const part of content.modelTurn.parts) {
-        if (part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')) {
-          this.playPcm(part.inlineData.data)
-        }
-      }
+      audio.forEach(part => this.playPcm(part.inlineData?.data ?? ''))
     }
 
-    const spoken = content.outputTranscription?.text ? this.spokenText(content.outputTranscription.text) : ''
+    const chunk = content.outputTranscription?.text
+    const spoken = (chunk ? this.captions.push(chunk, audio.length > 0) : '') + (content.turnComplete ? this.captions.end() : '')
 
     if (spoken) {
       this.pushTranscript('assistant', spoken)
@@ -1124,7 +1096,6 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     if (content.turnComplete) {
       this.completeModelTurn()
       this.relaying = false
-      this.toolTextOpen = false
     }
   }
 

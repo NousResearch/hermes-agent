@@ -1038,7 +1038,7 @@ def _canonicalize_tool_call_arguments(arg_str: str) -> str:
     cached = _CANON_ARGS_CACHE.get(arg_str)
     if cached is not None:
         return cached
-    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True)
+    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=False)
     _CANON_ARGS_CACHE[arg_str] = canonical
     _canon_args_cache_bytes += len(arg_str) + len(canonical)
     while len(_CANON_ARGS_CACHE) > _CANON_ARGS_CACHE_MAX or (

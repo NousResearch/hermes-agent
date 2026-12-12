@@ -236,7 +236,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
               <SelectContent>
                 {COMPLETION_SOUND_VARIANTS.map(variant => (
                   <SelectItem key={variant.id} value={String(variant.id)}>
-                    {variant.name}
+                    {t.presetLabels.sounds[variant.id] ?? variant.name}
                   </SelectItem>
                 ))}
               </SelectContent>

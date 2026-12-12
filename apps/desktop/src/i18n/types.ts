@@ -372,6 +372,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     continue: string
     importError: string
   }
+  presetLabels: {
+    layouts: Record<string, string>
+    sounds: Record<number, string>
+    themes: Record<string, string>
+  }
   common: {
     apply: string
     back: string

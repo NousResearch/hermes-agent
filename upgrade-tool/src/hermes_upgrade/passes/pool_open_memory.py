@@ -16,6 +16,7 @@ from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.lib.envfile import decode_input
 from hermes_upgrade.lib.writers import config, jsonfiles
 from hermes_upgrade.passes.api import PassState
+from hermes_upgrade.passes.machine import Machine
 
 AUTH = "auth.json"
 ANTHROPIC = ".anthropic_oauth.json"
@@ -299,7 +300,7 @@ def auth_type(provider: str, row: dict) -> str:
 
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:345-372; changes: explicit local zone.
-def timestamp(raw: Any, local_zone) -> float | None:
+def timestamp(raw: Any, machine: Machine) -> float | None:
     if raw is None or raw == "":
         return None
     if not isinstance(raw, (str, int, float)) or (isinstance(raw, str) and not raw.strip()):
@@ -311,7 +312,7 @@ def timestamp(raw: Any, local_zone) -> float | None:
             dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
         except ValueError:
             return None
-        return (dt if dt.tzinfo else dt.replace(tzinfo=local_zone)).timestamp()
+        return dt.timestamp() if dt.tzinfo is not None else machine.local_timestamp(dt)
     if not isinstance(raw, str) and numeric <= 0:
         return None
     return numeric / 1000.0 if numeric > 1_000_000_000_000 else numeric
@@ -319,7 +320,7 @@ def timestamp(raw: Any, local_zone) -> float | None:
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:225-240;
 # changes: no UUID allocated while probing or for an already materialized row.
-def typed(row: dict, provider: str, local_zone) -> dict:
+def typed(row: dict, provider: str, machine: Machine) -> dict:
     data = {key: row[key] for key in FIELDS if key in row}
     data.setdefault("label", row.get("source", provider))
     data.setdefault("auth_type", "api_key")
@@ -328,7 +329,7 @@ def typed(row: dict, provider: str, local_zone) -> dict:
     data.setdefault("access_token", "")
     data.setdefault("request_count", 0)
     if isinstance(data.get("last_status_at"), str):
-        data["last_status_at"] = timestamp(data["last_status_at"], local_zone)
+        data["last_status_at"] = timestamp(data["last_status_at"], machine)
     data.update((key, row[key]) for key in EXTRA if key in row and row[key] is not None)
     return data
 
@@ -350,12 +351,12 @@ def merge_status(row: dict, disk: dict, state: State) -> dict:
     if left and right and left != right:
         return row
     try:
-        zone = state.machine.local_zone
-        disk_time = timestamp(disk.get("last_status_at"), zone) or 0.0
-        if disk_time <= (timestamp(row.get("last_status_at"), zone) or 0.0):
+        machine = state.machine
+        disk_time = timestamp(disk.get("last_status_at"), machine) or 0.0
+        if disk_time <= (timestamp(row.get("last_status_at"), machine) or 0.0):
             return row
         if prior == "exhausted":
-            until = timestamp(disk.get("last_error_reset_at"), zone)
+            until = timestamp(disk.get("last_error_reset_at"), machine)
             if until is None and disk_time:
                 until = disk_time + (300 if disk.get("last_error_code") == 401 else 3600)
             if until is None or until <= state.machine.now().timestamp():
@@ -380,7 +381,7 @@ def reconcile(work: Work, state: State, *, apply: bool, fingerprint_rotation: bo
             priority = max((row["priority"] for row in entries), default=-1) + 1
             row = {**payload, "priority": priority, "id": state.machine.new_uuid_hex()[:6]}
             row["auth_type"] = auth_type(work.provider, row)
-            entries.append(typed(row, work.provider, state.machine.local_zone))
+            entries.append(typed(row, work.provider, state.machine))
             changed = True
             continue
         i, *duplicates = indices
@@ -631,7 +632,7 @@ def token_label(token: Any, fallback: str) -> str:
 
 # Copied from hermes-agent v2026.8.31 hermes_cli/auth.py:529-536; changes: inert API-key constants only.
 def provider_env_inputs(target: str) -> dict:
-    if target in ("0.21.0", "0.21.1"):
+    if target in ("0.21.0", "0.21.1", "0.21.2", "0.21.3"):
         return {
             **ENV_INPUTS,
             "tencent-tokenplan": (
@@ -766,7 +767,8 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
         expiry = local.get("expires_at")
         try:
             dt = datetime.fromisoformat(expiry)
-            ms = int((dt if dt.tzinfo else dt.replace(tzinfo=state.machine.local_zone)).timestamp() * 1000)
+            epoch = dt.timestamp() if dt.tzinfo is not None else state.machine.local_timestamp(dt)
+            ms = int(epoch * 1000)
         except ValueError, TypeError, OverflowError, OSError:
             ms = None
         return (

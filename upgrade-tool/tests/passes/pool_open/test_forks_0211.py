@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from test_pool_open import execute
 
 
@@ -35,7 +36,8 @@ def test_newer_rotation_of_same_row_is_adopted_and_profile_no_longer_owns_it(tmp
     assert [(path.stat().st_ino, path.stat().st_mtime_ns) for path in (root, local)] == before
 
 
-def test_undated_distinct_oauth_rows_are_preserved(tmp_path: Path):
+@pytest.mark.parametrize("source,target", [("0.21.0", "0.21.1"), ("0.21.1", "0.21.2"), ("0.21.2", "0.21.3")])
+def test_undated_distinct_oauth_rows_are_preserved(tmp_path: Path, source: str, target: str):
     root = tmp_path / "auth.json"
     profile = tmp_path / "profiles" / "named"
     profile.mkdir(parents=True)
@@ -53,13 +55,16 @@ def test_undated_distinct_oauth_rows_are_preserved(tmp_path: Path):
         }
         path.write_text(json.dumps(data), encoding="utf-8")
     before = [path.read_bytes() for path in paths]
-    result, _ = execute(tmp_path, "0.21.0", "0.21.1")
-    assert [(item.kind, item.message) for item in result.owed] == [
-        (
-            "credentials-grant-era",
-            "Two sign-ins were preserved. Verify which account each profile should use.",
-        )
-    ]
+    result, skipped = execute(tmp_path, source, target)
+    if target == "0.21.1":
+        assert [(item.kind, item.message) for item in result.owed] == [
+            (
+                "credentials-grant-era",
+                "Two sign-ins were preserved. Verify which account each profile should use.",
+            )
+        ]
+    else:
+        assert not result.owed and skipped == [True]
     assert [path.read_bytes() for path in paths] == before
 
 
@@ -116,3 +121,32 @@ def test_0211_owner_seed_prune_and_projection(tmp_path: Path):
     assert converted["auth_type"] == "oauth" and converted["priority"] == 0
     assert "access_token" not in converted and converted["secret_fingerprint"].startswith("sha256:")
     assert execute(tmp_path, "0.21.0", "0.21.1")[1] == [True]
+
+
+@pytest.mark.parametrize("source,target", [("0.21.1", "0.21.2"), ("0.21.2", "0.21.3")])
+def test_proven_row_lineage_also_consolidates_device_block(tmp_path: Path, source: str, target: str) -> None:
+    profile = tmp_path / "profiles" / "named"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_bytes(b"{}")
+    root, local = (home / "auth.json" for home in (tmp_path, profile))
+    provider = "openai-codex"
+    for i, path in enumerate((root, local), start=1):
+        value = f"fixture-not-a-credential-{i}"
+        block = {"tokens": {"access_token": value, "expires_at": i}, "last_refresh": i}
+        row = {
+            "id": "copied",
+            "source": "device_code",
+            "auth_type": "oauth",
+            "priority": 0,
+            "last_refresh": i,
+            "access_token": value,
+        }
+        data = {"providers": {provider: block}, "credential_pool": {provider: [row]}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+    result, skipped = execute(tmp_path, source, target)
+    assert not result.owed and skipped == [False]
+    registered = json.loads(root.read_bytes())
+    assert registered["providers"][provider]["last_refresh"] == 2
+    assert registered["credential_pool"][provider][0]["last_refresh"] == 2
+    assert provider not in json.loads(local.read_bytes())["providers"]
+    assert execute(tmp_path, source, target)[1] == [True]

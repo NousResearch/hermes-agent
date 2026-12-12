@@ -22,4 +22,5 @@ VARIANTS = (
             ),
         ),
     ),
+    Variant("oauth-consolidate-forks", "0.21.2", entry.pending, run=entry.run),
 )

@@ -10,7 +10,7 @@ ENGINE = [harness.Owned(".upgrade"), harness.Owned(".upgrade/**")]
 AUTH = [harness.Owned("auth.json")]
 
 
-EARLY = RELEASES[1 : RELEASES.index("0.21.1") + 1]
+EARLY = RELEASES[1 : RELEASES.index("0.21.3") + 1]
 
 
 @pytest.mark.parametrize(

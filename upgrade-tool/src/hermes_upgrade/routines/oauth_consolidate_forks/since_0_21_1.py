@@ -64,19 +64,20 @@ def identity(row: dict) -> str:
 
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:171-183; changes: inject local zone.
 def freshness(row: dict, state: State) -> float:
-    zone = state.machine.local_zone
-    candidates = (timestamp(row.get(key), zone) for key in ("expires_at_ms", "expires_at", "last_refresh"))
+    machine = state.machine
+    candidates = (timestamp(row.get(key), machine) for key in ("expires_at_ms", "expires_at", "last_refresh"))
     best = max((value for value in candidates if value), default=0.0)
-    return best or timestamp(claims(row.get("access_token")).get("exp"), zone) or 0.0
+    return best or timestamp(claims(row.get("access_token")).get("exp"), machine) or 0.0
 
 
+# 0.21.2 comparison: v2026.9.11 hermes_cli/auth_oauth_grants.py:270-292 removes account-only matches.
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:186-221; changes: label A08 fallback.
-def counterpart(row: dict, rows: list) -> tuple[int | None, bool]:
+def counterpart(row: dict, rows: list, *, strict: bool = False) -> tuple[int | None, bool]:
     indexed = [(i, root) for i, root in enumerate(rows) if oauth(root)]
     for i, root in indexed:
         if row.get("id") and root.get("id") == row["id"]:
             return i, False
-    ident = identity(row)
+    ident = "" if strict else identity(row)
     for i, root in indexed:
         if ident and identity(root) == ident:
             return i, False
@@ -84,6 +85,8 @@ def counterpart(row: dict, rows: list) -> tuple[int | None, bool]:
         for i, root in indexed:
             if text(row.get(key)) and row[key] == root.get(key):
                 return i, False
+    if strict:
+        return None, False
     return next(((i, True) for i, root in indexed if not ident or not identity(root)), (None, False))
 
 
@@ -113,9 +116,10 @@ def same_file(local: HomeView, root: HomeView, path: str) -> bool:
     return bool(left and right and left.ino is not None and (left.dev, left.ino) == (right.dev, right.ino))
 
 
+# v2026.9.11 hermes_cli/auth_oauth_grants.py:345-382 accepts row-proven lineage in the block join.
 # A08 also protects undatable device blocks from the broad fallback.
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:274-300; changes: add era gate.
-def heal_block(fork: Fork, provider: str, state: State, dated: bool) -> None:
+def heal_block(fork: Fork, provider: str, state: State, dated: bool, lineage: bool = False) -> None:
     if provider == "anthropic":
         return
     local, root = mapping(fork.local.get("providers")), mapping(fork.root.get("providers"))
@@ -124,13 +128,17 @@ def heal_block(fork: Fork, provider: str, state: State, dated: bool) -> None:
         return
     p = {**mapping(left.get("tokens")), "last_refresh": left.get("last_refresh")}
     r = {**mapping(right.get("tokens")), "last_refresh": right.get("last_refresh")}
-    pi, ri = identity(p), identity(r)
-    if pi and ri and pi != ri:
-        return
-    strong = (pi and pi == ri) or any(text(p.get(key)) and p[key] == r.get(key) for key in TOKEN_FIELDS[:2])
-    if not dated and not strong:
-        fork.ambiguous = True
-        return
+    shared = any(text(p.get(key)) and p[key] == r.get(key) for key in TOKEN_FIELDS[:2])
+    if state.target != "0.21.1":
+        if not (lineage or shared):
+            return
+    else:
+        pi, ri = identity(p), identity(r)
+        if pi and ri and pi != ri:
+            return
+        if not (dated or shared or (pi and pi == ri)):
+            fork.ambiguous = True
+            return
     if freshness(p, state) > freshness(r, state):
         root[provider] = left.copy()
         fork.root_changed = True
@@ -168,15 +176,18 @@ def project(work: Work, state: State) -> Fork | None:
     original_single = single
     levels = (state.ctx.evidence.level(view.id, state.key) for view in (home, root_home))
     dated = all(level is not None and index_of(level) <= index_of("0.21.0") for level in levels)
+    strict = state.target != "0.21.1"
+    lineage = False
     kept = []
     for row in p_rows:
         if not oauth(row):
             kept.append(row)
             continue
-        index, weak = counterpart(row, r_rows)
+        index, weak = counterpart(row, r_rows, strict=strict)
         if index is not None and weak and not dated:
             fork.ambiguous = True
         elif index is not None:
+            lineage = True
             merged = adopt(r_rows[index], row, state)
             fork.root_changed |= merged is not r_rows[index]
             r_rows[index] = merged
@@ -192,7 +203,7 @@ def project(work: Work, state: State) -> Fork | None:
         else:
             del pool[provider]
         fork.local_changed = True
-    heal_block(fork, provider, state, dated)
+    heal_block(fork, provider, state, dated, lineage)
     if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC):
         local_single = singleton_row(home)
         if local_single is not None and (single is not None or initial_root_grant):

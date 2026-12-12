@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
+import { I18nProvider } from '@/i18n'
 import { $confirmRequest } from '@/store/confirm'
 import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
@@ -115,14 +116,23 @@ afterEach(() => {
 
 // Removal goes through confirm() from @/store/confirm, so the host has to be
 // mounted for the prompt to render — same as in the real app shell.
-async function renderProvidersSettings() {
+async function renderProvidersSettings(initialLocale?: string) {
   let result: ReturnType<typeof render>
+  const content = (
+    <>
+      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+      <ConfirmHost />
+    </>
+  )
   await act(async () => {
     result = render(
-      <>
-        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
-        <ConfirmHost />
-      </>
+      initialLocale ? (
+        <I18nProvider configClient={null} initialLocale={initialLocale}>
+          {content}
+        </I18nProvider>
+      ) : (
+        content
+      )
     )
   })
 
@@ -243,13 +253,13 @@ describe('ProvidersSettings', () => {
     }
   })
 
-  it('says an inherited login belongs to the default profile and signs in here instead of deleting it', async () => {
+  it('localizes an inherited login hint and signs in here instead of deleting it', async () => {
     $settingsScopeOverride.set('beta')
-    const hint = 'Signed in through the default profile; disconnect it there.'
+    const backendHint = 'Signed in through the default profile; disconnect it there.'
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('nous', true, {
-          disconnect_hint: hint,
+          disconnect_hint: backendHint,
           disconnectable: false,
           status: { inherited: true, logged_in: true }
         })
@@ -257,9 +267,17 @@ describe('ProvidersSettings', () => {
     })
 
     try {
-      await renderProvidersSettings()
+      await renderProvidersSettings('zh')
 
-      expect((await screen.findAllByText(hint)).length).toBeGreaterThan(0)
+      // The current UI language wins over the backend's English-only hint.
+      expect(
+        (
+          await screen.findAllByText(
+            'Nous Portal 通过默认配置档案登录，请在默认配置档案中断开连接。运行 "hermes -p <profile> auth add nous" 可为当前配置档案添加独立登录。'
+          )
+        ).length
+      ).toBeGreaterThan(0)
+      expect(screen.queryByText(backendHint)).toBeNull()
       // The default profile owns that login: no destructive action may be offered here.
       expect(screen.queryByRole('button', { name: 'Remove Nous Portal' })).toBeNull()
 
@@ -268,6 +286,17 @@ describe('ProvidersSettings', () => {
     } finally {
       $settingsScopeOverride.set(null)
     }
+  })
+
+  it('keeps showing the backend hint for a provider that is not inherited', async () => {
+    const hint = 'Shown by the backend for this provider.'
+    listOAuthProviders.mockResolvedValue({
+      providers: [provider('minimax', true, { disconnect_hint: hint, disconnectable: false })]
+    })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByText(hint)).toBeTruthy()
   })
 
   it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {

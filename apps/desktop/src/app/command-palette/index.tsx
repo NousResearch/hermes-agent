@@ -123,6 +123,7 @@ import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
+import { $paletteUsage, type PaletteUsage, rankedUsage, recordPaletteUse, usageBoost } from './frecency'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
 import { MarketplaceThemePage } from './marketplace-theme-page'
@@ -176,6 +177,8 @@ interface PaletteItem {
   keepOpen?: boolean
   keywords?: string[]
   label: string
+  /** The id usage is counted under, when it differs from `id` (a Recent copy of a row). */
+  usageId?: string
   /** Label shown while ⌘/⌃ is held — previews the modifier-variant action. */
   modLabel?: string
   /**
@@ -320,17 +323,25 @@ const scoreItem = (item: PaletteItem, needle: string): number => {
 // Order items within each group by score, order groups by their best item, and
 // drop everything that doesn't match. Ties keep their original order (stable
 // sort), so curated group/item ordering still breaks even scores.
-const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
+// Usage (frecency) lifts a matching row by up to MAX_BOOST: enough to pass a row one or two
+// text tiers above it, never enough to surface a row the text does not match.
+const rankGroups = (groups: PaletteGroup[], search: string, usage: PaletteUsage = {}): PaletteGroup[] => {
   const needle = normalize(search)
 
   if (!needle) {
     return groups
   }
 
+  const now = Date.now()
+
   return groups
     .map(group => {
       const scored = group.items
-        .map(item => ({ item, score: scoreItem(item, needle) }))
+        .map(item => {
+          const score = scoreItem(item, needle)
+
+          return { item, score: score > 0 ? score + usageBoost(usage[item.usageId ?? item.id], now) : 0 }
+        })
         .filter(entry => entry.score > 0)
         .sort((a, b) => b.score - a.score)
 
@@ -339,6 +350,30 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
     .filter(entry => entry.max > 0)
     .sort((a, b) => b.max - a.max)
     .map(entry => entry.group)
+}
+
+const RECENT_LIMIT = 5
+
+/** An empty palette's Recent group: the most-used rows that this list offers right now, as copies
+ *  with their own ids (cmdk values must be unique) that still count usage under the original. */
+const recentPaletteGroup = (groups: PaletteGroup[], usage: PaletteUsage, heading: string): null | PaletteGroup => {
+  const byId = new Map<string, PaletteItem>()
+
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, item)
+      }
+    }
+  }
+
+  const items = rankedUsage(usage, RECENT_LIMIT * 4)
+    .map(id => byId.get(id))
+    .filter((item): item is PaletteItem => Boolean(item))
+    .slice(0, RECENT_LIMIT)
+    .map(item => ({ ...item, id: `recent:${item.id}`, usageId: item.id }))
+
+  return items.length ? { heading, items } : null
 }
 
 // cmdk selection values must be unique; labels alone can repeat (a settings
@@ -1660,7 +1695,18 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   const activePage = page ? subPages[page] : null
   const unrankedGroups = activePage ? activePage.groups : groups
-  const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
+  const usage = useStore($paletteUsage)
+  const recentHeading = t.commandCenter.recent
+
+  const visibleGroups = useMemo(() => {
+    if (search.trim()) {
+      return rankGroups(unrankedGroups, search, usage)
+    }
+
+    const recent = recentPaletteGroup(unrankedGroups, usage, recentHeading)
+
+    return recent ? [recent, ...unrankedGroups] : unrankedGroups
+  }, [unrankedGroups, search, usage, recentHeading])
   const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
@@ -1722,6 +1768,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     completeFlow('command_palette')
     recordAction(item.action ?? 'other', 'palette')
+    recordPaletteUse(item.usageId ?? item.id)
 
     if (!$setupGuideOnboarding.get()) {
       leaveIntro()

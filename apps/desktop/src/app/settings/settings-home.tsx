@@ -31,11 +31,15 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $updateSignal } from '@/store/update-signal'
+import { openUpdateOverlayFor } from '@/store/updates'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { agentSettingsHref } from '../agent-settings/settings-routes'
+import { useDiscoveryCopy } from '../discovery/discovery-copy'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
+import { UPDATE_SIGNAL_GLYPHS, updateSignalLabel } from '../redesign/portal-update-row'
 import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { PLUGINS_NAV_ICON, usePluginSettingsEntries } from './plugin-settings'
@@ -101,6 +105,51 @@ function SettingsHomeRow({ description, edge, external, icon: Icon, label, onSel
         <Codicon aria-hidden name="chevron-right" />
       )}
     </button>
+  )
+}
+
+/**
+ * The home's first row while an update waits, downloads or installs (HADESK-329): the quiet place a
+ * Simple-mode user, who has no status bar, finds it. No row while the install is current. It reads
+ * the same signal as the rail and opens the same Updates window as the status bar's version pill.
+ */
+function SettingsHomeUpdate() {
+  const { t } = useI18n()
+  const copy = useDiscoveryCopy()
+  const signal = useStore($updateSignal)
+
+  if (!signal) {
+    return null
+  }
+
+  const label = updateSignalLabel(signal, t, copy.updateItem.title)
+  const version = signal.phase === 'installing' ? undefined : signal.version
+
+  return (
+    <PageCard className="global-settings-card">
+      <button
+        className="global-settings-link-row portal-row-bleed-hover settings-home-row"
+        data-edge="only"
+        data-phase={signal.phase}
+        data-slot="settings-home-update"
+        onClick={() => openUpdateOverlayFor(signal.target)}
+        type="button"
+      >
+        <Codicon
+          aria-hidden
+          className="settings-home-row-icon"
+          name={UPDATE_SIGNAL_GLYPHS[signal.phase]}
+          spinning={signal.phase === 'installing'}
+        />
+        <span className="global-settings-link-row-text">
+          <span className="global-settings-link-row-title">{version ? `${label} – ${version}` : label}</span>
+          {signal.phase === 'available' && (
+            <span className="global-settings-link-row-description">{copy.updateItem.description}</span>
+          )}
+        </span>
+        <Codicon aria-hidden name="chevron-right" />
+      </button>
+    </PageCard>
   )
 }
 
@@ -329,6 +378,7 @@ export function SettingsHome() {
       />
       <SettingsContent>
         <div className="settings-home" data-slot="settings-home" data-testid="settings-home">
+          <SettingsHomeUpdate />
           {!dismissed && (
             <section
               aria-label={copy.banner.title}

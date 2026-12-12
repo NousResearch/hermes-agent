@@ -1,22 +1,24 @@
 /**
  * Whether this window has an update to tell the person about, for the target it would install (the
  * same choice as the palette's Update row): one derivation for every surface that signals it (the
- * rail's update row, the notifications tray). Null when there is nothing to say, so a surface that
- * reads it adds no chrome while the install is current. Hermes Cloud updates its own agents.
+ * rail's update row, the Settings entry's dot and the Settings home's update row, the notifications
+ * tray). Null when there is nothing to say, so a surface that reads it adds no chrome while the
+ * install is current. Hermes Cloud updates its own agents.
  */
 
 import { computed } from 'nanostores'
 
-import type { DesktopUpdateStage } from '@/global'
+import type { DesktopUpdateStage, DesktopUpdateStatus } from '@/global'
+import { updateReleaseTag } from '@/lib/update-notes'
 import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connection } from '@/store/session'
 import { $backendUpdateApply, $backendUpdateStatus, $updateApply, $updateStatus, type UpdateTarget } from '@/store/updates'
 
 export type UpdateSignal =
-  /** An update is waiting to be installed. */
-  | { phase: 'available'; target: UpdateTarget; news: string }
+  /** An update is waiting to be installed. `version` names what it installs, when the check says. */
+  | { phase: 'available'; target: UpdateTarget; news: string; version?: string }
   /** It finished downloading in the background: a restart applies it. */
-  | { phase: 'ready'; target: UpdateTarget; news: string }
+  | { phase: 'ready'; target: UpdateTarget; news: string; version?: string }
   /** It is installing now. */
   | { phase: 'installing'; target: UpdateTarget; stage: DesktopUpdateStage }
 
@@ -47,7 +49,15 @@ export const $updateSignal = computed(
     // What the update installs: a newer target is news again. Checks run at most daily in the
     // background (store/updates.ts), so a busy branch is news no more often than that.
     const news = status.targetSha ?? status.latestTag ?? 'available'
+    const phase = status.prestageStatus === 'ready' ? 'ready' : 'available'
 
-    return { news, phase: status.prestageStatus === 'ready' ? 'ready' : 'available', target }
+    return { news, phase, target, version: updateVersion(status) }
   }
 )
+
+/** The version an update installs: the staged build, the release it moves to, else the commit. */
+function updateVersion(status: DesktopUpdateStatus): string | undefined {
+  const prepared = status.preparedVersion?.replace(/^(\d)/, 'v$1')
+
+  return prepared || updateReleaseTag(status) || status.targetSha?.slice(0, 7) || undefined
+}

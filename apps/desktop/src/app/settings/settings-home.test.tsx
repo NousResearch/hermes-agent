@@ -15,6 +15,9 @@ import { previewInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $updateOverlayOpen, $updateOverlayTarget, $updateStatus } from '@/store/updates'
+
+import { discoveryCopy } from '../discovery/discovery-copy'
 
 import type * as PluginSettingsModule from './plugin-settings'
 import { redesignSettingsLabels } from './redesign-navigation'
@@ -94,6 +97,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $updateStatus.set(null)
+  $updateOverlayOpen.set(false)
   window.hermesDesktop = originalDesktop
   $shellChoice.set(null)
   previewInterfaceMode(null)
@@ -108,6 +113,28 @@ afterEach(() => {
 })
 
 describe('the full-page Settings home (HADESK-440)', () => {
+  // HADESK-329: the quiet update signal outside the status bar.
+  it('leads with an Update available row naming the version while one waits, and opens Updates', () => {
+    const updateRow = () => home().querySelector('[data-slot="settings-home-update"]')
+
+    $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    const { unmount } = renderSettings('/settings')
+    expect(updateRow()).toBeNull()
+    unmount()
+
+    $updateStatus.set({ behind: 4, channel: 'stable', latestTag: 'v1.4.0', supported: true, updateAvailable: true })
+    renderSettings('/settings')
+
+    const row = updateRow() as HTMLElement
+    const { updateItem } = discoveryCopy('en')
+    expect(row.textContent).toBe(`${updateItem.title} – v1.4.0${updateItem.description}`)
+    expect(home().querySelector('.global-settings-link-row')).toBe(row)
+
+    fireEvent.click(row)
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($updateOverlayTarget.get()).toBe('client')
+  })
+
   it('renders at /settings with no tab and lists every destination the popover held, in order', () => {
     renderSettings('/settings')
 

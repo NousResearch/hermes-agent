@@ -908,4 +908,25 @@ describe('the rail signals a waiting update (HADESK-329)', () => {
     expect(screen.getByRole('button', { name: en.updates.stages.fetch })).toBeTruthy()
     expect(updateRow()?.getAttribute('data-phase')).toBe('installing')
   })
+
+  it('puts a quiet dot on the Settings entry only while an update waits', () => {
+    const settingsDot = () =>
+      screen.getByRole('navigation').querySelector('[data-slot="global-nav-settings"] [data-slot="rail-alert"]')
+
+    $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    mount('/')
+    expect(settingsDot()).toBeNull()
+
+    act(() => $updateStatus.set({ behind: 3, supported: true, targetSha: 'abc1234' }))
+    expect(settingsDot()?.getAttribute('data-tone')).toBe('news')
+
+    act(() => $updateApply.set({ ...$updateApply.get(), applying: true, stage: 'fetch' }))
+    expect(settingsDot()).toBeNull()
+
+    act(() => {
+      resetUpdateApplyState()
+      $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    })
+    expect(settingsDot()).toBeNull()
+  })
 })

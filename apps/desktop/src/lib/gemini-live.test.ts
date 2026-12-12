@@ -522,6 +522,223 @@ describe('GeminiLiveSession', () => {
   })
 })
 
+/** Mic + playback audio for the talk-over tests: one clock, the cancelled capture and its
+ *  uncancelled twin on their own channels, and the voice's output gain readable. */
+function audioRig() {
+  interface Capture {
+    cancelled: boolean
+    track: { enabled: boolean }
+  }
+
+  const clock = { now: 0 }
+  const channelOf = new Map<Capture, number>()
+  const voiceGains: Array<{ value: number }> = []
+  const processors: Array<{ onaudioprocess: ((event: unknown) => void) | null }> = []
+
+  const getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
+    const cancelled = audio.echoCancellation !== false
+    const track = { enabled: true, getSettings: () => ({ echoCancellation: cancelled }), stop: () => undefined }
+
+    return { cancelled, getAudioTracks: () => [track], getTracks: () => [track], track }
+  }
+
+  class FakeAudioContext {
+    readonly sampleRate: number
+    readonly destination = {}
+    state = 'running'
+    constructor(options?: { sampleRate?: number }) {
+      this.sampleRate = options?.sampleRate ?? 48_000
+    }
+    get currentTime() {
+      return clock.now
+    }
+    createMediaStreamSource(capture: Capture) {
+      return {
+        connect: (_node: unknown, _output = 0, channel = 0) => channelOf.set(capture, channel),
+        disconnect: () => undefined
+      }
+    }
+    createChannelMerger() {
+      return { connect: () => undefined }
+    }
+    createScriptProcessor() {
+      const processor = { connect: () => undefined, disconnect: () => undefined, onaudioprocess: null }
+      processors.push(processor)
+
+      return processor
+    }
+    createGain() {
+      const gain = { value: 1 }
+
+      if (this.sampleRate === 24_000) {
+        voiceGains.push(gain)
+      }
+
+      return { connect: () => undefined, disconnect: () => undefined, gain }
+    }
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) }
+    }
+    createBufferSource() {
+      return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
+    }
+    resume() {
+      return Promise.resolve()
+    }
+    close() {
+      return Promise.resolve()
+    }
+  }
+
+  /** The voice is audible (its output gain is up). */
+  const voiceAudible = () => voiceGains.length > 0 && voiceGains.every(gain => gain.value > 0)
+
+  /** One ~100 ms mic frame (16 kHz) with these levels on each capture; the clock moves on. */
+  const hear = (cancelled: number, uncancelled: number) => {
+    const level = (channel: number) => {
+      const capture = [...channelOf].find(([, wired]) => wired === channel)?.[0]
+
+      return capture?.cancelled === false ? uncancelled : cancelled
+    }
+
+    processors.at(-1)?.onaudioprocess?.({
+      inputBuffer: { getChannelData: (channel: number) => new Float32Array(1_600).fill(level(channel)) }
+    })
+    clock.now += 0.1
+  }
+
+  return { FakeAudioContext, getUserMedia, hear, processors, voiceAudible }
+}
+
+/** `seconds` of 24 kHz PCM16 silence, base64, as Gemini streams its audio. */
+function geminiAudio(seconds: number): Record<string, unknown> {
+  const bytes = new Uint8Array(24_000 * 2 * seconds)
+  let binary = ''
+
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+
+  return {
+    serverContent: { modelTurn: { parts: [{ inlineData: { data: btoa(binary), mimeType: 'audio/pcm;rate=24000' } }] } }
+  }
+}
+
+describe('Gemini Live talk-over', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  /** A live call whose voice has played `echo` into the uncancelled twin for 2.5 s. */
+  async function talkingVoice(echo: number) {
+    const rig = audioRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const { session, ws } = await startLiveSession()
+    // Gemini's own capture, then the twin the talk-over tap reads.
+    await vi.waitFor(() => expect(rig.processors).toHaveLength(2))
+    vi.useFakeTimers()
+    ws.receive(geminiAudio(8))
+
+    for (let frame = 0; frame < 25; frame += 1) {
+      rig.hear(0, echo)
+    }
+
+    return { rig, session, ws }
+  }
+
+  it('over headphones the voice goes quiet ~200 ms into talk-over, and comes back after a cough', async () => {
+    const { rig, session } = await talkingVoice(0)
+
+    // The canceller holds the user's first words down; the twin hears them.
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(true)
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(false)
+
+    // No `interrupted` follows (a cough): the voice is heard again.
+    rig.hear(0, 0)
+    vi.advanceTimersByTime(1_400)
+    expect(rig.voiceAudible()).toBe(false)
+    vi.advanceTimersByTime(200)
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+
+  it("Gemini's interruption ends the silence: its next reply is heard", async () => {
+    const { rig, session, ws } = await talkingVoice(0)
+
+    rig.hear(0, 0.2)
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(false)
+    ws.receive({ serverContent: { interrupted: true } })
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+
+  it('over speakers the voice echo on the twin never silences it', async () => {
+    const { rig, session } = await talkingVoice(0.1)
+
+    for (let frame = 0; frame < 6; frame += 1) {
+      rig.hear(0.2, 0.3)
+    }
+
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+})
+
+describe('Gemini Live captions', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    makeFakeMic()
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  // Recorded live (lvf-s2-04): this chunk arrived beside Gemini's second ask_hermes call.
+  it('tool-call text leaked into the output transcription never reaches a caption', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+    const said = () =>
+      handlers.onTranscript.mock.calls
+        .map(([fragment]) => fragment)
+        .filter(fragment => fragment.speaker === 'assistant')
+        .map(fragment => fragment.text)
+        .join('')
+
+    ws.receive({ serverContent: { outputTranscription: { text: "I'll check the current weather " } } })
+    ws.receive({ serverContent: { outputTranscription: { text: 'conditions in Tokyo for you.' } } })
+    ws.receive({
+      serverContent: {
+        outputTranscription: { text: "\u09be\u09ac\u09be\u09a6call:ask_hermes{request:What's the weather" }
+      }
+    })
+    ws.receive({ serverContent: { outputTranscription: { text: ' in Tokyo?}' } } })
+    ws.receive({ serverContent: { outputTranscription: { text: ' One moment.' } } })
+
+    expect(said()).toBe("I'll check the current weather conditions in Tokyo for you. One moment.")
+    session.close()
+  })
+})
+
 describe('Gemini Live audio helpers', () => {
   it('resamples linearly when input rate differs from 16 kHz', () => {
     const input = new Float32Array([0, 0.25, 0.5, 0.75, 1, 0.75, 0.5, 0.25])

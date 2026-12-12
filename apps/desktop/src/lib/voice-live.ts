@@ -2,6 +2,7 @@ import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, prof
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
+import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
  * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
@@ -488,6 +489,15 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private analyser: null | AnalyserNode = null
   private audioContext: null | AudioContext = null
   private lastSpeaking = false
+  private micMuted = false
+  /** Reads the user talking over the voice off an uncancelled twin of the mic (voice-talk-over). */
+  private talkOverTap: null | TalkOverTap = null
+  /** The voice muted in place (locally: GPT-Live's own cut still truncates its reply) the moment
+   *  the user talks over it. Their words transcribed confirm it; it lifts once the remote track
+   *  goes quiet, or after TALK_OVER_CONFIRM_MS with no words (a cough). */
+  private readonly talkOver = new TalkOverHold(silenced => {
+    this.audio.muted = silenced
+  })
   /** The newest task note, held until the user next speaks (see `think`). */
   private heldNote: null | { delegationId: null | string; text: string } = null
   /** Utterance tracking and the delegation hold (`voice-live-utterance-hold.ts`). */
@@ -588,6 +598,20 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.microphone = microphone
+    const tapIO = {
+      muted: () => this.micMuted,
+      onTalkOver: () => this.talkOver.heard(),
+      // The probe's speaking read (sound within the last ~0.4 s): one 10 ms analyser window every
+      // 100 ms misses quiet syllables, and talk-over needs the voice audible on consecutive frames.
+      voiceAudible: () => this.lastSpeaking && !this.talkOver.silenced
+    }
+    void openTalkOverTap(microphone, tapIO).then(tap => {
+      if (this.finalized) {
+        tap?.close()
+      } else {
+        this.talkOverTap = tap
+      }
+    })
 
     for (const track of this.microphone.getAudioTracks()) {
       connection.addTrack(track, this.microphone)
@@ -691,6 +715,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
           this.lastSpeaking = speaking
           this.handlers.onSpeakingChange?.(speaking)
         }
+
+        // The reply the user talked over was cut (or ended): what comes next is heard.
+        if (!speaking) {
+          this.talkOver.release()
+        }
       }, 100)
     } catch {
       // No analyser → no speaking indicator; the conversation still works.
@@ -771,6 +800,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     if (fragment.speaker === 'user' && said && fragment.startMs >= this.relayFromMs) {
       this.relaying = false
+    }
+
+    if (fragment.speaker === 'user' && said) {
+      this.talkOver.confirm()
     }
 
     if (fragment.speaker === 'assistant' && said) {
@@ -888,6 +921,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   }
 
   setMuted(muted: boolean): void {
+    this.micMuted = muted
+
     for (const track of this.microphone?.getAudioTracks() ?? []) {
       track.enabled = !muted
     }
@@ -929,6 +964,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     this.utterances.dispose()
     this.commentary.dispose()
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+    this.talkOver.release()
 
     if (this.speakingProbe) {
       window.clearInterval(this.speakingProbe)

@@ -383,19 +383,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "extract_backend": "",   # per-capability override for web_extract (e.g. "native")
         # per-page char budget for web_extract; larger pages truncate, full text kept in cache/web
         "extract_char_limit": 15000,
-        # Keyless free-tier ring: with NO web backend configured or keyed, web_search/web_extract
-        # rotate round-robin across exa, parallel, firecrawl, keenable public free tiers, failing
-        # over on rate limits. Never pre-empts a configured/keyed backend. false = disable.
+        # Keyless free-tier ring (_KEYLESS_RING, plugins/web/keyless_mcp.py): only with NO web backend configured or
+        # keyed, web_search/web_extract round-robin across its vendors' free tiers, failing over on rate limits. false = disable.
         "keyless_fallback": True,
         # One-shot rescue: when the chosen/keyed backend fails a call, THAT call retries once on the
         # keyless ring; the next call tries the chosen backend again (no sticky failover). Off when
         # keyless_fallback is false.
         "keyless_rescue": True,
-        # Per-vendor tier for vendors with both a keyless free endpoint and a keyed paid path (exa,
-        # parallel, firecrawl, keenable; tavily is opt-in keyless via `hermes tools`, not a ring
-        # member). Set by the `hermes tools` picker. "free" = always anonymous endpoint even with a
-        # key; "paid" = always keyed (missing key = error; vendor excluded from the ring); unset =
-        # keyed when the key is present, else the ring.
+        # Per-vendor tier for ring vendors, which have both a keyless free endpoint and a keyed paid path (tavily is
+        # opt-in keyless via `hermes tools`, not a ring member). Set by the `hermes tools` picker. "free" = always
+        # anonymous endpoint even with a key; "paid" = always keyed (missing key = error; vendor excluded from the
+        # ring); unset = keyed when the key is present, else the ring.
         "provider_tier": {},
         # TTL caching for web_search + web_extract: repeat searches (same query + provider) within
         # the TTL come from an in-process memo; repeat extracts from the cache/web store. Concurrent
@@ -2822,6 +2820,8 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "Keenable API key for fast independent-index web search and page fetch (optional — "
         "keyless free tier works without it)", "Keenable API key", "https://keenable.ai",
         tools=["web_search", "web_extract"]),
+    "CONTEXT_DEV_API_KEY": _tool("Context.dev API key for web search and page-to-Markdown extraction (optional — keyless "
+        "free tier works without it)", "Context.dev API key", "https://www.context.dev/signup", tools=["web_search", "web_extract"]),
     "SEARXNG_URL": _tool("URL of your SearXNG instance for free self-hosted web search",
         "SearXNG URL (e.g. http://localhost:8080)", "https://searxng.github.io/searxng/",
         tools=["web_search"], password=False),

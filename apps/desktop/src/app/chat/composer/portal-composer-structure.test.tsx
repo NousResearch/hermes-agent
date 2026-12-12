@@ -352,6 +352,12 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
 
     expect(mounts).toBe(0)
     expect(placeholder()).toBeNull()
+
+    // The hold lets go once the store has the text: emptying the draft brings the hint back
+    // without a blur or a session switch.
+    editor!.textContent = ''
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeTruthy())
   })
 
   it('heals the reactive flag when a keydown proves the composition already ended', async () => {

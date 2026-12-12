@@ -33,6 +33,8 @@ export const canonicalEn = {
       deliveryNotResent: 'delivery unconfirmed — check the session before sending a new input; retained input was not resent',
       busyTextOnly: 'busy corrections accept text only — image input retained; submit it with /queue',
       inputRetained: (message: string) => `input retained: ${message} — Alt+K retries the same submission`,
+      staleAttachRecovered: 'connection re-attached — resubmitting the retained input',
+      staleAttachSwitched: (sid: string) => `re-attached as ${sid} — input retained; use /resume to open it`,
       imageNotSubmitted: (message: string) => `image not submitted: ${message} — input retained`,
       statusImageNotSubmitted: 'image not submitted',
       interruptFailed: (message: string) => `interrupt failed: ${message}`,

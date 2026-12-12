@@ -79,3 +79,27 @@ def test_plugin_discovery_loads_no_http_clients(tmp_path):
         "print(sorted(m for m in ('httpx', 'requests') if m in sys.modules))\n"
     )
     assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"
+
+
+def test_run_agent_and_gateway_import_no_http_web_or_mcp_stacks(tmp_path):
+    """Importing run_agent or gateway.run must not eagerly load httpx, requests, FastAPI, MCP, or uvicorn."""
+    code = (
+        "import sys, run_agent, gateway.run\n"
+        "blocked = ('httpx', 'requests', 'fastapi', 'mcp', 'mcp_types', 'uvicorn')\n"
+        "print(sorted(m for m in blocked if m in sys.modules))\n"
+    )
+    assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"
+
+
+def test_sync_persistence_and_completion_keep_heavy_startup_lazy():
+    """Sync persistence facade skips asyncio; commands_completion keeps localized command tables lazy."""
+    assert _run("import sys, persistence; print('asyncio' in sys.modules)") == "False"
+    assert _run(
+        "import agent.i18n as i18n, hermes_cli.commands_completion\n"
+        "print(len(i18n._catalog_cache))\n"
+    ) == "0"
+    assert _run(
+        "import approval.detection.patterns as p, terminal_backends.local_env_policy as e\n"
+        "print(p._dangerous_patterns_compiled.cache_info().currsize, "
+        "e._hermes_provider_env_blocklist.cache_info().currsize)\n"
+    ) == "0 0"

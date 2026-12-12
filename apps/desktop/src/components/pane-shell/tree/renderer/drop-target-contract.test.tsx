@@ -96,7 +96,13 @@ async function dragTab(paneId: string, to: { x: number; y: number }) {
   expect(start, `tab ${paneId}`).toBeTruthy()
 
   const box = tabBox(TOOLS, ['files', 'notes', 'browser'].indexOf(paneId))
-  fireEvent.pointerDown(start!, { button: 0, clientX: box.left + 40, clientY: box.top + 14, pointerId: 1, pointerType: 'mouse' })
+  fireEvent.pointerDown(start!, {
+    button: 0,
+    clientX: box.left + 40,
+    clientY: box.top + 14,
+    pointerId: 1,
+    pointerType: 'mouse'
+  })
   await flush()
   fireEvent.pointerMove(window, { clientX: box.left + 40, clientY: 52, pointerId: 1, pointerType: 'mouse' })
   await flush()
@@ -132,7 +138,13 @@ beforeEach(() => {
   $hiddenTreePanes.set(new Set())
   window.localStorage.clear()
   disposers = ['chat', 'files', 'notes', 'browser'].map(id =>
-    registry.register({ area: 'panes', data: { placement: id === 'chat' ? 'main' : 'right' }, id, render: () => null, title: id })
+    registry.register({
+      area: 'panes',
+      data: { placement: id === 'chat' ? 'main' : 'right' },
+      id,
+      render: () => null,
+      title: id
+    })
   )
   // jsdom has no layout: hand every geometry read its authored box.
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {

@@ -30,7 +30,12 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
   Record<LiveEngineMode, { account: string; authKey: string; plan: string; provider: string }>
 > = {
   'gpt-live': { account: 'ChatGPT', authKey: 'voice.gpt_live.auth', plan: 'ChatGPT', provider: 'openai-codex' },
-  'grok-live': { account: 'xAI', authKey: 'voice.grok_live.auth', plan: 'SuperGrok / X Premium+', provider: 'xai-oauth' }
+  'grok-live': {
+    account: 'xAI',
+    authKey: 'voice.grok_live.auth',
+    plan: 'SuperGrok / X Premium+',
+    provider: 'xai-oauth'
+  }
 }
 
 /** The env key each live engine reads: none of them is served by a Nous subscription, so a
@@ -204,7 +209,9 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
 
   const record = raw as Record<string, unknown>
   const held =
-    record.credentials && typeof record.credentials === 'object' ? (record.credentials as Record<string, unknown>) : null
+    record.credentials && typeof record.credentials === 'object'
+      ? (record.credentials as Record<string, unknown>)
+      : null
 
   return {
     ...((LIVE_AUTH_MODES as readonly unknown[]).includes(record.auth) && { auth: record.auth as LiveAuthMode }),
@@ -311,7 +318,10 @@ export function progressInstruction(note: null | string): string {
 
 /** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
 export function wrapUpLine(remainingItems: number): string {
-  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
+  const more =
+    remainingItems > 0
+      ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}`
+      : "There's more"
 
   return `${more}; the full answer is in the chat.`
 }

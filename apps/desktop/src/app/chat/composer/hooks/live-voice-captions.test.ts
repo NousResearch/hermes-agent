@@ -123,4 +123,20 @@ describe('live voice captions', () => {
       ['Still on it, gathering trail details.', undefined]
     ])
   })
+
+  it("an interjection the voice made while the user talked on is no part of its reply", () => {
+    const { captions, filed, setSpeaking } = call()
+
+    setSpeaking(true)
+    captions.userSaid(user('Check the forecast and find three trails. ', 0, { utterance: 1 }))
+    captions.delegated()
+    captions.voiceSaid(voice('Mm-hm. ', 4_000))
+    captions.userSaid(user('And save it to a file called hike plan.', 4_300, { utterance: 2 }))
+    captions.delegated()
+    captions.voiceSaid(voice("I'll compare the weekend weather and save the trails.", 6_000))
+    setSpeaking(false)
+    vi.advanceTimersByTime(3_000)
+
+    expect(filed).toEqual([["I'll compare the weekend weather and save the trails.", undefined]])
+  })
 })

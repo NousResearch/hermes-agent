@@ -1,0 +1,17 @@
+name: hermes-apple-health-analytics
+title: Hermes Apple Health Analytics
+repo: https://github.com/pawannamagiri/hermes-apple-health-analytics
+sha: 13a46c845f9386eca278ef0cb55e4ba8eda1b261
+description: "Sleep, recovery, activity and cardiovascular load estimates from Apple Health via Hermes Mobile or configured Conduit. Read-only. Derived health data enters the model conversation. Requires Health sharing."
+maintainer: pawannamagiri
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+version: "1.0.0"
+docs_url: https://github.com/pawannamagiri/hermes-apple-health-analytics#readme
+platforms: []
+capabilities:
+  provides_tools: [health_analytics]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

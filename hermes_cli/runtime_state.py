@@ -54,7 +54,8 @@ def runtime_lock(project: Path, *, timeout: float | None = INSTALL_LOCK_TIMEOUT_
     old, new = install_lock_paths(install_state_dir(project))
     with moved_lock(old, new, timeout=timeout) as held:
         if not held:
-            LOG.warning("dependency lock still held after %ss; continuing without it (%s)", timeout, new)
+            LOG.warning("dependency lock not taken within %ss (held elsewhere, or not accessible to this user); "
+                        "continuing without it (%s)", timeout, new)
         yield held
 
 

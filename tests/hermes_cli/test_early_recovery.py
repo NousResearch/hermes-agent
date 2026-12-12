@@ -108,6 +108,46 @@ def test_missing_environment_cannot_write_a_retry_marker_without_lock(tmp_path, 
         os.close(fd)
 
 
+# Several unix accounts can share one install, and the lock another account created holds no data:
+# its mode must not take this account's launch down. The kernel refuses this process a 0o444 or
+# 0o000 file exactly as it refuses a second account one with a foreign owner.
+_non_root = pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file modes")
+
+
+def _lock_with_mode(tmp_path: Path, monkeypatch, mode: int) -> Path:
+    from pm.environments import install_state_dir
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    root = _project(tmp_path)
+    lock = install_state_dir(root) / ".recovery.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    lock.chmod(mode)
+    return root
+
+
+@pytest.mark.platforms("posix")
+@_non_root
+def test_recovery_lock_this_account_may_only_read_is_still_taken(tmp_path, monkeypatch):
+    root = _lock_with_mode(tmp_path, monkeypatch, 0o444)
+    fd = er._claim_recovery_lock(root)
+    assert fd is not None
+    try:
+        assert er._claim_recovery_lock(root) is None  # a read-only descriptor still excludes a second launch
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.platforms("posix")
+@_non_root
+def test_recovery_lock_this_account_cannot_open_skips_repair_and_starts(tmp_path, monkeypatch, capsys):
+    root = _lock_with_mode(tmp_path, monkeypatch, 0o000)
+    (root / ".update-incomplete").write_text("interrupted", encoding="utf-8")
+    monkeypatch.setattr(recovery, "repair_dependencies", lambda _: pytest.fail("repaired without the lock"))
+    assert er.recover_if_needed(root, argv=[]) is False
+    assert "not accessible to this user" in capsys.readouterr().err
+
+
 def test_pm_commands_and_healthy_startup_do_not_repair(tmp_path, monkeypatch):
     root = _project(tmp_path)
     monkeypatch.setattr(recovery, "repair_dependencies", lambda _: pytest.fail("unexpected install"))

@@ -1463,13 +1463,24 @@ _EARLY_CORE_INSTALL_MAX_ATTEMPTS = 3
 
 
 def _claim_recovery_lock(root: Path) -> int | None:
-    """Hold a kernel lock in writable state; process exit releases it."""
+    """Hold a kernel lock in writable state; process exit releases it.
+
+    None when another launch holds it, or when this account cannot open it: an account that
+    cannot take the lock cannot repair the install either, and starting does not need the repair.
+    """
     from pm.environments import install_state_dir
+    from pm.filesystem import open_lock_file
     from hermes_cli.runtime_state import _lock
 
     state = install_state_dir(root)
     state.mkdir(parents=True, exist_ok=True)
-    fd = os.open(state / ".recovery.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    lock = state / ".recovery.lock"
+    try:
+        fd = open_lock_file(lock)
+    except PermissionError:
+        print(f"hermes: recovery lock {lock} is not accessible to this user; "
+              "skipping automatic dependency repair", file=sys.stderr)
+        return None
     try:
         if _lock(fd, wait=False):
             return fd

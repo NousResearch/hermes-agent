@@ -278,6 +278,21 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
 
 
+@contextmanager
+def staging_dir(parent: Path, prefix: str):
+    """A ``tempfile`` folder under *parent* whose tree is built under *parent*'s Windows entries.
+
+    ``mkdtemp`` gives the folder a protected owner-only DACL (Python >= 3.12.4) that ``os.replace``
+    would carry into the published name, where the same user's non-elevated Hermes may not read
+    it (#122935). :func:`inherit_parent_acl` while the folder is still empty fixes everything
+    staged below it, as the store's staging does by hand. Best effort, like that call: off
+    Windows there is nothing to fix, and it never raises.
+    """
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as directory:
+        inherit_parent_acl(Path(directory), staging=True)
+        yield Path(directory)
+
+
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE

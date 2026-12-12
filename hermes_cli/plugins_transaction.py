@@ -96,6 +96,53 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
             f"Update declined: {reason}. The installed plugin and active environment are unchanged.")
 
 
+def _unreadable_plugin_tree(target: Path, exc: OSError):
+    """The refusal for an installed tree this process cannot read back: names the entry, keeps the plugin."""
+    from hermes_cli.plugins_cmd import PluginOperationError
+    from hermes_dir_acl import unusable_dir_remedy
+
+    entry = Path(exc.filename) if exc.filename else target
+    try:
+        where = f"'{entry.relative_to(target).as_posix()}' in it" if entry != target else "its folder"
+    except ValueError:  # a junction's own target, outside the tree
+        where = f"'{entry}'"
+    return PluginOperationError(
+        f"Plugin '{target.name}' was not updated (plugin kept, needs attention): {where} cannot be read "
+        f"({exc.strerror or exc}). Nothing was changed. To repair, {unusable_dir_remedy(entry)}",
+        failure_class="permission" if isinstance(exc, PermissionError) else "filesystem_error",
+    )
+
+
+def _installed_tree_digest(target: Path) -> str:
+    """``tree_digest`` of the installed tree, with an unreadable file answered like an unreadable dir."""
+    from pm.store import tree_digest
+
+    try:
+        return tree_digest(target)
+    except OSError as exc:
+        raise _unreadable_plugin_tree(target, exc) from exc
+
+
+def _require_readable_plugin_dir(target: Path, *, no_git: bool = False) -> None:
+    """Refuse an update whose installed tree this process cannot read, before anything is staged.
+
+    ``_carry_user_files`` walks that tree to keep the user's config and data and names the root
+    whatever entry it tripped on, so a directory an elevated run left Administrators-owned (#168540)
+    surfaced only as "Could not preserve user files" — after discovery had already dropped the plugin
+    from ``plugins list``. Walk the same pruned tree here, so the refusal names the entry and the
+    repair ``hermes_dir_acl`` gives for it. *no_git* prunes as a subdirectory install's carry does.
+    """
+    from hermes_cli.plugins_cmd_catalog import _user_tree_dirs
+
+    def _refuse(exc: OSError) -> None:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) and Path(exc.filename or "") == target:
+            return  # nothing is installed there; the caller's own not-found refusal speaks
+        raise _unreadable_plugin_tree(target, exc) from exc
+
+    for _here, _files, _links in _user_tree_dirs(target, None if no_git else [], _refuse):
+        pass
+
+
 def update_plugin(
     target: Path,
     *,
@@ -119,14 +166,14 @@ def update_plugin(
     *surface_gate(manifest, staged)* may raise (``RepinConsentRequired`` for a widened plugin) to
     refuse the candidate before it is scanned or published. *scan_notes* collects the maintainer-reviewed
     findings a catalog re-pin's scan let through, for the caller's ``warnings``."""
-    import tempfile
-
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, refuse_if_installed_removed
     from hermes_cli.plugins_cmd_git import _refuse_foreign_checkout
+    from pm.filesystem import staging_dir
     from pm.store import tree_digest
 
     target = target.resolve()
+    _require_readable_plugin_dir(target)
     metadata = pc._read_install_metadata()
     record = dict(metadata.get(target.name, {}))
     if catalog_entry is None and record.get("pinned"):
@@ -152,9 +199,9 @@ def update_plugin(
             if feed.get("min_hermes"):
                 pc._check_manifest_version({"requires_hermes": feed["min_hermes"]}, target.name)
     refuse_if_installed_removed(target.name, target)
-    before = tree_digest(target)
-    with tempfile.TemporaryDirectory(prefix=".update-", dir=target.parent) as directory:
-        staged = Path(directory) / "plugin"
+    before = _installed_tree_digest(target)
+    with staging_dir(target.parent, ".update-") as directory:
+        staged = directory / "plugin"
         try:
             if catalog_entry:
                 git_url, subdir = pc._resolve_git_url(source)
@@ -215,7 +262,7 @@ def update_plugin(
                                  notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
             _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
-            if tree_digest(target) != before:
+            if _installed_tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision
             if new_target == target and tree_digest(staged) == before:

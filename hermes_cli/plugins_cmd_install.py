@@ -526,8 +526,9 @@ def _install_plugin_core(
         if len(pins) == 1 and isinstance(pins[0].get("revision"), str):
             requested_revision = _pc()._normalize_exact_revision(pins[0]["revision"])
 
-    with tempfile.TemporaryDirectory(prefix=".install-", dir=plugins_dir) as tmp, ExitStack() as owner:
-        tmp_clone = Path(tmp) / "plugin"
+    from pm.filesystem import staging_dir
+    with staging_dir(plugins_dir, ".install-") as tmp, ExitStack() as owner:
+        tmp_clone = tmp / "plugin"
         installed_revision = _clone_at_reviewed_commit(tmp_clone, git_url, requested_revision, inspected_sha, subdir,
                                                        catalog_pin=bool(catalog))
         git_exe = _pc()._resolve_git_executable()

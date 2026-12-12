@@ -396,3 +396,14 @@ def test_file_length_check_never_reports_truncated_db_as_healthy(tmp_path):
         assert file_length_matches_header(conn) is not True
     finally:
         conn.close()
+
+
+def test_preopen_read_logs_the_swallowed_os_error(tmp_path, caplog):
+    import logging
+    from hermes_cli.sqlite_safe_read import read_header_bytes_preopen
+
+    missing = tmp_path / "locked.db"
+    with caplog.at_level(logging.DEBUG, logger="hermes_cli.sqlite_safe_read"):
+        assert read_header_bytes_preopen(missing) is None
+    assert "Header pre-read" in caplog.text
+    assert "locked.db" in caplog.text

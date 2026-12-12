@@ -272,6 +272,8 @@ projected violations after documented exceptions: 0
 
 **All-tag boundary check.** For every tag in data order, inspected `git show TAG:hermes_state_schema.py` (from 0.23.3: `persistence/sqlite/_schema.py`), `git show TAG:hermes_cli/config_migrations.py`, and `git show TAG:gateway/session_persistence.py` where present. The first call to `_stamp_settled_fts_layout` after init is at 0.22.3; `_defer(lambda: _clean_legacy_souls` and `_cold_load_unlocked` first appear at 1.0.1. The floor is evidence of execution, not a 33rd target. Older cron due-scan entry points: `v2026.8.3:cron/scheduler.py:4159`, `v2026.9.7:cron/scheduler.py:3787`, `v0.22.0:cron/scheduler_tick.py:115`, `v0.23.2:cron/scheduler_tick.py:132`. No relative order follows from an entry point simply moving files.
 
+**Offline no-write order edges.** `reset-reopen` does not run before `route-load`; a tagged START that selects a reopen stamps that parent's children **inside** its reopen, before clearing the reason (`v2026.8.13:gateway/session.py:1425–1461,2054`, `v1.0.2:gateway/session_persistence.py:902–950`). `acp-cwd < project-roots` remains in the reference order but has no observable offline effect: only a live writable refresh uses Git (`v1.0.2:tui_gateway/methods_projects.py:312–337`). The `worker-retag` position likewise authorizes no offline sweep. No pass order/membership change.
+
 **Other store opens at the same anchors.** Absence of a rung is not a reversal, and the constructors do not imply an execution order across processes.
 
 | Open | Floor → 0.21.1 → 0.22.0 → 0.23.2 → 1.0.2 |
@@ -456,7 +458,7 @@ Edges are between **logical slots**, with the release/branch qualifications in �
 | sessions-reset-child-marker | sessions-captured-route | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
 | sessions-captured-route | sessions-stranded-lineage | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
 | sessions-stranded-lineage | sessions-acp-cwd | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
-| sessions-acp-cwd | sessions-project-root | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
+| sessions-acp-cwd | sessions-project-root | area-order | Retained ordering, no offline write/effect from `project-roots`; writable refresh may read ACP-promoted cwd later. |
 | sessions-project-root | sessions-kanban-worker-source | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
 | sessions-kanban-worker-source | messages-display-slots | area-order | [state-backfills §4](state-backfills.md#4-order-within-the-area); applicable variant in §3 |
 | fts-retire-cjk | fts-filter-trigram-sessions | area-order | [state-fts §4](state-fts.md#4-order-within-the-area); applicable variant in §3 |

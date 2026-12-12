@@ -129,7 +129,7 @@
 | G18 | Untracked compression receipt | verified namespace and principal | STILL-WORKS-IF | Keep policy and blank-scope route at same tip, revision unchanged. |
 | G19 | Transcript rescue and exports | actual append or export | STILL-WORKS | Canonical replay reads state.db and repairs alternation in memory. |
 | G20 | Runtime epochs, leases and admissions | live authority | STILL-WORKS | Actual boot fences old workers, interrupts steering and settles unattended unknowns; interactive unknowns remain for user. |
-| G21 | Delivery ledger recovery and prune | adapter and retention clock | STILL-WORKS | Ledger use accepts NULL adapter_profile; no offline claim, send or terminal result needed before schema work. |
+| G21 | Delivery ledger recovery and prune | adapter and retention clock | STILL-WORKS | The reached ledger opener accepts NULL adapter_profile. Scope schema setup to the launch home; no independent startup inferred from mux membership, and no offline claim, send or terminal outcome. |
 | G22 | Inbox read and continuation | operator | STILL-WORKS | Finished run remains visible; actual continuation can change policy. |
 | G23 | Room attachment, replica, lease and revoke lifecycle | live room service | STILL-WORKS | Old references and owed revokes remain after schema preparation. |
 | G24 | Router claims | router call | STILL-WORKS | First use creates claims by room and discussion. |
@@ -144,7 +144,7 @@
 | K07 | Subscriber identity | actual duplicate subscribe | STILL-WORKS-IF | Keep blank IDs and original composite key until authoritative subscribe. |
 | K08 | TUI stray owner | actual resumed session | STILL-WORKS-IF | Keep stray subscription and all candidate histories; no fabricated active owner. |
 | K09 | Projects and selection | real checkout or user | STILL-WORKS | Project scan, junk filtering, cache invalidation, usage and selection tolerate empty registry. |
-| S01 | Ambiguous Kanban worker source | original absolute prefix and dispatcher | BLOCKS | A missed worker can be processed as a chat by refusal repair. |
+| S01 | Ambiguous Kanban worker source | actual default spawn, absolute prefix and dispatcher | BLOCKS | No offline retag. Preserve unresolved worker candidates and dependent refusal progress; see the §4 guard and existing notice. |
 | S02 | Serving profile stamp | actual exclusive owner | STILL-WORKS-IF | Keep profile_name NULL or SQLite-blank. |
 | S03 | Stranded history | actual requested recipient | STILL-WORKS-IF | Keep donor, destination miss and no false retirement. |
 | S04 | Now-rejected stranded IDs | manual review | LOST | New importer refuses retired IDs or control characters even on request. |
@@ -162,7 +162,9 @@
 | S16 | Parent metadata inheritance | real upsert | STILL-WORKS | Writes inherit available cwd, Git, profile and routing at actual edge creation. |
 | S17 | Prompt hash, tools and cache clock | new write or usage read | STILL-WORKS | Inline prompts remain possible at floor, interning gate below 25 is not reopened. |
 | S18 | Delegation replay and expiry | dead owner proof | STILL-WORKS | Recovery uses recorded child evidence, preserves unknown partial outcomes, replays eligible undelivered results or applies age cutoff. |
-| S19 | API payload not yet terminal | actual settlement | STILL-WORKS-IF | Keep admission payload, digest, media and status. |
+| S19 | API startup or terminal settlement not established | actual API gate/authority or settlement | STILL-WORKS-IF | Keep payload, digest, media and status when unproved. |
+| S20 | Reset children before a real reopen | selected parent | STILL-WORKS-IF | No eager marker; apply inside actual reopen only. |
+| S21 | Ambiguous API image correspondence | complete matching retained evidence | INPUT-ERROR | Preserve suspect inline media; allow independent tagged history scrub. |
 | Q01 | Damaged main store and historical snapshot | verified recovery image | BLOCKS | Writable holder can attempt guarded repair, not guaranteed. |
 | Q02 | Locks, pools and checkpoint | live connection | STILL-WORKS | Holder accepts rollback and WAL, manages contention and checkpoint on use. |
 | Q03 | Reference schema cache | runtime probe | STILL-WORKS | Missing, stale or corrupt cache is derived again from canonical DDL. |
@@ -1325,7 +1327,7 @@ Evidence: `v1.0.2:gateway/session_authority.py:1882` · `v1.0.2:gateway/session_
 
 **STILL-WORKS** · `gateway.md:546` · F+ · gateway / first applicable home or store open. Needs: adapter and retention clock.
 
-Ledger use accepts NULL adapter_profile; no offline claim, send or terminal result needed before schema work.
+The reached ledger opener accepts NULL adapter_profile. Scope schema setup to the launch home; no independent startup inferred from mux membership, and no offline claim, send or terminal outcome.
 
 Evidence: `v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:56` · `v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:99` · `v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:188`.
 
@@ -1449,9 +1451,9 @@ Evidence: `v1.0.2:tui_gateway/methods_projects.py:276` · `v1.0.2:hermes_cli/pro
 
 ### S01 — Ambiguous Kanban worker source
 
-**BLOCKS** · `state-backfills.md:197–205,83–86; kanban:237,243; P1108,1156` · F–0.22.2 · gateway / first applicable home or store open. Needs: original absolute prefix and dispatcher.
+**BLOCKS** · [state-backfills §3](state-backfills.md#sessions-kanban-worker-source) · through 0.22.2 in DATA order · live default worker-spawn preparation. Needs: reached default callback, original prefix and dispatcher store.
 
-Last call 0.22.2; 0.22.1 and Z only define helper. CLI source remains readable but messages-refusal-tail since 0.23.1 excludes kanban, not cli. A possible worker can therefore have turns deactivated incorrectly. sessions-compression-source stamps created_source, not the missed source. If the missing prefix cannot affect any candidate, report the missing historical receipt only. Do not block unrelated chats. See the S01 hold in §4.
+Last call 0.22.2; 0.22.1 and Z only retain the helper. CLI source remains readable but `messages-refusal-tail` since 0.23.1 excludes kanban, not cli. Preserve source, receipts and refusal progress for scoped unresolved candidates; do not hold unrelated chats or report a bare missing receipt. Neither board history nor a pin is proof of a default spawn or its dispatcher.
 
 Evidence: `v0.22.2:hermes_cli/kanban_db_dispatch.py:2923` · `v0.22.1:hermes_cli/kanban_db_dispatch.py:2720` · `v1.0.2:hermes_cli/kanban_db_dispatch.py:2445` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_refusal.py:39` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_refusal.py:54` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:126`.
 
@@ -1489,7 +1491,7 @@ Evidence: `v0.22.3:hermes_state_portability.py:681` · `v1.0.1:persistence/sqlit
 
 **STILL-WORKS-IF** · `state-backfills.md:185–193,298; kanban:242–243; P1107,1155` · F+ · CLI, TUI or first feature use. Needs: original checkout.
 
-Keep cwd, blank root and eligible nonarchived seed. Own writable refresh resolves top-level/common dir and fills matching blanks including archived siblings. Foreign browse skips from 0.21.3; archived-only cwd is not a seed. No other step needs guessed Git discovery.
+Keep cwd, blank root and eligible nonarchived seed. Only the owning writable Projects refresh resolves Git top-level/common dir and fills matching blanks including archived siblings. Another stored root is not the Git result even for identical cwd. Foreign browse skips from 0.21.3; archived-only cwd is not a seed. No notice or offline root write.
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -1545,7 +1547,7 @@ Evidence: `v1.0.2:persistence/sqlite/conversation/_store/messages.py:1213` · `v
 
 **BLOCKS** · `state-backfills.md:128–129; state-schema:132,145,156; P1094,1103` · 0.20.1+; numbered 0.23.1+ · gateway / first applicable home or store open. Needs: valid object and proof.
 
-Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. At schema 35 numbered repairs are closed. sessions-compression-source, routing-restore-captured-owner, messages-refusal-tail and kanban-tui-subscription-reclaim could cross a missing boundary. See the S11 hold in §4.
+Malformed or nonobject model_config cannot reliably acquire reset, delegate or adopted markers. At schema 35 numbered repairs are closed. Report S11 for reopen only inside a proved real reopen, never for a speculative scan of ended parents. See the S11 hold in §4.
 
 Evidence: `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` · `v1.0.2:persistence/sqlite/_schema.py:1264` · `v1.0.2:persistence/sqlite/_schema.py:1312` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:28` · `v1.0.2:persistence/sqlite/_schema.py:1220`.
 
@@ -1605,15 +1607,23 @@ Recovery uses recorded child evidence, preserves unknown partial outcomes, repla
 
 Evidence: `v1.0.2:agent/subagents/background.py:219` · `v1.0.2:persistence/sqlite/authority/coordination.py:541` · `v0.23.6:agent/subagents/background.py:219`.
 
-### S19 — API payload not yet terminal
+### S19 — API startup or terminal settlement not established
 
 **STILL-WORKS-IF** · `state-backfills.md:143–144; R341–343` · 0.22.1+ · gateway / first applicable home or store open. Needs: actual settlement.
 
-Keep admission payload, digest, media and status. Restart or terminal hook can compact when eligible; invalid media/digest is not proof. response-admission-settlement compares authority status, not an invented compact body.
+Keep admission payload, digest, media and status if the current primary API enable/authority gate is unproved; prior publication is not that gate. An enabled startup can compact a terminal row, and a real terminal-settlement hook uses its selected ID. S21 is separate damage, not a notice. Response settlement compares authority status, not an invented compact body.
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
 Evidence: `v1.0.2:gateway/session_api_media.py:70` · `v1.0.2:session_rules/api_payloads.py:46` · `v1.0.2:gateway/platforms/api_server_response_store.py:157`.
+
+### S20 — Reset children before a real reopen
+
+**STILL-WORKS-IF** · [state-backfills §3](state-backfills.md#sessions-reset-child-marker) · 0.20.1–1.0.2. The standalone slot writes nothing because eager stamping changes upsert, receipt validation, routing and project inheritance. Ordinary reopen still reads the parent's original reset boundary, stamps eligible children and then clears it. A tagged gateway startup reopen can do this inside `route-load`; a local receipt repoint is not a reopen. No notice. See `v2026.8.13:hermes_state.py:4102–4119,5156–5181`, `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506–529`.
+
+### S21 — Unsafe partial API media correspondence
+
+**INPUT-ERROR** · [state-backfills §3](state-backfills.md#admissions-compact-api-payload) · 0.22.1–1.0.2, only on the proved startup branch. Keep suspect inline images rather than consuming the same historical media reference repeatedly. The independent history scrub can still run. See `v1.0.2:session_rules/api_payloads.py:29–62`.
 
 ### Q01 — Damaged main store and historical snapshot
 
@@ -1643,7 +1653,7 @@ Evidence: `v1.0.2:persistence/sqlite/_schema.py:220` · `v1.0.2:persistence/sqli
 
 **STILL-WORKS-IF** · `state-schema.md:36–42,316; P1116` · F+ · gateway / first applicable home or store open. Needs: actual SQLite build and filesystem.
 
-Keep current persistent mode including inherited WAL. Real connection re-evaluates setting and filesystem; 0.21.3 cross-VM and 0.23.2 network policy can retain rollback. State DDL works in either mode, but a tool-induced WAL switch may not reverse.
+Preserve an unverified on-disk mode on the tagged optional-WAL path, not because config is absent/invalid or mount information is unavailable. At 0.23.0 those inputs still lead to the normal WAL default when the header verifies and no detected veto applies; 0.21.3 cross-VM and 0.23.2 network policy can retain rollback. State DDL works in either mode, but a tool-induced WAL switch may not reverse.
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -1936,7 +1946,7 @@ Before a destructive or gate-closing step, compute dependency holds across files
 | G11 | Roll back import savepoint and do not write even a zero receipt. Hold fences and affected destination replay until source access and collision decisions are proved. | Repair access to the original room store before handoff; no import receipt was inferred. |
 | G15 | Retain real committed prefix and upper bound. Do not advance over a hole, emit v5 success or fabricate a log event. Other complete rooms can progress. | Repair the room event gap; policy replay remains incomplete. |
 | K01 | Skip unsafe rebuild and version assertions for that board. Preserve original image and sidecars. Do not let absence of this board prove uniqueness elsewhere. | Stop this upgrade before destructive board work; preserve files for repair. |
-| S01 | Resolve historical dispatcher and exact prefix before last carrier. Otherwise keep source and receipt untouched. Exclude possible workers from chat repair, retain resumable pending evidence and withhold global done. If no safe resumable representation exists, stop before scanning. Do not retag on a post-drop target. | Establish the historical worker workspace and dispatcher before refusal repair; ambiguous CLI histories were not rewritten. |
+| S01 | No offline sweep. Keep source and receipt untouched; exclude scoped unresolved worker candidates from chat repair, retain pending evidence and withhold affected done work. Do not block unrelated chats. See `state-backfills-worker-prefix`. |
 | S07 | Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity. | Repair UID progress first; no artificial done key or cursor reset. |
 | S09 | Block writes by the ambiguous ID across all matching sessions. Do not advance the refusal queue past unrepresented work. Retain active rows and counts together. | Repair ambiguous message identifiers before display or refusal updates; history was not renumbered. |
 | S11 | Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp. | Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred. |
@@ -1950,7 +1960,7 @@ A release number alone cannot determine which files, users, queues or products e
 
 ### 5.1. 0.22.0 → 1.0.2
 
-First target **0.22.2**: finish prefix retag with actual context now. The next target 0.22.1 removes its caller. Check an existing setup latch but do not regenerate one. Finish eligible welcome evidence no later than 0.22.4; 0.22.5 removes grandfathering. Resolve old profile inheritance before header-only 0.22.6 and its first-stamp browser gate. At 0.23.1 do not let an uncertain worker enter chat refusal repair; retire C shadows independently. Preserve pending origins before any replacement, including before 0.23.5. At 0.23.6 check split registrations, Labs proof and the new worker boundary. At 1.0.0 capture naive-time uncertainties before the one-time board ADD, finish pending room schema and execute J15 on new suppressions. At 1.0.1–2 preserve registration evidence before any wipe and honor tighter import checks. Earlier-only windows marked **inherited** below are relevant solely if old evidence survived the source installation; never run those historic steps after their removal.
+First target **0.22.2**: keep the no-write worker slot and evaluate residuals. The next target 0.22.1 removes the live caller. Check an existing setup latch but do not regenerate one. Finish eligible welcome evidence no later than 0.22.4; 0.22.5 removes grandfathering. Resolve old profile inheritance before header-only 0.22.6 and its first-stamp browser gate. At 0.23.1 do not let an uncertain worker enter chat refusal repair; retire C shadows independently. Preserve pending origins before any replacement, including before 0.23.5. At 0.23.6 check split registrations, Labs proof and the new worker boundary. At 1.0.0 capture naive-time uncertainties before the one-time board ADD, finish pending room schema and execute J15 on new suppressions. At 1.0.1–2 preserve registration evidence before any wipe and honor tighter import checks. Earlier-only windows marked **inherited** below are relevant solely if old evidence survived the source installation; never run those historic steps after their removal.
 
 #### 1. Gateway, boot and associated store opens
 
@@ -1994,7 +2004,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | F04 | Damaged index or orphan shadows | Hold: safe rebuild and healthy source. See §4. |
 | F05 | Native bigram rebuild | Manual: Historical native CJK indexing was unavailable and is now retired; use word, trigram or fallback search. |
 | F06 | Unfinishable search cursor or trash collision | Hold: repairable frontier or free destination. See §4. |
-| S01 | Ambiguous Kanban worker source | Hold: original absolute prefix and dispatcher. See §4. |
+| S01 | Ambiguous Kanban worker source | No offline retag; preserve unresolved candidates and guard dependent refusal scanning. See §4. |
 | S08 | Retryable refusal queue | Retry: valid queue or repaired input. Leave done absent and last actually committed pending, cursor and scanned state on failure. |
 | G20 | Runtime epochs, leases and admissions | Use: Actual boot fences old workers, interrupts steering and settles unattended unknowns; interactive unknowns remain for user. |
 | S02 | Serving profile stamp | Retry: actual exclusive owner. Keep profile_name NULL or SQLite-blank. |
@@ -2008,14 +2018,14 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | S14 | In-flight compression and turn recovery | Use: Orphaned turns, locks and undrained accepts are reconciled on actual reopen. |
 | S15 | Resumable subagents | Use: Running or claimed units are recovery input; empty ledger valid. |
 | S18 | Delegation replay and expiry | Use: Recovery uses recorded child evidence, preserves unknown partial outcomes, replays eligible undelivered results or applies age cutoff. |
-| S19 | API payload not yet terminal | Retry: actual settlement. Keep admission payload, digest, media and status. |
+| S19 | API startup or terminal settlement not established | Retry: proved enabled API startup or actual terminal hook. Keep payload, digest, media and status while eligibility is unknown. |
 | G11 | Failed room import | Hold: readable legacy store. See §4. |
 | G13 | Lost installation identity | Manual: Recover the original installation identity and review standalone rooms before using the gateway; ownership was not reassigned. |
 | G12 | Standalone handoff | Retry: original install and host owner. Keep exact install identity, both stores and unreceipted source or fence. |
 | G14 | Room policy capacity | Retry: backend budget. Retain existing capacity and no guessed increase. |
 | G15 | Room replay gap | Hold: complete event stream. See §4. |
 | G23 | Room attachment, replica, lease and revoke lifecycle | Use: Old references and owed revokes remain after schema preparation. |
-| G21 | Delivery ledger recovery and prune | Use: Ledger use accepts NULL adapter_profile; no offline claim, send or terminal result needed before schema work. |
+| G21 | Delivery ledger recovery and prune | Use: The reached ledger opener accepts NULL adapter_profile. Scope schema setup to the launch home; no independent startup inferred from mux membership, and no offline claim, send or terminal outcome. |
 | G25 | Routing preferences | Use: Alias, voice and remembered thread readers use original artifacts. |
 | G26 | Dead targets, pending flush and restart history | Use: Boot/flush readers retain interrupted work and restart evidence; actual mark/clear changes negative cache. |
 | A13 | Pairing directory override | Retry: actual valid profile. Keep both directories and active values. |
@@ -2216,7 +2226,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | F04 | Damaged index or orphan shadows | Hold: safe rebuild and healthy source. See §4. |
 | F05 | Native bigram rebuild | Manual: Historical native CJK indexing was unavailable and is now retired; use word, trigram or fallback search. |
 | F06 | Unfinishable search cursor or trash collision | Hold: repairable frontier or free destination. See §4. |
-| S01 | Ambiguous Kanban worker source | Hold: original absolute prefix and dispatcher. See §4. |
+| S01 | Ambiguous Kanban worker source | No offline retag; preserve unresolved candidates and guard dependent refusal scanning. See §4. |
 | S08 | Retryable refusal queue | Retry: valid queue or repaired input. Leave done absent and last actually committed pending, cursor and scanned state on failure. |
 | G20 | Runtime epochs, leases and admissions | Use: Actual boot fences old workers, interrupts steering and settles unattended unknowns; interactive unknowns remain for user. |
 | S02 | Serving profile stamp | Retry: actual exclusive owner. Keep profile_name NULL or SQLite-blank. |
@@ -2230,14 +2240,14 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | S14 | In-flight compression and turn recovery | Use: Orphaned turns, locks and undrained accepts are reconciled on actual reopen. |
 | S15 | Resumable subagents | Use: Running or claimed units are recovery input; empty ledger valid. |
 | S18 | Delegation replay and expiry | Use: Recovery uses recorded child evidence, preserves unknown partial outcomes, replays eligible undelivered results or applies age cutoff. |
-| S19 | API payload not yet terminal | Retry: actual settlement. Keep admission payload, digest, media and status. |
+| S19 | API startup or terminal settlement not established | Retry: proved enabled API startup or actual terminal hook. Keep payload, digest, media and status while eligibility is unknown. |
 | G11 | Failed room import | Hold: readable legacy store. See §4. |
 | G13 | Lost installation identity | Manual: Recover the original installation identity and review standalone rooms before using the gateway; ownership was not reassigned. |
 | G12 | Standalone handoff | Retry: original install and host owner. Keep exact install identity, both stores and unreceipted source or fence. |
 | G14 | Room policy capacity | Retry: backend budget. Retain existing capacity and no guessed increase. |
 | G15 | Room replay gap | Hold: complete event stream. See §4. |
 | G23 | Room attachment, replica, lease and revoke lifecycle | Use: Old references and owed revokes remain after schema preparation. |
-| G21 | Delivery ledger recovery and prune | Use: Ledger use accepts NULL adapter_profile; no offline claim, send or terminal result needed before schema work. |
+| G21 | Delivery ledger recovery and prune | Use: The reached ledger opener accepts NULL adapter_profile. Scope schema setup to the launch home; no independent startup inferred from mux membership, and no offline claim, send or terminal outcome. |
 | G25 | Routing preferences | Use: Alias, voice and remembered thread readers use original artifacts. |
 | G26 | Dead targets, pending flush and restart history | Use: Boot/flush readers retain interrupted work and restart evidence; actual mark/clear changes negative cache. |
 | A13 | Pairing directory override | Retry: actual valid profile. Keep both directories and active values. |

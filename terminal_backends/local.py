@@ -1368,7 +1368,11 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     # must not warn), and the free env check runs before the gateway-identity probe.
     if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
         return args, None, run_env
-    if not systemd_scope._is_supervised_gateway_process():
+    # A kanban managed_worker is a gateway child still inside the unit cgroup: its
+    # foreground commands load that cgroup exactly like the gateway's own, so the same
+    # scope applies (the #70716 gap for worker terminals); the PPid walk, not the env
+    # marker, carries the proof (see ``_in_supervised_gateway_context``).
+    if not systemd_scope._in_supervised_gateway_context():
         return args, None, run_env
     # Past this point the command is *meant* to be isolated, so every fallback is a
     # degraded failure domain and must be reported (once), not silently degraded.

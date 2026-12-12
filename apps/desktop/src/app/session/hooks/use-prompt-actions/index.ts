@@ -14,6 +14,7 @@ import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
+import type { VoiceAside } from '@/lib/voice-aside'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 import {
   $composerAttachments,
@@ -1089,7 +1090,7 @@ export function usePromptActions({
   // records nothing in the transcript; a redirect would paint it as the user's
   // own bubble and store it as one.
   const injectHiddenPrompt = useCallback(
-    async (rawText: string): Promise<boolean> => {
+    async (rawText: string, voiceAside?: VoiceAside): Promise<boolean> => {
       const text = sanitizeComposerInput(rawText).trim()
 
       const target = captureSteeringSession({
@@ -1106,7 +1107,11 @@ export function usePromptActions({
       }
 
       const send = async (id: string): Promise<boolean> => {
-        const response = await target.requestGateway<SessionRedirectResponse>('session.steer', { session_id: id, text })
+        const response = await target.requestGateway<SessionRedirectResponse>('session.steer', {
+          session_id: id,
+          text,
+          ...(voiceAside && { voice_aside: voiceAside })
+        })
 
         return response?.status === 'queued'
       }

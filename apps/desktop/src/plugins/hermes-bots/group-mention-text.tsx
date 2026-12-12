@@ -46,30 +46,36 @@ const TITLE_KEYS = {
   human: 'mentionUser'
 } as const
 
-/** Split one text node into prose and recognized mention spans. */
-export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels): ReactNode {
+/** One styled `@mention`: `length` covers the `@` and the name it resolved to. */
+export interface MentionSpan {
+  kind: GroupMentionKind
+  length: number
+  start: number
+}
+
+/** Split one text node at `spans` (sorted); the visible text stays byte-identical. */
+export function renderMentionSpans(text: string, spans: readonly MentionSpan[], labels: MentionLabels): ReactNode {
   const parts: ReactNode[] = []
   let last = 0
 
-  for (const match of text.matchAll(MENTION)) {
-    const kind = classifyGroupMention(match[1], members)
-
-    if (!kind) {
+  for (const { kind, length, start } of spans) {
+    // A span inside one already shown would print its text twice.
+    if (start < last) {
       continue
     }
 
-    const start = match.index ?? 0
+    const mention = text.slice(start, start + length)
 
     if (start > last) {
       parts.push(text.slice(last, start))
     }
 
     parts.push(
-      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={labels[TITLE_KEYS[kind]]}>
-        {match[0]}
+      <span className="ref font-medium" data-ref={kind} key={`${start}:${mention}`} title={labels[TITLE_KEYS[kind]]}>
+        {mention}
       </span>
     )
-    last = start + match[0].length
+    last = start + length
   }
 
   if (!parts.length) {
@@ -81,6 +87,23 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
   }
 
   return <Fragment>{parts}</Fragment>
+}
+
+/** Split one text node into prose and recognized mention spans. */
+export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels): ReactNode {
+  const spans = [...text.matchAll(MENTION)].flatMap(match => {
+    const kind = classifyGroupMention(match[1], members)
+
+    return kind ? [{ kind, length: match[0].length, start: match.index ?? 0 }] : []
+  })
+
+  return renderMentionSpans(text, spans, labels)
+}
+
+/** A `decorateText` hook that styles the direct text nodes of paragraph-level containers with `spansFor`. */
+export function mentionTextDecorator(spansFor: (text: string) => MentionSpan[], labels: MentionLabels) {
+  return (children: ReactNode) =>
+    Children.map(children, child => (typeof child === 'string' ? renderMentionSpans(child, spansFor(child), labels) : child))
 }
 
 function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels): ReactNode {

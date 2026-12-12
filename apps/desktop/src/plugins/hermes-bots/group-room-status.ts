@@ -274,6 +274,14 @@ export interface RoomHandoff {
 const mentions = (text: string, handle: string) =>
   !!handle && new RegExp(`(^|[^\\w@])@${handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(text)
 
+/** Whether a logged reply addressed `member`: the mentions its gateway recorded when it was written
+ *  (`mentioned_member_ids`, present when a Bot title routed it), else its `@handle`s. */
+function addressed(payload: Record<string, unknown>, text: string, member: { member_id: string; handle: string }) {
+  const recorded = payload.mentioned_member_ids
+
+  return Array.isArray(recorded) ? recorded.includes(member.member_id) : mentions(text, member.handle)
+}
+
 /**
  * Visible handoffs: a member's reply that @mentions a teammate who then took a turn in the
  * same discussion. Display only, read from the log; routing is the gateway's business.
@@ -308,7 +316,7 @@ export function roomHandoffs(
     for (const member of members) {
       const turnAt = lastTurn.get(JSON.stringify([member.member_id, discussion || null]))
 
-      if (member.member_id !== from && turnAt !== undefined && turnAt > index && mentions(text, member.handle)) {
+      if (member.member_id !== from && turnAt !== undefined && turnAt > index && addressed(event.payload, text, member)) {
         handoffs.push({ afterSeq: event.seq, from, to: member.member_id })
       }
     }

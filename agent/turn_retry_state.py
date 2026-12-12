@@ -37,6 +37,9 @@ class TurnRetryState:
     native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
     multimodal_tool_content_retry_attempted: bool = False
+    # Explicit streaming-channel refusal (dp2_router-style TTC aliases): one re-issue of the
+    # SAME route non-streamed before falling through to fallback activation (kanban t_e0499185).
+    streaming_refusal_retry_visit: int | None = None
     reasoning_mandatory_retry_visit: int | None = None
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
     reasoning_clamp_visit: int | None = None

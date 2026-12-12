@@ -101,6 +101,33 @@ guard, not OS isolation against arbitrary direct database writes. GitHub Enterpr
 is not covered. Related publication/lifecycle work: #91230, #84254, #52311; local
 verification and publication alone are not remote acceptance.
 
+### Feature-completion changelog prompt
+
+On boards that opt in, the completion that closes the LAST open card of a
+[feature](#core-concepts) files one card for the changelog seat (default
+`principal-engineer`) asking for a single changelog entry: the feature slug, every
+card of the group, and each card's `metadata.published_pr` and merge commit. A card
+with no feature tag is a feature of one card. A group member counts as closed only
+at `done`/`archived`, so a sibling still in review keeps the prompt waiting; a group
+with no PR recorded anywhere shipped no code (RCA/docs-style work) and earns no
+entry. The prompt card is filed with idempotency key `changelog:<slug>:<generation>`
+(generation = closed members when the group closed), so reopening a member and
+re-completing it reuses the existing prompt card instead of filing a second one;
+adding a new card to the feature raises the generation and asks again. Prompt cards
+are created by `changelog-orchestrator` and never trigger another prompt themselves.
+
+```yaml
+kanban:
+  changelog_prompt:
+    assignee: principal-engineer   # optional; this is the default
+    enabled: true                  # optional kill switch
+```
+
+Like `kanban.reviewer_roles`, the section lives in the base-home `config.yaml`;
+a board without it (or with an unparseable one) keeps the old behaviour — the
+policy read is fail-soft and can never turn back a committed completion. Release
+tagging from the changelog commit stays a human/ops step.
+
 ## Kanban vs. `delegate_task`
 
 They look similar; they are not the same primitive.

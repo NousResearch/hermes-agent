@@ -4312,6 +4312,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       filesChanged: (count: number) => string
       reviewChanges: string
       readAloudFailed: string
+      /** Caption group of lines Voice Chat said that are not the answer. */
+      saidAloud: string
       preparingAudio: string
       stopReading: string
       readAloud: string

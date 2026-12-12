@@ -19,6 +19,7 @@ import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
+import { createLiveSpokenLineBuffer, echoesShownText } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
@@ -66,6 +67,9 @@ interface VoiceLiveConversationOptions {
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
   onSubmit: (text: string, voiceContext: string) => Promise<void> | void
+  /** A whole line the voice said in its own words (not Hermes' answer it was handed): shown in
+   *  the chat only (store/voice-spoken-lines.ts), never submitted or given to any model. */
+  onSpokenLine?: (text: string) => void
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
@@ -78,6 +82,8 @@ interface VoiceLiveConversationOptions {
 }
 
 const BACKCHANNEL_MAX_WORDS = 3
+/** How many recent texts handed to the voice are kept to tell its own words from them. */
+const SHOWN_TEXTS_KEPT = 12
 
 /** A short acknowledgement the voice model makes while the user is still talking. */
 function isBackchannel(text: string): boolean {
@@ -171,6 +177,7 @@ export function useVoiceLiveConversation({
   onSteer,
   onStopWord,
   onSubmit,
+  onSpokenLine,
   pendingResponse,
   consumePendingResponse,
   seedHistory,
@@ -251,6 +258,29 @@ export function useVoiceLiveConversation({
     null
   )
 
+  // What the voice was handed to say that the chat already shows (Hermes' answer, a card's
+  // question): its own lines that repeat it stay out of the captions. Newest last, bounded.
+  const shownRef = useRef<string[]>([])
+  const [spokenLines] = useState(() =>
+    createLiveSpokenLineBuffer({
+      isSpeaking: () => speakingRef.current,
+      onLine: line => {
+        const reply = latest.current.pendingResponse()?.text
+        const shown = reply ? [...shownRef.current, reply] : shownRef.current
+
+        if (!echoesShownText(line, shown)) {
+          latest.current.onSpokenLine?.(line)
+        }
+      }
+    })
+  )
+
+  /** Hand the voice text the chat already shows, to say for Hermes. */
+  const sayShown = useCallback((session: VoiceLiveTransport, delegationId: null | string, text: string) => {
+    shownRef.current = [...shownRef.current, text].slice(-SHOWN_TEXTS_KEPT)
+    session.speak(delegationId, text)
+  }, [])
+
   const cancelFinishedNote = useCallback(() => {
     finishedNoteRef.current = null
 
@@ -305,6 +335,7 @@ export function useVoiceLiveConversation({
     onSteer,
     onStopWord,
     onSubmit,
+    onSpokenLine,
     pendingResponse,
     consumePendingResponse,
     seedHistory
@@ -319,6 +350,7 @@ export function useVoiceLiveConversation({
     onSteer,
     onStopWord,
     onSubmit,
+    onSpokenLine,
     pendingResponse,
     consumePendingResponse,
     seedHistory
@@ -409,6 +441,8 @@ export function useVoiceLiveConversation({
     }
 
     userUtteranceRef.current = ''
+    spokenLines.flush()
+    shownRef.current = []
     cancelFinishedNote()
     const session = sessionRef.current
     sessionRef.current = null
@@ -419,7 +453,7 @@ export function useVoiceLiveConversation({
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [cancelFinishedNote, ledger, levelStore, setDelegation])
+  }, [cancelFinishedNote, ledger, levelStore, setDelegation, spokenLines])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -450,9 +484,12 @@ export function useVoiceLiveConversation({
       // transcript once the utterance settles.
       onTranscript: fragment => {
         if (fragment.speaker !== 'user') {
+          spokenLines.push(fragment.text)
+
           return
         }
 
+        spokenLines.flush()
         floor.userHeard(Date.now())
         resultFlowingRef.current = false
         sendFinishedNote()
@@ -493,6 +530,7 @@ export function useVoiceLiveConversation({
         }
 
         sessionRef.current = null
+        spokenLines.flush()
         setDelegation(null)
         setStatus('idle')
 
@@ -676,6 +714,7 @@ export function useVoiceLiveConversation({
     refreshStatus,
     sendFinishedNote,
     setDelegation,
+    spokenLines,
     unheardFinishedAnswer,
     voiceCopy
   ])
@@ -730,7 +769,7 @@ export function useVoiceLiveConversation({
 
       if (prompt && prompt.key !== askedPromptRef.current && floorRef.current.free(now)) {
         askedPromptRef.current = prompt.key
-        session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
+        sayShown(session, delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
       if (!hasReply && !prompt && ledger.empty && floorRef.current.progressDue(now, lastProgressAtRef.current)) {
@@ -754,7 +793,7 @@ export function useVoiceLiveConversation({
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
-        session.speak(delegationId, unsaid.join(' '))
+        sayShown(session, delegationId, unsaid.join(' '))
         ledger.mark(unsaid)
         resultFlowingRef.current = true
       }
@@ -767,8 +806,9 @@ export function useVoiceLiveConversation({
       if (capped.ask) {
         // The reply asks the user something: said word for word and last, never left to a summary.
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
-        session.speak(delegationId, cutReplyClosing(capped, pointer))
+        sayShown(session, delegationId, cutReplyClosing(capped, pointer))
       } else if (capped.cut) {
+        shownRef.current = [...shownRef.current, response.text].slice(-SHOWN_TEXTS_KEPT)
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }
 
@@ -822,7 +862,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, ledger, refreshStatus, scheduleFinishedNote, setDelegation, status])
+  }, [activeDelegation, busy, ledger, refreshStatus, sayShown, scheduleFinishedNote, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {
@@ -852,6 +892,7 @@ export function useVoiceLiveConversation({
   }, [enabled, end, start])
 
   useEffect(() => () => void end(), [end])
+  useEffect(() => () => spokenLines.dispose(), [spokenLines])
 
   return { end, levelStore, muted, start, status, stopTurn, toggleMute }
 }

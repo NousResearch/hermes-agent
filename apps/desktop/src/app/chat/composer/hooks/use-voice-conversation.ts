@@ -50,6 +50,9 @@ interface VoiceConversationOptions {
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
   onSubmit: (text: string) => Promise<void> | void
+  /** A line the voice said that is not the reply (acknowledgement, progress, "Got it, adding that."),
+   *  once its audio started: shown in the chat only (store/voice-spoken-lines.ts), never submitted. */
+  onSpokenLine?: (text: string) => void
   /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
   voicePrompts?: VoicePrompts
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
@@ -163,6 +166,7 @@ export function useVoiceConversation({
   onStopWord,
   onAside,
   onSubmit,
+  onSpokenLine,
   voicePrompts,
   onTranscribeAudio,
   pendingResponse: pendingReply,
@@ -251,6 +255,8 @@ export function useVoiceConversation({
   const onSubmitRef = useRef(onSubmit)
   const onAsideRef = useRef(onAside)
   onAsideRef.current = onAside
+  const onSpokenLineRef = useRef(onSpokenLine)
+  onSpokenLineRef.current = onSpokenLine
   const voicePromptsRef = useRef(voicePrompts)
   voicePromptsRef.current = voicePrompts
   // The card asked aloud (its key): the next utterance answers it.
@@ -303,7 +309,10 @@ export function useVoiceConversation({
     speak: text =>
       playSpeechText(text, {
         ...ownerRef.current,
-        onFirstAudio: () => timing.mark('ack_play'),
+        onFirstAudio: () => {
+          timing.mark('ack_play')
+          onSpokenLineRef.current?.(text)
+        },
         prerendered: () => cachedVoiceAck(text, ownerRef.current, ackLines()),
         source: 'voice-conversation'
       })

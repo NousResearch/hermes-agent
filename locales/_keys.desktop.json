@@ -417,6 +417,7 @@
     "assistant.thread.reviewChanges",
     "assistant.thread.reviewGroup",
     "assistant.thread.reviewingToolOutput",
+    "assistant.thread.saidAloud",
     "assistant.thread.scrollToBottom",
     "assistant.thread.sendEdited",
     "assistant.thread.showEarlier",

@@ -28,6 +28,7 @@ import {
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
+import { recordVoiceSpokenLine, voiceSpokenLineAnchor } from '@/store/voice-spoken-lines'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -221,6 +222,24 @@ export function useComposerVoice({
     await onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
+  /** A line the voice said that is not the reply: a caption in the turn it was said in. Display
+   *  only (store/voice-spoken-lines.ts): it never becomes a message, a submit or model input. */
+  const recordSpokenLine = (text: string) => {
+    const messages = $messages.get().map(message => ({
+      hidden: message.hidden,
+      id: message.id,
+      role: message.role,
+      submissionId: message.submissionId,
+      text: chatMessageText(message)
+    }))
+
+    const anchor = voiceSpokenLineAnchor(messages, message => !isVoiceAsideNote(message.text))
+
+    if (anchor) {
+      recordVoiceSpokenLine(anchor.turnId, text, anchor.placement)
+    }
+  }
+
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
 
@@ -296,6 +315,7 @@ export function useComposerVoice({
     // switch — the enabled=false prop + effect below drive conversation.end()
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
+    onSpokenLine: recordSpokenLine,
     onSubmit: submitVoiceTurn,
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
@@ -316,6 +336,7 @@ export function useComposerVoice({
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
     onSteer: onSteer ? text => onSteer(text, 'interrupt') : undefined,
+    onSpokenLine: recordSpokenLine,
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory

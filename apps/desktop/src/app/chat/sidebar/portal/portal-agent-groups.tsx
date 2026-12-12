@@ -148,9 +148,14 @@ interface AgentCardOrder {
   onDragOver: (event: DragEvent<HTMLDivElement>) => void
   onDragStart: (event: DragEvent<HTMLDivElement>) => void
   onDrop: (event: DragEvent<HTMLDivElement>) => void
+  onPointerDownCapture: (event: PointerEvent<HTMLDivElement>) => void
   /** Absent when this machine holds a single agent. */
   onMove?: (delta: -1 | 1) => void
 }
+
+// Chromium fires dragstart on the draggable heading, not on the control the press began on, so the
+// card remembers where each press landed to keep its own verbs from starting a drag.
+const pressOrigins = new WeakMap<Element, Element>()
 
 /** Custom MIME types keep our reorders from claiming a chat row's drag-to-pin. */
 const AGENT_DRAG_TYPE = 'application/x-hermes-portal-agent'
@@ -292,6 +297,7 @@ function AgentCard({
           onDragOver={order.onDragOver}
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
+          onPointerDownCapture={order.onPointerDownCapture}
           ref={headingRef}
         >
           <svg aria-hidden="true" className="portal-agent-outline">
@@ -558,10 +564,11 @@ function agentOrderFor(
       state.setDropTarget(key)
     },
     onDragStart: event => {
-      const target = event.target as HTMLElement
+      const target = pressOrigins.get(event.currentTarget) ?? (event.target as HTMLElement)
 
-      // The card's own verbs are not a drag handle.
-      if (target.closest('.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse')) {
+      // The card's own verbs are not a drag handle (nor the arrow's slot, which takes the press while a
+      // search holds the arrow disabled).
+      if (target.closest('.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse, .portal-agent-collapse-hold')) {
         event.preventDefault()
 
         return
@@ -588,6 +595,9 @@ function agentOrderFor(
 
       state.setDragging(null)
       state.setDropTarget(null)
+    },
+    onPointerDownCapture: event => {
+      pressOrigins.set(event.currentTarget, event.target as Element)
     },
     onMove: group.length > 1 ? delta => moveAgentInMachine(machineKey, keys, agent, delta) : undefined
   }

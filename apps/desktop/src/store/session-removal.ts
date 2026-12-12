@@ -125,21 +125,68 @@ export function tombstoneRowIds(session: {
   return [session.id, ...(session._lineage_root_id ? [session._lineage_root_id] : []), ...(session._lineage_ids ?? [])]
 }
 
-export function tombstoneSessions(ids: Array<null | string | undefined>): void {
+/** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same
+ *  `connection_id` / `profile` the Portal caches stamp on their rows). */
+export interface SessionRemovalOwner {
+  connectionId: null | string
+  profile: string
+}
+
+// Tombstones are keyed by id alone, but another agent can hold a chat with the same id. When the
+// projects.tree prune drops a settled tombstone, only the REMOVING agent's cached copies may go.
+let removalOwners: ReadonlyMap<string, SessionRemovalOwner> = new Map()
+
+/** Hide removed chats until the backend catches up. `row` names the agent they belonged to, so the
+ *  prune can later evict that agent's cached copies (and nobody else's). */
+export function tombstoneSessions(
+  ids: Array<null | string | undefined>,
+  row?: { connection_id?: null | string; profile?: null | string }
+): void {
   const next = new Set($removedSessionIds.get())
+  const owners = new Map(removalOwners)
+  const owner = row
+    ? { connectionId: row.connection_id?.trim() || null, profile: row.profile?.trim() || 'default' }
+    : null
 
   for (const id of ids) {
     const trimmed = id?.trim()
 
     if (trimmed) {
       next.add(trimmed)
+
+      if (owner) {
+        owners.set(trimmed, owner)
+      } else {
+        owners.delete(trimmed)
+      }
     }
   }
 
+  removalOwners = owners
   setRemovedSessionIds(next)
 }
 
+/** Owners of the given settled removals, forgotten as they are read (the prune's eviction list). */
+export function takeSessionRemovalOwners(ids: readonly string[]): Array<[string, SessionRemovalOwner]> {
+  const owners = new Map(removalOwners)
+  const taken: Array<[string, SessionRemovalOwner]> = []
+
+  for (const id of ids) {
+    const owner = owners.get(id)
+
+    if (owner) {
+      taken.push([id, owner])
+      owners.delete(id)
+    }
+  }
+
+  removalOwners = owners
+
+  return taken
+}
+
 export function untombstoneSessions(ids: Array<null | string | undefined>): void {
+  takeSessionRemovalOwners(ids.map(id => id?.trim() ?? '').filter(Boolean))
   const current = $removedSessionIds.get()
 
   if (!current.size) {

@@ -18,7 +18,7 @@
  * each write merges into what storage holds now, so one window never drops another's lines.
  * Bounded to the newest `MAX_TURNS` turns.
  */
-import { atom, onMount, type ReadableAtom } from 'nanostores'
+import { atom, onMount } from 'nanostores'
 
 import { chatMessageText } from '@/lib/chat-messages'
 import { isVoiceAsideNote } from '@/lib/voice-progress'
@@ -66,12 +66,22 @@ function readStored(): VoiceSpokenTurns {
   }
 }
 
-function writeStored(turns: VoiceSpokenTurns) {
+// Turns this window could not save (storage full or unavailable): kept in memory and laid over
+// what storage holds, so the next read never erases them.
+let unsaved: Record<string, VoiceSpokenTurn> = {}
+
+function writeStored(turns: VoiceSpokenTurns, changed: readonly string[]) {
   try {
     window.localStorage.setItem(VOICE_SPOKEN_LINES_STORAGE_KEY, JSON.stringify(turns))
+    unsaved = {}
   } catch {
-    // A full or unavailable storage keeps the lines for this window only.
+    unsaved = { ...unsaved, ...Object.fromEntries(changed.flatMap(key => (turns[key] ? [[key, turns[key]]] : []))) }
   }
+}
+
+/** What storage holds now, with this window's unsaved turns laid over it. */
+function readTurns(): VoiceSpokenTurns {
+  return { ...readStored(), ...unsaved }
 }
 
 const hasWindow = typeof window !== 'undefined'
@@ -85,12 +95,12 @@ onMount($voiceSpokenLines, () => {
     return undefined
   }
 
-  $voiceSpokenLines.set(readStored())
+  $voiceSpokenLines.set(readTurns())
 
   // Another window recorded a line (it may show the same chat).
   const onStorage = (event: StorageEvent) => {
     if (event.key === VOICE_SPOKEN_LINES_STORAGE_KEY) {
-      $voiceSpokenLines.set(readStored())
+      $voiceSpokenLines.set(readTurns())
     }
   }
 
@@ -144,7 +154,7 @@ export function recordVoiceSpokenLine(
     return
   }
 
-  const turns = hasWindow ? readStored() : $voiceSpokenLines.get()
+  const turns = hasWindow ? readTurns() : $voiceSpokenLines.get()
   const line: VoiceSpokenLine = { at, placement, ...(speaker ? { speaker } : {}), text: clean }
   const lines = [...voiceSpokenLinesFor(turns, turnId), line].slice(-MAX_LINES_PER_TURN)
   const next = withoutOldest({ ...turns, [turnId]: { at, lines } })
@@ -152,7 +162,7 @@ export function recordVoiceSpokenLine(
   $voiceSpokenLines.set(next)
 
   if (hasWindow) {
-    writeStored(next)
+    writeStored(next, [turnId])
   }
 }
 
@@ -162,7 +172,7 @@ export function migrateVoiceSpokenLines(from: string, to: string): void {
     return
   }
 
-  const turns = readStored()
+  const turns = readTurns()
   const prefix = voiceTurnKey(from, '')
   const moved = Object.entries(turns).flatMap(([key, turn]) =>
     key.startsWith(prefix) && !turns[voiceTurnKey(to, key.slice(prefix.length))]
@@ -174,7 +184,10 @@ export function migrateVoiceSpokenLines(from: string, to: string): void {
     const next = { ...turns, ...Object.fromEntries(moved) }
 
     $voiceSpokenLines.set(next)
-    writeStored(next)
+    writeStored(
+      next,
+      moved.map(([key]) => key)
+    )
   }
 }
 
@@ -215,100 +228,136 @@ export function voiceSpokenLineAnchor(
   return { placement: answered ? 'after' : 'work', turnId: voiceTurnId(prompt.id, prompt.submissionId) }
 }
 
-function chatMessages(storedSessionId: string) {
-  const state = Object.values($sessionStates.get()).find(entry => entry?.storedSessionId === storedSessionId)
+function chatMessages(runtimeId: null | string, storedSessionId: string) {
+  const states = $sessionStates.get()
+  const state = (runtimeId ? states[runtimeId] : undefined) ?? Object.values(states).find(entry => entry?.storedSessionId === storedSessionId)
 
-  return (state?.messages ?? []).map(message => ({
-    hidden: message.hidden,
-    id: message.id,
-    interim: message.interim,
-    pending: message.pending,
-    role: message.role,
-    submissionId: message.submissionId,
-    text: chatMessageText(message),
-    timestamp: message.timestamp
-  }))
+  return {
+    chat: state?.storedSessionId ?? storedSessionId,
+    messages: (state?.messages ?? []).map(message => ({
+      hidden: message.hidden,
+      id: message.id,
+      interim: message.interim,
+      pending: message.pending,
+      role: message.role,
+      submissionId: message.submissionId,
+      text: chatMessageText(message)
+    }))
+  }
 }
 
 const isPrompt = (message: { text: string }) => !isVoiceAsideNote(message.text)
 
-/** File `text` under chat `storedSessionId`'s newest prompt; false when it has none (yet). */
-function fileIn(
-  storedSessionId: string,
-  text: string,
-  speaker: 'user' | undefined,
-  accepts: (prompt: { id: string; timestamp?: number }) => boolean = () => true
-): boolean {
-  const messages = chatMessages(storedSessionId)
-  const anchor = voiceSpokenLineAnchor(messages, isPrompt)
-  const prompt = messages.findLast(message => message.role === 'user' && !message.hidden && isPrompt(message))
+/** The runtime that holds chat `storedSessionId` now: it keeps its identity through a compression
+ *  rotation, which gives the chat a new stored id mid-line. */
+function runtimeOf(storedSessionId: string): null | string {
+  return Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
+}
 
-  if (!anchor || !prompt || !accepts(prompt)) {
+/** File `text` under the chat's newest prompt, under the chat's stored id as it is NOW; false when
+ *  it has no prompt (yet). */
+function fileIn(runtimeId: null | string, storedSessionId: string, text: string, speaker: 'user' | undefined): boolean {
+  const { chat, messages } = chatMessages(runtimeId, storedSessionId)
+  const anchor = voiceSpokenLineAnchor(messages, isPrompt)
+
+  if (!anchor) {
     return false
   }
 
-  recordVoiceSpokenLine(voiceTurnKey(storedSessionId, anchor.turnId), text, anchor.placement, { speaker })
+  recordVoiceSpokenLine(voiceTurnKey(chat, anchor.turnId), text, anchor.placement, { speaker })
 
   return true
 }
 
-/** How long a line said in a fresh draft waits for the chat that draft becomes. */
-const DRAFT_ADOPTION_MS = 30_000
-
 /**
  * Where a line the voice starts saying now will be shown: in chat `storedSessionId` (the chat on
  * screen when it began), under that chat's newest prompt once the line is over. Switching chats
- * mid-line therefore cannot move it into the other chat.
- *
- * A line begun in a fresh draft (`storedSessionId` null: a live voice says "Sure, I'll get on
- * that." while its first request is still creating the chat) waits for `$onScreen` to name the
- * chat that draft becomes. Only a chat that did not exist when the line began, whose newest prompt
- * was sent after it, adopts the line; opening some older chat instead drops it.
+ * mid-line cannot move it into the other chat, and a compression rotation mid-line follows the
+ * chat to its new stored id. Null in a fresh draft (`createDraftSpokenLines` binds those).
  */
-export function voiceSpokenLineRecorder(
-  storedSessionId: null | string | undefined,
-  $onScreen?: ReadableAtom<null | string>
-): null | VoiceSpokenLineSink {
-  if (storedSessionId) {
-    return (text, speaker) => void fileIn(storedSessionId, text, speaker)
-  }
-
-  if (!$onScreen) {
+export function voiceSpokenLineRecorder(storedSessionId: null | string | undefined): null | VoiceSpokenLineSink {
+  if (!storedSessionId) {
     return null
   }
 
-  const began = Date.now()
+  const runtimeId = runtimeOf(storedSessionId)
 
-  const existing = new Set(
-    Object.values($sessionStates.get()).flatMap(state =>
-      state?.storedSessionId && state.messages.length ? [state.storedSessionId] : []
-    )
-  )
+  return (text, speaker) => void fileIn(runtimeId, storedSessionId, text, speaker)
+}
 
-  const sentSince = (prompt: { id: string; timestamp?: number }) =>
-    typeof prompt.timestamp === 'number' ? prompt.timestamp * 1000 >= began - DRAFT_ADOPTION_MS : prompt.id.startsWith('user-')
+/** How long an adopted draft line waits for its new chat's prompt row to arrive. */
+const PROMPT_WAIT_MS = 10_000
 
-  return (text, speaker) => {
-    const adopt = () => {
-      const chat = $onScreen.get()
+function fileWhenPrompted(chat: string, text: string, speaker: 'user' | undefined) {
+  const runtimeId = runtimeOf(chat)
 
-      return Boolean(chat && !existing.has(chat) && fileIn(chat, text, speaker, sentSince))
+  if (fileIn(runtimeId, chat, text, speaker)) {
+    return
+  }
+
+  const off = $sessionStates.listen(() => {
+    if (fileIn(runtimeOf(chat), chat, text, speaker)) {
+      stop()
     }
+  })
 
-    if (adopt()) {
-      return
+  const timer = setTimeout(() => stop(), PROMPT_WAIT_MS)
+
+  function stop() {
+    off()
+    clearTimeout(timer)
+  }
+}
+
+export interface DraftSpokenLines {
+  /** A recorder for a line beginning in the draft now. */
+  recorder: () => VoiceSpokenLineSink
+  /** The draft's own submission created chat `storedSessionId`: its lines (said and still being
+   *  said) are filed there. */
+  adopt: (storedSessionId: string) => void
+  /** The user left the draft some other way: its lines are dropped, never filed elsewhere. */
+  abandon: () => void
+}
+
+/**
+ * Lines a voice says in a fresh draft, before the chat exists (a live voice's "Sure, I'll get on
+ * that." while its first request creates the chat). They are held until the composer reports
+ * that this draft's own submission became a chat (`adopt`), and dropped when the user leaves the
+ * draft instead (`abandon`), so they can never land in another chat.
+ */
+export function createDraftSpokenLines(): DraftSpokenLines {
+  let draft = 0
+  let held: Array<{ draft: number; speaker?: 'user'; text: string }> = []
+  const adopted = new Map<number, string>()
+
+  return {
+    abandon: () => {
+      held = []
+      draft += 1
+    },
+    adopt: storedSessionId => {
+      adopted.set(draft, storedSessionId)
+
+      for (const line of held) {
+        fileWhenPrompted(storedSessionId, line.text, line.speaker)
+      }
+
+      held = []
+      draft += 1
+    },
+    recorder: () => {
+      const mine = draft
+
+      return (text, speaker) => {
+        const chat = adopted.get(mine)
+
+        if (chat) {
+          fileWhenPrompted(chat, text, speaker)
+        } else if (mine === draft) {
+          held.push({ draft: mine, speaker, text })
+        }
+      }
     }
-
-    const stop = () => {
-      offScreen()
-      offStates()
-      clearTimeout(timer)
-    }
-
-    const retry = () => adopt() && stop()
-    const offScreen = $onScreen.listen(retry)
-    const offStates = $sessionStates.listen(retry)
-    const timer = setTimeout(stop, DRAFT_ADOPTION_MS)
   }
 }
 

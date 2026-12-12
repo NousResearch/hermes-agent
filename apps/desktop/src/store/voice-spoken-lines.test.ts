@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 // Voice Chat's spoken lines are display-only captions: kept per voice turn in renderer storage,
 // bounded, back after a reload, and never mistaken for the answer the chat already shows.
-import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -9,6 +8,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $sessionStates } from './session-states'
 import {
   $voiceSpokenLines,
+  createDraftSpokenLines,
   createLiveSpokenLineBuffer,
   echoesShownText,
   migrateVoiceSpokenLines,
@@ -178,36 +178,61 @@ describe('voice spoken lines are kept per chat', () => {
     expect(voiceSpokenLineRecorder(null)).toBeNull()
   })
 
-  it('a line begun in a fresh draft is filed in the chat that draft becomes', () => {
-    vi.useFakeTimers()
-    const $onScreen = atom<null | string>(null)
-    $sessionStates.set({ rtOld: chatState('older', [{ id: 'user-o', role: 'user', text: 'an older chat' }]) })
+  it("a line said in a fresh draft is filed in the chat the draft's own submission creates", () => {
+    const draft = createDraftSpokenLines()
 
     // "Sure, I'll get on that." is over before the first request has created the chat.
-    voiceSpokenLineRecorder(null, $onScreen)?.("Sure, I'll get on that.")
+    draft.recorder()("Sure, I'll get on that.")
+    const stillSaying = draft.recorder()
     expect(stored()).toEqual({})
 
-    $sessionStates.set({
-      ...$sessionStates.get(),
-      rtNew: chatState('fresh', [{ id: 'user-s1', role: 'user', text: 'fix the failing test' }])
-    })
-    $onScreen.set('fresh')
+    $sessionStates.set({ rtNew: chatState('fresh', [{ id: 'user-s1', role: 'user', text: 'fix the failing test' }]) })
+    draft.adopt('fresh')
+    stillSaying('Looking at the tests now.')
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('fresh', 's1')).map(line => line.text)).toEqual([
-      "Sure, I'll get on that."
+      "Sure, I'll get on that.",
+      'Looking at the tests now.'
     ])
   })
 
-  it('a draft line is not adopted by an older chat the user opens instead', () => {
-    vi.useFakeTimers()
-    const $onScreen = atom<null | string>(null)
-    $sessionStates.set({ rtOld: chatState('older', [{ id: 'user-o', role: 'user', text: 'an older chat' }]) })
+  it('a draft line is dropped when the user leaves the draft, even for a new chat they start next', () => {
+    const draft = createDraftSpokenLines()
+    const unfinished = draft.recorder()
 
-    voiceSpokenLineRecorder(null, $onScreen)?.('One moment.')
-    $onScreen.set('older')
-    vi.advanceTimersByTime(40_000)
+    draft.recorder()('One moment.')
+    // The user leaves the abandoned draft and sends in another fresh chat.
+    draft.abandon()
+    unfinished('Still on it.')
+    $sessionStates.set({ rt: chatState('other', [{ id: 'user-s9', role: 'user', text: 'something else' }]) })
+    draft.adopt('other')
 
     expect(stored()).toEqual({})
+  })
+
+  it('a line in progress across a compression rotation lands under the chat\'s new stored id', () => {
+    $sessionStates.set({ rt1: chatState('before', [{ id: 'user-s1', role: 'user', text: 'long task' }]) })
+    const show = voiceSpokenLineRecorder('before')
+
+    // Auto-compression rotates the runtime's stored id while the line is still being said.
+    $sessionStates.set({ rt1: { ...$sessionStates.get().rt1!, storedSessionId: 'after' } })
+    show?.('Still on it.')
+
+    expect(Object.keys(stored())).toEqual([voiceTurnKey('after', 's1')])
+  })
+
+  it('a line storage could not save stays on screen through later reads', () => {
+    recordVoiceSpokenLine('chat::turn-a', 'One moment.', 'work', { at: 1 })
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    recordVoiceSpokenLine('chat::turn-b', 'Got it, adding that.', 'work', { at: 2 })
+    setItem.mockRestore()
+
+    recordVoiceSpokenLine('chat::turn-c', 'Checking that now.', 'work', { at: 3 })
+
+    expect(Object.keys($voiceSpokenLines.get()).sort()).toEqual(['chat::turn-a', 'chat::turn-b', 'chat::turn-c'])
+    expect(Object.keys(stored()).sort()).toEqual(['chat::turn-a', 'chat::turn-b', 'chat::turn-c'])
   })
 
   it('keeps the words a user said to the voice as a "You said" line', () => {

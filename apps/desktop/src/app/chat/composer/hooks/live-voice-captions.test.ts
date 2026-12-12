@@ -83,7 +83,7 @@ describe('live voice captions', () => {
     const { captions, filed } = call()
 
     captions.userSaid('Hmm, okay.')
-    vi.advanceTimersByTime(6_000)
+    vi.advanceTimersByTime(17_000)
 
     expect(filed).toEqual([['Hmm, okay.', 'user']])
   })
@@ -109,5 +109,28 @@ describe('live voice captions', () => {
     vi.advanceTimersByTime(2_000)
 
     expect(filed).toEqual([['Still on it, looking through the project now.', undefined]])
+  })
+
+  it('a slow reply still answers the question, and a slow delegation still takes the request', () => {
+    const { captions, filed } = call()
+
+    captions.handOff()
+    captions.voiceSaid('The tests are fixed and all three pass now.')
+    vi.advanceTimersByTime(2_000)
+
+    captions.userSaid('What have you found so far?')
+    vi.advanceTimersByTime(6_000)
+    captions.voiceSaid('The tests are fixed and all three pass now.')
+    vi.advanceTimersByTime(4_000)
+    expect(filed).toEqual([
+      ['What have you found so far?', 'user'],
+      ['The tests are fixed and all three pass now.', undefined]
+    ])
+
+    captions.userSaid('Now add a test for a zero discount.')
+    vi.advanceTimersByTime(7_000)
+    captions.delegated()
+    vi.advanceTimersByTime(20_000)
+    expect(filed).toHaveLength(2)
   })
 })

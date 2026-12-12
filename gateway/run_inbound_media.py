@@ -68,6 +68,13 @@ def record_vision_note(event: Any, message_text: str, enriched: str, image_paths
     noted = isinstance(enriched, str) and enriched != message_text and enriched.endswith(message_text)
     event._gateway_vision_note = (
         (enriched[:len(enriched) - len(message_text)], list(image_paths)) if noted else None)
+    if event._gateway_vision_note is not None:
+        # TurnRunner replaces the prepared message with api_text when supplied.
+        # Keep the vision description on that model-only path as well.
+        from gateway.session_cli_turn import cli_turn, rebind_api_text
+        message_id = getattr(event, "message_id", None)
+        if api_text := cli_turn(message_id).get("api_text"):
+            rebind_api_text(message_id, event._gateway_vision_note[0] + api_text)
     return enriched
 
 

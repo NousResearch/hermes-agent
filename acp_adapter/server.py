@@ -28,6 +28,7 @@ from acp.schema import (
 from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, build_auth_methods, detect_provider
 from acp_adapter.commands import SlashCommandsMixin, _estimate_tokens
 from acp_adapter.content import PromptBlock, _content_blocks_to_openai_user_content, _extract_text
+from acp_adapter.envelope import _transcript_text
 from acp_adapter.events import (
     AssistantMessageIdAllocator, _build_plan_update_from_todo_result, _send_update, flush_open_tool_calls,
     make_message_cb, make_step_cb, make_thinking_cb, make_tool_progress_cb,
@@ -295,6 +296,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     def __init__(self, session_manager: SessionManager | None = None):
         super().__init__()
         self.session_manager = session_manager or SessionManager()
+        self._client_name: str | None = None
         self._conn: Optional[acp.Client] = None
 
     # ---- Connection lifecycle -----------------------------------------------
@@ -580,6 +582,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     ) -> InitializeResponse:
         from hermes_cli.version_info import get_version_info
 
+        self._client_name = client_info.name if client_info else None
         auth_methods = build_auth_methods()
         logger.info(
             "Initialize from %s (protocol v%s)", client_info.name if client_info else "unknown",
@@ -864,9 +867,17 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
 
             agent._on_session_title = _notify_title_update
             try:
+                transcript = _transcript_text(self._client_name, user_text)
+                # A string override cannot replace a native image turn. Copy the
+                # matching text part only; never mutate the model's input.
+                if transcript != user_text and isinstance(user_content, list):
+                    transcript = [
+                        {**part, "text": transcript} if part.get("text", "").strip() == user_text else part
+                        for part in user_content
+                    ]
                 return agent.run_conversation(
                     user_message=user_content, conversation_history=state.history, task_id=session_id,
-                    persist_user_message=user_text or "[Image attachment]",
+                    persist_user_message=transcript or "[Image attachment]",
                 )
             except Exception as e:
                 logger.exception("Agent error in session %s", session_id)

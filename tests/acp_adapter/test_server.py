@@ -356,6 +356,24 @@ class TestSessionConfiguration:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("client", [None, "zed", "t3-code"])
+def test_t3_prompt_only_unwraps_one_known_envelope(client):
+    from acp_adapter.envelope import _transcript_text
+
+    wrapper = ("<t3_code_instructions>\nRules\n</t3_code_instructions>\n\n"
+               "<user_request>\nquestion\n</user_request>\n"
+               "<runtime_info>IDE</runtime_info>\n<pull_request_linking>PR</pull_request_linking>\n"
+               "<workspace_folders>src</workspace_folders>")
+    assert _transcript_text(client, wrapper) == ("question" if client == "t3-code" else wrapper)
+    for literal in (
+        "plain prompt", "quoted: " + wrapper, wrapper + "\nattachment text",
+        wrapper + "\n<unknown>keep</unknown>", wrapper.replace("question", wrapper),
+        wrapper.replace("question", " "), wrapper.replace("</runtime_info>", ""),
+        wrapper.replace("Rules", "<t3_code_instructions>nested</t3_code_instructions>"),
+    ):
+        assert _transcript_text(client, literal) == literal
+
+
 class TestPrompt:
     @pytest.mark.asyncio
     async def test_prompt_returns_refusal_for_unknown_session(self, agent):
@@ -363,6 +381,35 @@ class TestPrompt:
         resp = await agent.prompt(prompt=prompt, session_id="nonexistent")
         assert isinstance(resp, PromptResponse)
         assert resp.stop_reason == "refusal"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("image", [False, True])
+    async def test_t3_prompt_preserves_model_context_but_persists_request(self, agent, mock_manager, image):
+        from acp.schema import ImageContentBlock, Implementation
+
+        await agent.initialize(client_info=Implementation(name="t3-code", version="0.0.0"))
+        session = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(session.session_id)
+        state.agent.run_conversation = MagicMock(return_value={"final_response": "ok", "messages": []})
+        request = "  /clear is an example, not a command.\n\nKeep this line.  "
+        wrapped = (
+            "<t3_code_instructions>\nEditor rules\n</t3_code_instructions>\n\n"
+            f"<user_request>\n{request}\n</user_request>\n"
+            "<runtime_info>Editor context</runtime_info>\n\n"
+            "<workspace_folders>\nProject\n</workspace_folders>"
+        )
+        blocks = [TextContentBlock(type="text", text=wrapped)]
+        if image:
+            blocks.append(ImageContentBlock(type="image", data="AAAA", mimeType="image/png"))
+        await agent.prompt(prompt=blocks, session_id=session.session_id)
+        kwargs = state.agent.run_conversation.call_args.kwargs
+        if image:
+            part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            assert kwargs["user_message"] == [{"type": "text", "text": wrapped}, part]
+            assert kwargs["persist_user_message"] == [{"type": "text", "text": request}, part]
+        else:
+            assert kwargs["user_message"] == wrapped
+            assert kwargs["persist_user_message"] == request
 
     @pytest.mark.asyncio
     async def test_prompt_binds_session_id_into_subprocess_env(self, agent, mock_manager):

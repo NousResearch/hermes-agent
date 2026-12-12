@@ -80,6 +80,16 @@ async def test_vision_note_rides_model_text_but_not_persisted_content(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_api_text_keeps_the_vision_note_off_the_transcript(monkeypatch, tmp_path):
+    from gateway.session_cli_turn import cli_turn, cli_turn_scope
+
+    with cli_turn_scope("adm-1", {"api_text": "editor context\ncaption"}):
+        image, message, persist, _ = await _prepare(monkeypatch, tmp_path, "caption", "ok", message_id="adm-1")
+        assert cli_turn("adm-1")["api_text"] == message.removesuffix("caption") + "editor context\ncaption"
+        assert persist == f"caption\n@image:{image}"
+
+
+@pytest.mark.asyncio
 async def test_turn_without_image_persists_model_text_unchanged(tmp_path):
     source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
     event = MessageEvent(text="plain turn", source=source)

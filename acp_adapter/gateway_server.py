@@ -110,6 +110,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._message_ids = {}
         # Editor-held compression-tip id -> logical session id (see ``_resume``).
         self._aliases = {}
+        self._client_name = None
         self._form_elicitation = False
         from hermes_cli.gateway_mutations import PreparedMutations
         self._mutations = PreparedMutations()
@@ -137,7 +138,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             from acp_adapter.elicitation import client_supports_form_elicitation
             self._form_elicitation = client_supports_form_elicitation(message.get("params"))
 
-    async def initialize(self, **kwargs):
+    async def initialize(self, client_info=None, **kwargs):
+        self._client_name = client_info.name if client_info else None
         from hermes_cli import __version__
         from acp_adapter.auth import build_auth_methods
         return InitializeResponse(protocol_version=acp.PROTOCOL_VERSION,
@@ -675,7 +677,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             return PromptResponse(stop_reason='end_turn')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
-        submit = {'text': text}
+        # Keep slash dispatch and retry identity on the original envelope.
+        from acp_adapter.envelope import _transcript_text
+        transcript = _transcript_text(self._client_name, text)
+        submit = {'text': transcript}
+        if text != transcript:
+            submit['api_text'] = text
         if attachments:
             submit['attachments'] = attachments
         self._submitting.add(session_id)

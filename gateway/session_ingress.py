@@ -339,6 +339,13 @@ async def execute_admission(authority, ref, row):
         from gateway.session_ingress_media import restore_attachments
         event = MessageEvent(text=row['payload']['text'], source=live.source,
                              message_id=row['admission_id'], **restore_attachments(row['payload']))
+        # A client may have removed a model-only envelope from the transcript.
+        # Never reinterpret the newly exposed text as a gateway command.
+        api_text = row['payload'].get('cli_turn_v1', {}).get('api_text')
+        if api_text and api_text != event.text:
+            from acp_adapter.envelope import t3_request
+            if t3_request(api_text) == event.text:
+                event.allow_gateway_control = False
         if 'local_automation_v1' in row['payload']:
             from gateway.session_automation import restore_local_automation
             event = restore_local_automation(authority, ref, row)

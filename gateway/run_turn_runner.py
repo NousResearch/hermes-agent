@@ -1180,8 +1180,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                                "is_bot": bool(getattr(ctx.source, "is_bot", False))})
             if ctx.title_user_message is not None:
                 kwargs["title_user_message"] = ctx.title_user_message
-            if observed_group_context:
-                # The observed wrapper is API-only: persist the PRE-wrap turn (#137627).
+            from gateway.session_cli_turn import cli_turn
+            if observed_group_context or (
+                isinstance(run_message, list) and cli_turn(ctx.inbound_message_id).get('api_text')
+            ):
+                # Both wrappers are API-only. A native image needs a list override (#137627).
                 kwargs["persist_user_message"] = _observed_turn_persist_message(
                     run_message, persist_user_message_override, ctx.message)
             elif persist_user_message_override is not None:

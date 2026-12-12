@@ -191,3 +191,53 @@ async def test_acp_image_prompt_reaches_model_as_image_part(daemon, tmp_path, mo
         assert (receipt["status"], receipt["outcome"]) == ("terminal", "completed"), receipt
         print("ACP_IMAGE_RECEIPT=" + json.dumps({"session_id": sid, "admission": receipt,
               "image_part_bytes": len(url), "text_parts": [p["text"] for p in parts if p.get("type") == "text"]}))
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("daemon", [{"model": {"supports_vision": True}}], indirect=True)
+@pytest.mark.parametrize("image", [False, True])
+async def test_t3_prompt_reopens_without_editor_context(daemon, tmp_path, model_peer, image):
+    import base64
+
+    text = "  /clear is an example.\n\nWS_SHARED keep the spacing.  "
+    wrapped = ("<t3_code_instructions>\nEditor rules\n</t3_code_instructions>\n\n"
+               f"<user_request>\n{text}\n</user_request>\n<runtime_info>IDE</runtime_info>")
+    blocks = [{"type": "text", "text": wrapped}]
+    if image:
+        blocks.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(_ONE_PX_PNG).decode()})
+    async with editor(daemon, tmp_path) as acp:
+        await acp.rpc("initialize", protocolVersion=1, clientCapabilities={},
+                      clientInfo={"name": "t3-code", "version": "1"})
+        sid = (await acp.rpc("session/new", cwd=str(tmp_path), mcpServers=[]))["result"]["sessionId"]
+        reply = await acp.rpc("session/prompt", sessionId=sid, prompt=blocks)
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+    (request,) = model_peer.requests
+    content = next(m["content"] for m in request["messages"] if m["role"] == "user")
+    if image:
+        assert any(part["type"] == "image_url" for part in content)
+        content = content[0]["text"]
+    assert wrapped in content
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+
+    db = open_persistence(profile_scope(home=daemon[0]))
+    try:
+        rows = transcript_rows(db, sid)
+        stored = next(row["content"] for row in rows if row["role"] == "user")
+        if image:
+            assert stored.startswith(text + "\n\n[Image attached at:")
+            assert "Editor rules" not in stored
+        else:
+            assert stored == text
+    finally:
+        db.close()
+    async with editor(daemon, tmp_path) as reopened:
+        await reopened.rpc("initialize", protocolVersion=1, clientCapabilities={})
+        assert "result" in await reopened.rpc("session/load", cwd=str(tmp_path), sessionId=sid, mcpServers=[])
+        updates = [frame["params"]["update"] for frame in reopened.frames if frame.get("method") == "session/update"]
+        chunks = [u["content"] for u in updates if u["sessionUpdate"] == "user_message_chunk"]
+        replay = "".join(c.get("text", "") for c in chunks)
+        assert "Editor rules" not in replay
+        # ACP display trims outer whitespace and renders image references.
+        assert replay.startswith(text.strip())

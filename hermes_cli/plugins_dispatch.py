@@ -311,6 +311,7 @@ class PluginDispatchMixin:
         closed with a block directive, others skip. ``_HOOK_CALLER_THREAD_HOOKS`` always run on the
         caller thread. ``pre_llm_call`` may return ``{"context": "..."}`` (or a str) to inject, or
         ``{"action": "block", "message": "..."}`` to end the turn before any inference request.
+        A block with ``store_prompt`` false stores a marker instead of the typed text.
         """
         from agent.safe_worker_policy import safe_worker_enabled
 

@@ -677,11 +677,19 @@ def _parse_context(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     return {"context": context} if isinstance(context, str) and context.strip() else None
 
 
+def _with_store_prompt(directive: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    """Keep a pre_llm_call veto's refusal to retain the typed text."""
+    if data.get("store_prompt") is False:
+        directive["store_prompt"] = False
+    return directive
+
+
 def _parse_pre_llm_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     # A turn veto before any inference request, in either dialect (as for pre_tool_call); else context.
     for verb, primary, secondary, _ in _PRE_TOOL_DIALECTS:
         if data.get(verb) == "block":
-            return {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}
+            message = _block_message(data.get(primary), data.get(secondary))
+            return _with_store_prompt({"action": "block", "message": message}, data)
     return _parse_context(data)
 
 

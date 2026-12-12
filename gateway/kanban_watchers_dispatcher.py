@@ -27,6 +27,12 @@ def _kbd():
     return kanban_db_dispatch
 
 _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
+# decompose_task reasons that are not a failure of the card itself (see _log_decompose_failure):
+# no aux provider configured / importable, or the card left triage between list and decompose.
+_QUIET_DECOMPOSE_REASONS = (
+    "auxiliary client unavailable", "LLM error: AuxiliaryClientUnavailable",
+    "unknown task id", "task is not in triage",
+)
 
 
 @dataclass
@@ -202,6 +208,8 @@ class _KanbanDispatcher:
         self.settings = settings
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
         self._cap_read_warned = False
+        # (board, task) -> auto-decompose failure reasons already logged at WARNING.
+        self._decompose_warned: dict[tuple[str, str], set[str]] = {}
 
     def refresh_caps(self, load_config) -> None:
         """Re-read the concurrency caps so a config edit applies on the next tick.
@@ -367,10 +375,14 @@ class _KanbanDispatcher:
                 # and spawned subprocess that names no board would resolve this one instead.
                 with scoped_current_board(slug):
                     try:
-                        triage_ids = _decomp.list_triage_ids()
+                        triage_ids = _decomp.list_triage_ids(exclude_decomposed=True)
                     except Exception as exc:
                         logger.debug("kanban auto-decompose: list_triage_ids failed on board %s (%s)", slug, exc)
                         triage_ids = []
+                    else:
+                        live = set(triage_ids)
+                        for key in [k for k in self._decompose_warned if k[0] == slug and k[1] not in live]:
+                            del self._decompose_warned[key]
                     for tid in triage_ids:
                         if attempted >= auto_decompose_per_tick:
                             break
@@ -378,8 +390,7 @@ class _KanbanDispatcher:
                         successes += self._decompose_one(_decomp, slug, tid)
         return successes
 
-    @staticmethod
-    def _decompose_one(_decomp: Any, slug: str, tid: str) -> int:
+    def _decompose_one(self, _decomp: Any, slug: str, tid: str) -> int:
         """Decompose one triage task; returns 1 on success, 0 otherwise."""
         try:
             outcome = _decomp.decompose_task(tid, author="auto-decomposer")
@@ -387,14 +398,31 @@ class _KanbanDispatcher:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
             return 0
         if not outcome.ok:
-            # Common no-op reasons (no aux client) must not spam logs every tick.
-            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, outcome.reason)
+            self._log_decompose_failure(slug, tid, str(outcome.reason or "unknown failure"))
             return 0
+        self._decompose_warned.pop((slug, tid), None)
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
         else:
             logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
         return 1
+
+    def _log_decompose_failure(self, slug: str, tid: str, reason: str) -> None:
+        """WARNING the first time a card fails for a given reason, DEBUG on repeats.
+
+        A failed card stays in triage and is retried (and re-billed) every tick, so the first
+        failure must be visible; repeating it every tick would be spam. A missing aux provider or
+        a card that left triage mid-tick is not a card failure and stays at DEBUG.
+        """
+        warned = self._decompose_warned.setdefault((slug, tid), set())
+        if reason.startswith(_QUIET_DECOMPOSE_REASONS) or reason in warned:
+            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, reason)
+            return
+        warned.add(reason)
+        logger.warning(
+            "kanban auto-decompose [%s]: %s failed: %s — it stays in triage and is retried every "
+            "tick; repeats of this failure log at DEBUG", slug, tid, reason,
+        )
 
 
 @contextlib.contextmanager

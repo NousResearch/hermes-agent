@@ -649,7 +649,8 @@ describe('createSlashHandler', () => {
       thinking: 'expanded',
       tools: 'expanded',
       subagents: 'expanded',
-      activity: 'expanded'
+      activity: 'expanded',
+      diffs: 'expanded'
     })
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
       key: 'details_mode',
@@ -665,6 +666,17 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
       key: 'details_mode.activity',
       value: 'hidden'
+    })
+  })
+
+  it('persists a diffs override under details_mode.diffs', () => {
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/verbose details diffs collapsed')).toBe(true)
+    expect(getUiState().sections.diffs).toBe('collapsed')
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
+      key: 'details_mode.diffs',
+      value: 'collapsed'
     })
   })
 

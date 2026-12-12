@@ -332,6 +332,21 @@ class TestEditDiffPreview:
         assert not any("a/file7.py" in line for line in rendered)
         assert "additional file" in rendered[-1]
 
+    def test_inline_diff_keeps_removed_lines_that_look_like_file_headers(self):
+        # A removed SQL comment renders as `--- note`; hunk counts keep it content and
+        # leave the following file's header intact.
+        diff = (
+            "--- a/f1.sql\n+++ b/f1.sql\n@@ -1,2 +1,2 @@\n ctx\n--- note\n+ok\n"
+            "--- a/f2.ts\n+++ b/f2.ts\n@@ -1,1 +1,1 @@\n-old\n+++ literal\n"
+            "--- a/f3.ts\n+++ b/f3.ts\n@@ -1 +1 @@\n-a\n+b\n"
+        )
+
+        assert len(_split_unified_diff_sections(diff)) == 3
+        rendered = _summarize_rendered_diff_sections(diff)
+        assert sum(" → " in line for line in rendered) == 3
+        assert any("-- note" in line for line in rendered)
+        assert any("++ literal" in line for line in rendered)
+
 
 class TestBuildToolLabel:
     """Friendly human-phrased tool labels for built-in tools."""

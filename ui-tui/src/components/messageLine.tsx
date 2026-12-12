@@ -13,9 +13,11 @@ import { useT } from '../i18n/useT.js'
 import { transcriptBodyWidth, transcriptGutterWidth } from '../lib/inputMetrics.js'
 import { boundedLiveRenderText, compactPreview, isPasteBackedText } from '../lib/text.js'
 import { type GaugeStyle, hasUsageGauge, splitUsageGaugeLine } from '../lib/usageGauge.js'
+import { messageHeightKey } from '../lib/virtualHeights.js'
 import type { Theme } from '../theme.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
 
+import { DiffBlock } from './diffBlock.js'
 import { MessageImages } from './inlineImage.js'
 import { Md } from './markdown.js'
 import { PasteSections } from './pasteSections.js'
@@ -74,7 +76,21 @@ export const MessageLine = memo(function MessageLine({
   const thinkingMode = sectionMode('thinking', detailsMode, sections, detailsModeCommandOverride)
   const toolsMode = sectionMode('tools', detailsMode, sections, detailsModeCommandOverride)
   const activityMode = sectionMode('activity', detailsMode, sections, detailsModeCommandOverride)
+  const diffsMode = sectionMode('diffs', detailsMode, sections, detailsModeCommandOverride)
   const thinking = msg.thinking?.trim() ?? ''
+
+  // Shared by the diff's normal trail and the hidden-mode row so the two cannot drift.
+  const trailProps = {
+    commandOverride: detailsModeCommandOverride,
+    detailsMode,
+    preferExpandedThinking: liveDetails,
+    reasoning: thinking,
+    reasoningActive,
+    reasoningTokens: msg.thinkingTokens,
+    sections,
+    t,
+    toolTokens: msg.toolTokens
+  }
 
   // One blank line above this block iff it opens a new visual group relative
   // to the block directly above it (`prev`) — the flex-grouping rule. Applied
@@ -87,6 +103,24 @@ export const MessageLine = memo(function MessageLine({
   // Collapse toggle for long system messages
   const systemIsLong = msg.role === 'system' && msg.text.length > SYSTEM_COLLAPSE_CHARS
   const [systemOpen, setSystemOpen] = useState(false)
+
+  // `diffs: hidden` drops the patch, not the record that an edit happened: the
+  // segment is the only carrier of that tool row (turnController attaches it to
+  // the diff), and `display.inline_diffs: false` also leaves the row in the
+  // trail. blockLayout's blockRenders mirrors this so grouping stays right.
+  // The 1/1 margins are the diff segment's own, so the kept row does not fuse
+  // with the prose above or below it.
+  if (msg.kind === 'diff' && diffsMode === 'hidden') {
+    if (toolsMode === 'hidden' || !msg.tools?.length) {
+      return null
+    }
+
+    return (
+      <Box flexDirection="column" marginBottom={1} marginTop={1}>
+        <ToolTrail {...trailProps} trail={msg.tools} />
+      </Box>
+    )
+  }
 
   if (msg.kind === 'trail' && msg.todos?.length) {
     return (
@@ -219,6 +253,21 @@ export const MessageLine = memo(function MessageLine({
     if (msg.role === 'assistant') {
       const bodyWidth = transcriptBodyWidth(cols, msg.role, t.brand.prompt, TERMUX_TUI_MODE)
 
+      // Inline patch segments: open by default (unchanged), or one foldable
+      // `path +N −M` row per file under `/verbose details diffs collapsed`.
+      if (msg.kind === 'diff') {
+        return (
+          <DiffBlock
+            cols={bodyWidth}
+            compact={compact}
+            expanded={diffsMode === 'expanded'}
+            msgKey={messageHeightKey(msg)}
+            t={t}
+            text={msg.text}
+          />
+        )
+      }
+
       return isStreaming ? (
         // Incremental markdown: split at the last stable block boundary so
         // only the in-flight tail re-tokenizes per delta. See
@@ -282,18 +331,7 @@ export const MessageLine = memo(function MessageLine({
     >
       {showDetails && (
         <Box flexDirection="column" marginBottom={1}>
-          <ToolTrail
-            commandOverride={detailsModeCommandOverride}
-            detailsMode={detailsMode}
-            preferExpandedThinking={liveDetails}
-            reasoning={thinking}
-            reasoningActive={reasoningActive}
-            reasoningTokens={msg.thinkingTokens}
-            sections={sections}
-            t={t}
-            toolTokens={msg.toolTokens}
-            trail={msg.tools}
-          />
+          <ToolTrail {...trailProps} trail={msg.tools} />
         </Box>
       )}
 

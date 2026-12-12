@@ -245,6 +245,7 @@ display:
     thinking: expanded       # always open
     tools: expanded          # always open
     activity: collapsed      # opt back IN to the activity panel (hidden by default)
+    diffs: collapsed         # fold inline patches to one `path +N −M` row per file
   mouse_tracking: all        # off | wheel | buttons | all (or true/false for back-compat).
                              #   wheel   — 1000+1006 (scroll + click; no drag, no hover —
                              #             recommended inside tmux to silence the prompt-row
@@ -259,7 +260,7 @@ Runtime toggles:
 
 - `/verbose details [hidden|collapsed|expanded|cycle]` — set the global mode
 - `/verbose details <section> [hidden|collapsed|expanded|reset]` — override one section
-  (sections: `thinking`, `tools`, `subagents`, `activity`)
+  (sections: `thinking`, `tools`, `subagents`, `activity`, `diffs`)
 - `/verbose density [on|off|toggle]` and `/verbose focus [on|off|status]` set density and focus
   view: `/verbose` is the one "how much detail do I see" command
 
@@ -272,6 +273,11 @@ a live transcript instead of a wall of chevrons:
 - `tools` — **expanded**. Tool calls and their results render open.
 - `subagents` — falls through to the global `details_mode` (collapsed under
   chevron by default — stays quiet until a delegation actually happens).
+- `diffs` — **expanded**. A file edit's inline patch renders open where it
+  happened. `collapsed` rests it as one `▸ path +N −M` row per file that opens
+  that file's patch on click (the gateway ships the CLI's inline preview, capped
+  at 6 files / 80 lines); `hidden` drops only the patch and keeps the edit's
+  tool row in the transcript, like `display.inline_diffs: false`.
 - `activity` — **hidden**. Ambient meta (gateway hints, terminal-parity
   nudges, background notifications) is noise for most day-to-day use. Tool
   failures still render inline on the failing tool row; ambient
@@ -284,7 +290,22 @@ global `details_mode`. To reshape the layout:
 - `display.sections.thinking: collapsed` — put thinking back under a chevron
 - `display.sections.tools: collapsed` — put tool calls back under a chevron
 - `display.sections.activity: collapsed` — opt the activity panel back in
+- `display.sections.diffs: collapsed` — keep inline patches folded; click a
+  file row to open its diff
 - `/verbose details <section> <mode>` at runtime
+
+`diffs` has its own default, so `display.details_mode` alone (in `config.yaml`)
+does not fold or hide patches; set `display.sections.diffs` or run
+`/verbose details diffs <mode>`. The in-session `/verbose details <mode>` form
+does apply to every section, `diffs` included, and persists it. Folding needs
+working mouse clicks: in inline/native rendering or with `mouse_tracking: off`
+the section falls back to the open render. This key tunes the TUI only; the
+desktop app has its own "Hide code diffs" preference.
+
+Patches are live-turn rows: a resumed session shows the stored tool rows but does
+not re-render past patches. When the inline preview is capped, the folded list
+ends with a dim `… N diff line(s) omitted` row so a truncated patch never looks
+complete.
 
 Anything set explicitly in `display.sections` wins over the defaults, so
 existing configs keep working unchanged.

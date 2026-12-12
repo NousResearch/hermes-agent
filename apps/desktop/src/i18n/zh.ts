@@ -302,6 +302,11 @@ export const zhOverrides = {
     voice: {
       configureSpeechToText: '配置语音转文字后即可使用语音模式。',
       couldNotStartSession: '无法启动语音会话',
+      autoFallback: (engine, vendor, next) => `${engine} 无法使用你的 ${vendor} 账户启动，因此本次通话自动改用${next}。`,
+      authFallbackQuota: (engine, account, vendor) => `你的 ${account} 语音额度已用完，因此本次 ${engine} 通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
+      authFallbackRefused: (engine, account, vendor) => `你的 ${account} 套餐拒绝了 ${engine}，因此本次通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。将 ${engine} 切换到你的 ${vendor} API 密钥即可继续。` : `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。添加 ${vendor} API 密钥即可继续。`,
+      useApiKey: vendor => `使用 ${vendor} API 密钥`,
       microphoneAccessDenied: '麦克风访问被拒绝。',
       microphoneConstraintsUnsupported: '此设备不支持当前麦克风约束。',
       microphoneFailed: '麦克风出错',
@@ -313,6 +318,24 @@ export const zhOverrides = {
       noMicrophone: '未找到麦克风。',
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
+      ackCode: '正在处理。',
+      ackDefault: '请稍等。',
+      ackSteer: '好的，我加上。',
+      ackWeb: '我这就查一下。',
+      promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
+      promptChoices: list => `选项：${list}。`,
+      fullAnswerInChat: '完整回答在聊天里。',
+      progressCode: '还在处理，正在看细节。',
+      progressCodeLater: '还在处理，正在整理到一起。',
+      progressDefault: '还在处理。',
+      progressDefaultLater: '还在处理，这个需要一点时间。',
+      progressRead: '还在研究，正在读详细内容。',
+      progressReadLater: '还在阅读，正在挑出要点。',
+      progressSearch: '还在研究，正在查看资料来源。',
+      progressSearchLater: '还在研究，正在比较找到的内容。',
+      speechFailed: p => `无法朗读回复：${p} 出错。回复仍保留在聊天中；请检查 设置 > 语音。`,
+      speechKeyRejected: p => `无法朗读回复：${p} 拒绝了密钥。请在 设置 > 语音 中修复。`,
+      speechProviderUnknown: '语音服务商',
       recordingFailed: '语音录制失败',
       sayStopToEnd: phrase => `说“${phrase}”即可结束语音对话。`,
       transcriptionFailed: '语音转写失败',
@@ -322,9 +345,11 @@ export const zhOverrides = {
       liveEnded: '实时语音会话已结束',
       liveEndedConnectionLost: '实时语音会话连接已断开。',
       liveEndedClosed: '实时语音会话已被服务端关闭。',
+      liveEndedSessionLimit: '实时语音通话已达到服务的 10 分钟上限。',
+      liveCallAgain: '重新通话',
       liveError: '实时语音',
       liveDelegationFailed: '无法将请求交给 Hermes',
-      liveUnavailable: reason => `GPT-Live 语音聊天不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音聊天不可用：${reason}。已改用语音转文字。`
     },
     native: {
       approvalTitle: '需要批准',
@@ -957,6 +982,11 @@ export const zhOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': '直接调用语音服务商',
+      'stt.streaming': '实时转写',
+      'stt.openai.streamingModel': 'OpenAI 实时转写模型',
+      'stt.xai.model': 'xAI STT 模型',
+      'stt.deepinfra.model': 'DeepInfra STT 模型',
       model: '默认模型',
       modelContextLength:
         '仅覆盖主聊天模型检测到的上下文窗口（以 token 计）。保持为 0 则使用所选模型检测到的值。不影响辅助模型/MoA 模型。',
@@ -1019,12 +1049,32 @@ export const zhOverrides = {
         maxSnapshots: '检查点上限'
       },
       voice: {
+        instructions: '语音指令',
+        conciseResponses: '简短口语回复',
         maxRecordingSeconds: '最长录音时长',
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
+        },
+        greeting: '连接时问候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 人设'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型',
+          voice: 'ElevenLabs Realtime 语音',
+          instructions: 'ElevenLabs Realtime 人设'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人设',
+          googleSearch: 'Gemini Live Google 搜索',
+          turnDetection: 'Gemini Live 轮次检测'
         }
       },
       stt: {
@@ -1137,6 +1187,9 @@ export const zhOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        '本应用连接到远程机器时，会使用该机器的设置和密钥直接调用语音转文字和文字转语音服务商，而不是通过该机器中转音频。关闭后，所有音频都经该机器中转。',
+      'stt.streaming': '说话时实时显示文字（OpenAI、xAI、ElevenLabs）。出现任何错误时改用录音。',
       model: '用于新对话，除非你在输入框中选择其他模型。',
       modelContextLength: '保持为 0 则使用所选模型检测到的上下文窗口。',
       fallbackProviders: '默认模型失败时尝试的备用 provider:model 条目。',
@@ -1198,12 +1251,32 @@ export const zhOverrides = {
           '本地浏览使用你的真实登录状态。Hermes 会把你默认浏览器的配置（Cookie、登录、偏好）复制为受管快照，并用自带的 Chromium 驱动它——不会直接打开你的实时配置，且每次运行都会从实时配置刷新副本。还允许智能体在配置了云端浏览器后端时，按需打开本地真实配置会话。仅支持 Chromium 系浏览器（Chrome、Edge、Brave、Brave Origin、Chromium）；默认浏览器不是 Chromium 系时会给出明确报错。默认关闭。'
       },
       voice: {
+        instructions: '用你自己的话说明 Hermes 在每次语音对话中应如何与你交谈（语言、详略、读音）。随每个语音轮次发送，并追加到 GPT-Live 人设中；键入的消息不会带上。',
+        conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        greeting: '通话一接通，实时语音就会简短问候（“嗨，需要我做什么？”）。',
+        grokLive: {
+          model: '用于全双工语音聊天的 xAI 实时语音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 人设的附加说明（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型：Mini 最快最便宜，Max 会先推理再回答。',
+          voice: 'ElevenLabs Realtime 模式的语音（ElevenLabs Realtime 语音名称）。',
+          instructions: '为 ElevenLabs 语音人设追加的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        geminiLive: {
+          model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加到 Gemini Live 语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。',
+          googleSearch: '允许 Gemini Live 使用 Google 搜索辅助快速语音回答。',
+          turnDetection: 'Gemini Live 语音活动与轮次检测灵敏度。'
         }
       },
       stt: {
@@ -3474,10 +3547,38 @@ export const zhOverrides = {
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
-    voiceEngineLiveNeedsKey: '需要 OpenAI API 密钥',
+    voiceEngineLiveNeedsKey: 'GPT-Live：登录或添加 OpenAI API 密钥',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live：添加 Gemini API 密钥',
+    voiceEngineNotInNous: '实时语音使用你自己的 OpenAI、xAI、Google 或 ElevenLabs 账户，而不是你的 Nous 订阅。语音转文字 + Hermes 语音可通过 Nous 使用。',
+    voiceAccessDescription: '实时语音使用你的订阅登录或你自己的 API 密钥。两者都有时，先用订阅；当套餐的语音额度用完时由 API 密钥接替。',
+    voiceAccessUse: engine => `${engine} 使用`,
+    voiceAccessAuto: '先订阅，再 API 密钥',
+    voiceAccessSubscriptionOnly: '仅订阅',
+    voiceAccessApiKeyOnly: vendor => `仅 ${vendor} API 密钥`,
+    voiceAccessSignedIn: account => `${account} 登录：已连接`,
+    voiceAccessNotSignedIn: account => `${account} 登录：未连接`,
+    voiceAccessNoSubscription: (engine, vendor) => `${engine} 没有登录选项：它使用你的 ${vendor} API 密钥。`,
+    voiceAccessKeyAdded: vendor => `${vendor} API 密钥：已添加`,
+    voiceAccessKeyMissing: vendor => `${vendor} API 密钥：未添加`,
+    voiceAccessAddKey: '添加 API 密钥',
+    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通话：你的 ${account} 套餐，用完后改用 API 密钥` : `下次通话：你的 ${account} 套餐`),
+    voiceAccessNextApiKey: vendor => `下次通话：你的 ${vendor} API 密钥（按分钟计费）`,
+    voiceAccessNextNone: '下次通话：暂不可用。',
+    voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: '自动（选择已配置密钥的最佳实时语音）',
+    voiceEngineAutoPicked: name => `自动 — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给 Hermes）',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice：登录或添加 xAI API 密钥',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给 Hermes）',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime：添加 ElevenLabs API 密钥',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `使用 ${account} 登录`,
     voiceDictation: '语音听写',
     speakReplies: '朗读回复',
     stopSpeakingReplies: '停止朗读回复',
@@ -3655,6 +3756,7 @@ export const zhOverrides = {
     subagent: '子代理',
     goalActive: '目标进行中',
     goalBlocked: '目标受阻',
+    goalNeedsYou: '目标等待你操作',
     goalDone: '目标已完成',
     goalPaused: '目标已暂停',
     goalWaiting: '目标等待中',
@@ -3783,6 +3885,8 @@ export const zhOverrides = {
       scopeUncommitted: '未提交',
       scopeBranch: '分支',
       scopeLastTurn: '上一轮',
+      pinnedTo: title => `已固定到 ${title}`,
+      pinnedToOtherChat: '已固定到另一个对话',
       readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
       commit: '提交',
       commitAndPush: '提交并推送',
@@ -4117,6 +4221,7 @@ export const zhOverrides = {
     customModel: '自定义模型',
     addCustomModelAction: '添加自定义模型…',
     customModelPlaceholder: '输入模型 ID，例如 openai/gpt-5',
+    customModelUse: (model, provider) => `将“${model}”用作 ${provider} 上的自定义模型`,
     today: '今日',
     week: '本周',
     month: '本月',
@@ -4590,6 +4695,7 @@ export const zhOverrides = {
       worked: '已工作',
       workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本轮耗时 ${duration}`,
+      reviewGroup: count => `${count} 次自我改进回顾`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
       copy: '复制',
@@ -4696,6 +4802,8 @@ export const zhOverrides = {
       filesChanged: count => `${count} 个文件已更改`,
       reviewChanges: '查看',
       readAloudFailed: '朗读失败',
+      saidAloud: '语音说出',
+      youSaid: '你说：',
       preparingAudio: '正在准备音频...',
       stopReading: '停止朗读',
       readAloud: '朗读',
@@ -4969,6 +5077,9 @@ export const zhOverrides = {
     sessionBusy: '会话忙碌中',
     branchStopCurrent: '分支此对话前请先停止当前回合。',
     branchNoText: '此消息没有可用于分支的文本。',
+    branchHistoryMissing: '此轮对话已不在聊天的已保存记录中，无法从中分支。',
+    branchHistoryTooLarge: '此聊天太大，无法完整加载，因此无法从较早的记录中分支。请改为从较新的对话轮次分支。',
+    branchHistoryUnreadable: '无法读取聊天的已保存记录，因此未能分支此轮对话。请重试。',
     branchTitle: n => `草稿：分支 #${n}`,
     branchFailed: '分支失败',
     deleteFailed: '删除失败',

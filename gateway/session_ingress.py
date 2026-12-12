@@ -146,12 +146,22 @@ async def _hand_over_turn_marker(authority, admission_id, event):
     if adopter is not None:
         _move_marker(event, adopter)
         adopter._hermes_run_generation = getattr(event, '_hermes_run_generation', None)
+        _hand_back_delivery_choice(event, adopter)
         return
     if admission_id in authority.pending_deliveries:
         # Released by ``deliver_settled``, also when settlement failed and dropped the delivery.
         _held_markers(authority)[admission_id] = event
         return
     await _release_turn_marker(authority, event)
+
+
+def _hand_back_delivery_choice(event, adopter):
+    """The turn decided how its reply goes out on the restored copy it ran (a Grok Voice hand-off
+    the voice model already spoke: ``run_turn_persistence``); the waiting adapter sends from its
+    own event, so that choice moves to it, or the answer posts to the text channel as well."""
+    if event.voice_reply_consumed:
+        adopter.voice_reply_consumed = True
+        adopter.voice_text_mirror = event.voice_text_mirror
 
 
 def _move_marker(source, target):
@@ -514,6 +524,8 @@ async def deliver_settled(authority, admission_id):
         _hand_back_post_delivery(authority, admission_id)
         authority.pending_deliveries.pop(admission_id)
         adopter = _marker_adopters(authority).get(admission_id)
+        if adopter is not None:
+            _hand_back_delivery_choice(delivery[1], adopter)
         if held is not None and adopter is not None:
             _move_marker(held, adopter)
             adopter._hermes_run_generation = getattr(held, '_hermes_run_generation', None)
@@ -550,15 +562,20 @@ async def deliver_response(adapter, event, session_key, response):
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
         return True
+    # A Grok Voice hand-off the voice model already spoke: its text stays out of the channel unless
+    # mirrored, attachments still go (``_process_message_background``'s rule).
+    voice_only = event.voice_reply_consumed and not event.voice_text_mirror
     results = []
     async with prefetched_delivery_scopes(adapter, event):  # its scope binds read no file on the loop
         extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0)
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
-        if extracted.text_content:
+        if extracted.text_content and not voice_only:
             await adapter._send_final_text(event, session_key, extracted.text_content,
                                            metadata, ttl > 0, ttl, results.append)
-        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
+        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results) or voice_only,
                                            record_delivery=results.append)
+    if voice_only and not results:
+        return True  # the voice delivered it
     return any(getattr(result, 'success', False) for result in results if result is not None)
 
 
@@ -601,9 +618,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
         delivered = False
         try:
             response = await adapter._message_handler(event)
-            # The ledgered send releases the marker off the event it sends.
+            # The ledgered send releases the marker off the event it sends, and sends by the
+            # delivery choice the turn handed back to ``event`` (a spoken hand-off stays voice-only).
             _move_marker(event, delivery_event)
             delivery_event._turn_marker_handoff = event._turn_marker_handoff
+            _hand_back_delivery_choice(event, delivery_event)
             delivered = await deliver_response(adapter, delivery_event, session_key, response)
         except Exception as exc:
             if not accepted.done():

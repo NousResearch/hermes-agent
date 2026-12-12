@@ -157,6 +157,58 @@ test('code-skew 503 unwraps to a restart-required summary, not raw IPC JSON', ()
   expect($backendRestartRequest.get()).toBe(before + 1)
 })
 
+test('a detail that quotes something is shown whole, unescaped', () => {
+  notifyError(
+    new Error('502: {"detail":"Voice could not start: the vendor said \\"Invalid API key\\" (401)."}'),
+    'Could not start voice chat'
+  )
+
+  expect(lastMessage()).toBe('Voice could not start: the vendor said "Invalid API key" (401).')
+})
+
+// The live-voice session route's structured refusal of a vendor key (speech/voice/live_auth.py::KeyRejected),
+// exactly as `/api/audio/voice-live/session` answers it: the sentence names the key the call used, so it is
+// shown whole (past the 180-char summary limit) and the Keys action opens that key, never OPENAI_API_KEY.
+function liveKeyRejection(message: string, key: string): Error {
+  return new Error(
+    `Error invoking remote method 'hermes:api': Error: 502: ${JSON.stringify({ detail: { key, kind: 'api_key_rejected', message } })}`
+  )
+}
+
+test.each([
+  [
+    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace your ElevenLabs API key (ELEVENLABS_API_KEY) in Settings → Providers → API keys.',
+    'ELEVENLABS_API_KEY'
+  ],
+  // OpenAI echoes the key; the backend redacted it before it left the host.
+  [
+    'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
+    'VOICE_TOOLS_OPENAI_KEY'
+  ],
+  [
+    'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
+    'XAI_API_KEY'
+  ]
+])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
+  notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
+
+  const toast = $notifications.get()[0]
+  expect(toast?.message).toBe(message)
+  expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
+  toast?.action?.onClick()
+  expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
+})
+
+test('a rejected key set in config.yaml keeps its sentence and offers no Keys action', () => {
+  const message =
+    'ElevenLabs Realtime: ElevenLabs rejected the API key (401: Invalid API key). Replace voice.elevenlabs_live.api_key in config.yaml.'
+
+  notifyError(liveKeyRejection(message, 'voice.elevenlabs_live.api_key'), 'Could not start voice chat')
+
+  expect(lastMessage()).toBe(message)
+  expect($notifications.get()[0]?.action).toBeUndefined()
+})
+
 // RT-39: an edit/restore aimed above a compaction boundary is refused by the owner with
 // invalid_params on target_message_id and a `compacted:` detail. The toast says so in plain words.
 test('a rewind refused for a compacted target says the message was summarized', () => {

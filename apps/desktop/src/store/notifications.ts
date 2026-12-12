@@ -95,8 +95,14 @@ function cleanErrorText(value: string) {
   return value.replace(/^Error:\s*/, '').trim()
 }
 
+interface ObjectDetail {
+  key?: unknown
+  kind?: unknown
+  message?: unknown
+}
+
 // FastAPI routes that raise with a dict detail ({message, kind} for SSH reach) carry the sentence in detail.message.
-function objectDetailMessage(text: string): string | undefined {
+function objectDetail(text: string): ObjectDetail | undefined {
   const start = text.indexOf('{')
 
   if (start < 0) {
@@ -104,12 +110,18 @@ function objectDetailMessage(text: string): string | undefined {
   }
 
   try {
-    const message = (JSON.parse(text.slice(start)) as { detail?: { message?: unknown } } | null)?.detail?.message
+    const detail = (JSON.parse(text.slice(start)) as { detail?: unknown } | null)?.detail
 
-    return typeof message === 'string' && message.trim() ? message.trim() : undefined
+    return detail && typeof detail === 'object' ? (detail as ObjectDetail) : undefined
   } catch {
     return undefined
   }
+}
+
+function objectDetailMessage(text: string): string | undefined {
+  const message = objectDetail(text)?.message
+
+  return typeof message === 'string' && message.trim() ? message.trim() : undefined
 }
 
 /** True when an error string is a disk-full / ENOSPC / SQLITE_FULL failure. */
@@ -307,6 +319,44 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/
+
+// The backend's refusal of a vendor API key (`speech/voice/live_auth.py::KeyRejected`, sent as
+// `{kind: 'api_key_rejected', message, key}`): its sentence already names the vendor and the key
+// the call used, so it is shown whole and its Keys action opens that key, never a summary guessed
+// from the vendor's wording. `key` is a `voice.*` config path when the key lives in config.yaml.
+function apiKeyRejection(text: string) {
+  const detail = objectDetail(text)
+
+  if (detail?.kind !== 'api_key_rejected' || typeof detail.message !== 'string' || !detail.message.trim()) {
+    return undefined
+  }
+
+  const key = typeof detail.key === 'string' && ENV_KEY_RE.test(detail.key) ? detail.key : undefined
+
+  return {
+    action: key ? RECOVERY_ACTIONS.openKeys(key) : undefined,
+    category: 'api_key_rejected' as const,
+    message: detail.message.trim()
+  }
+}
+
+// A FastAPI `{"detail": "..."}` string, unescaped: a sentence that quotes something (`\"`) is read
+// whole instead of ending at its first quote.
+function jsonStringDetail(text: string): string | undefined {
+  const quoted = text.match(/"detail"\s*:\s*("(?:[^"\\]|\\.)+")/)?.[1]
+
+  if (!quoted) {
+    return undefined
+  }
+
+  try {
+    return JSON.parse(quoted) as string
+  } catch {
+    return undefined
+  }
+}
+
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
@@ -355,7 +405,13 @@ export function readableError(
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
+  const keyRejection = apiKeyRejection(cleaned)
+
+  if (keyRejection) {
+    return keyRejection
+  }
+
+  const rawDetail = jsonStringDetail(cleaned) ?? cleaned
   const classified = summarizeErrorMessage(rawDetail, fallback)
   const plain = classified.category === 'unclassified' ? objectDetailMessage(rawDetail) : undefined
   const detail = plain ?? rawDetail

@@ -276,6 +276,41 @@ def _runner_with_session_override(override: dict, *, last_prompt_tokens: int):
 
 
 @pytest.mark.asyncio
+async def test_status_reads_policy_usage_under_the_source_profile_off_the_loop(monkeypatch, tmp_path):
+    """A provider whose ``account_usage_policy()`` sets ``show_in_status`` is read inside the worker
+    thread under the source's profile (its plugin + login), never on the event loop."""
+    from threading import get_ident
+    from hermes_constants import get_hermes_home
+
+    runner = _runner_with_session_override(
+        {"model": "pooled-test", "provider": "acme-pooled"}, last_prompt_tokens=0,
+    )
+    runner.config.multiplex_profiles = True
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._status_egress_lines = lambda source: []
+    event = _make_event("/status")
+    loop_thread = get_ident()
+
+    def resolve(source):
+        assert source is event.source and get_ident() != loop_thread
+        return tmp_path
+
+    def section(provider):
+        assert get_ident() != loop_thread and get_hermes_home() == tmp_path
+        return ["", f"{provider} pooled allowance"]
+
+    runner._resolve_profile_home_for_source = resolve
+    monkeypatch.setattr("hermes_cli.status_report.account_usage_status_lines", section)
+    assert "acme-pooled pooled allowance" in await runner._handle_status_command(event)
+
+    def broken(provider):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr("hermes_cli.status_report.account_usage_status_lines", broken)
+    assert "pooled allowance" not in await runner._handle_status_command(event)
+
+
+@pytest.mark.asyncio
 async def test_status_command_resolves_window_of_session_only_model_switch():
     """After a session-only /model switch with no turn yet, /status must show used / window for the
     switched-to route (looked up against THAT route's endpoint, and never the default route's

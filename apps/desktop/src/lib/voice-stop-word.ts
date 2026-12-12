@@ -128,6 +128,58 @@ export function isVoiceStopCommand(
   return false
 }
 
+// Said while a task runs, these stop the TASK (the chat goes on). English only, like the defaults.
+const TASK_CANCEL_PHRASES: readonly string[] = [
+  'cancel that',
+  'cancel it',
+  'cancel the task',
+  'stop that',
+  'stop the task',
+  'never mind',
+  'nevermind',
+  'forget it',
+  'forget that',
+  'scrap that',
+  'abort',
+  'abort that'
+].map(normalize)
+
+/** True when an utterance said mid-task means "stop the task": a stop command or a cancel phrase. */
+export function isVoiceTaskCancel(transcript: string): boolean {
+  const normalized = normalize(transcript)
+
+  return (
+    isVoiceStopCommand(transcript) ||
+    TASK_CANCEL_PHRASES.includes(normalized) ||
+    TASK_CANCEL_PHRASES.includes(stripAddress(normalized))
+  )
+}
+
+// Said while a task runs, these ask how it is going: the voice answers them from the task's state,
+// they never become work. Whole utterance only (after normalize: "how's" is "how s"), English only,
+// like the cancel phrases.
+const STATUS_QUESTIONS: readonly string[] = [
+  'how far(?: along| on| in)? (?:are you|are we|is it|have you got)(?: with (?:it|that|this))?',
+  'how (?:s|is) (?:it|that|this) (?:going|coming|coming along)',
+  '(?:are you|is it) (?:done|finished|ready)',
+  '(?:any|got any) (?:update|updates|news|progress)',
+  'what (?:s|is) the (?:status|update|progress)',
+  'status(?: update| check)?',
+  '(?:are you )?still (?:working|on it|working on it)',
+  'how much longer',
+  'what s taking so long',
+  'where are you (?:at|with (?:it|that))'
+]
+
+const STATUS_QUESTION = new RegExp(
+  `^(?:(?:so|and|um|uh|okay|ok|hey|hermes) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
+)
+
+/** True when the whole utterance asks how the running task is going ("how far along are you?"). */
+export function isVoiceStatusQuestion(transcript: string): boolean {
+  return STATUS_QUESTION.test(normalize(transcript))
+}
+
 /**
  * Typed-stop interception decision for the composer: a bare stop command
  * typed while the voice conversation is live ends the conversation instead of

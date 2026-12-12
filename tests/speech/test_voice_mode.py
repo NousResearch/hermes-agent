@@ -568,6 +568,48 @@ class TestPlayAudioFile:
         mock_sd_obj.play.assert_called_once()
         mock_sd_obj.stop.assert_called_once()
 
+    @pytest.mark.platforms("posix")
+    def test_a_cut_clip_is_never_handed_to_the_next_player(self, tmp_path, monkeypatch):
+        """stop_playback() mid-clip (record key, barge-in) ends the playback: the interrupted
+        player's non-zero exit must not send the same clip on to the next candidate player."""
+        import threading
+        from speech.voice import mode
+
+        clip, replayed = tmp_path / "reply.mp3", tmp_path / "replayed"
+        clip.write_bytes(b"ID3")
+        monkeypatch.setattr(mode, "_system_player_candidates", lambda path: [
+            ["sleep", "30"], ["touch", str(replayed)]])
+        playing, register = threading.Event(), mode._set_active_playback
+
+        def _register(proc):
+            register(proc)
+            if proc is not None:
+                playing.set()
+
+        monkeypatch.setattr(mode, "_set_active_playback", _register)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(mode.play_audio_file(str(clip))), daemon=True)
+        worker.start()
+        try:
+            assert playing.wait(10), "the player never started"
+            mode.stop_playback()
+            worker.join(10)
+        finally:
+            mode.stop_playback()
+
+        assert not worker.is_alive() and result == [True]  # cut, not the 30 s clip
+        assert not replayed.exists()
+
+    @pytest.mark.platforms("linux")
+    def test_system_player_candidates_never_send_compressed_audio_to_aplay(self):
+        from speech.voice.mode import _system_player_candidates
+
+        for suffix in (".mp3", ".ogg", ".flac", ".aac"):
+            assert all(command[0] != "aplay" for command in _system_player_candidates(f"speech{suffix}"))
+        for suffix in (".wav", ".wave", ".au", ".voc"):
+            assert any(command[0] == "aplay" for command in _system_player_candidates(f"speech{suffix}"))
+
+
 # ============================================================================
 # macOS output policy (no sounddevice for OUTPUT -> avoids TCC prompt)
 # ============================================================================

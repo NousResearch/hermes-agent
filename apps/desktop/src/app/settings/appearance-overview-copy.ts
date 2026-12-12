@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale } from '@/i18n'
+import type { BundledLocale } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 
 interface AppearanceOverviewCopy {
   intro: string
@@ -118,6 +119,4 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
   }
 }
 
-export function appearanceOverviewCopy(locale: string): AppearanceOverviewCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const appearanceOverviewCopy = redesignCopy('appearanceOverview', COPY)

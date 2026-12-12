@@ -16,8 +16,10 @@ CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
 CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
-# The gateway's cap on a staged file's declared size.
-CONNECTOR_FILE_MAX_BYTES = 20 * 1024 * 1024
+CONNECTOR_FILE_STAGE_PATH = f"{CONNECTORS_PATH}/files/stage"
+CONNECTOR_FILE_MAX_BYTES = 100 * 1024 * 1024
+TREE_MAX_BYTES = 1024 ** 3
+TREE_MAX_FILES = 5000
 
 # The gateway's six-state account status (contract `CONNECTOR_CONNECTION_STATUSES`; the vendor's
 # INITIALIZING and INITIATED both arrive as `pending`). Present only once the session binds an
@@ -58,6 +60,15 @@ FILE_ERROR_FAMILIES: dict[str, ErrorFamily] = {
     "FILE_NOT_FOUND": "product",
     "FILE_TOO_LARGE": "product",
     "FILE_UPLOAD_FAILED": "backend",
+    "FILE_EMPTY": "product",
+    "FILE_CHANGED": "product",
+    "FILE_TYPE_NOT_ALLOWED": "product",
+    "TREE_TOO_LARGE": "product",
+    "FILE_SECRET_DETECTED": "product",
+    "FILE_CHECKSUM_MISMATCH": "backend",
+    "PULL_TARGET_NOT_EMPTY": "product",
+    "PULL_TARGET_NOT_ALLOWED": "product",
+    "DOWNLOAD_FAILED": "backend",
 }
 
 
@@ -88,6 +99,7 @@ class ConnectorToolSchema(_Wire):
     tool: str
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
+    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
 
 
 class ConnectorSearchResult(_Wire):
@@ -147,6 +159,62 @@ class ConnectorFileUploadResponse(_Wire):
     headers: dict[str, str] = Field(default_factory=dict)
     descriptor: ConnectorFileDescriptor
     expires_at: str = Field(alias="expiresAt")
+
+
+class _FileWire(_Wire):
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FileMode = Literal["file", "directory"]
+
+
+class StageEntry(_FileWire):
+    path: str
+    size: int = Field(ge=0, le=CONNECTOR_FILE_MAX_BYTES, strict=True)
+    sha256: Sha256
+    mimetype: str = Field(min_length=1, max_length=255)
+
+
+class ConnectorFileStageRequest(_FileWire):
+    toolkit: str
+    tool: str
+    input: str = Field(pattern="^/")
+    mode: FileMode
+    files: list[StageEntry] = Field(min_length=1, max_length=TREE_MAX_FILES)
+    total_bytes: int = Field(alias="totalBytes", ge=0, le=TREE_MAX_BYTES)
+
+
+class StageUpload(_FileWire):
+    path: str
+    sha256: Sha256
+    upload_url: str = Field(alias="uploadUrl", repr=False)
+    headers: dict[str, str] = Field(repr=False)
+
+
+class StagedTree(_FileWire):
+    kind: Literal["staged_tree"]
+    stage_id: str = Field(alias="stageId")
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class ConnectorFileStageResponse(_FileWire):
+    stage_id: str = Field(alias="stageId")
+    expires_at: str = Field(alias="expiresAt")
+    uploads: list[StageUpload] = Field(max_length=TREE_MAX_FILES)
+    present: list[Sha256] = Field(max_length=TREE_MAX_FILES)
+    descriptor: ConnectorFileDescriptor | list[ConnectorFileDescriptor] | StagedTree
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class DeliveredFile(_FileWire):
+    name: str = Field(min_length=1)
+    path: str | None = None
+    mimetype: str
+    size: int | None = Field(default=None, ge=0, strict=True)
+    sha256: Sha256 | None = None
+    url: str = Field(repr=False)
+    expires_at: str | None = Field(default=None, alias="expiresAt")
 
 
 class ConnectorToolError(_Wire):
@@ -232,6 +300,7 @@ class ConnectorExecuteSingleResult(_Wire):
     data: Any = None
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteSingleResponse(_Wire):
@@ -248,6 +317,7 @@ class ConnectorExecuteResult(_Wire):
     # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteResponse(_Wire):

@@ -229,6 +229,40 @@ export const PROVIDER_GROUPS: ProviderPrefix[] = [
   }
 ]
 
+// Prebuilt Gemini voices shared by Gemini TTS and Gemini Live voice chat.
+const GEMINI_VOICES = [
+  'Zephyr',
+  'Puck',
+  'Charon',
+  'Kore',
+  'Fenrir',
+  'Leda',
+  'Orus',
+  'Aoede',
+  'Callirrhoe',
+  'Autonoe',
+  'Enceladus',
+  'Iapetus',
+  'Umbriel',
+  'Algieba',
+  'Despina',
+  'Erinome',
+  'Algenib',
+  'Rasalgethi',
+  'Laomedeia',
+  'Achernar',
+  'Alnilam',
+  'Schedar',
+  'Gacrux',
+  'Pulcherrima',
+  'Achird',
+  'Zubenelgenubi',
+  'Vindemiatrix',
+  'Sadachbia',
+  'Sadaltager',
+  'Sulafat'
+]
+
 // Schema-side select overrides for desktop-relevant enum fields whose
 // backend schema only declares a string type.
 export const ENUM_OPTIONS: Record<string, string[]> = {
@@ -251,8 +285,17 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
-  // gpt-live branch (one full-duplex voice model delegating to Hermes).
-  'voice.voice_chat_mode': ['chained', 'gpt-live'],
+  // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
+  'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
+  'voice.elevenlabs_live.model': ['eleven_realtime_v1_mini', 'eleven_realtime_v1_max'],
+  'voice.gemini_live.model': [
+    'gemini-3.8-live',
+    'gemini-4-live',
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-latest'
+  ],
+  'voice.grok_live.voice': ['eve', 'ara', 'rex', 'sal', 'leo'],
+  'voice.gemini_live.voice': GEMINI_VOICES,
   'voice.gpt_live.voice': [
     'marin',
     'cedar',
@@ -299,38 +342,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   ],
   'tts.gemini.model': ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'],
   // Gemini TTS prebuilt voice set.
-  'tts.gemini.voice': [
-    'Zephyr',
-    'Puck',
-    'Charon',
-    'Kore',
-    'Fenrir',
-    'Leda',
-    'Orus',
-    'Aoede',
-    'Callirrhoe',
-    'Autonoe',
-    'Enceladus',
-    'Iapetus',
-    'Umbriel',
-    'Algieba',
-    'Despina',
-    'Erinome',
-    'Algenib',
-    'Rasalgethi',
-    'Laomedeia',
-    'Achernar',
-    'Alnilam',
-    'Schedar',
-    'Gacrux',
-    'Pulcherrima',
-    'Achird',
-    'Zubenelgenubi',
-    'Vindemiatrix',
-    'Sadachbia',
-    'Sadaltager',
-    'Sulafat'
-  ],
+  'tts.gemini.voice': GEMINI_VOICES,
   'tts.xai.voice_id': ['eve'],
   'tts.minimax.model': ['speech-02-hd', 'speech-02-turbo'],
   'tts.mistral.model': ['voxtral-mini-tts-2603'],
@@ -392,6 +404,11 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
   'voice.gpt_live.voice',
+  'voice.grok_live.model',
+  'voice.grok_live.voice',
+  'voice.gemini_live.model',
+  'voice.gemini_live.voice',
+  'voice.elevenlabs_live.voice',
   'tts.openai.model',
   'tts.openai.voice',
   'tts.elevenlabs.voice_id',
@@ -479,11 +496,32 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   },
   voice: {
     maxRecordingSeconds: 'Max Recording Length',
+    clientDirect: 'Call Voice Providers Directly',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
+    instructions: 'Voice Instructions',
+    conciseResponses: 'Short Spoken Replies',
+    greeting: 'Greet on Connect',
     gptLive: {
       voice: 'GPT-Live Voice',
       instructions: 'GPT-Live Persona'
+    },
+    grokLive: {
+      model: 'Grok Voice Model',
+      voice: 'Grok Voice Voice',
+      instructions: 'Grok Voice Persona'
+    },
+    elevenlabsLive: {
+      model: 'ElevenLabs Realtime Model',
+      voice: 'ElevenLabs Realtime Voice',
+      instructions: 'ElevenLabs Realtime Persona'
+    },
+    geminiLive: {
+      model: 'Gemini Live Model',
+      voice: 'Gemini Live Voice',
+      instructions: 'Gemini Live Persona',
+      googleSearch: 'Gemini Live Google Search',
+      turnDetection: 'Gemini Live Turn Detection'
     }
   },
   stt: {
@@ -669,13 +707,39 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     }
   },
   voice: {
+    clientDirect:
+      'When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend\'s settings and key, instead of passing audio through the backend. Off relays all audio through the backend.',
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — any model you have selected answers with the full toolset. Needs an OpenAI API key; the voice layer bills $0.05 per minute.',
+      'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
+    greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
+    instructions:
+      'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',
+    conciseResponses:
+      'Ask for a few short, speakable sentences (no tables or code blocks) when the reply will be read aloud. Turn off to treat dictation like typed input.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    grokLive: {
+      model: 'xAI realtime voice model used for full-duplex voice chat.',
+      voice: 'Voice for Grok Voice mode.',
+      instructions:
+        'Extra sentences for the Grok Voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    elevenlabsLive: {
+      model: 'ElevenLabs Realtime model: Mini is the fastest and cheapest, Max reasons before it answers.',
+      voice: 'Voice for ElevenLabs Realtime mode (an ElevenLabs Realtime voice name).',
+      instructions: 'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    geminiLive: {
+      model: 'Gemini Live native-audio model used for full-duplex voice chat.',
+      voice: 'Voice for Gemini Live mode.',
+      instructions:
+        'Extra sentences for the Gemini Live voice persona (tone, pace, language). Hermes keeps its own system prompt.',
+      googleSearch: 'Let Gemini Live answer current questions with its own Google Search instead of asking Hermes.',
+      turnDetection: 'Voice activity detection sensitivity for Gemini Live turns.'
     }
   },
   tts: {
@@ -797,8 +861,22 @@ export const SECTIONS: DesktopConfigSection[] = [
     icon: Mic,
     keys: [
       'voice.voice_chat_mode',
+      'voice.greeting',
+      'voice.instructions',
+      'voice.concise_responses',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
+      'voice.grok_live.model',
+      'voice.grok_live.voice',
+      'voice.grok_live.instructions',
+      'voice.gemini_live.model',
+      'voice.gemini_live.voice',
+      'voice.gemini_live.instructions',
+      'voice.gemini_live.google_search',
+      'voice.gemini_live.turn_detection',
+      'voice.elevenlabs_live.model',
+      'voice.elevenlabs_live.voice',
+      'voice.elevenlabs_live.instructions',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',

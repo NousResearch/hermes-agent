@@ -1810,7 +1810,8 @@ def _plugins_update(rid, params):
         return _err(rid, 4021, result.get("error") or "update failed")
     payload = {"ok": True, "unchanged": bool(result.get("unchanged")), "name": result.get("name") or name,
                "warnings": list(result.get("warnings") or []),
-               **{k: result[k] for k in ("sha", "gateway_reloaded", "activation", "restart_required") if k in result}}
+               **{k: result[k] for k in ("sha", "gateway_reloaded", "platforms_restarted", "activation", "restart_required")
+                  if k in result}}
     if result.get("unchanged"):
         return _ok(rid, payload)
     return _ok(rid, _with_activation(payload, payload["name"]))
@@ -1886,7 +1887,9 @@ def _plugins_auto_update(rid, params):
 def _plugins_check(rid, params):
     """Read-only update check; records results and returns refreshed rows."""
     cadence, pdir = _tools_mod("hermes_cli.plugins_cadence"), _tools_mod("hermes_cli.plugins_cmd")._plugins_dir()
-    checked, results = cadence.snapshot_installs(pdir), _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
+    checked = cadence.snapshot_installs(pdir)
+    with _tools_mod("hermes_cli.plugin_catalog").refresh_catalog_once():
+        results = _tools_mod("hermes_cli.plugins_updates").run_checks(pdir, include_pip=False)
     cadence.record_check_results(results, checked)
     return _ok(rid, {"check_results": [r.to_json() for r in results], "plugins": _plugin_rows()})
 

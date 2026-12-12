@@ -171,10 +171,17 @@ async def attach_file(connection, ref, params):
         return server._stage_session_file_attachment(
             session, raw_path=params.get('path', ''), data_url=params.get('data_url', ''),
             name=params.get('name', ''))
+    from tui_gateway.prompt_attachments import AttachmentReadPermissionError
     try:
         stored, uploaded = await asyncio.to_thread(stage)
     except (ValueError, OverflowError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
+    except AttachmentReadPermissionError as exc:
+        raise AuthorityRefusal(
+            'permission_denied',
+            field='path',
+            detail='gateway cannot read the attached file (permission denied)',
+        ) from exc
     except OSError as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
     ref_path = server._attachment_ref_path(session, stored)

@@ -8,8 +8,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
-  useState
+  useRef
 } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
@@ -74,6 +73,7 @@ import { HelpHint } from './help-hint'
 import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
+import { useComposerComposing } from './hooks/use-composer-composing'
 import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
@@ -294,8 +294,8 @@ function useEditorBlurComposition({
   activeQueueSessionKey,
   clearComposing,
   closeTrigger,
-  composingRef,
   editorRevisionRef,
+  endComposition,
   flushEditorToDraft,
   inputDisabled,
   setComposing,
@@ -304,8 +304,8 @@ function useEditorBlurComposition({
   activeQueueSessionKey: string | null
   clearComposing: () => void
   closeTrigger: () => void
-  composingRef: { current: boolean }
   editorRevisionRef: { current: number }
+  endComposition: (editor: HTMLElement) => void
   flushEditorToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
@@ -358,7 +358,7 @@ function useEditorBlurComposition({
       }, 80)
     },
     onCompositionEnd: (event: CompositionEvent<HTMLDivElement>) => {
-      clearComposing()
+      endComposition(event.currentTarget)
       if (event.data) {
         editorRevisionRef.current += 1
       }
@@ -373,7 +373,6 @@ function useEditorBlurComposition({
       flushEditorToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
-      composingRef.current = true
       setComposing(true)
 
       // Input events are skipped for the rest of the composition, so
@@ -540,15 +539,9 @@ export function ChatBar({
   // this ref (to suppress its stash while editing a queued prompt) and the queue
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
-  const composingRef = useRef(false) // true during IME composition (CJK input)
   const editorRevisionRef = useRef(0)
-  // Reactive mirror of `composingRef`: the Portal placeholder is a React
-  // overlay, so only a state update can take it down.
-  const [composing, setComposing] = useState(false)
-  const clearComposing = useCallback(() => {
-    composingRef.current = false
-    setComposing(false)
-  }, [])
+  // IME composition (CJK input): a ref for the sync guards, a reactive flag for the Portal hint.
+  const { clearComposing, composing, composingRef, endComposition, setComposing } = useComposerComposing()
 
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
@@ -1379,6 +1372,8 @@ export function ChatBar({
     maxRecordingSeconds,
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
+    onSteer,
+    onSteerHidden,
     onSubmit,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
@@ -1480,8 +1475,8 @@ export function ChatBar({
     activeQueueSessionKey,
     clearComposing,
     closeTrigger,
-    composingRef,
     editorRevisionRef,
+    endComposition,
     flushEditorToDraft,
     inputDisabled,
     setComposing,

@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import wave
+import weakref
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -982,6 +983,10 @@ _active_playback: Optional[subprocess.Popen] = None  # so stop_playback can inte
 _playback_lock = threading.Lock()
 
 
+# Players stop_playback() terminated: their non-zero exit is a cut, not a playback failure.
+_cut_playbacks: "weakref.WeakSet[subprocess.Popen]" = weakref.WeakSet()
+
+
 def _set_active_playback(proc) -> None:
     global _active_playback
     with _playback_lock:
@@ -996,6 +1001,7 @@ def stop_playback() -> None:
         _active_playback = None
     if proc and proc.poll() is None:
         with suppress(Exception):
+            _cut_playbacks.add(proc)  # a cut clip is done: never hand it to the next player
             proc.terminate()
             logger.info("Audio playback interrupted")
     with suppress(Exception):  # also stop sounddevice playback if active
@@ -1082,6 +1088,11 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
         return None  # WSL path resolution failed; fall through to ffplay/aplay
 
 
+def _aplay_supports_file(file_path: str) -> bool:
+    """Return whether bare ``aplay <file>`` can decode this container."""
+    return Path(file_path).suffix.lower() in {".au", ".voc", ".wav", ".wave"}
+
+
 def _system_player_candidates(file_path: str) -> list[list[str]]:
     """Ordered system-player commands for this platform."""
     system = platform.system()
@@ -1090,7 +1101,7 @@ def _system_player_candidates(file_path: str) -> list[list[str]]:
     if ps_cmd:
         players.append(ps_cmd)
     players.append(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", file_path])
-    if system == "Linux":
+    if system == "Linux" and _aplay_supports_file(file_path):
         players.append(["aplay", "-q", file_path])
     return players
 
@@ -1107,7 +1118,9 @@ def _run_system_player(cmd: list[str]) -> bool:
         _set_active_playback(proc)
         proc.wait(timeout=300)
         rc = proc.returncode
-        if rc == 0:
+        # An interrupted player exits non-zero; falling through then replayed the cut clip in the
+        # next player (aplay on Linux: compressed speech as seconds of full-scale static, #141320).
+        if rc == 0 or proc in _cut_playbacks:
             return True
         # e.g. WSL ffplay/aplay with no audio device — fall through to the next player.
         logger.debug("System player %s exited with code %d, trying next", cmd[0], rc)

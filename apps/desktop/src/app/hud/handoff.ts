@@ -42,7 +42,7 @@ const TILE_TARGET_PREFIX = 'tile:'
  * session id.
  */
 export function hudTargetSessionId(): null | string {
-  const target = getActiveComposer()
+  const target = getActiveComposer('hud')
   const tile = target.startsWith(TILE_TARGET_PREFIX) ? target.slice(TILE_TARGET_PREFIX.length) : null
 
   return tile || $selectedStoredSessionId.get()

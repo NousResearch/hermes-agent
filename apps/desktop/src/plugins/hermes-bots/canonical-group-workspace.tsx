@@ -23,6 +23,7 @@ import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
 import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
 import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
+import { useRoomComposerClaim } from './room-composer-claim'
 import { useRoomEscapeStop } from './room-escape-stop'
 import { retainRouteSocket } from './route-lease'
 
@@ -219,6 +220,24 @@ export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onRep
 }) {
   // Remount on identity changes: old polls and pending confirmations never cross rooms.
   return <CanonicalRoomView binding={binding} key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId])} onBack={onBack} onReplaced={onReplaced} paneId={paneId} visible={visible} />
+}
+
+
+/** Above the room's composer: the reply chip and, while the mic is open, the dictation strip. */
+function roomComposerAbove({ dictation, labels, onCancelReply, reply }: {
+  dictation: sdk.SurfaceDictation
+  labels: { cancelReply: string; replyingTo: string }
+  onCancelReply: () => void
+  reply: { name: string; quote: string } | null
+}) {
+  const recording = dictation.status !== 'idle'
+
+  if (!reply && !recording) {return null}
+
+  return <>
+    {reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })} onCancel={onCancelReply} quote={reply.quote} />}
+    {recording && <sdk.DictationStrip activity={dictation.activity} cancel={dictation.cancel} onStop={dictation.dictate} onStopAndSend={dictation.stopAndSend} />}
+  </>
 }
 
 function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced, paneId }: {
@@ -794,8 +813,19 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const roomWorking = working || !!sending.current || stopping
   const canStopRoom = !!driver && offersGroupSafetyMethod(methods, 'groups.stop')
   const roomSurface = useRef<HTMLElement>(null)
+  const dictation = useRoomComposerClaim(roomSurface, {
+    composer: composerInput,
+    draft,
+    locked: composerLocked,
+    send,
+    setDraft,
+    target: `group-room:${canonicalGroupKey(binding, binding.roomId)}`,
+    upload: files => uploader.current?.upload(files),
+    uploads: offersGroupMethod(methods, 'groups.attachment.upload')
+  })
   useRoomEscapeStop(roomSurface, composerInput, {
     canStop: visible && canStopRoom && roomWorking && !stopping,
+    dictating: dictation.status === 'recording',
     needsYou: !!driver?.pending_actions?.length,
     onStop: () => void stop()
   })
@@ -861,8 +891,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
       <div className="px-4">
       <RoomComposer
-        above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
-          onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
+        above={roomComposerAbove({ dictation, labels, onCancelReply: () => { draftThread.current = undefined; setReply(null) }, reply })}
         attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={composerLocked} downloads={offersGroupMethod(methods, 'groups.attachment.download')} onChange={setAttachments} onUploadingChange={setUploading} ref={uploader} uploads={offersGroupMethod(methods, 'groups.attachment.upload')} />}
         canSend={canSend}
         className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"

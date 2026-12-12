@@ -1,0 +1,126 @@
+import { type ActiveComposerClaim, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
+
+import { focusComposerEnd } from './group-chat-parts'
+
+type InsertMode = Parameters<NonNullable<ActiveComposerClaim['insert']>>[1]
+
+/** Text into the room's plain-text draft the way the chat composer places it: a block on its
+ *  own line, inline after a space, a prefix in front. */
+export function insertIntoRoomDraft(draft: string, text: string, mode: InsertMode): string {
+  if (!draft) {
+    return text
+  }
+
+  if (mode === 'prefix') {
+    return `${text} ${draft}`
+  }
+
+  const separator = mode === 'block' ? '\n' : /\s$/.test(draft) ? '' : ' '
+
+  return `${draft}${separator}${text}`
+}
+
+interface RoomComposerClaim {
+  composer: RefObject<HTMLTextAreaElement | null>
+  draft: string
+  /** The composer takes no input right now (restoring, sending, a held send). */
+  locked: boolean
+  /** Send the draft (the strip's stop-and-send). */
+  send: () => void
+  setDraft: Dispatch<SetStateAction<string>>
+  target: string
+  /** Image pastes go through the room's upload when the room offers uploads. */
+  upload: (files: File[]) => void
+  uploads: boolean
+}
+
+// While the composer is locked these go on to the chat beside the room instead of nowhere.
+const NEEDS_UNLOCKED = new Set(['attachImages', 'dictation', 'insert'])
+
+/**
+ * The group room holds the app's active-composer key while the user works in it (a click or focus
+ * inside claims it, one elsewhere hands it back), so a busy chat beside it in a split does not stop
+ * on Escape there (#168618). Everything aimed at the active composer acts on the room's composer:
+ * focus and type-to-focus, plugin inserts and drafts, pasted images (when the room uploads) and the
+ * dictation key, whose transcript lands in the draft. Returns the dictation for its strip.
+ */
+export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, room: RoomComposerClaim) {
+  const draft = useRef(room.draft)
+  draft.current = room.draft
+  const { composer, locked, setDraft, upload, uploads } = room
+  const focusEnd = () => focusComposerEnd(composer)
+
+  const place = (text: string, mode: InsertMode) => {
+    setDraft(value => insertIntoRoomDraft(value, text, mode))
+    focusEnd()
+  }
+
+  // Stop-and-send sends once the transcript is in the draft (the next render), not the stale one.
+  const sendNext = useRef(false)
+  const send = useRef(room.send)
+  send.current = room.send
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- send-after-commit token, not an atom mirror
+  useEffect(() => {
+    if (sendNext.current) {
+      sendNext.current = false
+      send.current()
+    }
+  }, [room.draft])
+
+  // A settled transcript is what the user said: it lands even if a send locked the input meanwhile.
+  const dictation = useSurfaceDictation({
+    focusInput: focusEnd,
+    onTranscript: text => place(text, 'inline'),
+    onTranscriptAndSend: text => {
+      if (!text.trim()) {
+        send.current()
+
+        return
+      }
+
+      sendNext.current = true
+      place(text, 'inline')
+    }
+  })
+
+  useActiveComposerClaim(surface, {
+    attachImages: uploads ? (blobs => upload(blobs.map(blob => new File([blob], 'pasted-image', { type: blob.type })))) : undefined,
+    // A take in progress keeps the dictation key, so the same key stops it.
+    available: feature => !locked || !NEEDS_UNLOCKED.has(feature) || (feature === 'dictation' && dictation.status !== 'idle'),
+    dictate: dictation.dictate,
+    draft: {
+      read: () => draft.current,
+      write: text => {
+        if (locked) {
+          return false
+        }
+
+        setDraft(text)
+
+        return true
+      }
+    },
+    escape: true,
+    focus: typeChar => {
+      if (typeChar && !locked) {
+        setDraft(value => value + typeChar)
+      }
+
+      focusEnd()
+    },
+    insert: (text, mode) => {
+      if (locked) {
+        return false
+      }
+
+      place(text, mode)
+
+      return true
+    },
+    target: room.target
+  })
+
+  return dictation
+}

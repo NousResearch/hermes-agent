@@ -147,6 +147,7 @@ class MigrationResult:
     removed_services: tuple[str, ...] = ()
     reregistered_services: tuple[str, ...] = ()
     removed_shims: tuple[str, ...] = ()
+    repointed_profile_wrappers: tuple[str, ...] = ()
     removed_gui_leftovers: tuple[str, ...] = ()
     removed_runtime_trees: tuple[str, ...] = ()
     pruned_config_keys: tuple[str, ...] = ()
@@ -165,6 +166,7 @@ class MigrationResult:
             "removed_services": list(self.removed_services),
             "reregistered_services": list(self.reregistered_services),
             "removed_shims": list(self.removed_shims),
+            "repointed_profile_wrappers": list(self.repointed_profile_wrappers),
             "removed_gui_leftovers": list(self.removed_gui_leftovers),
             "removed_runtime_trees": list(self.removed_runtime_trees),
             "pruned_config_keys": list(self.pruned_config_keys),

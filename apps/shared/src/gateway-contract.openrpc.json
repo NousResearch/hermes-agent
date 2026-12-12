@@ -52679,10 +52679,17 @@
       },
       "VoiceTtsParams": {
         "additionalProperties": false,
+        "description": "``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off).",
         "properties": {
           "text": {
+            "default": "",
             "title": "Text",
             "type": "string"
+          },
+          "stop": {
+            "default": false,
+            "title": "Stop",
+            "type": "boolean"
           },
           "profile": {
             "anyOf": [
@@ -52697,9 +52704,6 @@
             "title": "Profile"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "VoiceTtsParams",
         "type": "object"
       },

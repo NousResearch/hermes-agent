@@ -2283,6 +2283,8 @@
   "settings.fieldLabels.desktop.repoScanExcludePaths": ["ar"],
   "settings.fieldLabels.desktop.repoScanRoots": ["ar"],
   "settings.fieldLabels.stt.deepinfra.model": ["pl"],
+  "settings.fieldLabels.stt.gemini.mode": ["ar","de","es","fr","ja","pl","ru","zh","zh-hant"],
+  "settings.fieldLabels.stt.gemini.model": ["ar","de","es","fr","ja","pl","ru","zh","zh-hant"],
   "settings.fieldLabels.stt.language": ["pl"],
   "settings.fieldLabels.stt.openai.streamingModel": ["pl"],
   "settings.fieldLabels.stt.streaming": ["pl"],

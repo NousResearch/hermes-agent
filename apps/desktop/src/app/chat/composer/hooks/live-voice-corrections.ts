@@ -1,5 +1,5 @@
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
-import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
  * What a live voice call does with the user's corrections to the task Hermes is on: which answer a
@@ -107,10 +107,13 @@ export class LiveVoiceCorrections {
 
   /** Words the voice did not hand off belong to the task while it is open (Hermes on it, or its
    *  result not said yet), when they broke into its result, or when the voice answered them with
-   *  a promise of work; anything else the voice handled itself. A judgement newer speech or a newer
-   *  delegation overtook while it waited for the voice's reply is dropped: that reply answers them. */
+   *  a promise of work; anything else the voice handled itself, a status question included. A
+   *  judgement newer speech or a newer delegation overtook while it waited for the voice's reply is
+   *  dropped: that reply answers them. */
   async concernsTask(text: string, view: AsideView): Promise<boolean> {
-    if (text.split(/\s+/).filter(Boolean).length < ASIDE_MIN_WORDS || isVoiceStopCommand(text)) {
+    const words = text.split(/\s+/).filter(Boolean).length
+
+    if (words < ASIDE_MIN_WORDS || isVoiceStopCommand(text) || isVoiceStatusQuestion(text)) {
       return false
     }
 

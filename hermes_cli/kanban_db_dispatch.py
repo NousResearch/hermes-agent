@@ -28,6 +28,13 @@ from typing import TYPE_CHECKING
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
+from hermes_cli.kanban_lane_skills import (
+    apply_review_lane_skill,
+    review_lane_gate,
+    review_lane_parks,
+    review_lane_spawnable,
+    review_skill_missing_policy,
+)
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -57,17 +64,10 @@ DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes
 
 @dataclass
 class DispatchResult:
-    """Outcome of a single ``dispatch`` pass.
-
-    ``kanban.default_assignee`` applied this tick before spawning (#27145). Surfaces the auto-assignment to
-    telemetry / CLI / dashboard so the operator can see when the dispatcher is acting on the fallback rule
-    ``kanban.max_in_progress_per_profile`` (#21582). Each entry is ``(task_id, assignee,
-    current_running_count)``. NOT an operator-actionable failure — the task will be picked up on a
-    subsequent tick when the assignee has capacity. Separate bucket so telemetry / dashboards can show "this
-    profile is busy" vs
-    the board's dispatch lock (issue #35240). A losing dispatcher does no DB writes this tick — the lock
-    holder is making progress on the same board. This is the steady-state signal that a single-writer guard
-    is
+    """Outcome of a single ``dispatch`` pass: what it reclaimed, promoted, spawned and skipped, with a
+    bucket per skip reason so telemetry, the CLI and the dashboard can tell "busy", "blocked" and
+    "not work this host may claim" (``skipped_locked``, #35240, is the last: a losing dispatcher does
+    no DB writes, the lock holder is progressing on the same board).
     """
 
     reclaimed: int = 0
@@ -96,6 +96,8 @@ class DispatchResult:
     """``(task_id, assignee, current_running_count)`` deferred because the
     assignee is at ``kanban.max_in_progress_per_profile``. Picked up on a later
     tick; separate bucket so dashboards show "profile busy" vs "stuck"."""
+    skipped_review_skill_unavailable: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(task_id, assignee, reason)`` parked: the assignee cannot load the lane skill."""
     crashed: list[str] = field(default_factory=list)
     """Task ids reclaimed because their worker PID disappeared."""
     auto_blocked: list[str] = field(default_factory=list)
@@ -1644,8 +1646,9 @@ def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
 
 
 def has_spawnable_review(conn: sqlite3.Connection) -> bool:
-    """:func:`has_spawnable_ready` for the review column."""
-    return _has_spawnable(conn, "review")
+    """:func:`has_spawnable_ready` for the review column, minus the cards the review-skill gate parks."""
+    profile_exists = _profile_exists_fn()
+    return True if profile_exists is None else review_lane_spawnable(conn, profile_exists)
 
 
 def review_dispatch_enabled() -> bool:
@@ -1948,6 +1951,10 @@ def _dispatch_lane_task(
         if per_profile_cap is not None and name:
             per_profile_running[name] = per_profile_running.get(name, 0) + 1
 
+    decision = review_lane_gate(conn, lane=lane, task_id=task_id, assignee=assignee,
+                                result=result, dry_run=dry_run)
+    if decision.parked:  # policy "skip": leave it in review for a human, named on the card
+        return False
     if dry_run:
         result.spawned.append((task_id, assignee, ""))
         _count_spawn(assignee)
@@ -1973,10 +1980,8 @@ def _dispatch_lane_task(
     if claimed.workspace_kind == "worktree":
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
-    if lane == "review":
-        # Force-load sdlc-review; the kanban lifecycle is already in every
-        # worker's system prompt via KANBAN_GUIDANCE.
-        claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
+    if lane == "review":  # the kanban lifecycle is already in every worker's prompt (KANBAN_GUIDANCE)
+        claimed.skills = apply_review_lane_skill(conn, claimed, verdict=decision.verdict)
     try:
         pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
         if pid:
@@ -2113,19 +2118,23 @@ def _any_spawnable_review(
 
     Unimportable profiles fail open only when no allowlist is set. A
     review row that :func:`_dispatch_lane_task` would refuse this tick — its
-    assignee already at the per-profile cap, or respawn-guarded — cannot
-    consume the reservation, so it must not withhold capacity from an
-    otherwise ready task (one such row would pin ``ready_budget`` to 0).
+    assignee already at the per-profile cap, respawn-guarded, or parked by the
+    review-skill gate — cannot consume the reservation, so it must not withhold
+    capacity from an otherwise ready task (one such row would pin
+    ``ready_budget`` to 0).
     """
     if not review_rows:
         return False
     profile_exists = _profile_exists_fn()
     running = per_profile_running or {}
+    policy = review_skill_missing_policy()
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
             continue
         if profile_exists is not None and not profile_exists(assignee):
+            continue
+        if review_lane_parks(assignee, policy=policy):
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue

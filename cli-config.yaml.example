@@ -417,6 +417,10 @@ model:
 # Disable this only when every review is performed manually from the dashboard.
 kanban:
   review_dispatch: true
+  # When the reviewer profile cannot load sdlc-review: "skip" (default) leaves
+  # the card in review for a human and records one review_skill_unavailable
+  # event; "run" claims it anyway and reviews without the skill, named on the card.
+  review_skill_missing: skip
 
 # =============================================================================
 # Terminal Tool Configuration

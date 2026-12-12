@@ -43,7 +43,15 @@ param(
     [int]$MeteredWarningTimeoutSec = 20,
     # How long to wait for the app processes to exit after the click. NEW is published after
     # OLD's chat, so the app stages it after the check and only then quits (arm64: ~3.5 min).
-    [int]$ExitTimeoutSec = 420
+    [int]$ExitTimeoutSec = 420,
+    # An OLD without the package-update drain (#168133): once the app has quit, stop the gateway
+    # still holding OLD's package (windows-old-gateway-stop.ps1), then confirm App Installer.
+    [switch]$StopOldGatewayAfterExit,
+    [string]$OldInstallLocation = '',
+    [string]$OldStampPath = '',
+    [string]$OldManifestPath = '',
+    [string]$OldIdentity = '',
+    [string]$OldVersion = ''
 )
 
 $ErrorActionPreference = "Stop"
@@ -123,6 +131,79 @@ if ($clicks.Count -eq 0) {
 }
 $clicked = @{ Name = $clicks[-1] }
 Write-Host "  [uia] in-app update trigger clicked: $($clicks -join ' -> ')"
+
+# 2'. an OLD without the drain: wait for the app to quit, stop its gateway, then confirm ------
+#
+# OLD's relaunch waiter (apps/desktop/scripts/update-relaunch-waiter.ps1 at v1.0.0..v1.0.2) polls
+# for the app to exit every 500 ms, tries the staged registration 5 times 1 s apart while it
+# fails with 0x80073D02, then opens the App Installer descriptor and waits up to 900 s for the
+# version to change before it launches NEW. A user's `hermes gateway stop` cannot beat those ~5 s,
+# so the stop lands in the App Installer window's wait, and Install there completes the update.
+
+function Close-CliLaunchPrompt {
+    # A CLI launched with NEW in the feed waits behind App Installer's "Open now / Finish
+    # updating" prompt; once the gateway is stopped another way, that launch is not wanted.
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $ids = @(Get-Process -Name 'AppInstaller' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $hit = if ($ids.Count) { Find-WindowButton -Root $root -ProcessIds $ids -Patterns @('^Open [Nn]ow$') } else { $null }
+    if (-not $hit) { return $false }
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $window = $hit.Element
+    while ($true) {
+        $parent = $walker.GetParent($window)
+        if (-not $parent -or [System.Windows.Automation.Automation]::Compare($parent, $root)) { break }
+        $window = $parent
+    }
+    $pattern = $null
+    if (-not $window.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$pattern)) { return $false }
+    $pattern.Close()
+    return $true
+}
+
+if ($StopOldGatewayAfterExit) {
+    Write-Host "[uia] waiting for $ProcessName to quit before stopping OLD's gateway (up to ${ExitTimeoutSec}s) ..."
+    $eDeadline = (Get-Date).AddSeconds($ExitTimeoutSec)
+    while ((Get-AppPids).Count -gt 0 -and (Get-Date) -lt $eDeadline) { Start-Sleep -Milliseconds 500 }
+    if ((Get-AppPids).Count -gt 0) {
+        Save-Shot "zz-app-never-exited"
+        throw "the $ProcessName process never exited after the update trigger ($ExitTimeoutSec s)"
+    }
+    Save-Shot "04-app-exited"
+    Write-Host "  [uia] OLD app quit for the package swap"
+    # Electron's helpers and the app's backend exit just after the main process.
+    Start-Sleep -Seconds 3
+    $stamp = Get-Content -Raw -LiteralPath $OldStampPath | ConvertFrom-Json
+    $gatewayStop = & (Join-Path $PSScriptRoot 'windows-old-gateway-stop.ps1') -Mode Stop -OldInstallLocation $OldInstallLocation `
+        -Stamp $stamp -Manifest ([xml](Get-Content -Raw -LiteralPath $OldManifestPath)) -ProofDir $ProofDir
+    Save-Shot "05-old-gateway-stopped"
+    if ($gatewayStop -eq 'kill' -and (Close-CliLaunchPrompt)) {
+        Write-Host "  [uia] closed App Installer's prompt that held OLD's CLI launch"
+        Save-Shot "05b-cli-prompt-closed"
+    }
+    $current = Get-AppxPackage -Name $OldIdentity | Select-Object -First 1
+    $pressed = @()
+    if ($current -and $current.Version.ToString() -cne $OldVersion) {
+        $completion = 'waiter-retry'
+    } else {
+        Write-Host "[uia] watching for the App Installer window OLD's waiter opened (up to ${ConfirmTimeoutSec}s) ..."
+        $pressed = @(Confirm-AppInstallerPrompt -Root ([System.Windows.Automation.AutomationElement]::RootElement) `
+            -GetProcessIds { Get-Process -Name "AppInstaller" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } } `
+            -PromptTimeoutSec $ConfirmTimeoutSec -WarningTimeoutSec $MeteredWarningTimeoutSec -Press {
+                param($hit)
+                Save-Shot $(if ($hit.Name -eq 'Yes') { "06-appinstaller-metered-warning" } else { "06-appinstaller-install" })
+                Write-Host "  [uia] App Installer window: clicking '$($hit.Name)'"
+                Invoke-Button $hit.Element
+            })
+        $completion = if ($pressed.Count) { 'appinstaller-install' } else { 'none' }
+    }
+    Write-Host "::notice title=OLD update route::gateway stop: $gatewayStop; update completed through: $completion"
+    Save-Shot "07-after-confirm"
+    @{ ok = ($completion -ne 'none'); clicked = $clicked.Name; clicks = $clicks; appInstallerConfirmed = ($pressed.Count -gt 0); appInstallerPressed = $pressed;
+       exited = $true; gatewayStop = $gatewayStop; completion = $completion } |
+        ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+    if ($completion -eq 'none') { throw "OLD's waiter neither registered NEW nor opened an App Installer window to Install from" }
+    exit 0
+}
 
 # 2. the OS App Installer confirmation, if the OS shows one -------------------
 

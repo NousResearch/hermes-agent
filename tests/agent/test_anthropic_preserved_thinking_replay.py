@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.anthropic_message_convert import convert_messages_to_anthropic
-from agent.message_sanitization import stale_thinking_reaches_wire
+from agent.message_sanitization import _anthropic_thinking_fate, stale_thinking_reaches_wire
 from agent.model_metadata import estimate_tokens_rough
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
@@ -414,3 +414,55 @@ def test_a_resumed_compressor_prices_no_stored_rejected_thinking_in_its_tail(tmp
         return compressor._walk_tail_budget(history, 0, 10**9, 0, cut_at_break=False)[1]
 
     assert tail_tokens(8000) == tail_tokens(1)
+
+
+def _tool_turn(sig, call_ids):
+    return {
+        "role": "assistant",
+        "content": "",
+        "reasoning_details": [{"type": "thinking", "thinking": f"thought-{sig}", "signature": sig}],
+        "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": "search", "arguments": "{}"}}
+            for call_id in call_ids
+        ],
+    }
+
+
+def _tool_result(call_id):
+    return {"role": "tool", "tool_call_id": call_id, "content": f"result-{call_id}"}
+
+
+_CONTINUE = {"role": "user", "content": "continue"}
+# case -> rows after the tool-calling turn
+_TOOL_RESULT_ADJACENCY = {
+    "parallel_results_reversed": [_tool_result("b"), _tool_result("a"), _CONTINUE],
+    "one_result_missing": [_tool_result("a"), _CONTINUE],
+    "result_after_user_row": [
+        _tool_result("a"),
+        {"role": "user", "content": "interrupt"},
+        _tool_result("b"),
+        {"role": "assistant", "content": "ok"},
+        _CONTINUE,
+    ],
+    # The last result is the last row: the scan must reach the end of the history.
+    "results_end_history": [_tool_result("a"), _tool_result("b")],
+}
+
+
+@pytest.mark.parametrize("case", list(_TOOL_RESULT_ADJACENCY))
+def test_thinking_fate_matches_the_converter_on_tool_result_adjacency(case):
+    """Invariant: the estimator's fate for a tool-calling turn agrees with the converter. Only
+    tool rows directly after the call count; a result past the first non-tool row is orphaned,
+    so the converter strips its tool_use and the turn's signed thinking does not ship."""
+    history = [
+        {"role": "user", "content": "Q"},
+        _tool_turn("sig_tools", ["a", "b"]),
+        *_TOOL_RESULT_ADJACENCY[case],
+    ]
+    wire = convert_messages_to_anthropic(history, base_url=ANTHROPIC[1], model="claude-opus-4-6")[1]
+    tool_turn = next(m for m in wire if m["role"] == "assistant")
+    signed_thinking_ships = any(
+        block.get("signature") for block in _thinking_blocks([tool_turn]) if block.get("type") == "thinking"
+    )
+
+    assert (_anthropic_thinking_fate(history)[1] == "keep") is signed_thinking_ships

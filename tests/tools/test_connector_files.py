@@ -153,6 +153,33 @@ def test_a_local_path_is_staged_put_to_storage_and_sent_as_the_descriptor(tmp_pa
     assert put.headers["content-type"] == "application/pdf" and "authorization" not in put.headers
 
 
+def test_parallel_uploads_keep_the_calling_profile(tmp_path):
+    from threading import Barrier
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.connectors.gateway.file_storage import scan, upload_files
+    from tools.connectors.gateway.wire import StageUpload
+
+    barrier = Barrier(2, timeout=5)
+    profile = tmp_path / "selected"
+
+    def receive(request):
+        barrier.wait()
+        assert get_hermes_home() == profile
+        return httpx.Response(200)
+
+    folder = tmp_path / "reports"
+    for name in ("one", "two"):
+        _pdf(folder / f"{name}.pdf", f"%PDF-{name}".encode())
+    source = scan(folder, "directory")
+    uploads = [StageUpload(path=f.path, sha256=f.sha256, uploadUrl=UPLOAD_URL, headers={}) for f in source.files]
+    storage = httpx.MockTransport(receive)
+    token = set_hermes_home_override(profile)
+    try:
+        upload_files(_client(Gateway(), storage), source, uploads)
+    finally:
+        reset_hermes_home_override(token)
+
+
 def test_every_path_in_an_array_input_is_staged_and_the_cache_spares_a_second_lookup(tmp_path):
     gateway, storage = Gateway(), Storage()
     paths = [str(_pdf(tmp_path / "a.pdf")), str(_pdf(tmp_path / "b.pdf"))]

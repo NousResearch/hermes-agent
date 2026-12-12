@@ -10,7 +10,11 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from persistence.conversation.messages import TranscriptCursor, TranscriptView
+from persistence.conversation.messages import (
+    TranscriptCursor,
+    TranscriptView,
+    is_bare_silence_verdict_row,
+)
 from persistence.core.identity import MessageId, SessionId
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.legacy_display import legacy_display_page_with_cursor
@@ -282,8 +286,10 @@ def get_messages_page(
             before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
-    return (
-        [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],
-        has_more,
-        next_cursor,
-    )
+    dicts = [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows]
+    if effective_view is not TranscriptView.ALL:
+        dicts = [
+            d for d in dicts
+            if not is_bare_silence_verdict_row(d.get("role"), d.get("content"), d.get("tool_calls"))
+        ]
+    return dicts, has_more, next_cursor

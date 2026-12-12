@@ -108,6 +108,17 @@ def test_restated_unrelated_audio_stays_a_file_when_the_turn_also_ran_tts():
         f"Here is the song.\nMEDIA:{song}", {"messages": _tts_turn("t1", voice)}, [], set())
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
 
+    # A restated image from the same turn does not lend TTS's directive to the song either.
+    pic = "/home/u/.hermes/img/pic.png"
+    with_image = _tts_turn("t1", voice) + [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "i1", "type": "function", "function": {"name": "image_generate", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "i1", "content": json.dumps({"success": True, "image": pic})},
+    ]
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        f"Cover and song.\nMEDIA:{pic}\nMEDIA:{song}", {"messages": with_image}, [], set())
+    assert (song, False) in BasePlatformAdapter.extract_media(reply)[0]
+
 
 def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_note():
     """After compression shrinks the list, an earlier turn's delivered TTS cannot lend its directive."""

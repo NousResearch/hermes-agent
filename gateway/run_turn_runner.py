@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -24,7 +25,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
@@ -1380,7 +1381,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             tags, has_voice_directive = _collect_auto_append_media_tags(
                 result.get("messages", []), history_offset=len(agent_history),
                 history_media_paths=history_media_paths)
-            restated_tts = has_voice_directive and any(tag in final_response for tag in tags)
+            restated_tts = has_voice_directive and any(
+                tag in final_response for tag in tags if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS)
             return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text

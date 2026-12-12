@@ -1,0 +1,39 @@
+name: identyclaw-presence
+title: IdentyClaw Presence
+repo: https://github.com/discernible-io/hermes-identyclaw
+sha: 702635ddd09e04c09d8ff2ee0f6fb20f1780a777
+subdir: packages/presence
+version: "0.1.3"
+description: >-
+  Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
+  Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane
+  (IDENTYCLAW_PRESENCE_CONTROL_URL): status → GET /status; start → POST /start
+  (channel=livekit|recall; meetingUrl required for recall); stop → POST /stop;
+  speak → POST /speak. Optional IDENTYCLAW_PRESENCE_CONTROL_TOKEN matches worker
+  PRESENCE_CONTROL_TOKEN (shared gate only — not Recall/Anam/LiveKit). Face ≠
+  proof — QR/MFSK codecs stay in identyclaw-auth; core Passport does not require
+  this plugin. Install only when agent-face or meeting join is wanted. Disclosure
+  — never stores or reads ANAM_*, LiveKit, or RECALL_* secrets (those stay on
+  livekitworker-idc); unset control URL returns the contract stub; no telemetry.
+  Monorepo discernible-io/hermes-identyclaw subdir packages/presence.
+maintainer: discernible-io
+tier: community
+category: tools
+docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages/presence
+readme: true
+platforms: []
+known_issues:
+  - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation / meeting join only.
+  - Worker control-plane HTTP, Recall, and agent-hola QR (pushed hola/qrUrl) are landed; prefer Hermes-host loopback presence (IDENTYCLAW_PRESENCE_CONTROL_URL=http://127.0.0.1:18787). LiveKit Cloud agent stays outbound-only — do not publish atelier :8787.
+optional_env:
+  - IDENTYCLAW_PRESENCE_CONTROL_URL
+  - IDENTYCLAW_PRESENCE_CONTROL_TOKEN
+capabilities:
+  provides_tools:
+    - identyclaw_presence_status
+    - identyclaw_presence_start
+    - identyclaw_presence_stop
+    - identyclaw_presence_speak
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

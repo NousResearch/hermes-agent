@@ -160,18 +160,22 @@ it('recovers transient startup and socket failures automatically and refreshes k
   }
 })
 
-it('preserves the stalled-dial budget across keeper ticks and lets a foreground open recover', async () => {
+it('keeps retrying a stall-parked gateway slowly, without refilling its budget, until it answers again', async () => {
   getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
   stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(180_000)
-  expect(getConnectionFor).toHaveBeenCalledTimes(3)
-  await vi.advanceTimersByTimeAsync(180_000)
-  expect(getConnectionFor).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(60_000)
+  const parked = getConnectionFor.mock.calls.length
+  expect(parked).toBe(3)
 
+  // Keeper ticks neither refill the stall budget nor hammer the host: one attempt per slow retry.
+  await vi.advanceTimersByTimeAsync(20 * 60_000)
+  const slowRetries = getConnectionFor.mock.calls.length - parked
+  expect(slowRetries).toBeGreaterThan(0)
+  expect(slowRetries).toBeLessThanOrEqual(6)
+
+  // The host answers again: the keeper reconnects it with no user gesture.
   getConnectionFor.mockResolvedValue(descriptor())
-  const retry = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
-  await vi.advanceTimersByTimeAsync(0)
-  await retry
+  await vi.advanceTimersByTimeAsync(5 * 60_000)
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
 })
 

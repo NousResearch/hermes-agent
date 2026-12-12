@@ -28,12 +28,16 @@ import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
+  forgetStallParks,
   isMissingConnectionError,
   isMissingProfileError,
   isStalledDialError,
   noteSecondaryCloudOutcome,
+  parkStalledSecondary,
   recordDialFailure,
   recordSecondaryDisconnect,
+  resetDialBudget,
+  reviveDueStallPark,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
@@ -691,8 +695,7 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
   g.reauthFailures.delete(entry.scope)
   g.dialFailures.delete(entry.scope)
 
-  entry.wantOpen = true
-  entry.stalledDials = 0
+  resetDialBudget(entry, true)
 }
 
 /** Dial a request's secondary if it is down. Both request paths (a plain profile via
@@ -791,18 +794,14 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
     // Permanent refusals stay parked until an explicit open, recovery signal or connection edit.
     if (isPermanentLocalGatewayEnsureError(error)) {
       console.warn(`[gateway] parking scope="${entry.scope}": local gateway ensure refused permanently`, error)
-      entry.wantOpen = false
-      entry.stalledDials = 0
+      resetDialBudget(entry, false)
     } else if (isStalledDialError(error)) {
       // Fast failures between stalls must not refill the budget.
       entry.stalledDials += 1
 
       if (entry.stalledDials >= SECONDARY_STALLED_DIAL_BUDGET) {
-        console.warn(
-          `[gateway] parking scope="${entry.scope}" after ${entry.stalledDials} stalled dials; the next open or wake nudge redials it`
-        )
-        entry.wantOpen = false
-        entry.stalledDials = 0
+        console.warn(`[gateway] parking scope="${entry.scope}" after ${entry.stalledDials} stalled dials; the keeper retries it slowly`)
+        parkStalledSecondary(entry)
       }
     }
     // Still wantOpen → fall through to the backoff below.
@@ -839,6 +838,8 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     livenessProbeFailures: 0,
     livenessReprobeTimer: null,
     stalledDials: 0,
+    stallParks: 0,
+    stallRetryAt: null,
     reconnecting: false,
     pendingConnectionRedial: false,
     retained: false,
@@ -869,7 +870,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     reportConnectionSocket(gateway, connectionId, state)
 
     if (state === 'open') {
-      entry.stalledDials = 0
+      forgetStallParks(entry)
       entry.openedAt = Date.now()
       clearTimer(entry)
     } else if (state === 'closed' || state === 'error') {
@@ -1559,6 +1560,8 @@ export async function openGatewayForAgent(
   entry.retained = true
 
   if (automaticReconnect) {
+    reviveDueStallPark(entry)
+
     if (!entry.connectPromise && entry.reconnectTimer === null) {
       await reconnectSecondary(entry)
     }

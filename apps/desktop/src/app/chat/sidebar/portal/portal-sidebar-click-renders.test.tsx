@@ -182,4 +182,31 @@ describe('PortalSidebar session click', () => {
     expect(renders.cards).toBeLessThanOrEqual(2)
     expect(renders.rows).toBeLessThanOrEqual(2 * CHATS_PER_AGENT)
   })
+
+  it('keeps a click inside search results to the lists it leaves and lands on', () => {
+    const { container } = mount()
+    const from = SESSIONS[0].id
+    const to = SESSIONS[SESSIONS.length - 1].id
+
+    act(() => {
+      window.dispatchEvent(new Event('hermes:focus-session-search'))
+    })
+    act(() => {
+      fireEvent.change(container.querySelector<HTMLInputElement>('input[type="search"], input[aria-label]')!, {
+        target: { value: 'Chat' }
+      })
+    })
+    act(() => {
+      fireEvent.click(rowOf(container, from)!)
+    })
+
+    renders.rows = 0
+    renders.cards = 0
+    act(() => {
+      fireEvent.click(rowOf(container, to)!)
+    })
+
+    expect(rowOf(container, to)?.getAttribute('aria-current')).toBe('page')
+    expect(renders.rows).toBeLessThanOrEqual(2 * CHATS_PER_AGENT)
+  })
 })

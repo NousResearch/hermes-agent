@@ -7,6 +7,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
+        type: string
+        default: ''
       install-method:
         description: Expected to be packaged-app.
         required: true
@@ -34,12 +38,27 @@ on:
       bundle-arch:
         type: string
         default: x64
+      baseline-row:
+        description: >-
+          Published OLD package row (JSON) to install before NEW exists. With await-check, the leg
+          installs and seeds OLD first, then waits for that check run in this workflow run to pass
+          before it reads bundle-manifest-url, whose OLD must equal this row.
+        type: string
+        default: ''
+      await-check:
+        description: Name of the job in this run that stages bundle-manifest-url (with baseline-row).
+        type: string
+        default: ''
       timeout-minutes:
+        # Healthy legs take ~12 min (x64) and ~20 min (arm64); 50 still fits the local-copy
+        # fallback on arm64's slow network, and a broken leg fails instead of idling for 90.
         type: number
-        default: 90
+        default: 50
 
-permissions:
-  contents: read
+# No `permissions:` here on purpose: a called workflow may only narrow its caller's token, and
+# asking for more than a caller grants fails the call. Each caller grants what its legs use:
+# stable-release's early-started legs read their planner's check run (checks: read) and the NEW
+# bundle artifact (actions: read); install-e2e's legs need contents: read only.
 
 env:
   HERMES_TESTED_COMMIT: ${{ inputs.commit || github.sha }}
@@ -53,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
-          ref: ${{ inputs.commit || github.sha }}
+          ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
       - name: Set up driver tools only
         uses: ./.github/actions/setup-pm
         with:
@@ -77,12 +96,20 @@ jobs:
         with:
           mode: start
           output: ${{ runner.temp }}/hermes-bundled-update-recording.mkv
+      # An early-started leg waits for NEW until this clock leaves it the time the leg needs
+      # after NEW (windows-bundled-e2e.ps1); 3 min stay for the recording and evidence upload.
+      - name: Start the leg's job clock
+        shell: bash
+        run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
       - name: Install, update and observe native relaunch
         shell: pwsh
         env:
           BUNDLE_MANIFEST: ${{ inputs.bundle-manifest-url }}
           BUNDLE_MANIFEST_SHA256: ${{ inputs.bundle-manifest-sha256 }}
           BUNDLE_ARCH: ${{ inputs.bundle-arch }}
+          BUNDLE_BASELINE_ROW: ${{ inputs.baseline-row }}
+          BUNDLE_AWAIT_CHECK: ${{ inputs.await-check }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install/windows-bundled-e2e.ps1 -ManifestUrl $env:BUNDLE_MANIFEST -Arch $env:BUNDLE_ARCH
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -3294,8 +3294,9 @@ export interface WakeStartParams {
   client_capture?: boolean | null
   session_id?: string | null
   profile?: string | null
+  persist_if?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -3304,9 +3305,19 @@ export interface WakeStartResult {
   provider?: string | null
   owner_surface?: string | null
   enabled_persisted?: boolean | null
+  persist_error?: string | null
+  persist_if?: string | null
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null
+  unheard?: WakeUnheardPhrase[] | null
+}
+/** ``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword). */
+export interface WakeUnheardPhrase {
+  phrase: string
+  profile: string
+  reason: string
+  taken_by?: string | null
 }
 export interface WakeStopParams {
   persist?: boolean | null
@@ -3333,7 +3344,7 @@ export interface WakeStatusParams {
   client_capture?: boolean | null
   profile?: string | null
 }
-/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``). */
+/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure. */
 export interface WakeStatusResult {
   listening: boolean
   owned_by_caller: boolean
@@ -3346,10 +3357,12 @@ export interface WakeStatusResult {
   hint: string
   enabled: boolean
   audio_silent: boolean
+  engine_error?: string
   capture: string
   local_input_available: boolean
   sample_rate: number
   frame_length: number
+  unheard?: WakeUnheardPhrase[] | null
 }
 /** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {

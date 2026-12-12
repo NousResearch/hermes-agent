@@ -25,10 +25,12 @@ import { t } from '../i18n/runtime.js'
 
 import { mkdirUnderHome } from './profileHome.js'
 
-const directory = (home?: string) =>
+export const directory = (home?: string) =>
   join(home ?? process.env.HERMES_HOME ?? join(homedir(), '.hermes'), 'tui-pending-inputs')
 
-const recordName = /^[0-9a-f-]{36}\.json$/
+// A randomUUID: a record's name, and the token in a lock's temporary file (see createLock).
+const uuid = '[0-9a-f-]{36}'
+const recordName = new RegExp(`^${uuid}\\.json$`)
 const successors = new Map<string, SubmissionDestination>()
 export let pendingInputRevision = 0
 // Ids (unique submissionIds) of queued items not yet on disk: memory holds their only copy, so a
@@ -51,6 +53,9 @@ const published = new WeakSet<object>()
 // Every journal write first checks the lock still holds its owner (see fenceJournal), so an owner
 // it was taken from writes nothing more. Reentrant within a process. Exported for tests only.
 export const journalLockTiming = { poll: 5, stale: 10_000, wait: 5_000 }
+// How old a lock's temporary file must be before sweepLockTemporaries removes it, in ms: long
+// past the moment a live client keeps it between writing and linking it.
+const lockTemporaryAge = 60_000
 // Each lock this process (thread) holds, with the content it wrote there.
 const heldLocks = new Map<string, string>()
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
@@ -256,7 +261,8 @@ const noHardLinks = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'
 
 // Creates `lock` holding `owner`; false if it exists. The content is written to a private file
 // first and hard-linked into place, so a lock is never seen empty or half written. Without hard
-// links it falls back to an exclusive create and a write, empty until the write lands.
+// links it falls back to an exclusive create and a write, empty until the write lands. It falls
+// back too when the private file is gone before the link (see sweepLockTemporaries).
 function createLock(lock: string, owner: string, token: string): boolean {
   const temporary = `${lock}.${token}.tmp`
 
@@ -266,13 +272,17 @@ function createLock(lock: string, owner: string, token: string): boolean {
 
     return true
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
+    const { code, syscall } = error as NodeJS.ErrnoException
 
     if (code === 'EEXIST') {
       return false
     }
 
-    if (!code || !noHardLinks.has(code)) {
+    // A peer's sweep removed our private file while this client was suspended between writing and
+    // linking it. The exclusive create still takes the lock safely, or finds the one a peer holds.
+    const swept = code === 'ENOENT' && syscall === 'link'
+
+    if (!swept && (!code || !noHardLinks.has(code))) {
       throw error
     }
   } finally {
@@ -311,6 +321,48 @@ function createLock(lock: string, owner: string, token: string): boolean {
   return true
 }
 
+// A client that crashed between writing its lock's private file and removing it (see createLock)
+// leaves `.lock.<token>.tmp` behind. Inert, but never removed otherwise: the first time this
+// process takes a journal's lock, it removes those older than lockTemporaryAge. That is cleanup
+// after a crash, not work for every write, so once per process and journal. Best effort: a file it
+// cannot remove (EBUSY, EPERM, ...) is left, and the rest are still removed.
+const lockTemporary = new RegExp(`^\\.lock\\.${uuid}\\.tmp$`)
+// The journals this process has swept.
+const sweptJournals = new Set<string>()
+
+function sweepLockTemporaries(dir: string): void {
+  if (sweptJournals.has(dir)) {
+    return
+  }
+
+  sweptJournals.add(dir)
+  let names: string[]
+
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+
+  for (const name of names) {
+    if (!lockTemporary.test(name)) {
+      continue
+    }
+
+    const path = join(dir, name)
+
+    try {
+      const at = statSync(path, { throwIfNoEntry: false })?.mtimeMs
+
+      if (at !== undefined && Date.now() - at > lockTemporaryAge) {
+        rmSync(path, { force: true })
+      }
+    } catch {
+      // Left behind.
+    }
+  }
+}
+
 /** Run `run` holding the journal lock of the profile at `home`. */
 export function withPendingInputLock<T>(home: string | undefined, run: () => T): T {
   const dir = directory(home)
@@ -332,14 +384,16 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
       break
     }
 
+    // Checked right after a failed try: a start-time query below can use up the rest of the wait,
+    // and the owner may release the lock meanwhile.
+    if (performance.now() > deadline) {
+      throw new Error(`another TUI client is still writing the pending inputs (${lock})`)
+    }
+
     const stale = staleLock(lock, deadline)
 
     if (stale !== undefined && breakLock(lock, stale, deadline)) {
       continue
-    }
-
-    if (performance.now() > deadline) {
-      throw new Error(`another TUI client is still writing the pending inputs (${lock})`)
     }
 
     sleepSync(journalLockTiming.poll)
@@ -362,6 +416,8 @@ export function withPendingInputLock<T>(home: string | undefined, run: () => T):
   }
 
   try {
+    sweepLockTemporaries(dir)
+
     return run()
   } finally {
     release()
@@ -592,16 +648,10 @@ type StoredRecord = Omit<QueueItem, 'failed' | 'inFlight' | 'settle'> & { attemp
 // One record file, validated. Undefined when it is gone: a concurrent client's acknowledgement,
 // not corruption. A record that is not a pending input throws.
 function readRecord(dir: string, name: string): StoredRecord | undefined {
-  let raw: string
+  const raw = readText(join(dir, name))
 
-  try {
-    raw = readFileSync(join(dir, name), 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return undefined
-    }
-
-    throw error
+  if (raw === undefined) {
+    return undefined
   }
 
   const record = JSON.parse(raw)

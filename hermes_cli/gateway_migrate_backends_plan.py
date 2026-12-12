@@ -135,6 +135,9 @@ class BackendPlan:
     def step_titles(self) -> list[dict]:
         """The steps a migration runs, in order, each with its name and a one-line title."""
         manual = self.rec.get("supervisor") == "manual"
+        stop = {"scheduled-task": "end the old backend's task and disable it (the task is kept)",
+                "startup-folder": "stop the old backend and move its Startup-folder entry into the home's "
+                                  "backend_migration folder (moved back by a rollback or --restore)"}.get(self.rec.get("supervisor") or "")
         titles = {
             "preflight": "check that the move can run (nothing changed yet)",
             "manifest": "record the current state in backend_migration.json (backups of config.yaml and .env)",
@@ -142,9 +145,14 @@ class BackendPlan:
                               else "build the Webapp bundle" if self.bundle_missing
                               else "check the Webapp bundle (built)"),
             "write_config": "write .env and webapp.* (" + ", ".join(self.config_writes()) + ")",
-            "gateway_service": "make sure the gateway runs as a user service" + "".join(
-                f" (replacing {u['unit']}; a copy is kept for --restore)" for u in self.legacy_units),
-            "stop_old_backend": "stop the old backend" + ("" if manual else " and disable it (its unit file is kept)")
+            "gateway_service": ("make sure the gateway starts at sign-in (a Startup-folder login item when it has no "
+                                "autostart; an existing gateway task is left as it is)"
+                                if self.gateway.get("kind") == "windows" else
+                                "make sure the gateway runs as a user service" + "".join(
+                                    f" (replacing {u['unit']}; a copy is kept for --restore)"
+                                    for u in self.legacy_units)),
+            "stop_old_backend": (stop or "stop the old backend"
+                                 + ("" if manual else " and disable it (its unit file is kept)"))
                                 + (", then the gateway running outside its service" if self.stray_gateway else ""),
             "start_gateway": "start or restart the gateway",
             "verify": "verify " + " and ".join(format_address(h, self.new_port) for h in self.verify_hosts)
@@ -495,10 +503,89 @@ def _launchd_manual_stop(item: Optional[BackendItem]) -> Optional[str]:
             f"{shlex.join([*prefix, 'launchctl', 'disable', target])}")
 
 
+def _plist_already_restored(unit_path: str) -> bool:
+    """Whether *unit_path* is already back in place with no ``.disabled`` sibling on disk."""
+    return bool(unit_path) and os.path.exists(unit_path) and not os.path.lexists(f"{unit_path}.disabled")
+
+
+def _launchd_stop_progress(m: dict, unit_path: str) -> tuple[Optional[bool], bool, bool]:
+    """``(stopped, disabled, renamed)`` for a launchd manual rollback step.
+
+    ``stopped`` is ``True`` when the job was unloaded (bootout), ``False`` when explicitly recorded
+    as not stopped, and ``None`` when unknown (in-progress/interrupted ``old_stop``, or a legacy
+    manifest where ``stop_old_backend`` failed).
+    For manifests written before those fields existed, ambiguous ``stop_old_backend`` progress treats
+    the job as possibly disabled so recovery includes ``launchctl enable``; ``mv`` is omitted when
+    the original plist is already back on disk and ``<unit_path>.disabled`` is absent.
+    """
+    stop_state = next((s.get("state") for s in m.get("steps") or [] if s.get("name") == "stop_old_backend"), None)
+    completed = m.get("kind") == "restore" or m.get("state") == "done" or stop_state == "done"
+    entered = m.get("entered")
+    stop_entered = completed or stop_state not in (None, "pending") or (entered is None or "stop_old_backend" in entered)
+    if "old_backend_stopped" in m:
+        raw_stopped = m["old_backend_stopped"]
+        stopped: Optional[bool] = None if raw_stopped is None else bool(raw_stopped)
+    else:
+        stopped = True if completed else None
+    has_disabled_file = bool(unit_path and os.path.lexists(f"{unit_path}.disabled"))
+    if "old_backend_disabled" in m:
+        raw_disabled = m["old_backend_disabled"]
+        disabled = bool(raw_disabled)
+        if raw_disabled is True:
+            renamed = bool(unit_path) and not _plist_already_restored(unit_path)
+        elif raw_disabled == "disabling":
+            renamed = has_disabled_file
+        else:
+            renamed = False
+    else:
+        disabled = stop_entered or has_disabled_file
+        renamed = has_disabled_file or (bool(unit_path) and completed and not _plist_already_restored(unit_path))
+    return stopped, disabled, renamed
+
+
+def _launchd_missing_plist_step(prefix: list[str], scope: str, unit: str) -> str:
+    """Manual recovery guidance when ``unit_path`` is unknown and the job may have been booted out."""
+    bootstrap = f"{shlex.join([*prefix, 'launchctl', 'bootstrap', scope])} <plist-path>"
+    target = f" for {unit}" if unit else ""
+    return f"locate the original plist{target} and run: {bootstrap}"
+
+
+def launchd_manual_rollback_step(m: dict, rec: dict) -> str:
+    """Privilege- and stage-aware manual recovery command for a launchd old backend."""
+    unit_path = (rec.get("unit_path") or "").strip()
+    scope = (rec.get("scope") or "").strip()
+    unit = (rec.get("unit") or "").strip()
+    is_system = is_system_launchd(scope, unit_path)
+    prefix = ["sudo"] if is_system else []
+    if not scope and is_system:
+        scope = "system"
+    stopped, disabled, renamed = _launchd_stop_progress(m, unit_path)
+    parts: list[str] = []
+    if renamed and unit_path:
+        parts.append(shlex.join([*prefix, "mv", f"{unit_path}.disabled", unit_path]))
+    if disabled and scope and unit:
+        parts.append(shlex.join([*prefix, "launchctl", "enable", f"{scope}/{unit}"]))
+    if scope:
+        if unit_path:
+            bootstrap = shlex.join([*prefix, "launchctl", "bootstrap", scope, unit_path])
+            if stopped is True or not unit:
+                parts.append(bootstrap)
+            else:
+                parts.append(f"{shlex.join([*prefix, 'launchctl', 'kickstart', f'{scope}/{unit}'])} || {bootstrap}")
+        elif stopped is False and unit:
+            parts.append(shlex.join([*prefix, "launchctl", "kickstart", f"{scope}/{unit}"]))
+        else:
+            parts.append(_launchd_missing_plist_step(prefix, scope, unit))
+    return "; ".join(parts) or (
+        f"start the old launchd backend again so it serves {m.get('old_address') or 'its address'} again"
+    )
+
+
 def _supervisor_kind(item: BackendItem, host) -> str:
-    """``systemd`` / ``launchd`` / ``manual`` when this command drives it, else an _UNSUPPORTED key."""
+    """``systemd`` / ``launchd`` / ``manual`` (and on Windows ``scheduled-task`` / ``startup-folder``) when
+    this command drives it, else an _UNSUPPORTED key."""
     if host.os_family() == "win32":
-        return "windows"
+        return _windows_kind(item, host)[0]
     if item.supervisor == "systemd":
         # A system unit is never driven, root or not: `sudo hermes` refuses a per-user checkout, and
         # the gateway would have to become a system service of the unit's User= (not this caller's).
@@ -510,6 +597,15 @@ def _supervisor_kind(item: BackendItem, host) -> str:
     if item.supervisor in ("manual", "detached"):
         return "manual"
     return item.supervisor if item.supervisor in _UNSUPPORTED else "unknown"
+
+
+def _windows_kind(item: BackendItem, host) -> tuple[str, Optional[str]]:
+    """:func:`gateway_migrate_backends_windows.drive_kind`, read once per backend (it asks Task Scheduler)."""
+    memo = vars(item)
+    if "_windows_drive" not in memo:
+        from hermes_cli.gateway_migrate_backends_windows import drive_kind
+        memo["_windows_drive"] = drive_kind(item, host)
+    return memo["_windows_drive"]
 
 
 # What `hermes gateway status` prints for each case, quoted from its output (systemd and launchd here,
@@ -625,6 +721,8 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     address = _address_of(item, host) if item else None
     old_host, old_port = address if address else (None, None)
     why = _UNSUPPORTED[kind] if address or item is None else _UNSUPPORTED[kind] + " " + _UNSUPPORTED["unknown-address"]
+    if kind == "windows" and item is not None and (refused := _windows_kind(item, host)[1]):
+        why = f"{refused} {why}"
     env = _manual_launcher_env(item, kind, host)  # names only leave this function
     keys: list[str] = []
     if kind in ("windows", "launchd-system") or (
@@ -635,7 +733,8 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     headless = backend_mode(_argv_of(item, host)) == "serve" if item else False
     if kind == "windows":
         from hermes_cli.gateway_migrate_backends_windows import manual_steps as windows_steps
-        return item, why, windows_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url)
+        return item, why, windows_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url,
+                                        headless=headless)
     return item, why, manual_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url,
                                    headless=headless)
 
@@ -725,6 +824,8 @@ def _record(item: BackendItem, host) -> tuple[dict, Optional[dict]]:
         rec["control_group"] = props.get("ControlGroup") or None
         if env is None:
             env = host.unit_launcher_env(item.unit, item.scope)
+    if kind == "scheduled-task" and item.unit:
+        rec["unit_file_state"] = host.windows_task_state(item.unit)  # enabled / disabled: put back as it was
     if kind == "launchd":
         rec["was_loaded"] = True  # the report lists only launchd jobs that are loaded
         if env is None and item.unit_path:
@@ -1047,6 +1148,27 @@ def _gateway(plan: BackendPlan, host, force_interrupt: bool) -> None:
         plan.no_service = True  # its by-hand steps are built once every check has run (build_plan)
         return
     _legacy(plan, host)
+    if gs["kind"] == "windows" and gs.get("foreign"):
+        # The task and the Startup-folder login item are named after the profile only: another home's would be
+        # taken as this home's sign-in launcher, and a rollback or restart would end its task.
+        what = f"sign-in task {gs.get('unit')}" if gs.get("task") else "Startup-folder login item"
+        ends = " and could end that home's gateway" if gs.get("task") else ""
+        plan.blockers.append(f"The gateway's {what} {gs['foreign']}: the move would take it as this home's gateway"
+                             f"{ends}. Remove or rename it from the installation that made it, then re-run. "
+                             f"Nothing changed.")
+    if gs["kind"] == "windows" and gs.get("state_unread"):
+        # schtasks /Query failed: a disabled task would pass the check below, and nothing would start at sign-in.
+        plan.blockers.append(f"Whether the gateway's sign-in task {gs.get('unit')} is enabled cannot be read "
+                             f"(schtasks /Query failed), so this command cannot tell whether the gateway would start "
+                             f"after the next sign-in. Run this again, or check the task in Task Scheduler. "
+                             f"Nothing changed.")
+    elif gs["kind"] == "windows" and gs["installed"] and not gs["enabled"]:
+        # A disabled Hermes_Gateway task starts nothing at sign-in: after a reboot the old address would be
+        # dark. Enabling it is the user's call (it may be disabled on purpose).
+        plan.blockers.append(f"The gateway's sign-in task {gs.get('unit')} is disabled, so after the next sign-in "
+                             f"nothing would serve the old address. Enable the task (Task Scheduler, or "
+                             f"`schtasks /Change /TN {gs.get('unit')} /ENABLE`) or remove it (`hermes gateway "
+                             f"uninstall`), then re-run. Nothing changed.")
     if gs["running_pid"] and not gs["active"]:
         _stray_gateway(plan, host, gs["running_pid"], force_interrupt)
     if reason := host.gateway_preflight():
@@ -1284,6 +1406,10 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.blockers.append(f"{problem}: fix it and re-run the dry run. Nothing changed.")
         return plan
     _select(plan, host.backends(), address, host)
+    if plan.powershell and not (plan.candidates or plan.unsupported or plan.blockers) and (
+            hidden := host.windows_hidden_backend()):
+        plan.blockers.append(hidden)  # an elevated or other-session backend: the scan cannot read it
+        return plan
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     if (plan.unsupported or plan.candidates) and (elsewhere := run_elsewhere_refusal(host.home)) is not None:
         # A plugin runs this profile elsewhere. The gateway a move starts would refuse the profile, and
@@ -1346,6 +1472,14 @@ def _gateway_line(plan: BackendPlan) -> str:
     gs = plan.gateway
     if gs.get("system_unit"):
         return f"runs as the systemd system unit {gs['system_unit']} → change it by hand (see blockers)"
+    if gs.get("kind") == "windows":
+        start = "restart it" if gs.get("active") else "start it"
+        if not gs.get("installed"):
+            return f"no autostart → add the Startup-folder login item `hermes gateway install` writes, then {start}"
+        what = f"task {gs.get('unit')}" if gs.get("task") else "Startup-folder login item"
+        if not gs.get("enabled"):
+            return f"task {gs.get('unit')} is disabled: it does not start at sign-in (see the blocker)"
+        return f"starts at sign-in ({what}, left as it is) → {start}"
     if not gs.get("installed") and gs.get("kind") == "launchd":
         hermes = hermes_command(plan.home, powershell=plan.powershell)
         return f"not installed → install the launchd agent ({hermes} gateway install; it starts at login)"
@@ -1382,7 +1516,8 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
 def _plan_body(plan: BackendPlan) -> list[str]:
     rec = plan.rec
     who = {"systemd": f"systemd {rec['scope']} unit {rec['unit']}", "launchd": f"launchd job {rec['unit']}",
-           "manual": "a process started by hand"}[rec["supervisor"]]
+           "manual": "a process started by hand", "scheduled-task": f"Task Scheduler task {rec['unit']}",
+           "startup-folder": f"Startup-folder entry {rec['unit_path']}"}[rec["supervisor"]]
     pid = f", pid {rec['pid']}" if rec.get("pid") else ", not running"
     auth = plan.auth_before
     choices = (", ".join(auth["providers"]) or "none") if auth and auth["providers"] is not None else "unknown"

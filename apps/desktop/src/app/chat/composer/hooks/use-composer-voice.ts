@@ -18,7 +18,6 @@ import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indic
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
-import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { $todosBySession } from '@/store/todos'
 import {
@@ -30,7 +29,7 @@ import {
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
-import { resumeWakeAfterVoice } from '@/store/wake-word'
+import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
@@ -436,7 +435,7 @@ export function useComposerVoice({
 
     const barrier = (async () => {
       try {
-        await $gateway.get()?.request('wake.pause', {})
+        await pauseWakeWord()
       } catch {
         // No wake listener / older backend — nothing held the mic.
       }

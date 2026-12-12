@@ -70,8 +70,9 @@ class LiveSession:
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Held by the FIFO claim and by compress across its summarization (which runs outside
-    # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
+    # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
+    # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
+    # ``mutation_lock`` because its transcript write cannot be rolled back): no turn is claimed
     # under a compression that is still preparing its replacement transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted

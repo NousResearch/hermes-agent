@@ -90,6 +90,7 @@ vi.mock('@/store/voice-prefs', () => ({
 }))
 
 vi.mock('@/store/wake-word', () => ({
+  pauseWakeWord: vi.fn(async () => undefined),
   resumeWakeAfterVoice: vi.fn(async () => undefined)
 }))
 

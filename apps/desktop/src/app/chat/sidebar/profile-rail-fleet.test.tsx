@@ -6,6 +6,7 @@ import { ConfirmHost } from '@/components/confirm-host'
 import { $firstRunRemoteSetupOpen, FirstRunRemoteSetupHost } from '@/components/shell-modal-hosts'
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import { $confirmRequest } from '@/store/confirm'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 
 import { ProfileRail } from './profile-switcher'
 
@@ -251,6 +252,7 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.restoreAllMocks()
   _resetFleetRosterForTests()
+  _resetConnectionSocketsForTests()
   hasMultipleConnections.set(false)
   connectionsRegistry.set(null)
   activeConnectionId.set(null)
@@ -535,6 +537,29 @@ describe('ProfileRail fleet mode', () => {
       )
     ).toBeTruthy()
     expect(within(gatewayB as HTMLElement).getByRole('button', { name: 'default · Gateway B' })).toBeTruthy()
+  })
+
+  it('marks a stopped gateway unreachable from its dropped socket while the roster still says reachable', async () => {
+    // The roster was asked while gateway B was up; it has stopped since, and this window's socket to it dropped.
+    getAgentRoster.mockResolvedValue({
+      ...roster,
+      sources: roster.sources.map(source =>
+        source.connectionId === 'gateway-b' ? { ...source, error: undefined, reachable: true } : source
+      )
+    })
+    armFleet()
+    const container = await renderFleet()
+    const gatewayB = () => container.querySelector('[data-slot="profile-rail-gateway"][data-connection-id="gateway-b"]')
+    expect(gatewayB()?.getAttribute('data-reachable')).toBe('true')
+
+    act(() => reportConnectionSocket({}, 'gateway-b', 'closed'))
+
+    expect(gatewayB()?.getAttribute('data-reachable')).toBe('false')
+    expect(
+      container.querySelector(
+        '[data-slot="profile-rail-divider"][data-connection-id="gateway-b"] [data-slot="profile-rail-unreachable"]'
+      )
+    ).toBeTruthy()
   })
 
   it('re-homes onto the exact (gateway, profile) when an at-rest square is clicked', async () => {

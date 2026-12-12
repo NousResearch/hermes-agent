@@ -51,8 +51,9 @@
      sheet less the rail on compact (the rail rides the sheet). */
   --portal-sheet-panel-width: calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve));
   /* The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet
-     keeps the width the pane declares, up to this. */
-  --portal-sheet-panel-max-width: calc(100vw - 3.5rem - var(--portal-rail-width));
+     keeps the width the pane declares, up to this. Divided by --browser-ui-scale like the sheet width,
+     so Webapp zoom > 100% keeps the plugin sheet and its scrim on screen. */
+  --portal-sheet-panel-max-width: calc((100vw - 3.5rem) / var(--browser-ui-scale, 1) - var(--portal-rail-width));
   /* The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. */
   --portal-touch-target: 2.75rem;
   /* The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at
@@ -140,10 +141,11 @@
      column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and
      64px from 1040px up (HADESK-605). */
   --portal-directory-column-gap: clamp(1.5rem, calc(10cqw - 2.5rem), 4rem);
-  /* The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling
-     page stage reserves on both sides and gives back from its gutters. */
+  /* The app's compact scrollbar (rail, inline code/thinking blocks) vs page-surface scrollbar
+     (Settings, Agent Settings, Routines, Library): page scrollers carry a 14px hit lane with a
+     transparent 3px border so the visual pill stays 8px while staying easy to grab on Wayland. */
   --portal-scrollbar-size: 0.5rem;
-  /* The space a page scroller keeps below its last row, under its bottom fade. */
+  --portal-page-scrollbar-size: 0.875rem;
   --portal-page-end-space: 2rem;
   /* The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so
      its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a

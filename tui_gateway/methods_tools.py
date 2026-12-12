@@ -1300,7 +1300,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4018, "names required")
     hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
+    valid_toolsets = ({ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} - ts.UNLISTED_TOOLSETS) | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]
@@ -1912,7 +1912,7 @@ def _(rid, params: dict) -> dict:
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 
-@method("shell.exec")
+@_scoped_rpc("shell.exec", 5003)
 def _(rid, params: dict) -> dict:
     cmd = params.get("command", "")
     if not cmd:
@@ -1939,7 +1939,7 @@ def _(rid, params: dict) -> dict:
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
-    env = _tools_mod("terminal_backends.local").build_subprocess_env()
+    env = _tools_mod("terminal_backends.local").build_subprocess_env(strip_launch_profile=True)
     return _captured_exec(  # noqa: S604 -- !cmd typed by the user; shell grammar is the feature (comment above)
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)

@@ -574,6 +574,29 @@ describe('PortalAgentProjects reordering', () => {
     expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
   })
 
+  it('offers Reveal for a project folder only where this computer has a file manager', async () => {
+    createPortalProject(localOwner, 'Atlas', undefined, '/srv/atlas')
+    const reveal = () => screen.queryByRole('menuitem', { name: /reveal/i })
+
+    const view = renderProjectList({ agent: localAgent, owner: localOwner })
+    openMenu('Atlas')
+    expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+    expect(reveal()).toBeTruthy()
+    view.unmount()
+
+    // A Webapp tab: the folder is on the gateway serving it, and the tab cannot reveal it.
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      renderProjectList({ agent: localAgent, owner: localOwner })
+      openMenu('Atlas')
+      expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+      expect(reveal()).toBeNull()
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
+  })
+
   it('moves projects from the ⋯ menu and disables the edge moves', async () => {
     const [alphaId, betaId, gammaId] = seedProjects('Alpha', 'Beta', 'Gamma')
 

@@ -535,6 +535,58 @@ describe('stageMsixPackage', () => {
     expect(fs.existsSync(capturedStageDir)).toBe(false)
   })
 
+  it('stages the script without fs.copyFile, which fails for EFS-encrypted resources on Windows 11 Home', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msix-stage-efs-'))
+    tempDirs.push(dir)
+    const descriptorFile = path.join(dir, 'update.appinstaller')
+    fs.writeFileSync(descriptorFile, CANARY_BUNDLE_XML, 'utf8')
+    const copyFile = vi
+      .spyOn(fs.promises, 'copyFile')
+      .mockRejectedValue(
+        Object.assign(new Error('UNKNOWN: unknown error, copyfile'), { code: 'UNKNOWN', errno: -4094 })
+      )
+
+    try {
+      let copiedPath = ''
+      const result = await stageMsixPackage(
+        {
+          descriptorFile,
+          descriptorUrl: FEED_URL,
+          identityName: 'NousResearch.HermesBundledCanary',
+          scriptPath: realScriptPath
+        },
+        {
+          command: canaryReader,
+          spawn: (_command, args, opts): ChildProcess => {
+            copiedPath = args[args.indexOf('-File') + 1]
+            expect(fs.readFileSync(copiedPath)).toEqual(fs.readFileSync(realScriptPath))
+
+            return spawn(
+              process.execPath,
+              [
+                '-e',
+                `
+              console.log(JSON.stringify({ event: 'done', ok: true, stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj', version: '26.1201.2.4413' }));
+              `
+              ],
+              opts
+            )
+          }
+        }
+      )
+
+      expect(copyFile).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413',
+        alreadyCurrent: false
+      })
+      expect(fs.existsSync(path.dirname(copiedPath))).toBe(false)
+    } finally {
+      copyFile.mockRestore()
+    }
+  })
+
   describe('timeout', () => {
     afterEach((): void => {
       vi.useRealTimers()

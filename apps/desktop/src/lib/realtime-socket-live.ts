@@ -161,6 +161,26 @@ const RESPONSE_ACK_MS = 2_500
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
 
+/** An assistant audio item as scheduled for playback: each chunk's start (play-context seconds) and length. */
+interface ScheduledItem {
+  id: string
+  contentIndex: number
+  chunks: Array<{ at: number; duration: number }>
+}
+
+/** Milliseconds of `item` heard by `now`: gaps between chunks (an underrun) are not audio. */
+function heardMs(item: ScheduledItem, now: number): number {
+  const seconds = item.chunks.reduce((sum, chunk) => sum + Math.min(Math.max(0, now - chunk.at), chunk.duration), 0)
+
+  return Math.round(seconds * 1_000)
+}
+
+function itemEnd(item: ScheduledItem): number {
+  const last = item.chunks.at(-1)
+
+  return last ? last.at + last.duration : 0
+}
+
 type ToolAction = NonNullable<VoiceLiveDelegationOptions['action']>
 
 const TOOL_ACTIONS: Record<string, { action: ToolAction; argument: null | string; status: string }> = {
@@ -302,11 +322,19 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   /** Sent once the response in progress is done and the user is not talking. */
   private readonly afterResponse: Array<() => void> = []
   private userSpeaking = false
+  /**
+   * The user's turn after they stop talking: `awaiting` the server's answer (up to
+   * USER_TURN_SETTLE_MS), then `answering` until that answer's response.done. No turn of ours
+   * starts until it is `idle` again, so a late response.done of the reply they cut off cannot
+   * release deferred work ahead of their answer.
+   */
+  private userTurn: 'answering' | 'awaiting' | 'idle' = 'idle'
+  private answerResponseId = ''
   private settleTimer: number | undefined = undefined
   private keepAliveTimer: number | undefined = undefined
   private lastSentAt = 0
-  /** The assistant audio item playing now, and when (play-context time) its first sample started. */
-  private playingItem: { id: string; contentIndex: number; startedAt: number } | null = null
+  /** Assistant audio items still scheduled, in play order (several when replies queue back to back). */
+  private scheduled: ScheduledItem[] = []
   private readonly toolCalls = new CompletedToolCalls(call => this.onToolCall(call))
   sessionId: null | string = null
   activeDelegationId: null | string = null
@@ -543,10 +571,15 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private onResponseCreated(event: RealtimeServerEvent): void {
     window.clearTimeout(this.ackTimer)
-    window.clearTimeout(this.settleTimer)
     this.slot = 'active'
     this.activeResponseId = String(event.response?.id ?? '')
     this.responseTranscript = ''
+
+    if (this.userTurn === 'awaiting') {
+      window.clearTimeout(this.settleTimer)
+      this.userTurn = 'answering'
+      this.answerResponseId = this.activeResponseId
+    }
   }
 
   private onResponseDone(event: RealtimeServerEvent): void {
@@ -554,9 +587,16 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
     this.toolCalls.responseDone(responseId, String(event.response?.status ?? ''), event.response?.output)
 
+    if (this.userTurn === 'answering' && (!this.answerResponseId || responseId === this.answerResponseId)) {
+      this.userTurn = 'idle'
+    }
+
     // Only the response holding the slot frees it: an older response ending late, or one ending while
     // ours is still unacknowledged, must not let a second response start.
     if (this.slot !== 'active' || (responseId && this.activeResponseId && responseId !== this.activeResponseId)) {
+      // The user's answer may have just ended while another response holds the slot: pump re-checks.
+      this.pump()
+
       return
     }
 
@@ -580,20 +620,25 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     window.clearTimeout(this.ackTimer)
     this.slot = 'free'
     this.activeResponseId = ''
+    this.pump()
+  }
+
+  /** Whether a turn of ours may start now: the slot is free and the user neither talks nor awaits an answer. */
+  private canStartTurn(): boolean {
+    return this.slot === 'free' && !this.userSpeaking && this.userTurn === 'idle'
+  }
+
+  /** Start what waited: queued speech first, then deferred turns (progress lines, a hand-off's restatement). */
+  private pump(): void {
+    if (!this.canStartTurn()) {
+      return
+    }
+
     const queued = this.speechQueue.shift()
 
     if (queued) {
       this.sendSpokenLine(queued)
 
-      return
-    }
-
-    this.drainAfterResponse()
-  }
-
-  /** Deferred turns (progress lines, a hand-off's restatement) never start over the user. */
-  private drainAfterResponse(): void {
-    if (this.slot !== 'free' || this.userSpeaking) {
       return
     }
 
@@ -609,7 +654,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       this.send({ type: 'response.create' })
     }
 
-    if (this.slot !== 'free' || this.userSpeaking) {
+    if (!this.canStartTurn()) {
       this.afterResponse.splice(0, this.afterResponse.length, create)
     } else {
       create()
@@ -618,6 +663,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private onUserSpeechStarted(): void {
     this.userSpeaking = true
+    this.userTurn = 'idle'
     window.clearTimeout(this.settleTimer)
     this.truncatePlaying()
     this.flushPlayback()
@@ -627,29 +673,42 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private onUserSpeechStopped(): void {
     this.userSpeaking = false
     this.handlers.onUserSpeaking?.(false)
-    // The server's answer to what the user just said comes first (its response.created clears this);
-    // only when none starts does deferred work run.
+    // The server's answer to what the user just said comes first; only when none starts in time does
+    // our own work run.
+    this.userTurn = 'awaiting'
+    this.answerResponseId = ''
     window.clearTimeout(this.settleTimer)
-    this.settleTimer = window.setTimeout(() => this.drainAfterResponse(), USER_TURN_SETTLE_MS)
+    this.settleTimer = window.setTimeout(() => {
+      if (this.userTurn === 'awaiting') {
+        this.userTurn = 'idle'
+        this.pump()
+      }
+    }, USER_TURN_SETTLE_MS)
   }
 
-  /** Cut the interrupted item's stored audio at what was actually heard, so the model's context
-   *  holds only the part the user heard (`conversation.item.truncate`). */
+  /** Cut each interrupted item's stored audio at what was actually heard (zero for a queued item not
+   *  yet started), so the model's context holds only what the user heard (`conversation.item.truncate`). */
   private truncatePlaying(): void {
-    const item = this.playingItem
+    const items = this.scheduled
     const context = this.playContext
-    this.playingItem = null
+    this.scheduled = []
 
-    if (!item || !context || this.playing.size === 0) {
+    if (!context || this.playing.size === 0) {
       return
     }
 
-    this.send({
-      audio_end_ms: Math.max(0, Math.round((context.currentTime - item.startedAt) * 1_000)),
-      content_index: item.contentIndex,
-      item_id: item.id,
-      type: 'conversation.item.truncate'
-    })
+    const now = context.currentTime
+
+    for (const item of items) {
+      if (now < itemEnd(item)) {
+        this.send({
+          audio_end_ms: heardMs(item, now),
+          content_index: item.contentIndex,
+          item_id: item.id,
+          type: 'conversation.item.truncate'
+        })
+      }
+    }
   }
 
   private onToolCall(event: FunctionCallItem): void {
@@ -708,7 +767,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       return
     }
 
-    if (this.slot !== 'free' || this.speechQueue.length > 0) {
+    if (!this.canStartTurn() || this.speechQueue.length > 0) {
       this.speechQueue.push(trimmed)
 
       return
@@ -813,11 +872,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     source.connect(context.destination)
     const startAt = Math.max(context.currentTime + 0.02, this.playHead)
     this.playHead = startAt + buffer.duration
-    const itemId = String(event.item_id ?? '')
-
-    if (itemId && this.playingItem?.id !== itemId) {
-      this.playingItem = { contentIndex: Number(event.content_index ?? 0), id: itemId, startedAt: startAt }
-    }
+    this.schedule(event, startAt, buffer.duration, context.currentTime)
     this.playing.add(source)
 
     if (this.playing.size === 1) {
@@ -833,6 +888,24 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
 
     source.start(startAt)
+  }
+
+  private schedule(event: RealtimeServerEvent, at: number, duration: number, now: number): void {
+    const itemId = String(event.item_id ?? '')
+
+    if (!itemId) {
+      return
+    }
+
+    // Items already heard in full need no truncation.
+    this.scheduled = this.scheduled.filter(item => itemEnd(item) > now)
+    const last = this.scheduled.at(-1)
+
+    if (last?.id === itemId) {
+      last.chunks.push({ at, duration })
+    } else {
+      this.scheduled.push({ chunks: [{ at, duration }], contentIndex: Number(event.content_index ?? 0), id: itemId })
+    }
   }
 
   /** The user started talking: the server cut its response, drop what is queued locally. */
@@ -852,7 +925,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
     this.playing.clear()
     this.playHead = 0
-    this.playingItem = null
+    this.scheduled = []
 
     if (wasPlaying) {
       this.handlers.onSpeakingChange?.(false)

@@ -59,6 +59,10 @@ export interface ComposerStatusItem {
   id: string
   /** background process: captured stdout/stderr tail for the inline viewer. */
   output?: string
+  /** background: keep the process's terminal-pane tab + live stream, but leave
+   *  it out of the composer's task box (gateway flag task_box_hidden — long-lived
+   *  agent-spawned engines/servers). */
+  taskBoxHidden?: boolean
   /** A durable projection row standing in for roster-reported work whose live
    *  runtime rows have not arrived yet. Placeholders are display-only: no
    *  Stop/Output/terminal action may fire with their synthetic id. */
@@ -463,6 +467,7 @@ interface GatewayProcessEntry {
   output_tail?: string
   session_id?: string
   status?: string
+  task_box_hidden?: boolean
 }
 
 const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
@@ -474,6 +479,7 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
     id: proc.session_id ?? '',
     output: proc.output_tail || undefined,
     state: exited ? (exitCode ? 'failed' : 'done') : 'running',
+    taskBoxHidden: proc.task_box_hidden || undefined,
     title: (proc.command ?? '').split('\n')[0]!.trim() || 'background process',
     type: 'background'
   }

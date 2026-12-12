@@ -72,14 +72,17 @@ export function useDurableStatusItems(sessionId: null | string, target: DurableS
     )
   )
   const ownsRuntime = runtimeBelongsToRoute && (boundStoredId === null || sameStoredConversation)
-  const items = useMemo(
-    () =>
-      mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {
-        runtimeReconciled: ownsRuntime && runtimeSettled,
-        storedBound: Boolean(durableId && sameStoredConversation)
-      }),
-    [durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled, sameStoredConversation]
-  )
+  const items = useMemo(() => {
+    const merged = mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {
+      runtimeReconciled: ownsRuntime && runtimeSettled,
+      storedBound: Boolean(durableId && sameStoredConversation)
+    })
+    // Engines/servers an agent spawned can opt out of the task box (gateway flag
+    // task_box_hidden -> ComposerStatusItem.taskBoxHidden) while KEEPING their
+    // terminal-pane tab: tabs read $backgroundStatusBySession directly, rows read
+    // this slice. Filter here, never in the store.
+    return merged.filter(item => !(item.type === 'background' && item.taskBoxHidden))
+  }, [durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled, sameStoredConversation])
 
   return {
     actionSessionId: ownsRuntime ? sessionId : null,

@@ -346,10 +346,16 @@ def test_list_authenticated_providers_no_duplicate_labels_across_schemas(monkeyp
 
 
 def test_list_authenticated_providers_dedup_honors_base_url_env_override(monkeypatch):
-    """The dedup must track the EFFECTIVE endpoint — if DASHSCOPE_BASE_URL
-    overrides the static inference_base_url, a custom provider pointing at
-    the overridden URL (not the static one) should still be recognized as
-    a duplicate."""
+    """The built-in row backing an env-overridden endpoint stays listed alongside a named
+    custom_providers entry at the same URL.
+
+    Semantics changed with #149233: this test previously pinned the opposite contract
+    ("the entry matching the env-overridden URL should be dedup'd — keep the built-in,
+    hide the shadow"). That shadow-hide swapped the user's declared model for the
+    built-in row's static/curated catalog, so the URL-based skip was removed; the
+    named-entry-stays-listed contract is pinned in
+    test_picker_env_shadow_named_custom.py, this fixture keeps pinning the built-in side.
+    """
     monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
     monkeypatch.setenv(
         "DASHSCOPE_BASE_URL",
@@ -384,9 +390,8 @@ def test_list_authenticated_providers_dedup_honors_base_url_env_override(monkeyp
     )
 
     slugs = [p["slug"] for p in providers]
-    assert not any("my-dashscope-override" in s for s in slugs), (
-        f"Custom entry matching env-overridden built-in endpoint should be "
-        f"dedup'd, got: {slugs}"
+    assert any("alibaba" in s for s in slugs), (
+        f"Built-in row backing the overridden endpoint must stay listed, got: {slugs}"
     )
 
 

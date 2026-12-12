@@ -1664,7 +1664,9 @@ export function useVoiceConversation({
       const response = pendingResponse()
 
       // The user is being heard over the running turn: their words decide what is said next (an
-      // aside's follow-up may answer again), so a reply that lands meanwhile waits for them.
+      // aside's follow-up may answer again), so a reply that lands meanwhile waits for them. It
+      // must not start under an open capture either: echo cancellation would mute the rest of
+      // the sentence and the capture would end on a fragment ("Actually, swap").
       if (response && userBeingHeard(bargeCapturePendingRef.current, status)) {
         return
       }
@@ -1680,14 +1682,6 @@ export function useVoiceConversation({
         pendingStartRef.current = true
         setStatus('idle')
 
-        return
-      }
-
-      // The user is still talking (a barge capture is open): the reply waits for their words.
-      // Started under them, its playback makes echo cancellation mute the rest of the sentence,
-      // so the capture hears a pause and ends on a fragment ("Actually, swap"). The capture's
-      // end moves the status, which runs this effect again.
-      if (response && bargeCapturePendingRef.current) {
         return
       }
 

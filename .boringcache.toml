@@ -1,0 +1,12 @@
+[adapters.docker]
+tag = "hermes-cache-pilot-slim"
+no-git = true
+fail-on-cache-error = true
+command = [
+  "docker", "buildx", "build",
+  "--file", "Dockerfile",
+  "--build-arg", "HERMES_BOT_DESKTOP=0",
+  "--tag", "nousresearch/hermes-agent:test",
+  "--load",
+  ".",
+]

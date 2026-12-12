@@ -591,21 +591,55 @@ def ensure_basic_auth_plugin_enabled_in_config(cfg: dict) -> bool:
     return True
 
 
-def _discard_key_and_leaf(names: set, key: str) -> None:
-    """Drop *key* and its bare leaf (``web/exa`` -> ``exa``) from *names*, so a
-    stale legacy bare-name entry can't keep vetoing the canonical key."""
-    names.discard(key)
-    names.discard(key.split("/")[-1])
+def _entry_spellings(entry: tuple, keys=frozenset()) -> set[str]:
+    """Collect the config spellings claimed by a discovered plugin."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    from hermes_cli.plugin_identity import keyed_identity, plugin_identity
+
+    key = entry[5]
+    spellings = {key, key.rsplit("/", 1)[-1], *keyed_identity(key, entry[0], keys)}
+    if catalog_name := legacy_plugin_alias(key):
+        spellings.update(plugin_identity(catalog_name))
+    directory = entry[4]
+    if entry[3] != "entrypoint" and isinstance(directory, Path) and directory.name:
+        spellings.add(directory.name)
+    spellings.discard("")
+    return spellings
 
 
 def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
-    """Every spelling a config list may hold for *key*: the key, its bare leaf and the manifest name.
-    The loader matches BOTH the canonical key (``web/firecrawl``) and the manifest name
-    (``web-firecrawl``), so a stale entry under any form vetoes an enable ("explicit disable wins").
+    """Collect the plugin's identity and any unshared bare leaf or directory name.
     Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
-    from hermes_cli.plugin_identity import plugin_identity
-    names = {key.split("/")[-1], *plugin_identity(key)}
-    names.update(e[0] for e in (_discover_all_plugins() if entries is None else entries) if e[5] == key)
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    from hermes_cli.plugin_identity import keyed_identity, plugin_identity
+
+    all_entries = _discover_all_plugins() if entries is None else entries
+    all_keys = {entry[5] for entry in all_entries if entry[5]}
+    other_owned = {
+        spelling
+        for entry in all_entries
+        if entry[5] != key
+        for spelling in _entry_spellings(entry, all_keys)
+    }
+    names = set(plugin_identity(key))
+    if catalog_name := legacy_plugin_alias(key):
+        names.update(plugin_identity(catalog_name))
+    leaf = key.rsplit("/", 1)[-1]
+    if leaf and leaf not in other_owned:
+        names.add(leaf)
+    for entry in all_entries:
+        if entry[5] != key:
+            continue
+        names.update(keyed_identity(key, entry[0], all_keys))
+        directory = entry[4]
+        if (
+            entry[3] != "entrypoint"
+            and isinstance(directory, Path)
+            and directory.name
+            and directory.name not in other_owned
+        ):
+            names.add(directory.name)
+    names.discard("")
     return names
 
 
@@ -621,7 +655,7 @@ def _activate_key(key: str, *, enable: bool, console=None) -> bool:
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
-    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console)
+    _set_plugin_enabled(key, enable=enable, console=console)
     return True
 
 
@@ -711,13 +745,14 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         plugins = config.get("plugins") or {}
         enabled = set(plugins.get("enabled") or ())
         disabled = set(plugins.get("disabled") or ())
-        if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
+        all_aliases = {*_plugin_aliases(name), *aliases}
+        if unless_disabled and disabled & all_aliases:
             return False
-        _apply_activation(enabled, disabled, name, aliases, enable=enable)
+        _apply_activation(enabled, disabled, name, all_aliases, enable=enable)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
-                                   settled=(name, *aliases))
+                                   settled=tuple(sorted({name, *all_aliases})))
     return True
 
 
@@ -732,9 +767,9 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
 
 
 def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool) -> None:
-    """Add canonical *key* to the target list and purge it, its bare leaf and *aliases* from the other."""
+    """Add canonical *key* to the target list and purge it and *aliases* from the other."""
     removed = disabled if enable else enabled
-    _discard_key_and_leaf(removed, key)
+    removed.discard(key)
     removed.difference_update(aliases)
     (enabled if enable else disabled).add(key)
 

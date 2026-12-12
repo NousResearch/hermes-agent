@@ -1514,6 +1514,7 @@ _NATIVE_STT_LABELS = {
     "xai": "xAI Grok STT",
     "elevenlabs": "ElevenLabs Scribe",
     "deepinfra": "DeepInfra",
+    "gemini": "Google Gemini",
 }
 
 

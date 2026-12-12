@@ -113,6 +113,7 @@ declare module '@hermes/ink' {
   export const stringWidth: (s: string) => number
   export function isXtermJs(): boolean
   export function onTerminalBackground(listener: (hex: string) => void): void
+  export function onTerminalBackgroundChange(listener: (hex: string) => void): void
   export function terminalBackgroundHex(): string | undefined
   export function onTerminalForeground(listener: (hex: string) => void): void
   export function terminalForegroundHex(): string | undefined

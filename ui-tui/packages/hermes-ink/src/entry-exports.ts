@@ -31,6 +31,7 @@ export { stringWidth } from './ink/stringWidth.js'
 export {
   isXtermJs,
   onTerminalBackground,
+  onTerminalBackgroundChange,
   onTerminalForeground,
   parseOscColor,
   terminalBackgroundHex,

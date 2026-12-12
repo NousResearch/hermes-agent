@@ -164,7 +164,7 @@ import {
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
-import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -1223,9 +1223,8 @@ export function useSessionActions({
       const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
         authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
       })
-      if (ownerRoute || listedStored?.profile) {
-        provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
-      }
+      // The click-time read paints when it lands, not when the gateway swap below settles.
+      const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? transcriptRestScope(ownerRoute, listedStored, ambientConnectionId) : undefined, hoistedColdPrefetch, listedStored?.id)
 
       // An unbound warm target whose transcript is already persisted-display
       // authority paints now, display-only, instead of waiting out the awaits
@@ -1262,7 +1261,7 @@ export function useSessionActions({
       const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
       provisional.paint(sessionRestScope)
 
-      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile)
+      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
 
       // Request-time routing guard for every session-scoped RPC below. The
       // await above REQUESTS the swap, but by dispatch time the active gateway

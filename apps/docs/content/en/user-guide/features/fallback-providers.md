@@ -105,6 +105,7 @@ The command exits with status 1 when any entry is not ready, so cron jobs and CI
 | Ramp Router | `router` | `RAMP_ROUTER_API_KEY` |
 | Xiaomi MiMo | `xiaomi` | `XIAOMI_API_KEY` |
 | Arcee AI | `arcee` | `ARCEEAI_API_KEY` |
+| NEAR AI Cloud | `nearai` (aliases `near-ai`, `near`) | `NEAR_AI_API_KEY` (optional: `NEAR_AI_BASE_URL`) |
 | GMI Cloud | `gmi` | `GMI_API_KEY` |
 | Nebius Token Factory | `nebius-token-factory` | `NEBIUS_API_KEY` |
 | Alibaba / DashScope | `alibaba` | `DASHSCOPE_API_KEY` |

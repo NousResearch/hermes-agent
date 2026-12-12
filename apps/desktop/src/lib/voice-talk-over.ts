@@ -215,13 +215,7 @@ export async function openTalkOverTap(stream: MediaStream, io: TalkOverTapIO): P
     return null
   }
 
-  let context: AudioContext
-
-  try {
-    context = new AudioContext({ sampleRate: TAP_RATE })
-  } catch {
-    context = new AudioContext()
-  }
+  let context: AudioContext | null = null
 
   const frames = {
     onFrame: (_frame: Float32Array, talk: TalkFrame) => {
@@ -232,15 +226,35 @@ export async function openTalkOverTap(stream: MediaStream, io: TalkOverTapIO): P
     voicePlaying: io.voiceAudible
   }
 
-  const node = cutMicFrames(context, TAP_RATE, [stream, twin], frames, io.muted)
+  const release = () => {
+    void context?.close().catch(() => undefined)
+    twin.getTracks().forEach(track => track.stop())
+  }
 
-  return {
-    close: () => {
-      node.onaudioprocess = null
-      node.disconnect()
-      void context.close().catch(() => undefined)
-      twin.getTracks().forEach(track => track.stop())
+  try {
+    context = openTapContext()
+    const node = cutMicFrames(context, TAP_RATE, [stream, twin], frames, io.muted)
+
+    return {
+      close: () => {
+        node.onaudioprocess = null
+        node.disconnect()
+        release()
+      }
     }
+  } catch {
+    // The tap is optional: without it the engine's own barge-in still works.
+    release()
+
+    return null
+  }
+}
+
+function openTapContext(): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: TAP_RATE })
+  } catch {
+    return new AudioContext()
   }
 }
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from typing import TextIO
@@ -24,6 +25,55 @@ from pm.index_config import TIMEOUT_HINT, bridged_index_settings, is_forwarded, 
 from pm.package import InstallError
 from pm.progress import LiveTail, TextSink, verbose_output
 from pm.store import current_target
+
+# uv's spelling of PM's targets, for hosts whose Python tag names no real
+# architecture (see python_platform).
+_PLATFORM_TRIPLES = {
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "linux-x64-musl": "x86_64-unknown-linux-musl",
+    "linux-arm64-musl": "aarch64-unknown-linux-musl",
+}
+# The tag `sysconfig.get_platform()` reports for a host already naming its arch.
+_PLATFORM_TAGS = {
+    "linux-x64": "linux-x86_64",
+    "linux-arm64": "linux-aarch64",
+    "linux-x64-musl": "linux-x86_64",
+    "linux-arm64-musl": "linux-aarch64",
+}
+
+
+def python_platform(*, target: str | None = None, tag: str | None = None) -> str:
+    """uv's ``--python-platform`` value when this interpreter's tag names no architecture.
+
+    uv reads the interpreter's platform tag, which comes from ``uname -m``. A
+    kernel can report a machine the userland does not share: Android's Samsung
+    3.18 reports ``armv8l`` for a 64-bit aarch64 Ubuntu chroot, so uv resolves
+    against an sdist-only platform (``pillow-heif``) and ``uv pip check`` calls
+    every installed wheel "built for a different platform". PM already knows the
+    real target, so hand uv the triple instead. Hosts whose tag is already right
+    return "" and uv keeps its own answer.
+    """
+    resolved = current_target() if target is None else target
+    triple = _PLATFORM_TRIPLES.get(resolved)
+    if triple is None:
+        return ""
+    reported = sysconfig.get_platform() if tag is None else tag
+    return "" if reported == _PLATFORM_TAGS[resolved] else triple
+
+
+def _python_platform_args(command: Sequence[str], *, triple: str | None = None) -> list[str]:
+    """``--python-platform`` for the uv commands that resolve wheels against a tag.
+
+    ``venv``, ``lock``, ``export`` and ``cache`` reject the flag; ``lock`` also
+    resolves markers itself and must keep seeing the host's own answer.
+    """
+    if "--python-platform" in command or not command:
+        return []
+    if command[0] != "sync" and tuple(command[:2]) not in {("pip", "install"), ("pip", "check")}:
+        return []
+    resolved = python_platform() if triple is None else triple
+    return ["--python-platform", resolved] if resolved else []
 
 # Slow steps get a status line; unlisted quick ones (venv, export, pip check)
 # stay silent unless they fail.
@@ -474,6 +524,9 @@ class PythonEnvironment:
         with tempfile.TemporaryDirectory(prefix="pm-uv-config-") as config:
             env.update(XDG_CONFIG_HOME=config, XDG_CONFIG_DIRS=config)
             command = [native(self.uv), *map(native, args)]
+            # uv resolves wheels against the interpreter's tag; where that tag names
+            # no real architecture, name the target PM already resolved instead.
+            command += _python_platform_args(args)
             if self.no_config and "--no-config" not in command:
                 command.append("--no-config")
             if self.offline:

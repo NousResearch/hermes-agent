@@ -1,15 +1,23 @@
 import type { ChatMessage } from '@/lib/chat-messages'
 import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 
-// Durable, display-only transcript tails for session resume. A scoped cached
-// tail can paint while REST and runtime resume supply authoritative history.
-// Persistence survives a window reload; it never owns runtime identity or
-// replaces backend history.
+// ── Durable transcript-tail cache (#89206 "feels instant" layer) ────────────
+// The in-memory warm cache (sessionStateByRuntimeIdRef) makes same-window
+// re-opens instant, but dies with the window — so every app launch, backend
+// reap, or profile respawn pays a full network round-trip before ANYTHING
+// paints, and on a cold multi-profile boot that round-trip sits behind a
+// backend spawn. This cache persists a bounded tail of each stored session's
+// transcript in localStorage: a wake paints the cached tail at ~0ms, the
+// paint-first hydration completes immediately, and the REST prefetch /
+// runtime resume reconcile the authoritative transcript when they land
+// (the existing reconcilers already treat painted content as "previous").
 //
 // Scope and bounds:
-//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry. Keep whole
-//     messages; skip the save if even the newest message alone cannot fit.
+//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry. Keep the largest
+//     suffix of whole messages that fits; skip the save if even the newest
+//     message alone cannot fit (never truncate a message mid-parts).
 //   - LRU across MAX_ENTRIES sessions; corrupt entries self-evict.
+//   - Same trust domain as state.db on the same disk — no new exposure.
 //   - Keyed by stored session id (durable identity), never runtime id,
 //     SCOPED by the owning {connectionId, profile} (#94828). Stored ids are
 //     only unique WITHIN one profile's state.db, and localStorage survives

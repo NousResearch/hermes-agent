@@ -60,3 +60,23 @@ def test_streamer_error_is_reported_once(monkeypatch):
     errors = _speak("The first sentence is here. The second sentence follows it.")
 
     assert errors == ["status_code: 401, Invalid API key"]
+
+
+def test_concurrent_failures_report_once():
+    """Three prefetch threads failing together still give the user one line."""
+    from speech.synthesis.speaker import _FailureNotice
+
+    errors: list[str] = []
+    notice = _FailureNotice(errors.append)
+    barrier = threading.Barrier(8)
+
+    def _fail(i: int) -> None:
+        barrier.wait()
+        notice(f"failure {i}")
+
+    threads = [threading.Thread(target=_fail, args=(i,)) for i in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(errors) == 1

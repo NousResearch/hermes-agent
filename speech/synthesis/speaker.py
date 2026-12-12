@@ -104,12 +104,16 @@ class _FailureNotice:
 
     def __init__(self, callback: Optional[Callable[[str], None]]):
         self._callback = callback
-        self._sent = threading.Event()
+        self._sent = False
+        self._lock = threading.Lock()  # up to three prefetch threads can fail at once
 
     def __call__(self, error: object) -> None:
-        if self._callback is None or self._sent.is_set():
+        if self._callback is None:
             return
-        self._sent.set()
+        with self._lock:
+            if self._sent:
+                return
+            self._sent = True
         self._callback(str(error))
 
 

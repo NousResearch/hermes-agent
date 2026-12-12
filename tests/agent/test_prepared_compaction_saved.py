@@ -1,8 +1,9 @@
 """A completed prepared summary survives its chat closing (``compression.prepare_ahead``).
 
 Closing the agent saves the summary on the session row; the next agent of that session splices it at its
-first automatic compaction, with no new summary call, and the row is consumed. /new deletes it, and a
-transcript that no longer matches refuses it.
+first automatic compaction, with no new summary call and none of the closed agent's per-call summary state
+(its summary model, its aux failure), and the row is consumed. /new deletes it, and a transcript that no
+longer matches refuses it.
 """
 from __future__ import annotations
 
@@ -33,6 +34,10 @@ def _stub_summaries(agent, calls: list) -> None:
 def _close_with_ready_summary(db, msgs):
     first, calls = _agent(db, "S-SAVED"), []
     _stub_summaries(first, calls)
+    # The closed agent's summary call state: a configured model that failed over to the main model.
+    first_cc = first.context_compressor
+    first_cc.summary_model, first_cc._last_aux_model_failure_model = "", "old/aux"
+    first_cc._last_aux_model_failure_error = "old/aux failed"
     pc.maybe_prepare(first, msgs, origin="tool-batch").join(5.0)
     assert calls == [True]
     return first
@@ -55,8 +60,12 @@ def test_a_closed_chat_s_summary_is_spliced_by_the_next_agent_of_the_session(tmp
         assert _saved(db) is not None
         second, calls = _agent(db, "S-SAVED"), []
         _stub_summaries(second, calls)
+        second.context_compressor.summary_model = "new/aux"
         compressed, _ = second._compress_context(_grow(msgs, 6), "sys", approx_tokens=21_000, task_id="S-SAVED")
 
+    cc = second.context_compressor
+    assert (cc.summary_model, cc._last_aux_model_failure_model, cc._last_aux_model_failure_error) == (
+        "new/aux", None, None)
     summaries = [m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
     assert len(summaries) == 1 and "PREPARED summary" in summaries[0]
     assert calls == []  # no new summary call
@@ -64,7 +73,7 @@ def test_a_closed_chat_s_summary_is_spliced_by_the_next_agent_of_the_session(tmp
     assert ("used", None, "restored") in events and _saved(db) is None  # consumed once
 
 
-@pytest.mark.parametrize("end", ["new_chat", "rewound"])
+@pytest.mark.parametrize("end", ["new_chat", "reset_hook", "rewound"])
 def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(tmp_path, end):
     db = storage_handle(tmp_path)
     seed_session(db, "S-SAVED", "test")
@@ -73,8 +82,10 @@ def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(
         first = _close_with_ready_summary(db, msgs)
         if end == "new_chat":
             pc.forget_for_agent(first)  # /new or /reset
+        elif end == "reset_hook":
+            first.reset_session_state()  # ACP /reset: same session id, the engine's on_session_reset
         first.close()
-        assert (_saved(db) is None) is (end == "new_chat")
+        assert (_saved(db) is None) is (end != "rewound")
         second, calls = _agent(db, "S-SAVED"), []
         _stub_summaries(second, calls)
         history = _grow(msgs, 6)
@@ -85,5 +96,5 @@ def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(
     summaries = [m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
     assert len(summaries) == 1 and "INLINE summary" in summaries[0] and calls == [False]
     assert not [e for e in events if e[0] == "used"] and _saved(db) is None
-    terminal = ("discarded", "user_reset", None) if end == "new_chat" else ("discarded", "text_changed", "restored")
+    terminal = ("discarded", "text_changed", "restored") if end == "rewound" else ("discarded", "user_reset", None)
     assert terminal in events

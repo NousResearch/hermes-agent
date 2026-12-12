@@ -2066,7 +2066,7 @@ class ContextCompressor(
     def on_session_reset(self) -> None:
         """Reset all per-session state for /new or /reset (also resets micro-compaction)."""
         super().on_session_reset()
-        self._save_prepared_summary()
+        self._forget_prepared_summary()
         self._reset_session_compaction_state()
         self._reset_micro_compact_cursor_state()
         self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0

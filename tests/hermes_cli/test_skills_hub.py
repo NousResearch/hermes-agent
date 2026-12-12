@@ -125,6 +125,43 @@ def test_do_list_platform_env_is_ignored(three_source_env, monkeypatch):
     assert seen["platform"] is None
 
 
+def _record_hub_skill(declared_name):
+    from tools.skills_hub import HubLockFile, SKILLS_DIR
+
+    directory = SKILLS_DIR / "examples" / "demo"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(f"---\nname: {declared_name}\n---\nHub copy\n", encoding="utf-8")
+    HubLockFile().record_install(name="demo", source="official", identifier="official/examples/demo",
+                                 trust_level="builtin", scan_verdict="safe", skill_hash="h",
+                                 install_path="examples/demo", files=["SKILL.md"])
+
+
+def test_do_list_tracks_hub_skill_by_install_path():
+    _record_hub_skill("run-demo")
+
+    listing = _capture("hub")
+    assert "run-demo" in listing and "official" in listing
+    assert "run-demo" not in _capture("local")
+
+
+def test_do_list_project_skill_does_not_inherit_hub_source(tmp_path, monkeypatch):
+    from hermes_cli.config import atomic_config_write
+    from hermes_constants import get_hermes_home
+
+    _record_hub_skill("demo")
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    directory = project / ".agents" / "skills" / "examples" / "demo"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text("---\nname: demo\n---\nProject copy\n", encoding="utf-8")
+    atomic_config_write(get_hermes_home() / "config.yaml", {"skills": {"trusted_project_dirs": [str(project)]}})
+    monkeypatch.chdir(project)
+
+    listing = _capture("local")
+    assert "demo" in listing and "project" in listing
+    assert "demo" not in _capture("hub")
+
+
 # ---------------------------------------------------------------------------
 # Cross-registry hijack regression tests
 #

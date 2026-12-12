@@ -35,6 +35,7 @@ def cli(*argv):
 class KiloHTTP:
     def __init__(self):
         self.requests = []
+        self.local = ""
         self.seq = 0
         self.latest = None
         self.authorization = None
@@ -135,6 +136,19 @@ def kilo(tmp_path, monkeypatch):
             pass
 
         def dispatch(self):
+            parsed = urlsplit(self.path)
+            if parsed.path == "/authorize":
+                query = backend.authorization = parse_qs(parsed.query)
+                assert query["scope"] == [SCOPE] and query["client_id"] == [CLIENT_ID]
+                assert query["code_challenge_method"] == ["S256"]
+                assert query["resource"] == ["https://ai-gateway.kilo.ai"]
+                redirect = urlsplit(query["redirect_uri"][0])
+                assert (redirect.hostname, redirect.path) == ("127.0.0.1", "/callback") and redirect.port
+                callback = urlencode({"code": "local-code", "state": query["state"][0], "iss": ISSUER})
+                self.send_response(302)
+                self.send_header("Location", f"{redirect.geturl()}?{callback}")
+                self.end_headers()
+                return
             original = self.headers["X-Fixture-URL"]
             headers = dict(self.headers.items())
             headers.pop("X-Fixture-URL")
@@ -142,6 +156,8 @@ def kilo(tmp_path, monkeypatch):
                                     content=self.rfile.read(int(self.headers.get("Content-Length", 0))))
             result = backend.reply(request)
             status, payload, *extra = result
+            if status == 0:  # an exchange can commit before the connection dies
+                return
             body = json.dumps(payload).encode()
             self.send_response(status)
             for k, v in (extra[0] if extra else {}).items():
@@ -185,7 +201,7 @@ def _refresh_process(local, entry_id, ready, start, result):
     profile = get_provider_profile("kilocode")
     assert profile is not None and profile.auth_handler is not None
     oauth = importlib.import_module(profile.auth_handler.__module__)
-    oauth._client = lambda: _fixture_client(local)
+    setattr(oauth, "_client", lambda: _fixture_client(local))
     pool = load_pool("kilocode")
     ready.put(True)
     if start.wait(8):
@@ -210,14 +226,9 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     def open_callback(url):
         parsed = urlsplit(url)
         assert parsed._replace(query="").geturl() == ISSUER + "/authorize"
-        query = backend.authorization = parse_qs(parsed.query)
-        assert query["scope"] == [SCOPE] and query["client_id"] == [CLIENT_ID]
-        redirect = urlsplit(query["redirect_uri"][0])
-        assert (redirect.hostname, redirect.path) == ("127.0.0.1", "/callback") and redirect.port
-        callback = urlencode({"code": "local-code", "state": query["state"][0], "iss": ISSUER})
 
         def visit():
-            with urlopen(f"{redirect.geturl()}?{callback}", timeout=5) as response:
+            with urlopen(f"{backend.local}{parsed.path}?{parsed.query}", timeout=5) as response:
                 browser.append(response.status)
 
         thread = threading.Thread(target=visit)
@@ -238,6 +249,10 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
     monkeypatch.setattr(main, "_require_tty", lambda _: None)
     monkeypatch.setattr(main, "_pick_provider", lambda *_: "kilocode")
+    original_model = load_config()["model"]
+    monkeypatch.setattr(model_setup_flows_common, "_ask", lambda *a, **k: "4")
+    cli("model")
+    assert load_config()["model"] == original_model
     monkeypatch.setattr(model_setup_flows_common, "_ask", lambda *a, **k: "1")
     monkeypatch.setattr(model_setup_flows_common, "_pick_model_or_prompt", lambda models, *a, **k: models[0])
     cli("model")
@@ -374,7 +389,7 @@ def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):
     assert oauth_rows()[0]["refresh_fence"] == {"state": "ready", "generation": 1}
 
 
-@pytest.mark.parametrize("failure", ["commit", "invalid_grant", "unavailable"])
+@pytest.mark.parametrize("failure", ["commit", "invalid_grant", "unavailable", "lost_response"])
 def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatch, failure):
     backend, _, _ = kilo
     cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
@@ -387,8 +402,11 @@ def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatc
             return save(store, **kwargs)
         monkeypatch.setattr(auth, "_save_auth_store", fail_rotation)
     else:
-        backend.token_failure = ((400, {"error": "invalid_grant"}) if failure == "invalid_grant"
-                                 else (503, {"error": "temporarily_unavailable"}))
+        backend.token_failure = {
+            "invalid_grant": (400, {"error": "invalid_grant"}),
+            "unavailable": (503, {"error": "temporarily_unavailable"}),
+            "lost_response": (0, {}),
+        }[failure]
     assert _force_refresh(row["id"]) is None
     terminal, = oauth_rows()
     assert terminal["refresh_fence"]["state"] == "reconnect_required"

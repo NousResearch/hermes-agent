@@ -273,14 +273,17 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
         pools[PROVIDER] = [row for row in rows if row not in matches]
         auth._save_auth_store(store)
         revoked = True
-        with _client() as client:
-            for row in matches:
-                try:
-                    token = _token(row.get("refresh_token"))
-                    response = _post(client, "/revoke", {"token": token})
-                    revoked &= response.status_code == 200
-                except AuthError:
-                    revoked = False
+        try:
+            with _client() as client:
+                for row in matches:
+                    try:
+                        token = _token(row.get("refresh_token"))
+                        response = _post(client, "/revoke", {"token": token})
+                        revoked &= response.status_code == 200
+                    except AuthError:
+                        revoked = False
+        except (httpx.HTTPError, OSError, KeyboardInterrupt):
+            revoked = False
         outcome = {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": revoked}
         if not revoked:
             outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."

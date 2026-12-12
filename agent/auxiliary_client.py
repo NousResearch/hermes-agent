@@ -212,7 +212,7 @@ def _create_openai_client(*, api_key: str, base_url: str, bound_oauth: Any = Non
         install_bound_oauth_request_policy(kwargs.get("http_client"), bound_oauth)
     client = OpenAI(api_key=api_key, base_url=base_url, **kwargs)
     if bound_oauth is not None:
-        client._hermes_bound_oauth = bound_oauth
+        setattr(client, "_hermes_bound_oauth", bound_oauth)
     return client
 
 
@@ -4531,10 +4531,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
         from agent.process_bootstrap import install_bound_oauth_request_policy
 
         install_bound_oauth_request_policy(async_kwargs.get("http_client"), bound_oauth, async_mode=True)
-    client = AsyncOpenAI(**async_kwargs)
-    if bound_oauth is not None:
-        client._hermes_bound_oauth = bound_oauth
-    return client, model
+    return AsyncOpenAI(**async_kwargs), model
 
 
 def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
@@ -5067,7 +5064,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         known_oauth = bound_oauth_profile(provider, explicit_key)
         if known_oauth and req.explicit_base_url and req.explicit_base_url.rstrip("/") != profile.oauth_base_url:
             return None, None
-        mode = endpoint_oauth_mode(provider, model_cfg, api_key=explicit_key or api_key,
+        mode = endpoint_oauth_mode(provider, model_cfg, has_api_key=bool(explicit_key or api_key),
                                    explicit_base_url=req.explicit_base_url or "")
         if known_oauth or (not explicit_key and mode == "oauth"):
             pool = oauth_credential_pool(load_pool(provider), "oauth")

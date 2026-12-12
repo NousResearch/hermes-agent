@@ -188,7 +188,7 @@ def _pool_provider(args: Any) -> str:
 
 def _callback_params(query: str) -> dict[str, Any]:
     params = parse_qs(query, keep_blank_values=True)
-    callback = {
+    callback: dict[str, Any] = {
         key: next((value for value in params.get(key, ()) if value), None)
         for key in ("code", "state", "error", "error_description")
     }

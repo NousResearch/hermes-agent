@@ -931,7 +931,7 @@ def oauth_credential_pool(pool: Optional[CredentialPool], auth_type: str) -> Opt
     return view
 
 
-def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str = "", api_key: str = "") -> str:
+def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str = "", has_api_key: bool = False) -> str:
     """Return 'oauth', 'api_key', or '' (not a provider with endpoint-bound OAuth)."""
     from providers import get_provider_profile
 
@@ -944,7 +944,7 @@ def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str
         mode = model_cfg.get("auth_mode")
         if mode in (AUTH_TYPE_OAUTH, "api_key"):
             return mode
-    return "api_key" if api_key else AUTH_TYPE_OAUTH
+    return "api_key" if has_api_key else AUTH_TYPE_OAUTH
 
 
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
@@ -1084,10 +1084,14 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
-    if not explicit_api_key and (
-        not explicit_base_url or endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url) == AUTH_TYPE_OAUTH
-    ):
-        return None
+    if not explicit_api_key:
+        if not explicit_base_url:
+            return None
+        mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url)
+        if mode == AUTH_TYPE_OAUTH:
+            picked_oauth = _cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") == AUTH_TYPE_OAUTH
+            if picked_oauth or not resolve_api_key_provider_credentials(provider).get("api_key"):
+                return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)
     if resolver is not None:
         return resolver(requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)

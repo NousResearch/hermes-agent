@@ -104,7 +104,8 @@ def refresh_fenced_row(
 
     def reconnect() -> None:
         terminal = replace(
-            stored, access_token="", refresh_token=None, expires_at_ms=None,
+            stored, access_token="", refresh_token=None, expires_at=None, expires_at_ms=None,
+            agent_key=None, agent_key_expires_at=None,
             last_status=STATUS_DEAD, last_status_at=time.time(),
             extra={**stored.extra, REFRESH_FENCE: {"state": "reconnect_required", "generation": generation}},
         )

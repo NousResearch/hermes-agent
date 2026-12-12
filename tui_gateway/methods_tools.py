@@ -947,12 +947,25 @@ def _write_approval_mode_setter(subsystem: str):
     return lambda enabled: _write_config_key(f"{subsystem}.write_approval", bool(enabled))
 
 
+def _pending_subcommand_manager(session, store):
+    """The live agent's memory provider manager, only when its store is the one approvals apply to;
+    otherwise None and the shared handler opens the profile's configured provider for the mirror."""
+    with contextlib.suppress(Exception):
+        agent = session.get("agent") if session else None
+        if agent is not None and store is not None and getattr(agent, "_memory_store", None) is store:
+            return getattr(agent, "_memory_manager", None)
+    return None
+
+
 def _run_pending_review(rid, subsystem: str, arg: str, session, *, unknown: str):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from approval import write_approval as wa
+    store = _pending_subcommand_store(session) if subsystem == wa.MEMORY else None
     out = handle_pending_subcommand(
         subsystem, (arg or "").split(),
-        memory_store=_pending_subcommand_store(session) if subsystem == wa.MEMORY else None,
+        memory_store=store,
+        memory_manager=_pending_subcommand_manager(session, store),
+        platform="tui",
         set_mode_fn=_write_approval_mode_setter(subsystem))
     return _exec_out(rid, out if out is not None else unknown)
 

@@ -761,6 +761,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            wake=a["wake"],
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -919,6 +920,8 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         updates["catch_up"] = a["catch_up"]
     if a["wrap_response"] is not None:
         updates["wrap_response"] = _wrap_response_override(a["wrap_response"])
+    if a["wake"] is not None:
+        updates["wake"] = a["wake"]
     if skills is not None or skill is not None:
         canonical_skills = _canonical_skills(skill, skills)
         updates["skills"] = canonical_skills
@@ -1126,6 +1129,7 @@ def cronjob(
     failure_deliver: Optional[str | list[str]] = None,
     catch_up: Optional[bool] = None,
     wrap_response: Optional[bool | str] = None,  # bool, or the tool's on / off / inherit
+    wake: Optional[str] = None,
     session_id: Optional[str] = None,
     paused: bool = False,
     paused_reason: Optional[str] = None,
@@ -1231,6 +1235,11 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "enum": ["on", "off", "inherit"],
                 "description": "Per-job override for the 'Cronjob Response: <name>' header and 'To stop or manage this job...' footer around delivered output. 'on' wraps; 'off' delivers the raw output verbatim (useful for briefings meant to read clean); 'inherit' removes an override so the job follows the global cron.wrap_response again. Omit to leave it unchanged (a new job inherits)."
             },
+            "wake": {
+                "type": "string",
+                "enum": ["off", "turn"],
+                "description": "Only when the user asks for it, for a result delivered into a CLI/TUI/Desktop chat: 'turn' starts one agent turn there on the result (framed as a scheduled report, not the user) instead of writing a note; 'off' (default) keeps the note. Failure notices and silent runs never start a turn."
+            },
             "script": {
                 "type": "string",
                 "description": _script_description("the profile HERMES_HOME")
@@ -1298,7 +1307,7 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response", "wake")
 
 
 def _cronjob_handler(args, **kw):

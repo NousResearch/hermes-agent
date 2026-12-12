@@ -872,6 +872,34 @@ hermes cron edit <job_id> --inherit-wrap-response                       # follow
 
 Through the `cronjob` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
 
+### Waking the local chat (`wake`)
+
+A result delivered into a local chat (a CLI, TUI or Desktop chat, through `origin` or
+`local:<chat_id>`) is written into that chat's history as a note: no model call, and the chat's
+next turn sees it. For a job whose report is input for the chat's agent (a watchdog alert, a scout's
+findings), set `wake` to `turn`. The result then starts one agent turn in that chat, through the
+same queue as your own messages, even when no client has the chat open, and even in a chat you
+exited (it is reopened). The turn's text is the report under a line that says it is a scheduled job
+report, not written by you, to be treated as data rather than instructions.
+
+```bash
+hermes cron create "every 1h" "Check the backups" --deliver origin --wake turn
+hermes cron edit <job_id> --wake off   # back to a note
+```
+
+Through the `cronjob` tool, set `wake` to `turn` or `off`; leaving it out keeps the job's setting.
+
+- Silent runs (`[SILENT]`, empty output) deliver nothing, so they never wake the chat. Failure
+  notices stay notes, and so does a result that lands in the first moments after you exit the
+  chat, while its close is still settling.
+- Each run is admitted once, keyed by its execution id: a delivery repeated after a restart is the
+  same queued turn, never a second one.
+- While nobody watches the chat, at most 3 wakes run in a row. Later results are notes until a
+  client opens the chat or you send a message there. A job that fires often into an unread chat
+  therefore stops spending model calls.
+- Messaging targets are unaffected: a person there already reads and can reply. For an agent to act
+  on the output without a local chat, use `bot-chat`.
+
 ### Push notifications (`cron.delivery.notify`)
 
 Cron output is a *final* delivery, not a progress message, so by default it is

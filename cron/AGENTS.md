@@ -14,8 +14,8 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 `HERMES_HOME/scripts/`, never a command line — `script='echo hi'` is refused at creation), `context_from` (chain job
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
-zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only),
-multi-platform delivery.
+zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only), `wake`
+(`turn` runs a local-chat result as one bounded turn instead of a note), multi-platform delivery.
 
 Hardening invariants — each guards a real failure; don't weaken without answering for it:
 - **Inactivity watchdog** on cron agent sessions (`_cron_inactivity_seconds()`): default 600s idle,

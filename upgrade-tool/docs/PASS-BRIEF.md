@@ -71,15 +71,23 @@ target release, which passes exist and which slots each has.
   a past run is not that). (b) A LIVE REQUEST whose content, or whose choice of object, decides
   the result (which session is reopened, which board a dispatcher spawns on, which chat a message
   arrives in): nothing is written offline; register the no-write variants and cite the gate.
-  (c) A LAZY conversion: pulled into the migration for all eligible data ONLY when both hold:
-  what is written depends on nothing but the stored data and release constants (not on a request,
-  not on which object a live caller selected, not on host state observed at run time such as Git,
-  files outside the installation, a network peer or a connected adapter), AND writing it for data
-  the release has not touched yet does not change how the target treats that data (find the
-  readers of what you write, at the target and at 1.0.2). If either fails it is (b). Three passes
-  were withdrawn after review for this: eager reset markers changed receipt validation and
-  routing; inferred project roots differ from what Git reports; a board on disk does not prove a
-  dispatcher swept it. A reviewer tests the classification before anything else.
+  (c) A LAZY conversion (the release brings a stored object to its new representation when
+  something first touches it): EAGER (the project owner's decision, 2026-12-12: 'as if everything
+  had been used once'). It is pulled into the migration for ALL eligible data when what is written
+  depends on nothing but the stored data and release constants (not on a request, not on which
+  object a live caller selected, not on host state observed at run time such as Git, files outside
+  the installation, a network peer, a connected adapter or the time of use) and is exactly the
+  state the release's own conversion reaches for that object. It is NO LONGER required that the
+  target treats an unconverted object the same way: name the readers that now see the converted
+  form (at the target and at 1.0.2) in the module docstring. It stays (b) when the write IS the
+  caller's action or choice (a reopen, a selection, an acknowledgement, a claim) rather than a new
+  representation of what is stored, or when it needs a fact that is not stored. Two passes
+  withdrawn earlier stay withdrawn on the first condition: inferred project roots differ from
+  what Git reports; a board on disk does not prove a dispatcher swept it. A reviewer tests the
+  classification before anything else.
+  WHICH STARTS COUNT for (a) (the project owner's decision, 2026-12-12): a gateway or scheduler
+  start is modelled only where data stored in the installation establishes one (the launch
+  premise of `docs/catalogue/gateway.md` and `cron.md`); never an assumed default-home boot.
 - A (b) VERDICT NEEDS THE LONG-JUMP PROOF (`docs/DESIGN.md` rule 6, 'Nothing left to Hermes may be
   lost'): work the pass does not do must still be done by Hermes later, so show with tagged lines
   that the routine still exists at EVERY later target through 1.0.2 and still accepts the oldest

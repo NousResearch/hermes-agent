@@ -17,7 +17,7 @@ export function applyGoalSnapshot(sid: string | null, goal: GoalSnapshot | null 
   }
 }
 
-// Mirror `hermes_cli/goals.py::GOAL_RESUME_HINT` / `NEEDS_USER_PAUSE_PREFIX` / `NEEDS_USER_HINT`.
+// Mirror `hermes_cli/goals/manager.py::GOAL_RESUME_HINT` / `NEEDS_USER_PAUSE_PREFIX` / `NEEDS_USER_HINT`.
 const GOAL_RESUME_HINT = '/goal resume to continue'
 const NEEDS_USER_PAUSE_PREFIX = 'waiting on you: '
 const NEEDS_USER_HINT = 'waiting on you — resumes when you reply that it is done, or /goal resume'

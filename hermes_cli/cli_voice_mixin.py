@@ -355,9 +355,10 @@ class CLIVoiceMixin:
             self._voice_tts_done.set()
 
     def _voice_report_tts_failure(self, error: str) -> None:
-        """Say why a reply was not spoken (a rejected key, a dead endpoint); the text reply stands."""
-        from cli import _DIM, _RST, _cprint
-        _cprint(f"{_DIM}{t('cli.voice.tts_failed', error=error)}{_RST}")
+        """Say why a reply was not spoken (a rejected key, a dead endpoint); the text reply stands.
+        Held while the answer box streams, so the line lands under the reply, never inside it."""
+        from cli import _DIM, _RST
+        self._agent_status_print(f"{_DIM}{t('cli.voice.tts_failed', error=error)}{_RST}")  # ty: ignore[missing-attribute]
 
     def _voice_full_duplex_listener(self) -> None:
         """Full-duplex agent-turn listener: mic live for the WHOLE turn.

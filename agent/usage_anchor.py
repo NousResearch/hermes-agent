@@ -21,12 +21,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger(__name__)
+from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
 
-USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
-# The route the session's last API call ran on (model, provider, base_url): an idle reader's endpoint, which
-# the runtime resolver chose with credentials and env no reader without a turn should repeat.
-CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
+logger = logging.getLogger(__name__)
 
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
@@ -163,6 +160,20 @@ def _serialize(anchor: Any) -> Optional[dict[str, Any]]:
             "base_prefix_fp": prefix_fp}
 
 
+def _known_window(agent: Any) -> Optional[int]:
+    """The window the agent's compressor already resolved from a source (not a default, not the
+    ``model.context_length`` pin, which config keeps): what an idle read of this route may draw against
+    when it cannot resolve one offline. Never resolves one."""
+    compressor = getattr(agent, "context_compressor", None)
+    window = getattr(compressor, "_resolved_context_length", None)
+    from agent.context_default_record import was_context_confirmed
+    if type(window) is not int or window <= 0 or not was_context_confirmed(
+            window, getattr(compressor, "model", ""), getattr(compressor, "base_url", "")):
+        return None  # a default or catalog guess the route's endpoint never confirmed is not its window
+    from agent.context_pin import agent_context_marker
+    return None if agent_context_marker(agent) else window
+
+
 def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
     """Write (or clear, ``None``) the session row's anchor blob. Best-effort: the row may not exist yet."""
     if getattr(agent, "_persist_disabled", False):
@@ -178,6 +189,8 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
     route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
     # Only beside a provider reading: a clear (compaction, rewind) leaves the row as it was.
     if anchor is not None and all(isinstance(value, str) for value in route.values()) and route["model"]:
+        if window := _known_window(agent):
+            route["context_length"] = window
         patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
         patcher(session_id, patch)

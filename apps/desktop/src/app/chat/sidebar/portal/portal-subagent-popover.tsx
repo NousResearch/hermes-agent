@@ -4,8 +4,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -13,8 +15,6 @@ import { $findInPage } from '@/store/find-in-page'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById, EMPTY_SUBAGENT_SUMMARY } from '@/store/session-subagent-summary'
-
-import { PortalStatusGlyph } from './portal-live-mark'
 
 const HOVER_OPEN_DELAY_MS = 280
 const HIDE_GRACE_MS = 160
@@ -197,16 +197,22 @@ export function releaseSubagentPopoverAnchor(anchorEl: HTMLElement) {
   }
 }
 
-function measurePopoverPosition(anchorEl: HTMLElement, popoverHeight: number, popoverWidth: number) {
-  const rowRect = anchorEl.getBoundingClientRect()
+function measurePopoverPosition(
+  anchorEl: HTMLElement,
+  popoverHeight: number,
+  popoverWidth: number,
+  popoverEl?: HTMLElement | null
+) {
+  const rowRect = layoutRect(anchorEl)
   const sidebar = anchorEl.closest<HTMLElement>('.portal-sidebar')
-  const sideRect = sidebar ? sidebar.getBoundingClientRect() : rowRect
+  const sideRect = sidebar ? layoutRect(sidebar) : rowRect
+  const viewport = layoutViewport(undefined, popoverEl ?? anchorEl)
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
   const rawLeft = isRtl ? sideRect.left - popoverWidth - POPOVER_GAP_PX : sideRect.right + POPOVER_GAP_PX
-  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - popoverWidth - VIEWPORT_MARGIN_PX)
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewport.width - popoverWidth - VIEWPORT_MARGIN_PX)
   const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft))
   const desiredTop = rowRect.top + rowRect.height / 2 - HEADER_CENTER_OFFSET_PX
-  const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - popoverHeight - VIEWPORT_MARGIN_PX)
+  const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewport.height - popoverHeight - VIEWPORT_MARGIN_PX)
   const top = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxTop, desiredTop))
 
   return { left: Math.round(left), top: Math.round(top) }
@@ -310,7 +316,7 @@ export function PortalSubagentPopoverHost() {
       const el = popoverRef.current
       const width = el?.offsetWidth || 280
       const height = el?.offsetHeight || 120
-      setCoords(measurePopoverPosition(target.anchorEl, height, width))
+      setCoords(measurePopoverPosition(target.anchorEl, height, width, el))
     }
 
     const onScroll = (event: Event) => {
@@ -324,8 +330,10 @@ export function PortalSubagentPopoverHost() {
     update()
     window.addEventListener('resize', update)
     window.addEventListener('scroll', onScroll, true)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', onScroll, true)
     }

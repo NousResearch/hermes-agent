@@ -15,7 +15,7 @@ export function usePromptCacheStatusbarItem(warmUntil: number | undefined): Stat
 
   return useMemo<StatusbarItem>(
     () => ({
-      className: live ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400',
+      className: live ? 'text-ds-success' : 'text-ds-warning',
       hidden: live === undefined,
       icon: live ? <Flame className="size-3" /> : <Snowflake className="size-3" />,
       id: 'prompt-cache',

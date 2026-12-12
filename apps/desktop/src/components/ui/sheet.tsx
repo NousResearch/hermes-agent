@@ -360,6 +360,7 @@ function RightSheetContent({
           className
         )}
         data-sheet-motion="right"
+        data-sheet-side="right"
         data-slot="sheet-content"
         forceMount
         // The body stays mounted through the exit; inert keeps a dismissed form from taking Enter or typing.
@@ -416,6 +417,7 @@ function StaticSheetContent({
             'inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom',
           className
         )}
+        data-sheet-side={side}
         data-slot="sheet-content"
         ref={attachRef}
         {...props}
@@ -426,6 +428,7 @@ function StaticSheetContent({
             <SheetPrimitive.Close
               aria-label={t.common.close}
               className="absolute top-3 right-3 rounded-md p-1 text-(--ui-text-tertiary) opacity-70 ring-offset-background transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary"
+              data-slot="sheet-close"
             >
               <Codicon name="close" size="1rem" />
               <span className="sr-only">{t.common.close}</span>

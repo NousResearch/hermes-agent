@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { THREAD_JUMP_SMOOTH_SCROLL, threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
@@ -10,6 +11,7 @@ import {
   LIVE_TAIL_PARTS,
   liveTailStart,
   type MessageGroup,
+  nextTranscriptBackfillBudget,
   resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
   shouldAnchorBeforePrepend,
@@ -286,6 +288,28 @@ describe('firstVisibleGroupIndex', () => {
 
     expect(firstVisibleGroupIndex(groups, 60, 0, true)).toBe(2)
   })
+
+  it('keeps the newest turn when it outweighs the synchronous paint', () => {
+    const groups = [group('old', 4), group('mid', 4), group('latest', 80)]
+
+    expect(firstVisibleGroupIndex(groups, 8)).toBe(2)
+    expect(firstVisibleGroupIndex([group('older', 4), group('latest', 4)], 8)).toBe(0)
+  })
+})
+
+describe('nextTranscriptBackfillBudget', () => {
+  it('climbs to the synchronous paint before taking page steps', () => {
+    expect(nextTranscriptBackfillBudget(1, 600)).toBe(8)
+    expect(nextTranscriptBackfillBudget(8, 600)).toBe(298)
+    expect(nextTranscriptBackfillBudget(298, 600)).toBe(588)
+    expect(nextTranscriptBackfillBudget(588, 600)).toBe(600)
+  })
+
+  it('never passes the pane budget or shrinks a page already raised past it', () => {
+    expect(nextTranscriptBackfillBudget(1, 5)).toBe(5)
+    expect(nextTranscriptBackfillBudget(8, 200)).toBe(200)
+    expect(nextTranscriptBackfillBudget(800, 200)).toBe(800)
+  })
 })
 
 describe('liveTailStart', () => {
@@ -489,6 +513,52 @@ describe('resolveThreadScrollTarget while selecting', () => {
     window.getSelection()?.removeAllRanges()
 
     expect(resolveThreadScrollTarget(999, contextFor())).toBe(999)
+  })
+})
+
+describe('threadJumpAnimation', () => {
+  const pausedAttribute = 'data-renderer-animations-paused'
+
+  afterEach(() => {
+    document.documentElement.removeAttribute(pausedAttribute)
+  })
+
+  it('uses the tuned spring when motion is allowed', () => {
+    expect(threadJumpAnimation()).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+  })
+
+  it('falls back to an instant jump while renderer animations are paused', () => {
+    document.documentElement.setAttribute(pausedAttribute, 'true')
+
+    expect(threadJumpAnimation()).toBe('instant')
+  })
+
+  it('falls back to an instant jump under prefers-reduced-motion', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        addEventListener() {},
+        addListener() {},
+        dispatchEvent: () => false,
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        removeEventListener() {},
+        removeListener() {}
+      })
+    })
+
+    try {
+      expect(threadJumpAnimation()).toBe('instant')
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(window, 'matchMedia', descriptor)
+      } else {
+        Reflect.deleteProperty(window, 'matchMedia')
+      }
+    }
   })
 })
 

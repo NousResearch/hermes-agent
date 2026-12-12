@@ -17,7 +17,7 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.sqlite.conversation._store.sql_common import (
     _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
-    _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
+    _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
 )
@@ -1467,6 +1467,9 @@ def list_sessions_rich(
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
+    if include_preview:
+        from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
+        hydrate_branch_first_messages(holder, sessions)
     # last_read_at is lineage-stamped, so root and tip watermarks agree.
     for s in sessions:
         s["unread"] = session_unread(s)
@@ -1939,19 +1942,23 @@ _EMPTY_SESSION_WHERE = (
 )
 
 
+# The delete-empty sweep's rows: a pinned chat is kept even while empty, as every bulk prune keeps it.
+_EMPTY_SWEEP_WHERE = f"{_EMPTY_SESSION_WHERE} AND {_not_pinned_sql('sessions')}"
+
+
 def count_empty_sessions(holder: StoreHolder) -> int:
-    """Count of empty, ended, non-archived sessions; ended_at guards a fresh session's first message."""
-    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")
+    """Count of empty, ended, non-archived, unpinned sessions; ended_at guards a fresh session's first message."""
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SWEEP_WHERE}")
     return int(row[0]) if row is not None else 0
 
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
-    """Delete every empty, ended, non-archived session in one transaction, orphaning (not cascading)
-    children; transcript files are swept too."""
+    """Delete every empty, ended, non-archived, unpinned session in one transaction, orphaning (not
+    cascading) children; transcript files are swept too."""
     removed_ids: list[str] = []
     def _do(conn):
         session_ids = {row["id"] for row in conn.execute(
-            f"SELECT id FROM sessions WHERE {_EMPTY_SESSION_WHERE}"
+            f"SELECT id FROM sessions WHERE {_EMPTY_SWEEP_WHERE}"
         ).fetchall()}
         from persistence.sqlite.conversation._store.retirement import retire_prunable
         session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)

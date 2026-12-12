@@ -252,7 +252,7 @@ function ownerScopedDeletion(
       return { store, removedRows }
     })
 
-    tombstoneSessions(mutationIds)
+    tombstoneSessions(mutationIds, removed ?? owner)
     beginSessionMutation(mutationIds)
     $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id)))
 
@@ -377,7 +377,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // still lists it until its next refresh), so grouped + flat views drop the
     // row in lockstep. Pin the tombstone against the projects.tree prune while
     // the delete RPC is in flight, so a racing refresh can't flash it back.
-    tombstoneSessions(removedIds)
+    tombstoneSessions(removedIds, removed ?? profile)
     beginSessionMutation(removedIds)
     $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
 
@@ -462,8 +462,10 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
 }
 
 const idScopedPolicy: SessionDeletionPolicy = {
-  row: (storedId, _explicit, listed) =>
-    listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
+  // The clicked row (a search-only hit included) is the only copy that names its owner; fall back
+  // to the listed/archived row only when the caller has none.
+  row: (storedId, explicit, listed) =>
+    explicit ?? listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
   route: (removed, profile) =>
     removed?.connection_id ? { connectionId: removed.connection_id, profile: removed.profile || 'default' } : profile,
   owner: (_owner, profile, listed) => idScopedDeletion(profile, listed),

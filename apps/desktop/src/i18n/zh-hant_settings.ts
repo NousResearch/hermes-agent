@@ -138,6 +138,7 @@ export const zhHantSettings = {
       keybinds: '鍵盤快捷鍵',
       keysTools: '工具',
       keysSettings: '設定',
+      keysCustom: '自訂',
       mcp: 'MCP',
       archivedChats: '已封存對話',
       sessions: '工作階段',
@@ -194,6 +195,14 @@ export const zhHantSettings = {
       optional: '（選填）',
       createdOn: date => `新增於 ${date}`,
       deleteAction: '移除已儲存項目',
+      editAction: '編輯已儲存項目',
+      editTitle: '編輯已儲存項目',
+      editDescription: '已儲存的密鑰不會再次顯示。將密鑰欄位留空即可保留已儲存的值。',
+      editConfirm: '儲存變更',
+      saving: '正在儲存…',
+      updated: '已更新儲存項目',
+      keepSecretPlaceholder: '留空則保持不變',
+      editUnsupported: '此版本的 Hermes 尚無法編輯已儲存項目。請更新 Hermes，或刪除此項目後重新新增。',
       otpField: '驗證器金鑰',
       otpPlaceholder: 'Base32 金鑰或 otpauth:// 連結',
       otpHint: '啟用兩步驟驗證時網站顯示的「設定金鑰」。儲存後 Hermes 會自動產生驗證碼。',
@@ -538,15 +547,36 @@ export const zhHantSettings = {
         maxSnapshots: '檢查點上限'
       },
       voice: {
+        instructions: '語音指令',
+        conciseResponses: '簡短口語回覆',
         maxRecordingSeconds: '最長錄音時間',
         autoTts: '朗讀回覆',
         voiceChatMode: '語音聊天模式',
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
+        },
+        greeting: '連線時問候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 角色設定'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型',
+          voice: 'ElevenLabs Realtime 語音',
+          instructions: 'ElevenLabs Realtime 人設'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人設',
+          googleSearch: 'Gemini Live Google 搜尋',
+          turnDetection: 'Gemini Live 回合偵測'
         }
       },
       stt: {
+        language: '口述語言',
         enabled: '語音轉文字',
         provider: '語音轉文字提供方',
         echoTranscripts: '回傳轉寫文字',
@@ -716,15 +746,36 @@ export const zhHantSettings = {
           '本機瀏覽會使用你的真實登入狀態。Hermes 會將預設瀏覽器的設定（Cookie、登入資訊與偏好）複製成受管理的快照，再以內建的 Chromium 驅動它——不會直接開啟你正在使用的設定檔，且每次執行都會從目前的設定檔重新整理副本。設定雲端瀏覽器後端時，也允許代理視需要開啟本機真實設定檔工作階段。僅支援 Chromium 系瀏覽器（Chrome、Edge、Brave、Brave Origin、Chromium）；若預設瀏覽器並非 Chromium 系，會顯示明確錯誤。預設關閉。'
       },
       voice: {
+        instructions: '用你自己的話說明 Hermes 在每次語音對話中應如何與你交談（語言、詳略、讀音）。隨每個語音輪次傳送，並附加到 GPT-Live 人設中；輸入的訊息不會帶上。',
+        conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
-          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。',
+          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
+        },
+        greeting: '通話一接通，即時語音就會簡短問候（「嗨，需要我做什麼？」）。',
+        grokLive: {
+          model: '用於全雙工語音聊天的 xAI 即時語音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 角色設定的附加說明（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型：Mini 最快最便宜，Max 會先推理再回答。',
+          voice: 'ElevenLabs Realtime 模式的語音（ElevenLabs Realtime 語音名稱）。',
+          instructions: '為 ElevenLabs 語音人設追加的句子（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        geminiLive: {
+          model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加至 Gemini Live 語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。',
+          googleSearch: '允許 Gemini Live 使用 Google 搜尋輔助快速語音回覆。',
+          turnDetection: 'Gemini Live 語音活動與回合偵測靈敏度。'
         }
       },
       stt: {
+        language: '你說話所用的語言，會作為提示傳送給每個轉錄供應商（en、es……）。留空則由供應商自動偵測。',
         enabled: '啟用本機或提供方支援的語音轉寫。',
         echoTranscripts: '將語音訊息的原始 🎙️ 轉寫文字傳回聊天。',
         elevenlabs: {
@@ -839,6 +890,7 @@ export const zhHantSettings = {
       minimizeToTrayUnavailable: '系統匣無法使用。視窗將正常最小化和關閉。關閉此選項後重新開啟即可重試。',
       none: '無',
       noneParen: '(無)',
+      builtinEngine: '內建',
       builtinOnly: '僅內建',
       notSet: '未設定',
       commaSeparated: '逗號分隔的值',
@@ -1087,12 +1139,34 @@ export const zhHantSettings = {
         multiAccount: providers =>
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
         multiAccountDocs: '每個 Hermes 只有一個擁有者'
+      },
+      userDevice: {
+        section: '你的電腦',
+        title: '在此電腦上執行',
+        description:
+          '允許這個在另一台機器上執行的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。每個代理都有各自的設定。Hermes 的命令核准仍然適用。',
+        modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
+        computerUseOn: '電腦操控可用。',
+        computerUseOff: '此電腦未安裝電腦操控。',
+        failed: '無法變更此設定'
       }
     },
     keys: {
       loading: '正在載入 API 金鑰和憑證...',
       failedLoad: 'API 金鑰載入失敗',
-      empty: '此類別尚未有任何設定。'
+      empty: '此類別尚未有任何設定。',
+      customTitle: '自訂金鑰',
+      customHint:
+        '.env 中、Hermes 本身未定義的環境變數。可用於技能、指令碼、MCP 伺服器或你自己的工具。',
+      addCustomKey: '新增自訂金鑰',
+      customKeyName: '變數名稱',
+      customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
+      customKeyExists: '已存在同名的變數。',
+      invalidKeyName: '僅能使用字母、數字和底線（必須以字母或底線開頭）。',
+      add: '新增'
     },
     search: {
       placeholder: '搜尋所有設定...',
@@ -1677,6 +1751,9 @@ export const zhHantSettings = {
       nousAuthDoneTitle: '已連接 Nous Portal',
       nousAuthDoneMessage: '訂閱後端現已啟用。',
       nousAuthFailed: 'Nous Portal 登入未完成',
+      oauthAuthDoneTitle: provider => `已連接 ${provider}`,
+      oauthAuthDoneMessage: '登入已完成，此後端現已可用。',
+      oauthAuthFailed: provider => `${provider} 登入未完成`,
       noApiKeyRequired: '不需要 API 金鑰。',
       postSetupHint: step => `此後端需要一次性安裝 (${step})。將在此機器上執行，可能需要幾分鐘。`,
       postSetupInstalledHint: '已安裝。僅在出現問題時才需要重新執行安裝。',
@@ -1771,6 +1848,7 @@ export const zhHantSettings = {
     customModel: '自訂模型',
     addCustomModelAction: '新增自訂模型…',
     customModelPlaceholder: '輸入模型 ID，例如 openai/gpt-5',
+    customModelUse: (model, provider) => `將「${model}」用作 ${provider} 上的自訂模型`,
     today: '今日',
     week: '本週',
     month: '本月',

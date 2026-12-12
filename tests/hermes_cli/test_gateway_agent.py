@@ -719,6 +719,21 @@ def test_voice_turn_flag_rides_prompt_submit(make_agent):
     assert "voice_turn" not in dict(client.calls)["prompt.submit"]
 
 
+def test_cli_grok_voice_hand_off_rides_the_live_voice_surface(make_agent):
+    """A CLI Grok Voice hand-off is sent as prompt.submit surface=voice-live, so the gateway session
+    gives it the voice reasoning and the spoken-delegation note (gateway/session_surface.py); the
+    next typed turn carries no surface."""
+    agent, client = make_agent([frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    agent._client_surface_pending = "voice-live"
+    agent.run_conversation("check the build")
+    assert dict(client.calls)["prompt.submit"]["surface"] == "voice-live"
+    client.calls.clear()
+    client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+    agent._client_surface_pending = None
+    agent.run_conversation("typed")
+    assert "surface" not in dict(client.calls)["prompt.submit"]
+
+
 def test_fast_tier_reaches_the_session_on_each_rebuild_and_back_to_normal(make_agent):
     """/fast: main rebuilds AIAgent(service_tier=tier). Each rebuilt stand-in sends the tier as the
     session's override when it changed; /fast normal clears it; an unset tier never overrides."""

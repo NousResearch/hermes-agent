@@ -88,8 +88,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     config = _worker_config(authority, policy)
-    hydrated = replace(policy, config_json=json.dumps(config), request_json=json.dumps(request),
-                       terminal_json=json.dumps(terminal), credential_ref=None, config_secret_ref=None)
+    hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
+                       request_json=json.dumps(request), terminal_json=json.dumps(terminal),
+                       credential_ref=None, config_secret_ref=None)
     return {'version': 1, 'home': authority.profile_id, 'scope': scope,
             'policy': asdict(hydrated), 'api_key': route_launch_key(authority, policy, config),
             'text': row['payload']['text'] if text is None else text, 'route': live.route,
@@ -641,8 +642,9 @@ async def admit_managed(authority, ref, row, policy):
     """The ingress route into a managed worker. A removed folder is refused before a worker exists,
     like the in-process runner: a worker failing in its policy scope reads as a LOST execution
     (``unknown``) and parks every follower behind it."""
-    from gateway.session_policy import workspace_ready, workspace_unavailable_result
-    if not workspace_ready(policy):
+    from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
+    if not workspace_ready(policy) and await asyncio.to_thread(
+            recover_workspace, authority, ref.session_id, policy) is None:
         result = workspace_unavailable_result(policy)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']

@@ -107,8 +107,11 @@ def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled
         assert [(r["task_index"], r["goal"], r["status"]) for r in failed] == [(2, "C goal", "stalled")]
     finally:
         gate.set()
-        while not process_registry.completion_queue.empty():
-            process_registry.completion_queue.get_nowait()
+        # The monitor can publish the durable stall before either the runner or queue delivery
+        # has finished. Neither producer may outlive this test and finalize the next test's ID.
+        if ad._executor is not None:
+            ad._executor.shutdown(wait=True)
+    assert process_registry.completion_queue.get(timeout=10)["status"] == "stalled"
 
 
 @pytest.mark.parametrize("task_indexes, unfinished", [([1, 2], [2]), (None, [0, 2])], ids=["split-unit", "whole-batch"])

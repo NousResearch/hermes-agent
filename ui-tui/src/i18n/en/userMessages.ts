@@ -95,6 +95,10 @@ export const userMessagesEn = {
           hint: 'Rephrase and send again.'
         },
         contextOverflow: { title: 'The conversation is too long for this model', hint: 'Run /compress, then /retry.' },
+        dataPolicyDenied: {
+          title: 'This model may train on your data, and this chat holds a connected-app result',
+          hint: 'Switch to a no-training model with /model, or start a new chat with /new.'
+        },
         formatError: {
           title: 'The model provider rejected the request format',
           hint: 'Try /retry; if it persists, switch with /model.',

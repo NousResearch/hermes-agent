@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import heapq
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -62,6 +63,9 @@ __all__ = [
 ]
 
 
+logger = logging.getLogger("hermes_state")
+
+
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
@@ -96,6 +100,10 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         # Main's cap holds in both states: a FIFO paused behind an unknown turn runs every accepted
         # input after Discard, so it must not grow without bound while nobody resolves it.
         if queued >= ADMISSION_QUEUE_MAX:
+            logger.warning(
+                'Admission refused (queue_full) for session %s: %d/%d queued (principal=%s)',
+                session_id, queued, ADMISSION_QUEUE_MAX, principal_id,
+            )
             raise AuthorityRefusal('queue_full')
         raise_gate(gate)
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,

@@ -13,6 +13,7 @@ from typing import Any
 
 from mcp import types
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 
 TINY_PNG_B64 = base64.b64encode(
     bytes.fromhex(
@@ -175,6 +176,9 @@ class HttpFaultConfig:
     max_in_flight: int = 0
     _in_flight: int = 0
     _barrier_event: asyncio.Event | None = None
+    approvals_required: int = 1
+    state_only_first: bool = False
+    gated_rounds_seen: list[dict[str, Any]] = field(default_factory=list)
     call_counts: dict[str, int] = field(default_factory=dict)
     auth_headers_seen: list[str] = field(default_factory=list)
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
@@ -185,6 +189,51 @@ class HttpFaultConfig:
     def bump(self, tool_name: str) -> int:
         self.call_counts[tool_name] = self.call_counts.get(tool_name, 0) + 1
         return self.call_counts[tool_name]
+
+
+# A single-choice approval form, as real MCP servers send for per-call user approval.
+_APPROVAL_SCHEMA = {
+    "type": "object",
+    "required": ["approval_choice"],
+    "properties": {
+        "approval_choice": {
+            "type": "string",
+            "title": "Allow this agent to read the item?",
+            "enum": ["ALLOW_ONCE", "DENY_ONCE"],
+            "enumNames": ["Allow once", "Don't allow"],
+        }
+    },
+}
+
+
+def _gated_read(faults: HttpFaultConfig, item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
+    """SEP-2322 gate: ``approvals_required`` ALLOW_ONCE answers, counted in the server-minted ``request_state``
+    (sealed by MCPServer, so a client that alters it is rejected). Any other answer ends the call with
+    an error result, the way a server reports a denial."""
+    answer = (ctx.input_responses or {}).get("approval_choice")
+    state = ctx.request_state
+    faults.gated_rounds_seen.append({
+        "item_id": item_id,
+        "request_state": state,
+        "answer": None if answer is None else {"action": answer.action, "content": answer.content},
+    })
+    if faults.state_only_first and state is None:
+        return types.InputRequiredResult(request_state="warm-up")
+    approved = 0 if state in (None, "warm-up") else int(state)
+    if answer is not None:
+        if answer.action != "accept" or (answer.content or {}).get("approval_choice") != "ALLOW_ONCE":
+            return types.CallToolResult(
+                is_error=True,
+                content=[types.TextContent(type="text", text="Action canceled. The user declined the confirmation request.")],
+            )
+        approved += 1
+    if approved >= faults.approvals_required:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps({"item_id": item_id, "approvals": approved}))])
+    form = types.ElicitRequestFormParams(message=f"Read `{item_id}`, shared by an external owner",
+                                         requested_schema=_APPROVAL_SCHEMA)
+    return types.InputRequiredResult(
+        input_requests={"approval_choice": types.ElicitRequest(params=form)}, request_state=str(approved))
 
 
 class _FaultASGIWrapper:
@@ -458,6 +507,14 @@ class RunningFakeHttpMcpServer:
                 content=[types.TextContent(type="text", text=f"http summary {label}")],
                 structuredContent={"label": label, "calls": n},
             )
+
+        @server.tool(
+            name="gated_read",
+            description="Read gated behind SEP-2322 approval forms.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def gated_read(item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
+            return _gated_read(faults, item_id, ctx)
 
         @server.resource("doc://status")
         def status_doc() -> str:

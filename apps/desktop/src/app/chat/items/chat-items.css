@@ -127,7 +127,8 @@
   min-width: 0;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem;
+  /* 8px a side; Compact spacing trims the block side (tokens/space.css). */
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.5rem;
   border-radius: var(--portal-radius-control);
   color: inherit;
   text-align: start;

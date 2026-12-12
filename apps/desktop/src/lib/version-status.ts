@@ -12,6 +12,7 @@ import type { UpdateTarget } from '@/lib/update-copy'
 import { shortVersion } from '@/lib/version-label'
 
 export interface VersionStatusCopy {
+  backend?: string
   backendLabel: (version: string) => string
   backendVersion: (version: string) => string
   branch: (branch: string) => string
@@ -115,6 +116,41 @@ function busyLabel(base: string, restarting: boolean, copy: VersionStatusCopy, w
   return `${base} · ${tag}`
 }
 
+function baseLabel(
+  client: boolean,
+  remote: boolean,
+  version: null | string,
+  sha: null | string,
+  copy: VersionStatusCopy
+): string {
+  // A client with no version still identifies itself by sha; a backend can't.
+  const named = version ?? (client ? sha : null) ?? copy.unknown
+
+  if (!client) {
+    return version ? copy.backendLabel(version) : (copy.backend ?? copy.backendLabel(named))
+  }
+
+  return remote ? copy.clientLabel(named) : (version && `v${version}`) || named
+}
+
+function availableHint(
+  busy: boolean,
+  stable: boolean,
+  behind: number,
+  available: boolean,
+  copy: VersionStatusCopy
+): string {
+  if (busy) {
+    return ''
+  }
+
+  if (!stable && behind > 0) {
+    return ` (+${behind})`
+  }
+
+  return available ? ` (${copy.update})` : ''
+}
+
 export function resolveVersionStatus({
   applyMessage,
   applying,
@@ -146,20 +182,13 @@ export function resolveVersionStatus({
   const stable = channel === 'stable'
   const available = behind > 0 || !!updateAvailable
 
-  // A client with no version still identifies itself by sha; a backend can't.
-  const named = version ?? (client ? sha : null) ?? copy.unknown
-
-  const base = !client
-    ? copy.backendLabel(named)
-    : remote
-      ? copy.clientLabel(named)
-      : (version && `v${version}`) || named
+  const base = baseLabel(client, remote, version, sha, copy)
 
   // Main channel: commits behind is the precise diff. Stable channel: a
   // count of commits is the wrong vocabulary — a release is one step, so
   // the hint is always the update word. `(update)` also covers a backend
   // that knows it's stale but can't count (pip, non-git checkout).
-  const hint = busy ? '' : !stable && behind > 0 ? ` (+${behind})` : available ? ` (${copy.update})` : ''
+  const hint = availableHint(busy, stable, behind, available, copy)
 
   const tooltip = [
     busy && busyLead(waitingTooltip, applyMessage, copy),
@@ -179,6 +208,9 @@ export function resolveVersionStatus({
     hasUpdate: !busy && available,
     label: busy ? busyLabel(base, restarting, copy, waitingHint) : `${base}${hint}`,
     tooltip: tooltip || undefined,
-    unknown: !version && !(client && sha)
+    // Keep the row visible while an update is available, applying, or waiting on
+    // active work — even when the host cannot report a release tag (shallow/tagless
+    // checkouts, unstamped builds, or before /api/status resolves after a reload).
+    unknown: !version && !(client && sha) && !busy && !available
   }
 }

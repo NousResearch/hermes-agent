@@ -7,12 +7,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import {
   Activity,
   Archive,
   BarChart3,
   Bell,
   Book,
+  CloudUpload,
+  Cpu,
   ExternalLink,
   Gateway,
   Info,
@@ -35,6 +38,7 @@ import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
+import { PLUGINS_NAV_ICON, usePluginSettingsEntries } from './plugin-settings'
 import { SettingsContent } from './primitives'
 import { redesignSettingsLabels } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -132,7 +136,11 @@ export function SettingsHome() {
   const dismissed = useStore($settingsHomeBannerDismissed)
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
+  const pluginEntries = usePluginSettingsEntries()
   const navigate = useNavigate()
+  // A Webapp Hermes Cloud serves is backup only: that tab IS a cloud agent (settings/index.tsx).
+  const cloudServed = servedByHermesCloud()
+  const backupLabel = cloudServed ? t.settings.nav.backupOnly : t.settings.nav.backup
 
   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
   const openProviders = () =>
@@ -172,6 +180,13 @@ export function SettingsHome() {
           description: copy.rows.sessions,
           icon: Archive,
           onSelect: () => openTab('sessions')
+        },
+        {
+          id: 'backup',
+          label: backupLabel,
+          description: copy.rows.backup,
+          icon: cloudServed ? Archive : CloudUpload,
+          onSelect: () => openTab('backup')
         }
       ]
     },
@@ -180,6 +195,13 @@ export function SettingsHome() {
       title: copy.sections.models.title,
       description: copy.sections.models.description,
       rows: [
+        {
+          id: 'models',
+          label: copy.modelsRowLabel,
+          description: copy.rows.models,
+          icon: Cpu,
+          onSelect: () => openTab('config:model')
+        },
         {
           id: 'providers',
           label: editorCopy.providers,
@@ -258,6 +280,17 @@ export function SettingsHome() {
           onSelect: () => void openExternalLink(DOCS_URL),
           external: true
         },
+        ...(pluginEntries.length > 0
+          ? [
+              {
+                id: 'plugins' as const,
+                label: t.settings.nav.plugins,
+                description: copy.rows.plugins,
+                icon: PLUGINS_NAV_ICON,
+                onSelect: () => openTab('plugins')
+              }
+            ]
+          : []),
         {
           id: 'advanced',
           label: labels['config:advanced'],

@@ -396,6 +396,10 @@ MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
 # ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
 # merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
 MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
+# ``display_metadata`` flag on a user row that is something the user said to a voice chat while a
+# task ran (agent/voice_turn_route.py ``VOICE_ASIDE_NOTE``): the mid-turn steer row, or the turn its
+# leftover became. Clients keep speaking the voice turn it continues instead of starting a new one.
+VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
 # ``content`` is the withheld placeholder, so every reader that hands transcript text to a model only ever sees
 # that; transcript views render this key instead.

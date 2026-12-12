@@ -10,10 +10,11 @@ import { useI18n } from '@/i18n'
 import { ChevronDown, MoreHorizontal, Plus } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import type { MachineState } from '@/store/machine-status'
 
 import { ActiveMachineStatusPanel, MachineStatusPanel } from '../../redesign/portal-gateway-menu-panel'
 
-import { type MachineState, type NewAgentOffer, useMachineStatusText } from './portal/new-agent-offers'
+import { type NewAgentOffer, useMachineStatusText } from './portal/new-agent-offers'
 import { useCaretFlip, useCountFade } from './portal/portal-sidebar-motion'
 
 /** Figma's three machine tones: green online, orange in transition, grey offline. */

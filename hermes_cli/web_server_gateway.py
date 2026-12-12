@@ -2,6 +2,7 @@
 subprocess spawning, gateway restart plumbing, system platform display.
 """
 
+import importlib
 import logging
 import json
 import os
@@ -14,11 +15,22 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli._subprocess_compat import (
-    reap_in_background,
     windows_detach_flags,
     windows_detach_flags_without_breakaway,
 )
 from hermes_cli.config import get_hermes_home
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -449,8 +461,9 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from terminal_backends.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps, keep_launch_login_name
             keep_deployment_stamps(action_env)
+            keep_launch_login_name(action_env, target_home)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"
     # A config.yaml allow_all_users grant bridged into os.environ must not outlive the config that

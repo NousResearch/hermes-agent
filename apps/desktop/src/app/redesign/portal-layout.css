@@ -36,7 +36,7 @@
    scrollbar width on the sibling header flow (without making it a scroll container, which would
    shrink and clip the heading in the flex column) so its right text edge aligns with the cards. */
 :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] > :not([data-slot='settings-content']) {
-  padding-inline-end: calc(var(--portal-settings-gutter) + var(--portal-settings-inset) + var(--portal-scrollbar-size));
+  padding-inline-end: calc(var(--portal-settings-gutter) + var(--portal-settings-inset) + var(--portal-page-scrollbar-gutter));
 }
 
 :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] > [data-slot='settings-content'] > div {

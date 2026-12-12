@@ -36,7 +36,7 @@ from agent.file_safety import (
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
     ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
@@ -100,6 +100,7 @@ _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
     "google_token.json", "google_client_secret.json", "google_oauth_pending.json", "google_oauth.json",
     "webhook_subscriptions.json", *HOME_ENV_FILES, "vault.key", "vault.json.enc",
     *(PurePosixPath(store).name for store in SECRET_CACHE_STORES),  # secret caches, Photon sidecar token
+    PROXY_TOKEN_FILE,  # `hermes proxy start` caller token
     *HOME_CREDENTIAL_FILES,  # ~/.netrc, ~/.npmrc, ~/.git-credentials, ... (file_safety's write guard)
 })
 
@@ -483,11 +484,21 @@ def _chat_image_dir(home: Path) -> Path:
     return get_hermes_dir("cache/images", "image_cache", home=home)
 
 
+# The gateway's host media caches beside the image cache (``gateway.platforms.base``).
+_HOST_MEDIA_CACHES = (
+    ("cache/audio", "audio_cache"),
+    ("cache/videos", "video_cache"),
+    ("cache/documents", "document_cache"),
+    ("cache/screenshots", "browser_screenshots"),
+)
+
+
 def _is_host_file(path: str, profile: Optional[str]) -> bool:
     """Whether *path* is a file the profile keeps on this host even when its workspace is an SSH
-    machine, read back to be previewed and sent: a browser paste in its image cache, or a file the
-    browser's picker staged in its uploads folder. Only a file directly in one of those two folders
-    counts, after resolving symlinks and ``..``, so an SSH profile reads no other host file here.
+    machine, read back to be previewed and sent: a browser paste or gateway media in its image,
+    audio, video, document or screenshot cache, or a file the browser's picker staged in its
+    uploads folder. Only a file directly in one of those folders counts, after resolving symlinks
+    and ``..``, so an SSH profile reads no other host file here.
     A ``file:`` URL counts by the native path it names, decoded once as ``_fs_path`` decodes it."""
     if path.lower().startswith("file:"):
         try:
@@ -500,14 +511,17 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         target = Path(path).resolve(strict=True)
     except (OSError, RuntimeError, ValueError):  # ValueError: a decoded NUL (``%00``)
         return False  # not on this host: the workspace's to answer
+    from hermes_constants import get_hermes_dir
+
     with _profile_scope(profile):
         home = get_hermes_home()
-        cache = _chat_image_dir(home)
-    try:
-        if target.parent == cache.resolve(strict=True):
-            return True
-    except (OSError, RuntimeError):
-        pass
+        caches = [_chat_image_dir(home)] + [get_hermes_dir(new, old, home=home) for new, old in _HOST_MEDIA_CACHES]
+    for cache in caches:
+        try:
+            if target.parent == cache.resolve(strict=True):
+                return True
+        except (OSError, RuntimeError):
+            pass
     return is_staged_upload(home, target)
 
 
@@ -722,6 +736,43 @@ def _chat_image_extension(data: bytes) -> str | None:
     return None
 
 
+# HEIC/AVIF pastes (iPhone photos on macOS arrive as HEIC behind an image/png data URL) are
+# re-encoded to PNG. Dimensions are checked before decoding so a small file cannot claim a huge
+# canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots keep every pixel.
+_HEIF_MAX_DECODE_PIXELS = 100_000_000
+_HEIF_DOWNSCALE_PIXELS = 4_000_000
+_HEIF_MAX_EDGE = 2048
+
+
+def _transcode_heif_to_png(data: bytes) -> bytes | None:
+    from io import BytesIO
+
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except ImportError:  # Pillow still decodes AVIF natively
+        pass
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.width * image.height > _HEIF_MAX_DECODE_PIXELS:
+                return None
+            if image.width * image.height > _HEIF_DOWNSCALE_PIXELS:
+                image.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
+            if image.mode not in {"RGB", "RGBA", "L"}:
+                image = image.convert("RGBA")
+            out = BytesIO()
+            image.save(out, format="PNG")
+            return out.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        logger.info("chat image upload: could not transcode HEIF to PNG: %s", exc)
+        return None
+
+
 def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
     data, mime_type = _decode_data_url(payload.data_url)
     if not mime_type.lower().startswith("image/"):
@@ -731,6 +782,16 @@ def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str
         raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
     ext = _chat_image_extension(data)
     if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
+        from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
+
+        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
+        if heif_mime in {"image/heic", "image/avif"}:
+            png = _transcode_heif_to_png(data)
+            if png is None:
+                raise HTTPException(
+                    status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
+                )
+            return png, "image/png", ".png"
         raise HTTPException(status_code=400, detail="Unsupported image type")
     return data, mime_type, ext
 

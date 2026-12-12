@@ -265,6 +265,7 @@ function MessagingRow({
 }) {
   const { t } = useI18n()
   const m = t.messaging
+  const setup = platformIsSetUp(platform)
 
   return (
     <div className="conn-app-row msg-app-row">
@@ -279,13 +280,14 @@ function MessagingRow({
         <span className="conn-app-text">
           <span className="msg-app-name-row">
             <span className="conn-app-name">{platform.name}</span>
-            <MessagingChips pending={pending} platform={platform} />
+            {/* A "Not set up" row is its own state: its Set up button is the only cue it needs. */}
+            {setup ? <MessagingChips pending={pending} platform={platform} /> : null}
           </span>
           <span className="conn-app-desc msg-app-desc">{platform.description}</span>
         </span>
       </button>
       <button className="conn-cta-btn is-manage msg-row-action" onClick={onOpen} type="button">
-        {platformIsSetUp(platform) ? m.manage : m.setUp}
+        {setup ? m.manage : m.setUp}
       </button>
     </div>
   )

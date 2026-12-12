@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.bundles.bytecode import MARKER, bake_bytecode
+from scripts.bundles.bytecode import MARKER, _compileall_command, bake_bytecode
 
 _LIB = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
 
@@ -158,6 +158,82 @@ def test_bake_rejects_missing_import_root(tmp_path):
     (tmp_path / "venv").mkdir()
     with pytest.raises(FileNotFoundError):
         bake_bytecode(tmp_path, Path(sys.executable))
+
+
+def test_compileall_command_avoids_parallel_stdlib_race_on_windows(tmp_path):
+    python = tmp_path / "python.exe"
+    site = tmp_path / "venv" / "Lib" / "site-packages"
+    stdlib = tmp_path / "tools" / "python" / "Lib"
+
+    win_stdlib = _compileall_command(python, stdlib, is_stdlib=True, is_windows=True)
+    assert "-B" in win_stdlib
+    assert "-j" not in win_stdlib
+
+    win_site = _compileall_command(python, site, is_stdlib=False, is_windows=True)
+    assert "-B" in win_site
+    assert win_site[win_site.index("-j") + 1] == "0"
+
+    posix_stdlib = _compileall_command(python, stdlib, is_stdlib=True, is_windows=False)
+    assert "-B" in posix_stdlib
+    assert posix_stdlib[posix_stdlib.index("-j") + 1] == "0"
+
+
+@pytest.mark.platforms("posix")
+def test_bake_compiles_all_roots_parallel_with_no_write_bytecode_on_posix(tmp_path, monkeypatch):
+    root = _make_payload(tmp_path)
+    python = _staged_python(root)
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    bake_bytecode(root, python)
+
+    assert len(seen) == 4
+    for cmd in seen:
+        assert "-B" in cmd
+        assert cmd[cmd.index("-j") + 1] == "0"
+
+
+@pytest.mark.platforms("windows")
+def test_bake_compiles_stdlib_single_process_on_windows(tmp_path, monkeypatch):
+    root = tmp_path / "payload"
+    (root / "hermes-agent" / "pkg").mkdir(parents=True)
+    (root / "hermes-agent" / "pkg" / "mod.py").write_text("X = 1\n")
+    site = root / "venv" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "dep.py").write_text("Y = 2\n")
+    pm = root / "pm-runtime" / "Lib" / "site-packages"
+    pm.mkdir(parents=True)
+    (pm / "pmdep.py").write_text("Z = 3\n")
+    stdlib = root / "tools" / "python-staged" / "Lib"
+    stdlib.mkdir(parents=True)
+    (stdlib / "os.py").write_text("# stdlib landmark\n")
+    (stdlib / "copyreg.py").write_text("W = 4\n")
+    python = root / "tools" / "python-staged" / "python.exe"
+    python.write_text("")
+
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return real_run([sys.executable, *cmd[1:]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    bake_bytecode(root, python)
+
+    assert len(seen) == 4
+    by_root = {Path(cmd[-1]).resolve(): cmd for cmd in seen}
+    assert "-j" not in by_root[stdlib.resolve()]
+    assert "-B" in by_root[stdlib.resolve()]
+    for non_stdlib in (root / "hermes-agent", site, pm):
+        cmd = by_root[non_stdlib.resolve()]
+        assert "-B" in cmd
+        assert cmd[cmd.index("-j") + 1] == "0"
 
 
 def _load_wrapper():

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import importlib
 import inspect
 import logging
 import os
@@ -25,6 +26,7 @@ from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_c
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply
 from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore, is_single_principal_session
+from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
 from gateway.slash_commands_goals import GatewayGoalCommandsMixin
 from gateway.slash_commands_model import GatewayModelCommandsMixin
@@ -136,7 +138,8 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     update must replace it), redirects both outputs to one file and writes the exit code."""
     import shutil
     import subprocess
-    from hermes_cli._subprocess_compat import reap_in_background
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     if sys.platform == "win32":
         from hermes_cli._subprocess_compat import popen_detached
         # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
@@ -144,7 +147,8 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
              sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        reap_in_background(proc)
+        if reap is not None:
+            reap(proc)
         return
     hermes_cmd_str = " ".join(shlex.quote(part) for part in hermes_cmd)
     update_cmd = (
@@ -161,7 +165,8 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     argv = [setsid_bin, "bash", "-c", update_cmd] if setsid_bin else ["bash", "-c", update_cmd]
     # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
     proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    reap_in_background(proc)  # the gateway outlives most /update runs: an unreaped child is a zombie until restart
+    if reap is not None:
+        reap(proc)  # the gateway outlives most /update runs: an unreaped child is a zombie until restart
 
 
 def _home_thread_from_source(source) -> Optional[str]:
@@ -449,6 +454,57 @@ class GatewaySlashCommandsMixin(
                 conn.close()
         return await asyncio.to_thread(_sub)
 
+    def _snapshot_slash_confirm_ids(self, event: MessageEvent, *keys: str) -> dict[str, str]:
+        """Capture live answerable confirmation IDs for *keys* before an await without clearing them."""
+        from approval import slash_confirm
+
+        seen = event._stop_revoked_confirm_keys
+        refused = getattr(self, "_refused_slash_confirm", None)
+        snap: dict[str, str] = {}
+        for key in dict.fromkeys(k for k in keys if k and k not in seen):
+            pending = slash_confirm.get_pending(key)
+            if not pending:
+                continue
+            confirm_id = pending.get("confirm_id") or ""
+            if not confirm_id or (callable(refused) and refused(event, key, confirm_id)):
+                continue
+            snap[key] = confirm_id
+        return snap
+
+    def _revoke_slash_confirm_for_stop(
+        self,
+        event: MessageEvent,
+        *keys: str,
+        expected_ids: dict[str, str] | None = None,
+    ) -> bool:
+        """Drop live pending slash confirmations for *keys* that *event*'s sender may answer.
+
+        Each ``(event, key)`` pair is checked at most once so a second pass during the
+        same ``/stop`` (after an await) cannot pop a replacement confirmation. When
+        *expected_ids* is given, only clear confirmations still matching that pre-await snapshot.
+        """
+        from approval import slash_confirm
+
+        seen = event._stop_revoked_confirm_keys
+        revoked = False
+        refused = getattr(self, "_refused_slash_confirm", None)
+        for key in dict.fromkeys(k for k in keys if k and k not in seen):
+            seen.add(key)
+            if expected_ids is not None:
+                confirm_id = expected_ids.get(key)
+                if not confirm_id:
+                    continue
+            else:
+                pending = slash_confirm.get_pending(key)
+                if not pending:
+                    continue
+                confirm_id = pending.get("confirm_id")
+                if callable(refused) and refused(event, key, confirm_id or ""):
+                    continue
+            if slash_confirm.clear(key, confirm_id=confirm_id):
+                revoked = True
+        return revoked
+
     async def _handle_stop_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /stop command - interrupt a running agent.  A truly hung agent (blocked thread
         never checking _interrupt_requested) is caught by the early intercept in _handle_message();
@@ -459,10 +515,22 @@ class GatewaySlashCommandsMixin(
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
         source = event.source
+        initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        initial_run_key = chat_running_key(self, initial_key)
+        pre_keys = [initial_key, initial_run_key]
+        deferred_fallback_ids: dict[str, str] = {}
+        pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if pre_fallback and self._is_user_authorized_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if not self._running_agents.get(initial_run_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                pre_keys.extend(pre_fallback)
+            else:
+                deferred_fallback_ids = self._snapshot_slash_confirm_ids(
+                    event, *(k for k in pre_fallback if k not in pre_keys)
+                )
+        revoked = self._revoke_slash_confirm_for_stop(event, *pre_keys)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
-        from gateway.session_detached import chat_running_key
         run_key = chat_running_key(self, session_key, session_entry)
         processes = chat_process_ids(  # before any yield: a later turn's stay
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
@@ -499,6 +567,8 @@ class GatewaySlashCommandsMixin(
             else "stop_command_chat_scope"
         )
         if fallback_keys and self._is_user_authorized_for_source(source):
+            if deferred_fallback_ids:
+                self._revoke_slash_confirm_for_stop(event, *fallback_keys, expected_ids=deferred_fallback_ids)
             processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
             for fallback_key in fallback_keys:
                 await _stop(fallback_key, reason)
@@ -511,7 +581,7 @@ class GatewaySlashCommandsMixin(
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
-        if (killed := await stop_chat_processes(processes)) or interrupted:
+        if (killed := await stop_chat_processes(processes)) or interrupted or revoked:
             return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
@@ -724,7 +794,7 @@ class GatewaySlashCommandsMixin(
         """
         key, arrived = self._voice_key_for_source(event.source), event._received_at
         arg = event.get_command_args().strip().lower()
-        self._flush_chat_text_batch(event)
+        self._flush_chat_text_batch(event, key)
 
         if not arg and clear_chat_mute(key, at=arrived):
             return t("gateway.mute.unmuted")
@@ -738,18 +808,22 @@ class GatewaySlashCommandsMixin(
             return t("gateway.mute.muted_timed", remaining=format_remaining(entry))
         return t("gateway.mute.muted_indefinite")
 
-    def _flush_chat_text_batch(self, event: MessageEvent) -> None:
+    def _flush_chat_text_batch(self, event: MessageEvent, mute_key: str) -> None:
         """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
         period (Telegram runs a command at once) is dispatched now, on its own, and judged by when
-        it arrived; text after the toggle starts a new batch."""
+        it arrived; text after the toggle starts a new batch. Batches are per sender, so every
+        batch whose held text belongs to this (bot, chat) is flushed, each as its own dispatch."""
         adapter = self._intake_adapter_for(event.source)
         if not isinstance(adapter, BasePlatformAdapter):
             return
-        # The adapter takes the batch synchronously (later text starts a new one) and owns its
+        # The adapter takes each batch synchronously (later text starts a new one) and owns its
         # dispatch; it runs as a task so a per-chat guard /mute itself holds cannot deadlock it.
-        task = asyncio.ensure_future(adapter._flush_text_batch_now(adapter._text_batch_key(event)))
-        adapter._background_tasks.add(task)
-        task.add_done_callback(adapter._background_tasks.discard)
+        for batch_key, held in list(adapter._pending_text_batches.items()):
+            if self._voice_key_for_source(held.source) != mute_key:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                continue
+            task = asyncio.ensure_future(adapter._flush_text_batch_now(batch_key))
+            adapter._background_tasks.add(task)
+            task.add_done_callback(adapter._background_tasks.discard)
 
     def _mute_drops(self, event: MessageEvent) -> bool:
         """True when ``/mute`` silences *event*: a person's ordinary message that arrived while its

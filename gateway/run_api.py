@@ -14,6 +14,7 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
@@ -116,11 +117,33 @@ class GatewayDashboardMount:
             # The browser-hosted Desktop: its bundle at /, its routes (launch handoff, socket tickets,
             # host terminal) on, and the browser credential kept in the home so tabs survive a restart.
             # The page itself still never carries the credential (the webapp surface withholds it).
+            # Preserve an explicitly provisioned HERMES_DASHBOARD_SESSION_TOKEN so loopback token
+            # clients keep working without letting browser sign-out rotate or expose it.
             web.app.state.ui_surface = "webapp"
             web.app.state.web_dist = webapp.dist
             web.app.state.webapp_home = webapp.home
             self._replaced_session_token = web._SESSION_TOKEN
+            if os.environ.get("HERMES_DASHBOARD_SESSION_TOKEN", "").strip():
+                from hermes_cli.web_server_session_token import resolve_session_token
+                web.app.state.provisioned_session_token = resolve_session_token()
+            elif hasattr(web.app.state, "provisioned_session_token"):
+                delattr(web.app.state, "provisioned_session_token")
             web._SESSION_TOKEN = token
+
+    def refresh_public_url(self, public_url: str) -> None:
+        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
+        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
+        it on or off is refused."""
+        webapp = getattr(self._state, "webapp", None)
+        if webapp is None or self.web is None:
+            return
+        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
+        state, host = self.web.app.state, self._state.bound_host
+        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
+            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
+        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
+        state.listener_public_url = public_url
+        self.web._configure_auth_gate(host, False, None, None)
 
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None
@@ -136,7 +159,7 @@ class GatewayDashboardMount:
             if self._replaced_session_token is not None:
                 # Removed, not cleared: a listener mounted next (the private one the gateway falls back
                 # to) must find the app as main's listener does, with no surface, bundle or home set.
-                for name in ("ui_surface", "web_dist", "webapp_home"):
+                for name in ("ui_surface", "web_dist", "webapp_home", "provisioned_session_token"):
                     if hasattr(self.web.app.state, name):
                         delattr(self.web.app.state, name)
                 self.web._SESSION_TOKEN, self._replaced_session_token = self._replaced_session_token, None
@@ -155,6 +178,10 @@ class GatewayDashboardMount:
             if self._web_import_error is not None:
                 raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
+            # The gateway is never the headless ``hermes serve`` backend: clear an inherited flag
+            # before importing ``web_server`` so ``mount_spa()`` never disables the Webapp (#158262).
+            for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+                os.environ.pop(key, None)
             try:
                 # import_module, not a sys.modules lookup: the module is listed there while another
                 # thread still runs its body. It returns a loaded module at once and waits for one
@@ -257,8 +284,9 @@ def _companion_socket(host: str, port: int, backlog: int) -> socket.socket:
 
 def _listener_public_url(webapp) -> str | None:
     """The public URL the listener answers to: the Webapp's own ``webapp.public_url`` ("" for none),
-    never ``dashboard.public_url``, which describes ``hermes dashboard``. None leaves main's listener
-    reading ``dashboard.public_url``."""
+    never ``dashboard.public_url``, which describes ``hermes dashboard``. None leaves the listener
+    reading ``dashboard.public_url`` (main's private listener, or a runtime ``--listen`` override
+    when ``webapp.public_url`` is unset)."""
     return None if webapp is None else webapp.public_url
 
 
@@ -442,10 +470,63 @@ def _restart_wait_read(runner, scope) -> bool:
     return scope['type'] == 'http' and restart_wait_read(runner, scope.get('method'), scope.get('path'))
 
 
-def _restart_wait_socket_ticket(runner, scope) -> bool:
-    from gateway.drain_control import restart_wait_socket_ticket
-    return scope['type'] == 'http' and restart_wait_socket_ticket(
-        runner, scope.get('method'), scope.get('path'), scope.get('query_string', b'').decode('latin-1'))
+async def _read_bounded_http_body(scope, receive, limit: int) -> tuple[bytes | None, Any]:
+    """Read at most *limit* bytes from an ASGI HTTP *receive*, returning ``(body, replay_receive)``.
+
+    Returns ``(None, receive)`` without draining past *limit* when ``Content-Length`` or streamed
+    chunks exceed *limit*, or when the client disconnects before the body ends.
+    """
+    for name, value in scope.get('headers') or ():
+        if name.lower() == b'content-length':
+            try:
+                if int(value) > limit:
+                    return None, receive
+            except ValueError:
+                return None, receive
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        msg_type = message.get('type')
+        if msg_type == 'http.disconnect':
+            return None, receive
+        if msg_type != 'http.request':
+            continue
+        chunk = message.get('body', b'')
+        size += len(chunk)
+        if size > limit:
+            return None, receive
+        if chunk:
+            chunks.append(chunk)
+        if not message.get('more_body', False):
+            break
+    raw = b''.join(chunks)
+    delivered = False
+
+    async def replay_receive():
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {'type': 'http.request', 'body': raw, 'more_body': False}
+        return await receive()
+
+    return raw, replay_receive
+
+
+async def _restart_wait_socket_ticket(runner, scope, receive) -> tuple[bool, Any]:
+    from gateway.drain_control import restart_wait_open, restart_wait_socket_ticket
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKET_BODY_BYTES
+    if (scope['type'] != 'http' or scope.get('method') != 'POST'
+            or scope.get('path') != '/api/webapp/socket-ticket'
+            or not restart_wait_open(runner)):
+        return False, receive
+    body, replay_receive = await _read_bounded_http_body(scope, receive, MAX_BATCH_TICKET_BODY_BYTES)
+    if body is None:
+        return False, receive
+    query = scope.get('query_string', b'').decode('latin-1')
+    if restart_wait_socket_ticket(runner, scope.get('method'), scope.get('path'), query, body=body):
+        return True, replay_receive
+    return False, receive
 
 
 class GatewayRuntimeAPI:
@@ -503,16 +584,18 @@ class GatewayRuntimeAPI:
         draining_socket = (descriptor['state'] in {'ready', 'draining'}
             and (self.runner._draining or descriptor['state'] == 'draining')
             and scope['type'] == 'websocket' and scope['path'] == '/api/ws')
-        if ((descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket
-                and not _restart_wait_read(self.runner, scope)
-                and not _restart_wait_socket_ticket(self.runner, scope)):
-            if scope['type'] == 'websocket':
-                await send({'type': 'websocket.close', 'code': 1013})
-            else:
-                from starlette.responses import JSONResponse
-                await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
-                                   status_code=503)(scope, receive, send)
-            return
+        if (descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket:
+            admitted = _restart_wait_read(self.runner, scope)
+            if not admitted:
+                admitted, receive = await _restart_wait_socket_ticket(self.runner, scope, receive)
+            if not admitted:
+                if scope['type'] == 'websocket':
+                    await send({'type': 'websocket.close', 'code': 1013})
+                else:
+                    from starlette.responses import JSONResponse
+                    await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
+                                       status_code=503)(scope, receive, send)
+                return
         # Capture before Uvicorn's proxy middleware rewrites scope.client (native grants, both kinds).
         scope['hermes.gateway_socket_peer'] = scope.get('client')
         from gateway.run_idle_exit import attached_client, note_client_activity
@@ -597,6 +680,7 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope
         # Counted before the handler fetch yields: the ticket is already redeemed, so an idle check
@@ -611,5 +695,9 @@ class GatewayRuntimeAPI:
                                                   'profile_id': grant['profile_id'],
                                                   'instance_id': grant['instance_id'],
                                                   'capabilities': grant['capabilities'], 'native_bootstrap': True,
-                                                  'profile_scope': grant.get('scope', 'profile')},
+                                                  'profile_scope': grant.get('scope', 'profile'),
+                                                  # The dashboard relays this socket for a client signed in
+                                                  # to it (the grant's ``via``, set at the mint).
+                                                  **({'relayed_login': True}
+                                                     if grant.get('via') == DASHBOARD_LOGIN else {})},
                                 subprotocol=CANONICAL_GATEWAY_PROTOCOL, operator=operator)

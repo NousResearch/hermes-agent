@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import sys
 
 if __package__ in (None, ""):
@@ -113,30 +114,172 @@ def describe_cache(source: Path, cache: Path, producer: str, *, work: Path | Non
     host = hashlib.sha256(json.dumps([
         platform.platform(), os.environ.get("ImageOS", ""), os.environ.get("ImageVersion", ""),
     ]).encode()).hexdigest()[:16]
-    prefix = f"desktop-inputs-v1-{producer}-{target}-{host}-"
+    target_prefix = f"desktop-inputs-v1-{producer}-{target}-"
+    prefix = f"{target_prefix}{host}-"
     input_prefix = f"{prefix}{_input_digest(source, importers)}-"
     run = "-".join(os.environ.get(name, default) for name, default in (
         ("GITHUB_RUN_ID", "local"), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_JOB", "desktop"),
     ))
-    return {"target": target, "paths": paths, "restore_keys": [input_prefix, prefix],
+    # The last key crosses runner-image updates. Its candidates are still admitted by
+    # their owners, and built wheels sit in a toolchain-identity partition, so a new
+    # image only rebuilds what its toolchain changed instead of re-downloading every tool.
+    return {"target": target, "paths": paths, "restore_keys": [input_prefix, prefix, target_prefix],
             "key": input_prefix + run}
+
+
+def restore_state_path(work: Path) -> Path:
+    resolved = work.resolve()
+    return resolved.parent / f".{resolved.name}.cache-restore-state.json"
+
+
+_PARTITION = re.compile(r"[0-9a-f]{32}")
+
+
+def _files(root: Path) -> list[str]:
+    entries: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = Path(dirpath) / name
+            try:
+                size = full.lstat().st_size
+            except OSError:
+                continue
+            entries.append(f"{full.relative_to(root).as_posix()}:{size}")
+    return entries
+
+
+def native_signature(cache: Path) -> str:
+    """What only a compiler adds to the snapshot: wheels uv built from sdists (inside each
+    toolchain-identity partition) and vcpkg's binary archives (static OpenSSL).
+
+    On an exact-input hit every other domain is fixed by the hashed locks, and what a warm
+    preparation rewrites there anyway (uv interpreter records, lock files, pnpm metadata,
+    mtimes) is noise that must not cost a multi-GB upload. Sizes, not mtimes, so a rewrite
+    of the same bytes is not a change.
+    """
+    cache = cache.resolve()
+    entries: list[str] = []
+    runtime = cache / "python/runtime"
+    partitions = sorted(child for child in runtime.iterdir()
+                        if _PARTITION.fullmatch(child.name) and child.is_dir()) if runtime.is_dir() else []
+    for partition in partitions:
+        entries.append(f"partition:{partition.name}")
+        for bucket in sorted(partition.glob("sdists-v*")):
+            # Only the built wheels: the checkout's own editable build (sdists-v*/editable/) is
+            # rebuilt by every preparation, and unpacked sources and build scratch beside a
+            # wheel are not what a compile adds.
+            entries.extend(f"{partition.name}/{bucket.name}/{entry}" for entry in _files(bucket)
+                           if not entry.startswith("editable/") and entry.split(":", 1)[0].endswith(".whl"))
+    # Not all of native/: the Windows provider rewrites its build.log there every run.
+    archives = cache / "native/vcpkg-archives"
+    if archives.is_dir():
+        entries.extend(f"vcpkg/{entry}" for entry in _files(archives))
+    digest = hashlib.sha256()
+    for entry in entries:
+        digest.update(entry.encode("utf-8", errors="surrogateescape") + b"\0")
+    return digest.hexdigest()
+
+
+def prune_stale_runtime_partitions(cache: Path, work: Path | None) -> int:
+    if work is None:
+        return 0
+    prepared_file = work.resolve() / "prepared.json"
+    if not prepared_file.is_file():
+        return 0
+    try:
+        prepared = json.loads(prepared_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return 0
+    active = prepared.get("native_toolchain") if isinstance(prepared, dict) else None
+    if not isinstance(active, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", active):
+        return 0
+    runtime_root = cache.resolve() / "python/runtime"
+    if not (runtime_root / active).is_dir():
+        return 0
+    pruned = 0
+    for child in sorted(runtime_root.iterdir()):
+        if child.name == active or not re.fullmatch(r"[0-9a-f]{32}", child.name):
+            continue
+        if not child.is_dir() or child.is_symlink():
+            continue
+        shutil.rmtree(child, ignore_errors=True)
+        pruned += 1
+    return pruned
+
+
+def record_restore(cache: Path, work: Path, *, matched_key: str, input_prefix: str) -> dict:
+    exact_input_hit = bool(matched_key and input_prefix and matched_key.startswith(input_prefix))
+    state = {
+        "matched_key": matched_key,
+        "exact_input_hit": exact_input_hit,
+        "native": native_signature(cache) if exact_input_hit else "",
+    }
+    target = restore_state_path(work)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(state), encoding="utf-8")
+    return state
+
+
+def prepare_save(cache: Path, work: Path, *, input_prefix: str) -> dict:
+    pruned = prune_stale_runtime_partitions(cache, work)
+    state_file = restore_state_path(work)
+    needs_save = True
+    reason = "no-restore-state"
+    if pruned > 0:
+        reason = f"pruned-{pruned}-stale-runtime-partitions"
+    elif state_file.is_file():
+        try:
+            prior = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            prior = {}
+        matched = prior.get("matched_key", "")
+        if (
+            prior.get("exact_input_hit") is True
+            and isinstance(matched, str)
+            and matched.startswith(input_prefix)
+            and prior.get("native")
+            and native_signature(cache) == prior["native"]
+        ):
+            needs_save = False
+            reason = "exact-input-hit-built-nothing"
+        else:
+            reason = "cache-updated"
+    return {"needs_save": needs_save, "pruned": pruned, "reason": reason}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["describe"])
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("phase", choices=["describe", "record-restore", "prepare-save"])
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--work", type=Path)
-    parser.add_argument("--producer", required=True)
+    parser.add_argument("--producer")
+    parser.add_argument("--matched-key", default="")
+    parser.add_argument("--input-prefix", default="")
     args = parser.parse_args()
-    description = describe_cache(args.source, args.cache, args.producer, work=args.work)
+    if args.phase == "describe":
+        if args.source is None or not args.producer:
+            parser.error("describe requires --source and --producer")
+        description = describe_cache(args.source, args.cache, args.producer, work=args.work)
+        if os.environ.get("GITHUB_OUTPUT"):
+            file_commands("GITHUB_OUTPUT", {
+                "cache-key": description["key"], "cache-paths": json.dumps(description["paths"]),
+                "input-prefix": description["restore_keys"][0], "restore-prefix": description["restore_keys"][1],
+                "target-prefix": description["restore_keys"][2],
+            })
+        print(json.dumps(description))
+        return
+    if args.work is None:
+        parser.error(f"{args.phase} requires --work")
+    if args.phase == "record-restore":
+        state = record_restore(args.cache, args.work, matched_key=args.matched_key, input_prefix=args.input_prefix)
+        print(json.dumps(state))
+        return
+    result = prepare_save(args.cache, args.work, input_prefix=args.input_prefix)
     if os.environ.get("GITHUB_OUTPUT"):
-        file_commands("GITHUB_OUTPUT", {
-            "cache-key": description["key"], "cache-paths": json.dumps(description["paths"]),
-            "input-prefix": description["restore_keys"][0], "restore-prefix": description["restore_keys"][1],
-        })
-    print(json.dumps(description))
+        file_commands("GITHUB_OUTPUT", {"needs-save": "true" if result["needs_save"] else "false"})
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

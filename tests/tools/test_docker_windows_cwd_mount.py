@@ -88,7 +88,7 @@ class TestToolsFollowTheMount:
         assert tt._sanitize_cwd_for_live_env(env, WIN_FILE) == f"{mount}/Downloads/clip.jpg"
 
     def test_file_ops_rewrite_a_mounted_windows_path(self):
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         env = type("E", (), {
             "env_type": "docker", "cwd": "/host-cwd",

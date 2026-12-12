@@ -6,14 +6,14 @@ import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { $pluginRecords } from '@/contrib/plugins-store'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $lastRoster, botRosterKey } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
+import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
-import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -38,6 +38,26 @@ function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitl
   }
 }
 
+/** The card's second line at rest: the bare count where slim and rows ask for it (the whole line
+ *  stays what a screen reader hears), else the roster's description or the fallback on a card. */
+function restingSubtitle(
+  appearance: 'card' | 'hidden',
+  count: string | undefined,
+  description: string | undefined,
+  fallbackSummary: ReactNode
+): ReactNode {
+  if (count !== undefined) {
+    return (
+      <>
+        <span aria-hidden>{count}</span>
+        {fallbackSummary && <span className="sr-only">{fallbackSummary}</span>}
+      </>
+    )
+  }
+
+  return appearance === 'card' ? description || fallbackSummary : undefined
+}
+
 interface SimplifiedBotChatRowProps {
   agent: SimplifiedAgent
   appearance?: 'card' | 'hidden'
@@ -45,6 +65,9 @@ interface SimplifiedBotChatRowProps {
   summary?: ReactNode
   /** The card's second line when the roster has no description for the agent. */
   fallbackSummary?: ReactNode
+  /** Slim and rows (store/portal-sidebar-style.ts): the bare chat count shown in place of the second
+   *  line ('' when there are none); `fallbackSummary` stays what a screen reader hears. */
+  count?: string
   onOpen?: () => void
 }
 
@@ -54,12 +77,10 @@ export function SimplifiedBotChatRow({
   ariaLabel,
   summary,
   fallbackSummary,
+  count,
   onOpen
 }: SimplifiedBotChatRowProps) {
-  const opened = useStore($openBotChat)
   const pending = useStore($pendingBotOpen)
-  const focused = useStore($focusedStoredSessionId)
-  const tiles = useStore($sessionTiles)
   const roster = useStore($lastRoster)
   // An agent's own ongoing chat is Bot Mode's. With the plugin off the agent is still a profile:
   // its name starts a new chat with it, as New chat does.
@@ -67,28 +88,36 @@ export function SimplifiedBotChatRow({
   const nameId = useId()
   const subtitleId = useId()
 
-  const bot: RosterRow = {
-    name: agent.profile,
-    connectionId: agent.connectionId ?? undefined,
-    connectionKind: agent.connectionKind,
-    connectionLabel: agent.gateway,
-    targetProfile: agent.targetProfile || agent.profile,
-    sourceScoped: Boolean(agent.connectionId)
-  }
+  const bot = hydrateRosterBot(
+    {
+      name: agent.profile,
+      connectionId: agent.connectionId ?? undefined,
+      connectionKind: agent.connectionKind,
+      connectionLabel: agent.gateway,
+      targetProfile: agent.targetProfile || agent.profile,
+      sourceScoped: Boolean(agent.connectionId)
+    },
+    roster
+  )
 
   const key = botRosterKey(bot)
-  const description = roster.find(row => botRosterKey(row) === key)?.description
-  const subtitle = summary || (appearance === 'card' ? description || fallbackSummary : undefined)
+  const subtitle = summary || restingSubtitle(appearance, count, bot.description, fallbackSummary)
   const loading = pending?.key === key
 
-  const tile = tiles.find(item => item.storedSessionId === focused)
+  // This row's own flag, not the focused id: opening any chat re-renders only the rows it lights.
+  const selected = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $openBotChat], () => {
+    const focused = $focusedStoredSessionId.get()
+    const opened = $openBotChat.get()
+    const tile = $sessionTiles.get().find(item => item.storedSessionId === focused)
 
-  const selected =
-    Boolean(focused) &&
-    ((tile?.workspaceMode === 'bots' &&
-      tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
-      tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
-      (opened?.key === key && (opened.openedSessionId === focused || opened.openedRegistryId === focused)))
+    return (
+      Boolean(focused) &&
+      ((tile?.workspaceMode === 'bots' &&
+        tile.workspaceOwnerKey === botWorkspaceOwnerKey(bot) &&
+        tile.workspaceTabTitle === CANONICAL_CHAT_TITLE) ||
+        (opened?.key === key && (opened.openedSessionId === focused || opened.openedRegistryId === focused)))
+    )
+  })
 
   return (
     <Tip label={appearance === 'hidden' ? `${agent.label} · ${agent.gateway}` : undefined}>

@@ -158,7 +158,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
           description={copy.upToDateDetail(status.tag, status.runtime_backend ?? 'cpu')}
           title={
             <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="size-4 text-ds-success" />
               {copy.upToDateTitle}
             </span>
           }

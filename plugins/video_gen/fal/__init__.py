@@ -77,6 +77,16 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "flux-3": _family("FLUX 3 (via FAL)", "~60-120s", "premium", "Black Forest Labs frontier video. Native audio, 5-20s, 8 aspect ratios.",
                       "blackforestlabs/flux-3/text-to-video", "blackforestlabs/flux-3/image-to-video", duration_int=True,  # enum "auto" | 5..20 ints
                       aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"), resolutions=("720p", "1080p"), durations=(5, 20), audio=True),
+    # FLUX 3.1 (Dec 2026): same "auto" | 5..20 int duration enum as FLUX 3, adds 9:21 and a 1440p/2160p ladder on both endpoints, i2v
+    # keeps aspect_ratio; the schema drops `generate_audio` (audio is always generated) and declares no seed/negative_prompt.
+    "flux-3.1": _family("FLUX 3.1 (via FAL)", "~60-120s", "premium", "Black Forest Labs latest video. Native audio, 5-20s, up to 4K, 9 aspect ratios.",
+                        "blackforestlabs/flux-3.1/text-to-video", "blackforestlabs/flux-3.1/image-to-video", duration_int=True,
+                        aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16", "9:21"), resolutions=("720p", "1080p", "1440p", "2160p"),
+                        resolution_aliases={"2k": "1440p", "4k": "2160p"}, durations=(5, 20), audio_native=True),
+    "flux-3.1-fast": _family("FLUX 3.1 Fast (via FAL)", "~30-90s", "premium", "Faster, cheaper FLUX 3.1 tier. Native audio, 5-20s, up to 4K.",
+                             "blackforestlabs/flux-3.1/fast/text-to-video", "blackforestlabs/flux-3.1/fast/image-to-video", duration_int=True,
+                             aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16", "9:21"), resolutions=("720p", "1080p", "1440p", "2160p"),
+                             resolution_aliases={"2k": "1440p", "4k": "2160p"}, durations=(5, 20), audio_native=True),
     "grok-imagine-1.5": _family("Grok Imagine 1.5 (via FAL)", "~30-90s", "premium", "xAI. Fast stylized video with audio, 1-15s, cheap per second.",
                                 "xai/grok-imagine-video/v1.5/text-to-video", "xai/grok-imagine-video/v1.5/image-to-video", duration_int=True,
                                 image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),  # aspect is t2v-only

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as apiClient from '@/api/client'
 import type { ClientSessionState } from '@/app/types'
 import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 
@@ -40,7 +41,7 @@ import {
   toggleReview,
   unstageReviewFile
 } from './review'
-import { $busy, $currentCwd } from './session'
+import { $busy, $connection, $currentCwd, $selectedStoredSessionId } from './session'
 import { $sessionStates } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
@@ -97,6 +98,37 @@ function stubReview(over: ReviewStub = {}) {
 
   return review
 }
+
+it('reads the Git review from the chat owner while the window is local', async () => {
+  const local = stubReview()
+  const changed = file('docs/example.md')
+  const api = vi.fn(async ({ path }: { path: string }) => path.includes('/review/list') ? { files: [changed] } : { diff: 'Gateway A diff' })
+  Object.assign(window.hermesDesktop!, { api })
+  const oldConnection = $connection.get()
+  const oldSession = $selectedStoredSessionId.get()
+  const resolveOwner = vi.spyOn(apiClient, 'sessionFileOwnerScope').mockReturnValue({ connectionId: 'gateway-a', profile: 'editor' })
+  $connection.set({ mode: 'local', connectionId: 'local', profile: 'default' } as never)
+  $selectedStoredSessionId.set('example-session')
+  $reviewOpen.set(true)
+
+  try {
+    await expect(refreshReview()).resolves.toBe(true)
+    await selectReviewFile(changed)
+    expect(local.list).not.toHaveBeenCalled()
+    expect(local.diff).not.toHaveBeenCalled()
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'gateway-a', profile: 'editor', path: expect.stringContaining('/api/git/review/list?')
+    }))
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'gateway-a', profile: 'editor', path: expect.stringContaining('/api/git/review/diff?')
+    }))
+  } finally {
+    $reviewOpen.set(false)
+    $selectedStoredSessionId.set(oldSession)
+    $connection.set(oldConnection)
+    resolveOwner.mockRestore()
+  }
+})
 
 beforeEach(() => {
   requestOneShot.mockClear()
@@ -384,13 +416,21 @@ describe('view state', () => {
     expect(review.list).toHaveBeenCalledWith('/tile-worktree', 'uncommitted', null)
   })
 
-  it('revealReview re-homes the origin when the repo stays the same', () => {
+  it('revealReview discards the previous chat’s diff when the repo path stays the same', () => {
     stubReview()
     openReview('/tile-worktree', 'tile:project-a')
+    $reviewFiles.set([file('first-gateway.ts')])
+    $reviewSelectedPath.set('first-gateway.ts')
+    $reviewDiff.set('first gateway diff')
+    requestRevert('first-gateway.ts')
 
     revealReview('/tile-worktree', 'tile:project-b')
 
     expect($reviewScopeTarget.get()).toBe('tile:project-b')
+    expect($reviewFiles.get()).toEqual([])
+    expect($reviewDiff.get()).toBeNull()
+    expect($reviewRevertTarget.get()).toBeUndefined()
+    expect($reviewLoading.get()).toBe(true)
   })
 
   it('narrow toggle re-homes the origin before showing the overlay', () => {

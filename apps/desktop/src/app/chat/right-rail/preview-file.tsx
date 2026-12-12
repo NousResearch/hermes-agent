@@ -28,6 +28,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  type DesktopFsSessionScope,
   desktopGitRoot,
   isReadFileErrorResult,
   readDesktopFileText,
@@ -201,10 +202,10 @@ function isTypableElement(el: Element | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable
 }
 
-function fileEditScopeKey() {
+function fileEditScopeKey(scope?: DesktopFsSessionScope) {
   // The REST wrapper has its own routing authority. Include it while the
   // resolved connection descriptor is catching up with an activation.
-  return JSON.stringify([desktopFsCacheKey(), getApiRequestConnection()])
+  return JSON.stringify([desktopFsCacheKey(undefined, scope), getApiRequestConnection()])
 }
 
 function filePathForTarget(target: PreviewTarget) {
@@ -291,9 +292,9 @@ function dataUrlToBlob(dataUrl: string) {
   return new Blob([bytes], { type: 'application/pdf' })
 }
 
-async function readTextPreview(filePath: string, sessionId?: string) {
+async function readTextPreview(filePath: string, scope?: DesktopFsSessionScope) {
   try {
-    return await readDesktopFileText(filePath, { sessionId })
+    return await readDesktopFileText(filePath, scope)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
@@ -761,22 +762,22 @@ async function runCoordinatedFileSave(options: {
   baseline: string
   draftRef: React.RefObject<string>
   filePath: string
+  fileScope?: DesktopFsSessionScope
   filePathRef: React.RefObject<string>
   force: boolean
   saveScope: string
   saveScopeChangedMessage: string
   saveTarget: PreviewTarget
-  sessionId?: string
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+  const { baseline, draftRef, filePath, filePathRef, fileScope, force, saveScope, saveScopeChangedMessage, saveTarget } =
     options
-  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: fileScope })
   const startFileRenameSeq = getFileRenameSeq()
 
   const requireEditorOwner = () => {
     if (
-      fileEditScopeKey() !== saveScope ||
-      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
+      fileEditScopeKey(fileScope) !== saveScope ||
+      desktopFsRequestRouteKey({ sessionScope: fileScope }) !== saveRouteKey
     ) {
       throw new Error(saveScopeChangedMessage)
     }
@@ -802,7 +803,7 @@ async function runCoordinatedFileSave(options: {
     // choice. `force` is the user picking "overwrite" from that banner.
     if (!force) {
       try {
-        const current = await readTextPreview(filePath, sessionId)
+        const current = await readTextPreview(filePath, fileScope)
 
         requireEditorOwner()
         requirePathUnchanged()
@@ -825,7 +826,7 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
+    await writeDesktopFileText(filePath, writtenDraft, fileScope)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -874,6 +875,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   target: PreviewTarget
 }) {
   const { t } = useI18n()
+  const fileScope = useMemo(() => target.fileScope ?? (sessionId ? { sessionId } : undefined), [sessionId, target.fileScope])
   const [state, setState] = useState<LocalPreviewState>({ loading: true })
   const [forcePreview, setForcePreview] = useState(false)
   const [pdfError, setPdfError] = useState<string>()
@@ -904,7 +906,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
   const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(connection, fileScope)
   const filePath = filePathForTarget(target)
   const filePathRef = useRef(filePath)
   filePathRef.current = filePath
@@ -912,7 +914,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(autoReloadKey, filePath, fileScope, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
   useInPlaceRenameReset(
     filePath,
@@ -969,7 +971,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
             filePath,
             target.dataUrl,
             reloadKey > 0 || selfReload > 0,
-            sessionId
+            fileScope
           )
 
           if (active) {
@@ -979,7 +981,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           return
         }
 
-        const result = await readTextPreview(filePath, sessionId)
+        const result = await readTextPreview(filePath, fileScope)
 
         if (active) {
           const shouldBlock = !forcePreview && (result.binary || (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
@@ -998,8 +1000,8 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           // Empty (clean file / not a repo / remote) just hides the option.
           if (!shouldBlock) {
             try {
-              const root = await desktopGitRoot(filePath)
-              const diff = root ? await desktopFileDiff(root, filePath) : ''
+              const root = await desktopGitRoot(filePath, fileScope)
+              const diff = root ? await desktopFileDiff(root, filePath, fileScope) : ''
 
               if (active && diff.trim()) {
                 setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1044,7 +1046,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     isText,
     reloadKey,
     selfReload,
-    sessionId,
+    fileScope,
     target.dataUrl,
     target.language,
     target.url
@@ -1105,7 +1107,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
     const text = state.text ?? ''
-    editorScopeRef.current = fileEditScopeKey()
+    editorScopeRef.current = fileEditScopeKey(fileScope)
     baselineRef.current = text
     draftRef.current = text
     setDirty(false)
@@ -1187,11 +1189,11 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         draftRef,
         filePath: savePath,
         filePathRef,
+        fileScope,
         force,
         saveScope: editorScopeRef.current,
         saveScopeChangedMessage: t.preview.saveScopeChanged,
-        saveTarget: target,
-        sessionId
+        saveTarget: target
       })
 
       if (outcome.kind === 'conflict') {

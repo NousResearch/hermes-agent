@@ -1,9 +1,11 @@
 import { atom, computed } from 'nanostores'
 
+import { sessionFileOwnerScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
-import { desktopGit } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor } from '@/lib/desktop-git'
+import { hostHas } from '@/lib/host-capabilities'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -12,7 +14,8 @@ import { modeBound } from '@/store/interface-mode'
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $focusedStoredSessionId } from './session-focus'
 import { $sessionStates } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
@@ -152,12 +155,40 @@ export const $reviewScopeCwd = atom<null | string>(null)
 // surface, but its "let the agent ship it" action must return to the session
 // whose worktree the user is reviewing, not broadcast to every mounted tile.
 export const $reviewScopeTarget = atom('main')
+const $reviewPinnedSessionId = atom<string | null>(null)
 
 /** The repo the pane is reading right now: its pinned scope, else the active
  *  session's cwd. Exported for pane helpers that join repo-relative paths. */
 export const reviewRepoCwd = (): null | string => $reviewScopeCwd.get()?.trim() || $currentCwd.get()?.trim() || null
 
 const repoCwd = reviewRepoCwd
+
+function reviewSessionId(): string | null {
+  return ($reviewScopeCwd.get() ? $reviewPinnedSessionId.get() : $selectedStoredSessionId.get()) ?? null
+}
+
+function reviewGit() {
+  const sessionId = reviewSessionId()
+  const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+  if (!owner) {
+    return desktopGit()
+  }
+
+  const connectionId = owner.connectionId || $connection.get()?.connectionId
+  if (connectionId === 'local' && hostHas('nativeHostFiles')) {
+    return window.hermesDesktop?.git
+  }
+
+  return connectionId ? desktopGitFor({ connectionId, profile: owner.profile }) : desktopGit()
+}
+
+function reviewScopeSessionId(cwd: string | null, target: string): string | null {
+  if (!cwd) {
+    return null
+  }
+
+  return target.startsWith('tile:') ? target.slice('tile:'.length) : ($focusedStoredSessionId.get() ?? null)
+}
 
 type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>['git']>['review']>
 let reviewRefreshSeq = 0
@@ -170,7 +201,7 @@ let shipInfoLastCheckedAt = 0
 // either is missing (no session, remote backend), so callers bail in one line.
 function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
   const cwd = repoCwd()
-  const review = desktopGit()?.review
+  const review = reviewGit()?.review
 
   return cwd && review ? { cwd, review } : null
 }
@@ -202,10 +233,11 @@ export async function refreshReview(): Promise<boolean> {
   }
 
   const intentCwd = repoCwd()
+  const intentSession = reviewSessionId()
   const ctx = reviewCtx()
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd
+  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd && reviewSessionId() === intentSession
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
@@ -371,8 +403,11 @@ function refreshShipInfoIfStale(): void {
  *  session's cwd when null — see `$reviewScopeCwd`. Keep the originating
  *  composer target alongside it for agent-ship actions. */
 export function openReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
-  $reviewScopeCwd.set(scopeCwd?.trim() || null)
-  $reviewScopeTarget.set(scopeTarget.trim() || 'main')
+  const cwd = scopeCwd?.trim() || null
+  const target = scopeTarget.trim() || 'main'
+  $reviewPinnedSessionId.set(reviewScopeSessionId(cwd, target))
+  $reviewScopeCwd.set(cwd)
+  $reviewScopeTarget.set(target)
   $reviewOpen.set(true)
   recordFeatureUse('review_pane')
   void refreshReview()
@@ -382,6 +417,7 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
 export function closeReview(): void {
   noteAreaClosed('review_pane')
   $reviewOpen.set(false)
+  $reviewPinnedSessionId.set(null)
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
   clearReviewSelection()
@@ -392,10 +428,12 @@ export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main
   // Make sure its data is loaded, then slide it in/out via the forced-reveal pin
   // — never the docked open state, which a 0px track would render invisibly.
   if (isNarrowViewport()) {
+    const cwd = scopeCwd?.trim() || null
     const target = scopeTarget.trim() || 'main'
 
     const originChanged =
-      ($reviewScopeCwd.get() ?? null) !== (scopeCwd?.trim() || null) || $reviewScopeTarget.get() !== target
+      $reviewScopeCwd.get() !== cwd || $reviewScopeTarget.get() !== target ||
+      $reviewPinnedSessionId.get() !== reviewScopeSessionId(cwd, target)
 
     if (!$reviewOpen.get() || originChanged) {
       openReview(scopeCwd, target)
@@ -425,16 +463,21 @@ export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main
  */
 export function revealReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
   const wasOpen = $reviewOpen.get()
+  const cwd = scopeCwd?.trim() || null
   const target = scopeTarget.trim() || 'main'
+  const sessionId = reviewScopeSessionId(cwd, target)
+  const cwdChanged = $reviewScopeCwd.get() !== cwd
+  const ownerChanged = $reviewPinnedSessionId.get() !== sessionId
 
   if (!wasOpen) {
-    openReview(scopeCwd, target)
-  } else if (($reviewScopeCwd.get() ?? null) !== (scopeCwd?.trim() || null) || $reviewScopeTarget.get() !== target) {
-    // Already open but on another worktree's diff — re-home it. The scope
-    // subscription below clears the stale list and re-probes. Keep the
-    // originating composer target alongside the cwd for the agent-ship action.
-    $reviewScopeCwd.set(scopeCwd?.trim() || null)
+    openReview(cwd, target)
+  } else if (cwdChanged || ownerChanged || $reviewScopeTarget.get() !== target) {
+    $reviewPinnedSessionId.set(sessionId)
+    $reviewScopeCwd.set(cwd)
     $reviewScopeTarget.set(target)
+    if (ownerChanged && !cwdChanged) {
+      onReviewRepoMoved()
+    }
   }
 
   if (isNarrowViewport()) {
@@ -511,7 +554,7 @@ export async function stageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.stage(repoCwd() ?? '', path)
+  await reviewGit()?.review?.stage(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -520,7 +563,7 @@ export async function unstageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.unstage(repoCwd() ?? '', path)
+  await reviewGit()?.review?.unstage(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -529,7 +572,7 @@ export async function revertReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.revert(repoCwd() ?? '', path)
+  await reviewGit()?.review?.revert(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -756,6 +799,7 @@ $sessionStates.subscribe(states => {
 function onReviewRepoMoved(): void {
   if ($reviewOpen.get()) {
     clearReviewSelection()
+    $reviewRevertTarget.set(undefined)
     $reviewFiles.set([])
     $reviewLoading.set(true)
     scheduleReviewRefresh()
@@ -764,6 +808,12 @@ function onReviewRepoMoved(): void {
 }
 
 $currentCwd.subscribe(() => {
+  if (!$reviewScopeCwd.get()) {
+    onReviewRepoMoved()
+  }
+})
+
+$selectedStoredSessionId.listen(() => {
   if (!$reviewScopeCwd.get()) {
     onReviewRepoMoved()
   }

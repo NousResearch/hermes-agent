@@ -819,13 +819,13 @@ export async function prepareRemoteHtmlTarget(
 }
 
 async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
-  if (
-    !isDesktopFsRemoteMode() ||
-    !target ||
-    target.kind !== 'file' ||
-    target.previewKind === 'image' ||
-    target.previewKind === 'pdf'
-  ) {
+  if (!target || target.kind !== 'file') {
+    return target
+  }
+  if (scope) {
+    target = { ...target, fileScope: scope }
+  }
+  if (!isDesktopFsRemoteMode(scope) || target.previewKind === 'image' || target.previewKind === 'pdf') {
     return target
   }
 
@@ -865,7 +865,7 @@ export async function normalizeOrLocalPreviewTarget(
       // machine, so remote mode keeps the fabricated fallback the gateway
       // read resolves later.
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        return isDesktopFsRemoteMode(scope) ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -877,7 +877,7 @@ export async function normalizeOrLocalPreviewTarget(
     // is authoritative — the fallback below can only fabricate a broken
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
-    if (!isDesktopFsRemoteMode() && normalized === null) {
+    if (!isDesktopFsRemoteMode(scope) && normalized === null) {
       return null
     }
   } catch {

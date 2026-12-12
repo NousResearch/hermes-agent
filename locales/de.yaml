@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "Sprachmodus aktiviert.\nIch antworte mit Sprache, wenn Sie Sprachnachrichten senden.\nVerwenden Sie /voice tts für Sprachantworten auf alle Nachrichten."
     disabled_text: "Sprachmodus deaktiviert. Nur Textantworten."
+    reply_failed: "Sprachantwort fehlgeschlagen: {error}"
     tts_enabled: "Auto-TTS aktiviert.\nAlle Antworten enthalten eine Sprachnachricht."
     status_mode: "Sprachmodus: {label}"
     status_channel: "Sprachkanal: #{channel}"

@@ -24,6 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
+from agent.file_safety import get_write_denied_error, is_write_approval_required
 from hermes_constants import display_hermes_home, get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -355,7 +356,6 @@ def _resolve_output_base(
             file_path = _configured_command_tts_output_path(file_path, command_provider_config)
         # The denial's own class (outside HERMES_WRITE_SAFE_ROOT, a credential file, needs
         # approval): one "protected credential" message for all of them misled the caller.
-        from agent.file_safety import get_write_denied_error, is_write_approval_required
         denied = get_write_denied_error(str(file_path), verb="TTS write")
         if denied is None and is_write_approval_required(str(file_path)):
             denied = (f"TTS write denied: '{file_path}' requires explicit approval. "

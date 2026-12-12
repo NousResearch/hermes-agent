@@ -777,12 +777,21 @@ def _replay_result_hash(result: Any) -> str:
     return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
+# A harness refusal restates how many times the call was repeated, both in its message and in a
+# count field (read_file's ``already_read``). Those change on every repeat, so they are left out
+# of the no-progress fingerprint; otherwise every refused repeat looks like new output and the
+# idempotent no-progress streak never grows past 1.
+_GUARDRAIL_REFUSAL_VOLATILE_KEYS = frozenset({"error", "already_read"})
+
+
 def _result_hash(result: str | None, tool_name: str = "") -> str:
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(result or "")
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
+    if is_guardrail_refusal(parsed):
+        parsed = {k: v for k, v in parsed.items() if k not in _GUARDRAIL_REFUSAL_VOLATILE_KEYS}
     return _sha256(_canonical_json(parsed))
 
 

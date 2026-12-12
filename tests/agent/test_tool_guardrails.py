@@ -182,6 +182,49 @@ def test_skill_read_tools_are_idempotent_and_block_repeated_identical_success_ou
         assert blocked.code == "idempotent_no_progress_steer"
 
 
+def _read_file_refusal(count: int) -> str:
+    # Shape of read_file's dedup block (tools/builtin/files/tool.py): the message and
+    # already_read both carry the rising repeat count.
+    return json.dumps({
+        "error": f"BLOCKED: You have called read_file on this exact region {count} times and the file has NOT changed.",
+        "path": "docs/notes.txt",
+        "already_read": count,
+        "guardrail_refusal": True,
+    })
+
+
+def test_repeated_read_file_refusals_build_a_no_progress_streak_despite_rising_counts():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_warn_after=2, no_progress_block_after=3)
+    )
+    args = {"path": "docs/notes.txt"}
+
+    decisions = []
+    for count in (3, 4, 5):
+        assert controller.before_call("read_file", args).allows_execution
+        decisions.append(controller.after_call("read_file", args, _read_file_refusal(count)))
+
+    assert [d.count for d in decisions] == [1, 2, 3]
+    assert decisions[1].code == "idempotent_no_progress_warning"
+    blocked = controller.before_call("read_file", args)
+    assert (blocked.action, blocked.code) == ("steer", "idempotent_no_progress_steer")
+
+
+def test_refusal_streak_restarts_after_a_real_read_or_for_another_path():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_warn_after=2, no_progress_block_after=2)
+    )
+    args = {"path": "docs/notes.txt"}
+    assert controller.after_call("read_file", args, _read_file_refusal(3)).count == 1
+    # A real read in between is different output, so the streak restarts.
+    content = json.dumps({"content": "1|line 01", "total_lines": 1})
+    assert controller.after_call("read_file", args, content, failed=False).count == 1
+    assert controller.after_call("read_file", args, _read_file_refusal(4)).count == 1
+    other = json.loads(_read_file_refusal(5))
+    other["path"] = "docs/other.txt"
+    assert controller.after_call("read_file", args, json.dumps(other)).count == 1
+
+
 def test_mutating_or_unknown_tools_are_not_blocked_for_repeated_identical_success_output_by_default():
     controller = ToolCallGuardrailController(
         ToolCallGuardrailConfig(no_progress_warn_after=2, no_progress_block_after=2)

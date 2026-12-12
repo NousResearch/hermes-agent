@@ -784,11 +784,6 @@ def save_config_value(key_path: str, value: any) -> bool:
             store.unset_key(key_path)
         else:
             store.set_key(key_path, value)
-        if store.config_path.exists():
-            try:  # owner-only: config files contain API keys
-                os.chmod(store.config_path, 0o600)
-            except (OSError, NotImplementedError):
-                pass
         return True
     except ConfigIgnoredError as e:
         print(f"  {e}")

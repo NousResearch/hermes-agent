@@ -130,11 +130,16 @@ def test_patch_keys_rejects_invalid_key_paths(isolated_home, bad_key):
     assert config_path.read_text(encoding="utf-8") == before
 
 
-def test_patch_keys_rejects_overlap_between_set_and_unset(isolated_home):
-    with pytest.raises(ConfigValueError, match="both set and unset"):
+@pytest.mark.parametrize(("set_key", "unset_key"), [
+    ("display.skin", "display.skin"),
+    ("display.sections.tools", "display.sections"),
+    ("display.sections", "display.sections.tools"),
+])
+def test_patch_keys_rejects_overlap_between_set_and_unset(isolated_home, set_key, unset_key):
+    with pytest.raises(ConfigValueError, match="overlapping key"):
         ConfigStore.active().patch_keys(
-            set_keys={"display.skin": "noir"},
-            unset_keys=("display.skin",),
+            set_keys={set_key: "noir"},
+            unset_keys=(unset_key,),
         )
 
 
@@ -157,9 +162,35 @@ def test_patch_keys_refuses_managed_keys_atomically(isolated_home, tmp_path, mon
     assert exc_info.value.path == "display.skin"
     assert config_path.read_text(encoding="utf-8") == before
 
-    # Explicit allow_managed=True permits writing when caller intentionally bypasses the guard.
+    # Unpinned sibling keys still write cleanly.
     ConfigStore.active().set_key("display.theme", "light")
     assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["theme"] == "light"
+
+
+def test_patch_keys_allows_package_manager_install_and_preserves_lkg_and_0600(isolated_home, monkeypatch):
+    """Package-manager is_managed() (e.g. NixOS) must not break runtime key writers, and key writes
+    must tighten new files to 0600 while preserving _LAST_EXPANDED_CONFIG_BY_PATH."""
+    import os
+    import stat
+
+    config_path = isolated_home / "config.yaml"
+    store = ConfigStore.active()
+    store.set_key("display.skin", "noir")
+    if os.name == "posix":
+        assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+
+    # Seed _LAST_EXPANDED_CONFIG_BY_PATH via a merged read, then patch another key.
+    store.read(ConfigLayer.MERGED)
+    assert str(config_path) in cfg._LAST_EXPANDED_CONFIG_BY_PATH
+    store.set_key("display.theme", "dark")
+    assert str(config_path) in cfg._LAST_EXPANDED_CONFIG_BY_PATH
+
+    # Package-manager managed install still lets cli.save_config_value / ConfigStore.set_key persist.
+    monkeypatch.setattr(cfg, "is_managed", lambda: True)
+    from cli import save_config_value
+
+    assert save_config_value("display.busy_input_mode", "queue") is True
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["busy_input_mode"] == "queue"
 
 
 def test_patch_keys_refuses_ignored_and_corrupt_config(isolated_home, monkeypatch):

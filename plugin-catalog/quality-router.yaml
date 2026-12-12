@@ -1,0 +1,26 @@
+name: quality-router
+title: Hermes Quality Router
+repo: https://github.com/brookewhatnall/hermes-quality-router
+sha: 77e687edbba3241cff6a05784f1335ba67f5c026
+version: "0.1.0"
+maintainer: brookewhatnall
+tier: community
+category: models
+requires_hermes: ">=1.0.2"
+platforms: [linux, macos]
+description: >-
+  Choose a quality mode per chat and route delegated tasks by speciality and remaining
+  Codex and Claude usage. See decisions in Desktop or set the mode with /quality.
+  Optional OpenRouter workers and weekly comparisons are off by default.
+docs_url: https://github.com/brookewhatnall/hermes-quality-router/blob/77e687edbba3241cff6a05784f1335ba67f5c026/README.md
+image: https://raw.githubusercontent.com/brookewhatnall/hermes-quality-router/77e687edbba3241cff6a05784f1335ba67f5c026/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/brookewhatnall/hermes-quality-router/77e687edbba3241cff6a05784f1335ba67f5c026/docs/panel.png
+readme: true
+known_issues:
+  - Desktop controls require an existing chat in the default profile. Model availability depends on your accounts.
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call]
+  provides_middleware: [llm_execution]
+  requires_env: []

@@ -74,7 +74,7 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
 @dataclass
 class ResponseUsageOutcome:
     """``compression_attempts`` is the (possibly rearmed-to-zero) budget counter;
-    ``rearmed`` tells the loop to also clear its preflight-block latch."""
+    ``rearmed`` tells the loop to clear its preflight-block latch, even when the budget was already zero."""
 
     compression_attempts: int
     rearmed: bool = False
@@ -89,6 +89,32 @@ def note_response_reasoning_tokens(agent: Any, response: Any) -> None:
     agent._last_response_reasoning_tokens = (
         normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode).reasoning_tokens if usage else 0
     )
+
+
+def confirms_completed_compaction(pending: bool, prompt_tokens: int, threshold_tokens: int) -> bool:
+    """Only a positive provider prompt count below the trigger confirms a committed compaction."""
+    return bool(pending and 0 < prompt_tokens < threshold_tokens)
+
+
+def _turn_compaction_record(compressor: Any) -> Optional[bool]:
+    """The engine's turn-owned committed-history record; None when it keeps no real boolean one
+    (legacy or dynamic engines), which then keep the model-scoped latch contract."""
+    record = getattr(compressor, "_pending_history_compaction_verdict", None)
+    return record if isinstance(record, bool) else None
+
+
+def reset_turn_compaction_record(compressor: Any) -> None:
+    """Start a turn without a committed-history record (its prologue compaction re-arms it); never
+    creates the record on an engine that does not keep one."""
+    if _turn_compaction_record(compressor) is not None:
+        compressor._pending_history_compaction_verdict = False
+
+
+def _consume_turn_compaction_record(compressor: Any) -> bool:
+    """Consume the record; engines without one report the latch (update_from_response() consumes it)."""
+    record = _turn_compaction_record(compressor)
+    reset_turn_compaction_record(compressor)
+    return bool(getattr(compressor, "_verify_compaction_cleared_threshold", False)) if record is None else record
 
 
 def _loop_mod():
@@ -147,8 +173,10 @@ def record_response_usage(
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). No-usage responses only
     consume a pending compaction verdict. Returns the loop-visible outcome."""
-    rearmed = False
     compressor = agent.context_compressor
+    # Consume the turn-owned record on exactly one successful response, even without usable usage
+    # (it survives model recovery; the model-scoped latch does not).
+    _completed_compaction_pending = _consume_turn_compaction_record(compressor)
     # Count every completed provider attempt, including providers that omit usage.
     # Token/cost accounting below stays gated on real usage, but the request itself
     # must remain observable.
@@ -166,7 +194,7 @@ def record_response_usage(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
         )
-        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
+        return ResponseUsageOutcome(compression_attempts=compression_attempts)
 
     canonical_usage = with_served_service_tier(
         normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
@@ -195,11 +223,6 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
-    # Capture the boundary latch before update_from_response() consumes it: only the real
-    # prompt count right after a compaction rearms the budget.
-    _completed_compaction_pending = bool(
-        getattr(compressor, "_verify_compaction_cleared_threshold", False)
-    )
     compressor.update_from_response(usage_dict)
     # Usage-anchored accounting: snapshot exact provider usage against the durable
     # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
@@ -227,9 +250,11 @@ def record_response_usage(
             max_compression_attempts,
         )
         compression_attempts = 0
-        # Confirmed recovery also clears the loop's stale insufficient-progress verdict
-        # (``_preflight_compression_blocked``), else a later pressure spike grows unchecked.
-        rearmed = True
+    # Confirmed recovery also clears the loop's stale insufficient-progress verdict
+    # (``_preflight_compression_blocked``), else a later pressure spike grows unchecked; this holds
+    # even when a fallback reset the attempts or the only compaction ran in the prologue.
+    rearmed = confirms_completed_compaction(
+        _completed_compaction_pending, usage_dict["prompt_tokens"], _compression_threshold)
 
     # Stash canonical usage for on_turn_complete(); keep the latest call's.
     agent._last_turn_usage = dict(usage_dict)

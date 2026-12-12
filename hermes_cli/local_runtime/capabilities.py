@@ -96,7 +96,10 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
         # model downloaded before its mmproj (partial delete, old layout) genuinely cannot see.
         entry = entry_for_model(model_id)
         if entry is None:
-            return None
+            # A sideloaded model sees when a projector is declared for it or lies beside it.
+            from hermes_cli.local_runtime.sideload import companions_for_model_id
+
+            return True if "mmproj" in companions_for_model_id(model_id) else None
         return (entry.mmproj is not None
                 and (assets_dir() / entry.mmproj.local_name).exists())
     return None

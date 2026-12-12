@@ -165,6 +165,65 @@ def _verdict_reasoning() -> dict | None:
     return {"enabled": False}
 
 
+_VERDICT_WORDS = ("APPROVE", "DENY", "ESCALATE")
+
+# Emphasis markup and punctuation a model wraps a bare verdict in: ``**DENY**``,
+# `` `APPROVE` ``, ``DENY.``, ``> APPROVE``. Deliberately narrow — stripping more
+# (a label like ``Verdict:``, a word pulled out of a sentence) starts reading
+# prose, which is exactly the ambiguity ESCALATE exists for.
+_VERDICT_DECORATION = "*_`~ \t\"'“”‘’()[]{}<>.,;:!?-–—"
+
+
+def _verdict_word(line: str) -> str | None:
+    """The verdict word if the whole line is one once decoration is stripped.
+
+    ``None`` for anything else: a line that merely *contains* a verdict word, or
+    one carrying a qualifier (``APPROVE, but ...``, ``APPROVED``), is not a
+    verdict and callers must fail closed.
+    """
+    word = line.strip(_VERDICT_DECORATION).upper()
+    return word if word in _VERDICT_WORDS else None
+
+
+def _verdict_from_answer(answer: str) -> str | None:
+    """Read the verdict from a reply that wraps it in text; ``None`` when unreadable.
+
+    The prompt asks for exactly one word and the call is capped at 16 tokens, but
+    models answer in two shapes anyway: the verdict first with a justification
+    after it, often cut off at the cap (#148382), or a short justification with
+    the verdict last (#135146). Only the first and the last non-empty line may
+    carry the verdict, and only when that whole line is the word.
+
+    Fail-closed by construction: a lone verdict word inside the explanation, or a
+    standalone verdict line that contradicts the boundary one, yields ``None``.
+    That is also what stops verdict-shaped text quoted out of the (untrusted)
+    command from riding in through the explanation.
+
+    Returns ``approve``/``deny``/``escalate``, or ``None`` when no verdict could
+    be read — the two are different events, and the caller logs them differently.
+    """
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    if not lines:
+        return None
+    first, last = _verdict_word(lines[0]), _verdict_word(lines[-1])
+    if first and last and first != last:
+        return None
+    verdict = first or last
+    if verdict:
+        for line in lines[1:-1]:
+            interior = _verdict_word(line)
+            if interior is not None and interior != verdict:
+                return None
+        if len(lines) > 1:
+            logger.info(
+                "Smart approvals: guardian added text around its verdict; read the %s line",
+                "first" if first else "last",
+            )
+    if verdict == "ESCALATE":
+        return "escalate"
+    return _VERDICTS.get(verdict) if verdict else None
+
+
 def _smart_approve(command: str, description: str) -> str:
     """Ask the auxiliary LLM; return 'approve', 'deny', or 'escalate' (uncertain/failed).
 
@@ -215,7 +274,18 @@ def _smart_approve(command: str, description: str) -> str:
             logger.warning("Smart approvals: guardian returned an empty answer "
                            "(finish_reason=%s), escalating", finish_reason)
             return "escalate"
-        return _VERDICTS.get(answer, "escalate")
+        verdict = _verdict_from_answer(answer)
+        if verdict is None:
+            # WARNING, not DEBUG: the guardian answered but no verdict came through,
+            # and without this line the logs cannot tell an unreadable verbose answer
+            # apart from a genuine ESCALATE (#135146).
+            logger.warning(
+                "Smart approvals: guardian answer carried no recognizable verdict "
+                "(answer=%r), escalating",
+                answer[:120],
+            )
+            return "escalate"
+        return verdict
     except Exception as e:
         # WARNING, not DEBUG: a failed/blocked guardian call is a real event
         # the operator needs to see (the hang was invisible at DEBUG).

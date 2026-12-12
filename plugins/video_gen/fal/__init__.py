@@ -123,6 +123,16 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                            "alibaba/happy-horse/v1.1/text-to-video", "alibaba/happy-horse/v1.1/image-to-video", duration_int=True,
                            image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "9:21", "5:4", "4:5"),
                            resolutions=("720p", "1080p"), durations=(3, 15), audio_native=True, seed=True),
+    # HappyWan (Dec 2026): Wan 3.0 schema shape (i2v `start_image_url`, `audio` toggle, integer duration, adaptive aspect default)
+    # with a 2-45s range; no `seed` / `negative_prompt` keys on either endpoint. Prime shares the schema at a higher tier.
+    "happy-wan": _family("HappyWan", "~60-180s", "premium", "Alibaba. Long single-pass clips (2-45s), native audio, 480p-1080p, six aspects.",
+                         "alibaba/happy-wan/text-to-video", "alibaba/happy-wan/image-to-video", image_param_key="start_image_url",
+                         duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
+                         durations=(2, 45), audio=True),
+    "happy-wan-prime": _family("HappyWan Prime", "~60-180s", "premium", "Alibaba HappyWan top tier. Higher fidelity, 2-45s, native audio, up to 1080p.",
+                               "alibaba/happy-wan/prime/text-to-video", "alibaba/happy-wan/prime/image-to-video", image_param_key="start_image_url",
+                               duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
+                               durations=(2, 45), audio=True),
 }
 
 DEFAULT_MODEL = "pixverse-v6"  # cheap, both modalities, sane defaults

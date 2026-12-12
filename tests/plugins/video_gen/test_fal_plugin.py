@@ -156,6 +156,21 @@ def test_wan_30_audio_toggle_uses_family_key_and_start_image_url():
     assert _build_payload(FAL_FAMILIES["veo3.1"], image_url=None, **kw)["generate_audio"] is True
 
 
+def test_happy_wan_payload_matches_live_schema():
+    """HappyWan (alibaba/happy-wan/*, + prime): `start_image_url` on i2v, `audio` toggle, integer duration
+    clamped to 2..45, and no `seed`/`negative_prompt` (neither endpoint declares them)."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+    kw = dict(prompt="x", duration=60, aspect_ratio="21:9", resolution="480p", negative_prompt="blurry", audio=False, seed=7)
+    for fid in ("happy-wan", "happy-wan-prime"):
+        t2v = _build_payload(FAL_FAMILIES[fid], image_url=None, **kw)
+        assert t2v == {"prompt": "x", "aspect_ratio": "21:9", "resolution": "480p", "duration": 45, "audio": False}, fid
+        i2v = _build_payload(FAL_FAMILIES[fid], image_url="https://i.png", **kw)
+        assert i2v["start_image_url"] == "https://i.png" and "image_url" not in i2v, fid
+    assert _normalize_family_key("alibaba/happy-wan/prime/image-to-video") == "happy-wan-prime"
+    assert _normalize_family_key("alibaba/happy-wan") == "happy-wan"
+
+
 def test_wan_27_payload_matches_live_schema():
     """Wan 2.7 (fal-ai/wan/v2.7/*): integer duration clamped to 2..15, aspect_ratio on t2v only,
     seed + negative_prompt on both, and no audio toggle key (audio is auto-generated)."""

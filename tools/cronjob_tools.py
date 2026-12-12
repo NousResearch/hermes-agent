@@ -767,7 +767,7 @@ def _action_create(a: dict[str, Any]) -> str:
         _partial = exc.to_dict()
         return tool_error(_partial.pop("error"), success=False, **_partial)
     _create_message = " ".join(filter(None, (f"Cron job '{job['name']}' created.",
-        "Created PAUSED — resume to schedule, or explicitly run now." if not job.get("enabled", True) else None,
+        "Created paused. Resume before running manually or on schedule." if not job.get("enabled", True) else None,
         _local_delivery_notice(job, deliver))))
     # The builtin ticker lives in the gateway process: with no gateway running the job is stored
     # but never fires — tell the model (the CLI already warns).
@@ -1178,7 +1178,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
     "parameters": {
         "type": "object",
         "properties": {
-            "paused": {"type": "boolean", "description": "Create only: persist disabled atomically. Resume to schedule; explicit run remains available. Default false."},
+            "paused": {"type": "boolean", "description": "Create only. Store the job disabled in the initial write. Resume before running manually or on schedule. Default false."},
             "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
             "action": {
                 "type": "string",

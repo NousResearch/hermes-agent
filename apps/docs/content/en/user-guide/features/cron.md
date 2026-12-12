@@ -395,9 +395,9 @@ Omit `--paused` to retain normal enabled creation. `--paused-reason` requires
 The same `paused` boolean and optional `paused_reason` string are accepted by
 `cron.jobs.create_job`, the cron management tool's `create` action, the gateway
 `POST /api/jobs`, and the dashboard `POST /api/cron/jobs`. Resume schedules the next
-future run. Pausing prevents automatic fires, not operator overrides: existing
-explicit **Run now** / force-run behavior remains available and can resume and run
-the job. It is not a security boundary against an operator who can run jobs.
+future run. Both `cronjob_manage` and `hermes cron run` require you to resume a
+paused job before running it manually. The dashboard's **Trigger now** action is an
+operator override that resumes the job and runs it.
 
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 

@@ -3,6 +3,7 @@ import { type ComponentProps, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Slider } from '@/components/ui/slider'
 import { useI18n } from '@/i18n'
 import type { NotificationSettingsTranslations } from '@/i18n/types_notifications'
 import { COMPLETION_SOUND_VARIANTS, previewCompletionSound } from '@/lib/completion-sound'
@@ -16,7 +17,15 @@ import {
   askBrowserNotificationPermission,
   refreshBrowserNotificationPermission
 } from '@/store/browser-notification-permission'
-import { $completionSoundVariantId, setCompletionSoundVariantId } from '@/store/completion-sound'
+import {
+  $completionSoundVariantId,
+  $completionSoundVolume,
+  MAX_COMPLETION_SOUND_VOLUME,
+  MIN_COMPLETION_SOUND_VOLUME,
+  NO_COMPLETION_SOUND_VARIANT_ID,
+  setCompletionSoundVariantId,
+  setCompletionSoundVolume
+} from '@/store/completion-sound'
 import { $gateway } from '@/store/gateway'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 import {
@@ -146,6 +155,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const prefs = useStore($nativeNotifyPrefs)
   const muted = useStore($hapticsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
+  const completionSoundVolume = useStore($completionSoundVolume)
   const copy = t.settings.notifications
   const pages = useSettingsPagesCopy()
   const showAlerts = subpage === undefined || subpage === 'alerts'
@@ -260,6 +270,41 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         description={copy.completionSoundDesc}
         id={settingElementId(SETTING_IDS.notifications.completionSound)}
         title={redesign ? pages.notifications.completionSound : copy.completionSoundTitle}
+      />
+      <ListRow
+        action={
+          <div className="flex items-center gap-2.5">
+            <Slider
+              aria-label={copy.completionSoundVolumeTitle}
+              className="w-32"
+              disabled={completionSoundVariantId === NO_COMPLETION_SOUND_VARIANT_ID}
+              max={MAX_COMPLETION_SOUND_VOLUME}
+              min={MIN_COMPLETION_SOUND_VOLUME}
+              onChange={event => {
+                setCompletionSoundVolume(Number(event.target.value))
+                triggerHaptic('selection')
+              }}
+              onKeyUp={() => {
+                if (completionSoundVolume > 0) {
+                  previewCompletionSound()
+                }
+              }}
+              onPointerUp={() => {
+                if (completionSoundVolume > 0) {
+                  previewCompletionSound()
+                }
+              }}
+              step={5}
+              value={completionSoundVolume}
+            />
+            <span className="w-9 text-right text-[length:var(--conversation-caption-font-size)] tabular-nums text-(--ui-text-tertiary)">
+              {completionSoundVolume}%
+            </span>
+          </div>
+        }
+        description={copy.completionSoundVolumeDesc}
+        id={settingElementId(SETTING_IDS.notifications.completionSoundVolume)}
+        title={copy.completionSoundVolumeTitle}
       />
     </SettingsCard>
   )

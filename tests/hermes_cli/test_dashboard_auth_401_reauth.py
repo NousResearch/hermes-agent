@@ -737,6 +737,16 @@ class TestRenderLoginHtmlNext:
         assert 'href="/auth/login?provider=stub"' in html_out
         assert "next=" not in html_out
 
+    def test_login_page_declares_dark_color_scheme(self):
+        """The login page is always dark-styled, so it must declare that in the
+        head: without a color-scheme meta the browser paints the UA-default
+        white canvas until first paint — a visible white flash on Safari/iOS,
+        stretched by the render-blocking Google Fonts stylesheet."""
+        from hermes_cli.dashboard_auth.login_page import render_login_html
+        html_out = render_login_html()
+        assert '<meta name="color-scheme" content="dark">' in html_out
+        assert '<meta name="theme-color" content="#170d02">' in html_out
+
 
     def test_next_with_html_metacharacters_is_escaped(self):
         """Defence in depth: even though the caller validates next_path,

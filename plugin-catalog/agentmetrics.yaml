@@ -1,0 +1,35 @@
+name: agentmetrics
+title: AgentMetrics for Hermes Agent
+description: "AgentMetrics is a free, open-source dashboard you host yourself for what your AI agents do and cost: tokens, cost, timing, errors and alerts for every run. This plugin sends every Hermes Agent turn to your AgentMetrics server as one run with its totals and a step for each model request, tool call and subagent. Disclosure — sends run data (names, ids, token counts, timings, outcomes) only to the AgentMetrics server you configure, localhost by default; prompts, answers and tool arguments are sent only if you turn on capture_content; one background thread sends batches and a heartbeat; it stays idle until you provide an API key (AGENTMETRICS_API_KEY, stored by Hermes and read through get_secret); it refuses plain HTTP to hosts outside your network and never follows redirects."
+repo: https://github.com/andalabx/agentmetrics
+subdir: packages/integrations/hermes/agentmetrics_hermes
+sha: "0682dd978967df1e4a599c505adf13c809a91b01"
+maintainer: andausman
+tier: community
+category: general
+image: https://raw.githubusercontent.com/andalabx/agentmetrics/0682dd978967df1e4a599c505adf13c809a91b01/packages/integrations/hermes/assets/banner.png
+docs_url: https://github.com/andalabx/agentmetrics/blob/main/docs/integrations/hermes.md
+version: "0.3.0"
+requires_hermes: ">=0.23.1"
+platforms: []
+known_issues:
+  - "Needs an AgentMetrics server to send to: pip install agentmetrics, then agentmetrics setup. Until you give it an API key the plugin does nothing."
+capabilities:
+  provides_tools: []
+  provides_middleware: []
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - pre_api_request
+    - post_api_request
+    - api_request_error
+    - pre_auxiliary_call
+    - post_auxiliary_call
+    - pre_tool_call
+    - post_tool_call
+    - subagent_start
+    - subagent_stop
+    - on_session_end
+    - agent_loop_stopped
+  requires_env:
+    - AGENTMETRICS_API_KEY

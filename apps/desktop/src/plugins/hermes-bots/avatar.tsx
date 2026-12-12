@@ -8,6 +8,7 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import { profileColor } from '@hermes/plugin-sdk'
+import { useLayoutEffect, useRef } from 'react'
 
 import { isBackfilledFacePng } from './avatar-image'
 import type { AvatarAppearance, AvatarShape, BotMeta, FaceMood } from './types'
@@ -611,7 +612,7 @@ interface FacePose {
   turn: number
 }
 
-/** Working poses lean and sway; idle stays small. */
+/** Working poses lean and sway; idle is a stable, open-eyed resting pose. */
 function facePose(mood: FaceMood | string, t: number): FacePose {
   if (mood === 'think') {
     return {
@@ -642,12 +643,12 @@ function facePose(mood: FaceMood | string, t: number): FacePose {
   }
 
   return {
-    turn: Math.sin(t * 0.5) * 1.5,
-    tilt: Math.sin(t * 0.27),
-    roll: Math.sin(t * 0.85) * 1.2,
+    turn: 0,
+    tilt: 0,
+    roll: 0,
     gazeX: 0,
     gazeY: 0,
-    blink: t % 3.2 > 3.02,
+    blink: false,
     d0: 0,
     d1: 0,
     d2: 0
@@ -796,8 +797,7 @@ export function startFaceClock() {
   }
 
   if (window.__hbFaceClock) {
-    // Already initialized (possibly parked) — make sure it's awake. BotFace
-    // renders route here, so a face mounting is what wakes a dormant clock.
+    // A committed mount or mood change wakes a possibly parked clock.
     window.__hbFaceClock.wake()
 
     return
@@ -858,6 +858,12 @@ export function startFaceClock() {
     }
   }
 
+  const animates = (svg: Element) => {
+    const mood = svg.getAttribute('data-hb-mood')
+
+    return svg.isConnected && (mood === 'work' || mood === 'think')
+  }
+
   // Shared painting body for both scheduling paths: 1Hz document rescans,
   // paint only visible faces (all cached faces when IO is unavailable).
   const paint = (now: number) => {
@@ -870,21 +876,15 @@ export function startFaceClock() {
     const facesToPaint = observer ? visibleFaces : faces
 
     for (const svg of facesToPaint) {
-      if (svg.isConnected) {
+      if (animates(svg)) {
         // Both caches only ever hold nodes matched by `svg[data-hb-math]`.
         paintMathFace(svg as SVGSVGElement, t)
       }
     }
   }
 
-  // Nothing worth animating: no faces mounted (BotFace wakes us on the next
-  // mount) or none visible (the observer wakes us when one scrolls in).
-  // TODO(bot-mode-types): with faces mounted and IntersectionObserver absent
-  // this returns the null observer rather than false — `observer &&`
-  // short-circuits to the observer itself. createBudgetedLoop declares
-  // idleWhen as `() => boolean`; null is falsy so the loop keeps running as
-  // intended today. Hence the assertion at the idleWhen call below.
-  const idle = () => faces.length === 0 || (observer && visibleFaces.size === 0)
+  // Idle faces are static: a visible roster alone must not keep the clock alive.
+  const idle = () => !(observer ? [...visibleFaces] : faces).some(animates)
 
   const teardownCaches = () => {
     if (observer) {
@@ -903,7 +903,7 @@ export function startFaceClock() {
   if (typeof createBudgetedLoop === 'function' && createBudgetedLoop) {
     const loop = createBudgetedLoop(paint, {
       fps: 15,
-      idleWhen: idle as () => boolean
+      idleWhen: idle
     })
 
     window.__hbFaceClock = {
@@ -1004,7 +1004,25 @@ interface BotFaceProps {
  * the clock can move them (a baked PNG cannot).
  */
 export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
-  startFaceClock()
+  const faceRef = useRef<SVGSVGElement>(null)
+
+  useLayoutEffect(() => {
+    const svg = faceRef.current
+
+    // React leaves imperative SVG attributes alone when their JSX props did
+    // not change. Restore once before parking, not a frozen blink or lean.
+    if (svg && mood !== 'work' && mood !== 'think' && faceTransitions.has(svg)) {
+      faceTransitions.delete(svg)
+      paintMathFace(svg, 0)
+      faceTransitions.delete(svg)
+    }
+
+    // Never wake during render: a concurrent render can yield before its
+    // mood attribute commits, letting the clock park on the old idle mood.
+    startFaceClock()
+
+    return () => window.__hbFaceClock?.wake()
+  }, [mood, shape, image])
 
   if (image) {
     return (
@@ -1104,6 +1122,7 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
       data-hb-mood={mood}
       data-hb-shape={shape || 'circle'}
       height={size}
+      ref={faceRef}
       viewBox="0 0 40 44"
       width={size}
     >

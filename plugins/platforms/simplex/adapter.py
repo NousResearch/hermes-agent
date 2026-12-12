@@ -58,6 +58,47 @@ _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgr
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
 
 
+def _daemon_item_id(resp: Optional[dict]) -> Optional[str]:
+    """Extract ``chatItems[].chatItem.meta.itemId`` as ``str`` from a ``/_send`` reply."""
+    if not isinstance(resp, dict):
+        return None
+    body = resp.get("resp") if isinstance(resp.get("resp"), dict) else resp
+    items = body.get("chatItems")
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        chat_item = item.get("chatItem")
+        meta = chat_item.get("meta") if isinstance(chat_item, dict) else None
+        if isinstance(meta, dict) and meta.get("itemId") is not None:
+            return str(meta["itemId"])
+    return None
+
+
+def _chat_cmd_error(resp: Optional[dict]) -> Optional[str]:
+    """Return a concise daemon error string for ``chatCmdError`` replies, else ``None``."""
+    if not isinstance(resp, dict):
+        return None
+    body = resp.get("resp") if isinstance(resp.get("resp"), dict) else resp
+    if body.get("type") != "chatCmdError":
+        return None
+    chat_err = body.get("chatError")
+    if isinstance(chat_err, dict):
+        err_type = chat_err.get("errorType")
+        if isinstance(err_type, dict):
+            store_err = err_type.get("errorStore")
+            if isinstance(store_err, dict) and store_err.get("type"):
+                return f"errorStore.{store_err['type']}"
+            if err_type.get("type"):
+                return str(err_type["type"])
+        if chat_err.get("type"):
+            return str(chat_err["type"])
+    return "chatCmdError"
+
+
 def _parse_comma_list(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
@@ -664,24 +705,41 @@ class SimplexAdapter(BasePlatformAdapter):
             return False
         return True
 
-    async def _send_command(self, command: str, timeout: float = 30.0) -> Optional[dict]:
+    _send_reply_timeout: float = 10.0
+
+    async def _send_command_checked(
+        self, command: str, timeout: float = 30.0
+    ) -> tuple[Optional[dict], Optional[str]]:
+        """Send a command and await its ``corrId`` reply, distinguishing transport errors
+        from reply timeouts (where the write succeeded but no reply arrived within ``timeout``)."""
         ws = self._ws
         if not ws:
             logger.warning("SimpleX: command sent but WebSocket not connected")
-            return None
+            return None, "SimpleX: WebSocket not connected"
 
         corr_id = self._make_corr_id()
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self._pending_responses[corr_id] = fut
         try:
             await ws.send(json.dumps({"corrId": corr_id, "cmd": command}))
-            return await asyncio.wait_for(fut, timeout=timeout)
+        except Exception as e:
+            self._pending_responses.pop(corr_id, None)
+            logger.warning("SimpleX: WS send error: %s", e)
+            return None, f"SimpleX: WS send error: {e}"
+        try:
+            return await asyncio.wait_for(fut, timeout=timeout), None
         except TimeoutError:
             logger.warning("SimpleX: command timed out: %s", command[:50])
+            self._pending_responses.pop(corr_id, None)
+            return None, None
         except Exception as e:
             logger.warning("SimpleX: command failed: %s — %s", command[:50], e)
-        self._pending_responses.pop(corr_id, None)
-        return None
+            self._pending_responses.pop(corr_id, None)
+            return None, f"SimpleX: command failed: {e}"
+
+    async def _send_command(self, command: str, timeout: float = 30.0) -> Optional[dict]:
+        resp, _ = await self._send_command_checked(command, timeout=timeout)
+        return resp
 
     async def _send_fire_and_forget(self, command: str) -> bool:
         """Send a command the daemon never replies to with a corrId (e.g. ``/freceive``);
@@ -691,20 +749,33 @@ class SimplexAdapter(BasePlatformAdapter):
     async def _send_items(self, chat_id: str, items: list, error: str) -> SendResult:
         """Send a structured ``/_send`` payload and await the reply."""
         result = await self._send_command(_send_cmd(chat_id, items))
-        return SendResult(success=True) if result is not None else SendResult(success=False, error=error)
+        if result is None:
+            return SendResult(success=False, error=error)
+        if err_text := _chat_cmd_error(result):
+            return SendResult(success=False, error=f"SimpleX: {err_text}")
+        return SendResult(success=True, message_id=_daemon_item_id(result))
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
-        """Send text; ``MEDIA:<path>`` tags (TTS / audio tools) are stripped and sent as native voice
-        notes or documents. The text send is fire-and-forget: the daemon doesn't always return a corrId
-        reply for chat commands, and waiting would serialise all outbound traffic behind a 30s timeout."""
+        """Send text and await a bounded daemon reply for delivery evidence (``chatItem.meta.itemId``)
+        and ``chatCmdError`` rejection detection; ``MEDIA:<path>`` tags are sent as native voice
+        notes or documents."""
         media_paths = re.findall(r"MEDIA:(\S+)", content)
         if media_paths:
             content = re.sub(r"MEDIA:\S+", "", content).strip()
+        last_message_id: Optional[str] = None
         if content:
             cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
-            await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})
+            result, transport_err = await self._send_command_checked(
+                cmd_str, timeout=self._send_reply_timeout
+            )
+            if transport_err is not None:
+                return SendResult(success=False, error=transport_err)
+            if result is not None:
+                if err_text := _chat_cmd_error(result):
+                    return SendResult(success=False, error=f"SimpleX: {err_text}")
+                last_message_id = _daemon_item_id(result)
         for path in media_paths:
             if os.path.splitext(path)[1].lower() in _VOICE_TAG_EXTS:
                 media_result = await self.send_voice(chat_id, path)
@@ -712,7 +783,9 @@ class SimplexAdapter(BasePlatformAdapter):
                 media_result = await self.send_document(chat_id, path)
             if not media_result.success:
                 return media_result
-        return SendResult(success=True)
+            if media_result.message_id and not last_message_id:
+                last_message_id = media_result.message_id
+        return SendResult(success=True, message_id=last_message_id)
 
     async def list_channels(self) -> Optional[list[dict[str, Any]]]:
         """Enumerate contacts and allowed groups for the channel directory.

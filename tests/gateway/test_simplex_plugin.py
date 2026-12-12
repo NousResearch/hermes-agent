@@ -134,7 +134,20 @@ async def test_send_dm():
     cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     adapter = SimplexAdapter(cfg)
 
+    async def send_and_reply(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {
+                    "type": "newChatItems",
+                    "chatItems": [{"chatItem": {"meta": {"itemId": 4188}}}],
+                },
+            }
+        )
+
     mock_ws = AsyncMock()
+    mock_ws.send.side_effect = send_and_reply
     adapter._ws = mock_ws
 
     result = await adapter.send("contact-42", "Hello, SimpleX!")
@@ -147,6 +160,7 @@ async def test_send_dm():
     assert msg_content == {"type": "text", "text": "Hello, SimpleX!"}
     assert payload["corrId"].startswith(_CORR_PREFIX)
     assert result.success is True
+    assert result.message_id == "4188"
 
 
 
@@ -164,7 +178,20 @@ async def test_send_group():
     cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     adapter = SimplexAdapter(cfg)
 
+    async def send_and_reply(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {
+                    "type": "newChatItems",
+                    "chatItems": [{"chatItem": {"meta": {"itemId": 4188}}}],
+                },
+            }
+        )
+
     mock_ws = AsyncMock()
+    mock_ws.send.side_effect = send_and_reply
     adapter._ws = mock_ws
 
     result = await adapter.send("group:grp-99", "Hello, group!")
@@ -175,6 +202,105 @@ async def test_send_group():
     ]
     assert msg_content == {"type": "text", "text": "Hello, group!"}
     assert result.success is True
+    assert result.message_id == "4188"
+
+
+@pytest.mark.asyncio
+async def test_send_returns_failure_when_disconnected_or_ws_errors():
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    assert (await adapter.send("contact-42", "hi")).success is False
+
+    adapter._ws = AsyncMock()
+    adapter._ws.send.side_effect = OSError("broken pipe")
+    result = await adapter.send("contact-42", "hi")
+    assert result.success is False
+    assert "broken pipe" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_send_surfaces_chat_cmd_error_and_handles_timeout_or_no_items():
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    adapter._send_reply_timeout = 0.02
+
+    async def reply_with_cmd_error(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {
+                    "type": "chatCmdError",
+                    "chatError": {"errorType": {"errorStore": {"type": "largeMsg"}}},
+                },
+            }
+        )
+
+    adapter._ws = AsyncMock()
+    adapter._ws.send.side_effect = reply_with_cmd_error
+    err_result = await adapter.send("contact-42", "oversized")
+    assert err_result.success is False
+    assert "errorStore.largeMsg" in (err_result.error or "")
+
+    adapter._ws.send.side_effect = None
+    timeout_result = await adapter.send("contact-42", "no reply")
+    assert timeout_result.success is True
+    assert timeout_result.message_id is None
+
+    async def reply_without_items(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {"corrId": payload["corrId"], "resp": {"type": "ok"}}
+        )
+
+    adapter._ws.send.side_effect = reply_without_items
+    no_items_result = await adapter.send("contact-42", "ok reply")
+    assert no_items_result.success is True
+    assert no_items_result.message_id is None
+
+
+@pytest.mark.asyncio
+async def test_send_items_returns_item_id_and_surfaces_chat_cmd_error():
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    adapter._ws = AsyncMock()
+
+    async def reply_with_id(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {
+                    "type": "newChatItems",
+                    "chatItems": [{"chatItem": {"meta": {"itemId": 7712}}}],
+                },
+            }
+        )
+
+    adapter._ws.send.side_effect = reply_with_id
+    ok = await adapter._send_items("contact-42", [{"msgContent": {"type": "text", "text": "x"}}], "err")
+    assert ok.success is True
+    assert ok.message_id == "7712"
+
+    async def reply_cmd_error(raw_payload):
+        payload = json.loads(raw_payload)
+        await adapter._handle_event(
+            {
+                "corrId": payload["corrId"],
+                "resp": {"type": "chatCmdError", "chatError": {"type": "noChat"}},
+            }
+        )
+
+    adapter._ws.send.side_effect = reply_cmd_error
+    bad = await adapter._send_items("contact-42", [{"msgContent": {"type": "text", "text": "x"}}], "err")
+    assert bad.success is False
+    assert "noChat" in (bad.error or "")
 
 
 @pytest.mark.parametrize(("mode", "color"), [

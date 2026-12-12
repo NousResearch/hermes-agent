@@ -32,10 +32,11 @@ def test_directory_scan_uploads_ordinary_files_and_reports_every_exclusion(tmp_p
                   "docs/draft.md": "x"})
     _write(outer, {".gitignore": "keep_me.txt\n", "outside.txt": "outside"})  # the root's parent: never applied
     (root / "linked.txt").symlink_to(root / "src" / "app.py")
+    (root / "other.txt").symlink_to(root / "docs" / "draft.md")
     (root / "escape.txt").symlink_to(outer / "outside.txt")
     (root / "dirlink").symlink_to(root / "src", target_is_directory=True)
     skipped = {".env", ".netrc", "id_rsa", "deploy.pem", ".bash_history", ".git", "node_modules", "build",
-               "debug.log", "docs/draft.md", "escape.txt", "dirlink"}
+               "debug.log", "docs/draft.md", "escape.txt", "dirlink", "other.txt"}
     if hasattr(os, "mkfifo"):
         os.mkfifo(root / "pipe")
         skipped.add("pipe")

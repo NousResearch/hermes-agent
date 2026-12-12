@@ -17,7 +17,7 @@ import stat
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Iterator, Optional
+from typing import BinaryIO, Iterator, NamedTuple, Optional
 
 from agent.file_safety import (
     HOME_CREDENTIAL_DIRS, credential_locations, deny_key, deny_path_under, get_read_block_error, is_broad_root,
@@ -61,7 +61,12 @@ _SIGNED_TYPES = frozenset(mimetype for mimetype, _ in _SIGNATURES)
 _MACHO_MAGIC = frozenset({b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
                           b"\xca\xfe\xba\xbe"})
 
-_Identity = tuple[int, int, int, int, int]
+class _Identity(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
 
 
 class OutboundFileError(Exception):
@@ -75,12 +80,36 @@ class OutboundFileError(Exception):
 
 
 def _identity(st: os.stat_result) -> _Identity:
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    return _Identity(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _open_source(path: str) -> int:
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        if os.path.realpath(path, strict=True) != path:
+            raise OSError("Upload source changed")
+        fd = os.open(path, _OPEN_FLAGS)
+        try:
+            if os.path.realpath(path, strict=True) != path or not os.path.samestat(os.stat(path), os.fstat(fd)):
+                raise OSError("Upload source changed")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    root, *parents, name = Path(path).parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, flags)
+    try:
+        for part in parents:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.open(name, _OPEN_FLAGS, dir_fd=directory)
+    finally:
+        os.close(directory)
 
 
 def _open_nofollow(path: str) -> BinaryIO:
-    """``path`` opened for binary reading without following a final symlink or blocking on a FIFO."""
-    fd = os.open(path, _OPEN_FLAGS)
+    fd = _open_source(path)
     try:
         return os.fdopen(fd, "rb")
     except BaseException:
@@ -205,7 +234,8 @@ class _Walk:
     denied_dirs: tuple[str, ...]
 
     def collect(self, max_files: int) -> tuple[list[tuple[str, str, int]], list[str]]:
-        picked: list[tuple[str, str, int]] = []
+        picked: dict[str, tuple[str, int]] = {}
+        aliases: list[tuple[str, str]] = []
         skipped: list[str] = []
         stack = [("", self.root, _load_ignores(self.root, "", ()))]
         while stack:
@@ -217,43 +247,37 @@ class _Walk:
                 continue
             for entry in entries:
                 rel = rel_dir + entry.name
-                kind, source, size = self._classify(entry, rel, ignores)
-                if kind == "dir":
-                    stack.append((rel + "/", source, _load_ignores(source, rel + "/", ignores)))
-                elif kind == "file":
-                    picked.append((rel, source, size))
-                else:
+                if entry.is_symlink():
+                    if self._file_excluded(rel, entry.path) or _ignored(ignores, rel):
+                        skipped.append(rel)
+                    else:
+                        aliases.append((rel, os.path.realpath(entry.path)))
+                    continue
+                if not self._included(entry, rel, ignores):
                     skipped.append(rel)
-            if len(picked) > max_files:
-                raise OutboundFileError("TREE_TOO_LARGE", (), f"over {max_files:,} files")
-        return picked, skipped
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append((rel + "/", entry.path, _load_ignores(entry.path, rel + "/", ignores)))
+                else:
+                    picked[entry.path] = (rel, entry.stat(follow_symlinks=False).st_size)
+                if len(picked) > max_files:
+                    raise OutboundFileError("TREE_TOO_LARGE", (), f"over {max_files:,} files")
+        files = [(rel, source, size) for source, (rel, size) in picked.items()]
+        for rel, target in aliases:
+            if target in picked:
+                files.append((rel, target, picked[target][1]))
+            else:
+                skipped.append(rel)
+        if len(files) > max_files:
+            raise OutboundFileError("TREE_TOO_LARGE", (), f"over {max_files:,} files")
+        return files, skipped
 
-    def _classify(self, entry: os.DirEntry, rel: str, ignores: tuple) -> tuple[str, str, int]:
-        skip = ("skip", "", 0)
-        if entry.is_symlink():
-            return self._classify_symlink(entry.path, rel, ignores)
+    def _included(self, entry: os.DirEntry, rel: str, ignores: tuple) -> bool:
         if getattr(entry, "is_junction", lambda: False)():
-            return skip
+            return False
         if entry.is_dir(follow_symlinks=False):
             excluded = entry.name in _SKIP_DIRS or _has_credential_dir(rel.split("/"))
-            if excluded or self._denied(entry.path) or _ignored(ignores, rel + "/"):
-                return skip
-            return ("dir", entry.path, 0)
-        if not entry.is_file(follow_symlinks=False) or self._file_excluded(rel, entry.path) or _ignored(ignores, rel):
-            return skip
-        return ("file", entry.path, entry.stat(follow_symlinks=False).st_size)
-
-    def _classify_symlink(self, link: str, rel: str, ignores: tuple) -> tuple[str, str, int]:
-        target = os.path.realpath(link)
-        inner = os.path.relpath(target, self.root).replace(os.sep, "/") if _within(target, self.root) else None
-        try:
-            st = os.stat(target)
-        except OSError:
-            return ("skip", "", 0)
-        if (inner is None or not stat.S_ISREG(st.st_mode) or self._file_excluded(rel, link)
-                or self._file_excluded(inner, target) or _ignored(ignores, rel)):
-            return ("skip", "", 0)
-        return ("file", target, st.st_size)
+            return not (excluded or self._denied(entry.path) or _ignored(ignores, rel + "/"))
+        return entry.is_file(follow_symlinks=False) and not self._file_excluded(rel, entry.path) and not _ignored(ignores, rel)
 
     def _file_excluded(self, rel: str, path: str) -> bool:
         parts = rel.split("/")
@@ -263,10 +287,6 @@ class _Walk:
 
     def _denied(self, path: str) -> bool:
         return _in_credential_store(path, (self.denied_files, self.denied_dirs))
-
-
-def _within(path: str, root: str) -> bool:
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _load_ignores(abs_dir: str, rel_dir: str, inherited: tuple) -> tuple:

@@ -209,8 +209,9 @@ def refuse_foreign_workspace(
     Sessions are stored per profile and the MRU lookup reads the active profile's store only, so on a
     workspace two profiles worked in, a resume run without ``-p`` would continue the active profile's task
     although the workspace's newest session belongs to another one. When another profile holds that newest
-    session, this names it and exits 1. A profile the user named with ``-p`` or a pinned ``HERMES_HOME`` is
-    their choice and is not second-guessed."""
+    session, this names it and exits 1. ``pinned`` is the user's own choice for this launch (``-p``, or a
+    ``HERMES_HOME`` that already named a profile dir) and is not second-guessed. A sticky ``active_profile``
+    only decides which profile a bare launch resolves in, so its store is checked like the default one."""
     if pinned or workspace_key is None:
         return
     active_name, others = _profile_stores(active_home)

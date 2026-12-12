@@ -3731,12 +3731,12 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
         home_token = set_hermes_home_override(profile_home)
         multiplex_active = bool(payload.get("multiplex_active", False))
         set_multiplex_active(multiplex_active)
-        # Plugin secret sources (``ctx.register_secret_source()``) only exist after plugin
-        # discovery; this process starts with the builtin registry alone, so hydrating without it
-        # silently dropped every plugin-sourced credential (#121929). Runs under the home override
-        # so a multiplexed worker loads the OWNING profile's plugins, not the launch profile's.
+        # Plugins can wrap built-in tools during registration (#168826). Discover them under
+        # the owning profile before hydrating plugin-provided secret sources (#121929).
         from hermes_cli.plugins import discover_plugins
+        from tools.registry import discover_builtin_tools
 
+        discover_builtin_tools()
         discover_plugins()
         hydrate_profile_secret_sources(profile_home)
         secret_token = set_secret_scope(build_profile_secret_scope(profile_home), profile_home=str(profile_home))

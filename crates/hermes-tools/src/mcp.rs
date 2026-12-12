@@ -1,0 +1,667 @@
+//! Model Context Protocol clients, tool adapters, and mutation-resistant tool pins.
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use hermes_core::{HermesError, HermesResult};
+use hermes_security::SsrfPolicy;
+use reqwest::{Client, Response, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use url::Url;
+
+use crate::trait_def::{Tool, ToolContext, ToolResult};
+
+/// Default timeout for one MCP JSON-RPC exchange.
+pub const MCP_REQUEST_TIMEOUT_SECS: u64 = 30;
+/// Maximum accepted MCP response size.
+pub const MAX_MCP_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// A JSON-RPC 2.0 request used by MCP transports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsonRpcRequest {
+    /// Protocol version, always `2.0` when built by [`JsonRpcRequest::new`].
+    pub jsonrpc: String,
+    /// Transport-correlation identifier.
+    pub id: u64,
+    /// JSON-RPC method name.
+    pub method: String,
+    /// Method parameters.
+    pub params: Value,
+}
+
+impl JsonRpcRequest {
+    /// Construct a version 2.0 request.
+    #[must_use]
+    pub fn new(id: u64, method: impl Into<String>, params: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".to_owned(),
+            id,
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+/// A JSON-RPC 2.0 error object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsonRpcError {
+    /// Server-defined numeric error code.
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured diagnostic data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// A JSON-RPC 2.0 response used by MCP transports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JsonRpcResponse {
+    /// Protocol version declared by the server.
+    pub jsonrpc: String,
+    /// Identifier correlated with the originating request.
+    pub id: Value,
+    /// Successful result value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Error returned in place of a result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<JsonRpcError>,
+}
+
+impl JsonRpcResponse {
+    fn into_result(self, expected_id: u64) -> HermesResult<Value> {
+        if self.jsonrpc != "2.0" {
+            return Err(HermesError::Protocol(format!(
+                "unsupported JSON-RPC version '{}'",
+                self.jsonrpc
+            )));
+        }
+        if self.id != json!(expected_id) {
+            return Err(HermesError::Protocol(format!(
+                "MCP response id {} does not match request id {expected_id}",
+                self.id
+            )));
+        }
+        if let Some(error) = self.error {
+            return Err(HermesError::Protocol(format!(
+                "MCP JSON-RPC error {}: {} ({})",
+                error.code,
+                error.message,
+                error
+                    .data
+                    .as_ref()
+                    .map_or_else(|| "no data".to_owned(), Value::to_string)
+            )));
+        }
+        self.result.ok_or_else(|| {
+            HermesError::Protocol("MCP response contains neither result nor error".to_owned())
+        })
+    }
+}
+
+/// Description and JSON schema advertised for one MCP tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpToolDescriptor {
+    /// Remote tool name.
+    pub name: String,
+    /// Human-readable remote tool description.
+    #[serde(default)]
+    pub description: String,
+    /// Remote tool input JSON schema.
+    #[serde(rename = "inputSchema", default = "default_input_schema")]
+    pub input_schema: Value,
+}
+
+fn default_input_schema() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+impl McpToolDescriptor {
+    /// Construct an MCP tool descriptor.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+        }
+    }
+
+    /// SHA-256 fingerprint of `(name, description, input_schema)`.
+    pub fn pin_hash(&self) -> HermesResult<String> {
+        ToolPinStore::descriptor_hash(self)
+    }
+}
+
+/// Session-persistent SHA-256 pins that detect MCP descriptor rug pulls.
+#[derive(Debug, Default)]
+pub struct ToolPinStore {
+    pins: Mutex<BTreeMap<String, String>>,
+}
+
+impl ToolPinStore {
+    /// Construct an empty pin store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Construct a store from existing lowercase hexadecimal SHA-256 pins.
+    #[must_use]
+    pub fn from_pins(pins: BTreeMap<String, String>) -> Self {
+        Self {
+            pins: Mutex::new(pins),
+        }
+    }
+
+    /// Compute the canonical SHA-256 pin for a descriptor.
+    pub fn descriptor_hash(descriptor: &McpToolDescriptor) -> HermesResult<String> {
+        let canonical = serde_json::to_vec(&json!([
+            descriptor.name,
+            descriptor.description,
+            descriptor.input_schema
+        ]))?;
+        Ok(hex::encode(Sha256::digest(canonical)))
+    }
+
+    /// Insert a first-seen pin or verify the descriptor against its existing pin.
+    ///
+    /// Any name, description, or schema mutation returns [`HermesError::Security`].
+    pub fn pin_or_verify(&self, descriptor: &McpToolDescriptor) -> HermesResult<String> {
+        let actual = Self::descriptor_hash(descriptor)?;
+        let mut pins = self.lock()?;
+        if let Some(expected) = pins.get(&descriptor.name) {
+            verify_hash(&descriptor.name, expected, &actual)?;
+        } else {
+            pins.insert(descriptor.name.clone(), actual.clone());
+        }
+        Ok(actual)
+    }
+
+    /// Verify a descriptor against an already established pin.
+    pub fn verify(&self, descriptor: &McpToolDescriptor) -> HermesResult<()> {
+        let actual = Self::descriptor_hash(descriptor)?;
+        let pins = self.lock()?;
+        let expected = pins.get(&descriptor.name).ok_or_else(|| {
+            HermesError::Security(format!(
+                "MCP tool '{}' has no established pin",
+                descriptor.name
+            ))
+        })?;
+        verify_hash(&descriptor.name, expected, &actual)
+    }
+
+    /// Verify every descriptor in a discovery result before exposing any of them.
+    pub fn pin_all(&self, descriptors: &[McpToolDescriptor]) -> HermesResult<()> {
+        let mut batch = BTreeMap::new();
+        for descriptor in descriptors {
+            let actual = Self::descriptor_hash(descriptor)?;
+            if batch.insert(descriptor.name.clone(), actual).is_some() {
+                return Err(HermesError::Security(format!(
+                    "MCP discovery returned duplicate tool name '{}'",
+                    descriptor.name
+                )));
+            }
+        }
+        let mut pins = self.lock()?;
+        for (name, actual) in &batch {
+            if let Some(expected) = pins.get(name) {
+                verify_hash(name, expected, actual)?;
+            }
+        }
+        pins.extend(batch);
+        Ok(())
+    }
+
+    /// Copy the established pins for persistence in configuration.
+    pub fn snapshot(&self) -> HermesResult<BTreeMap<String, String>> {
+        Ok(self.lock()?.clone())
+    }
+
+    fn lock(&self) -> HermesResult<std::sync::MutexGuard<'_, BTreeMap<String, String>>> {
+        self.pins
+            .lock()
+            .map_err(|_| HermesError::Security("MCP tool pin store mutex is poisoned".to_owned()))
+    }
+}
+
+fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
+    if expected != actual {
+        return Err(HermesError::Security(format!(
+            "MCP tool rug pull detected for '{name}': descriptor SHA-256 changed from {expected} to {actual}"
+        )));
+    }
+    Ok(())
+}
+
+/// Async operations shared by HTTP and stdio MCP clients and their adapters.
+#[async_trait]
+pub trait McpClient: Send + Sync {
+    /// Discover tools and verify their descriptor pins.
+    async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>>;
+
+    /// Invoke a remote tool with a JSON arguments object.
+    async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value>;
+
+    /// Pin store associated with this client session.
+    fn pin_store(&self) -> &Arc<ToolPinStore>;
+}
+
+/// SSRF-validated HTTP JSON-RPC MCP client.
+pub struct McpHttpClient {
+    endpoint: Url,
+    client: Client,
+    pins: Arc<ToolPinStore>,
+    next_id: AtomicU64,
+}
+
+impl std::fmt::Debug for McpHttpClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpHttpClient")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpHttpClient {
+    /// Construct a client that refuses private and local HTTP destinations.
+    pub fn new(endpoint: impl AsRef<str>) -> HermesResult<Self> {
+        Self::build(endpoint.as_ref(), false)
+    }
+
+    /// Construct a client that permits a private endpoint, for loopback tests.
+    pub fn new_allow_private(endpoint: impl AsRef<str>) -> HermesResult<Self> {
+        Self::build(endpoint.as_ref(), true)
+    }
+
+    fn build(endpoint: &str, allow_private: bool) -> HermesResult<Self> {
+        let endpoint = SsrfPolicy::validate_url(endpoint, allow_private)?;
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS))
+            .build()
+            .map_err(|error| HermesError::Tool(format!("cannot build MCP HTTP client: {error}")))?;
+        Ok(Self {
+            endpoint,
+            client,
+            pins: Arc::new(ToolPinStore::new()),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Replace the session pin store, for example with persisted pins.
+    #[must_use]
+    pub fn with_pin_store(mut self, pins: Arc<ToolPinStore>) -> Self {
+        self.pins = pins;
+        self
+    }
+
+    /// Validated remote endpoint.
+    #[must_use]
+    pub fn endpoint(&self) -> &Url {
+        &self.endpoint
+    }
+
+    /// Session pin store used by this client.
+    #[must_use]
+    pub fn pins(&self) -> &Arc<ToolPinStore> {
+        &self.pins
+    }
+
+    /// Discover tools and verify every returned descriptor.
+    pub async fn tools_list(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        <Self as McpClient>::list_tools(self).await
+    }
+
+    /// Invoke a remote MCP tool.
+    pub async fn tools_call(&self, name: &str, arguments: Value) -> HermesResult<Value> {
+        <Self as McpClient>::call_tool(self, name, arguments).await
+    }
+
+    async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = JsonRpcRequest::new(id, method, params);
+        let response = self
+            .client
+            .post(self.endpoint.clone())
+            .json(&request)
+            .send()
+            .await
+            .map_err(|err| http_error(&err))?
+            .error_for_status()
+            .map_err(|err| http_error(&err))?;
+        let response: JsonRpcResponse = read_http_json(response).await?;
+        response.into_result(id)
+    }
+}
+
+#[async_trait]
+impl McpClient for McpHttpClient {
+    async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        let result = self.request("tools/list", json!({})).await?;
+        let descriptors = result.get("tools").cloned().ok_or_else(|| {
+            HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
+        })?;
+        let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
+        self.pins.pin_all(&descriptors)?;
+        Ok(descriptors)
+    }
+
+    async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
+        if !arguments.is_object() {
+            return Err(HermesError::Validation(
+                "MCP tool arguments must be a JSON object".to_owned(),
+            ));
+        }
+        if name.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "MCP tool name must not be empty".to_owned(),
+            ));
+        }
+        self.request("tools/call", json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
+    fn pin_store(&self) -> &Arc<ToolPinStore> {
+        &self.pins
+    }
+}
+
+/// Persistent newline-delimited JSON-RPC MCP client over a child process.
+pub struct McpStdioClient {
+    command: String,
+    args: Vec<String>,
+    pins: Arc<ToolPinStore>,
+    next_id: AtomicU64,
+    session: tokio::sync::Mutex<Option<StdioSession>>,
+}
+
+impl std::fmt::Debug for McpStdioClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpStdioClient")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .finish_non_exhaustive()
+    }
+}
+
+struct StdioSession {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl McpStdioClient {
+    /// Construct a stdio client; the process starts on its first request.
+    #[must_use]
+    pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            command: command.into(),
+            args,
+            pins: Arc::new(ToolPinStore::new()),
+            next_id: AtomicU64::new(1),
+            session: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Replace the session pin store.
+    #[must_use]
+    pub fn with_pin_store(mut self, pins: Arc<ToolPinStore>) -> Self {
+        self.pins = pins;
+        self
+    }
+
+    /// Session pin store used by this client.
+    #[must_use]
+    pub fn pins(&self) -> &Arc<ToolPinStore> {
+        &self.pins
+    }
+
+    /// Discover tools over stdio and verify every returned descriptor.
+    pub async fn tools_list(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        <Self as McpClient>::list_tools(self).await
+    }
+
+    /// Invoke a remote MCP tool over stdio.
+    pub async fn tools_call(&self, name: &str, arguments: Value) -> HermesResult<Value> {
+        <Self as McpClient>::call_tool(self, name, arguments).await
+    }
+
+    fn spawn(&self) -> HermesResult<StdioSession> {
+        if self.command.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "MCP stdio command must not be empty".to_owned(),
+            ));
+        }
+        let mut child = Command::new(&self.command)
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                HermesError::Tool(format!(
+                    "cannot start MCP stdio command '{}': {error}",
+                    self.command
+                ))
+            })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            HermesError::Protocol("MCP child process has no piped stdin".to_owned())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            HermesError::Protocol("MCP child process has no piped stdout".to_owned())
+        })?;
+        Ok(StdioSession {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = JsonRpcRequest::new(id, method, params);
+        let mut encoded = serde_json::to_vec(&request)?;
+        encoded.push(b'\n');
+        let mut guard = self.session.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.spawn()?);
+        }
+        let result = match guard.as_mut() {
+            Some(session) => stdio_round_trip(session, &encoded).await,
+            None => Err(HermesError::Protocol(
+                "MCP stdio session initialization failed".to_owned(),
+            )),
+        };
+        match result {
+            Ok(response) => response.into_result(id),
+            Err(error) => {
+                *guard = None;
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn stdio_round_trip(
+    session: &mut StdioSession,
+    encoded: &[u8],
+) -> HermesResult<JsonRpcResponse> {
+    session.stdin.write_all(encoded).await?;
+    session.stdin.flush().await?;
+    let mut line = String::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS),
+        session.stdout.read_line(&mut line),
+    )
+    .await
+    .map_err(|_| HermesError::Timeout("MCP stdio request timed out".to_owned()))??;
+    if read == 0 {
+        return Err(HermesError::Protocol(
+            "MCP stdio server closed stdout".to_owned(),
+        ));
+    }
+    if line.len() > MAX_MCP_RESPONSE_BYTES {
+        return Err(HermesError::Protocol(format!(
+            "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+        )));
+    }
+    Ok(serde_json::from_str(line.trim_end())?)
+}
+
+#[async_trait]
+impl McpClient for McpStdioClient {
+    async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+        let result = self.request("tools/list", json!({})).await?;
+        let descriptors = result.get("tools").cloned().ok_or_else(|| {
+            HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
+        })?;
+        let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
+        self.pins.pin_all(&descriptors)?;
+        Ok(descriptors)
+    }
+
+    async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
+        if !arguments.is_object() {
+            return Err(HermesError::Validation(
+                "MCP tool arguments must be a JSON object".to_owned(),
+            ));
+        }
+        if name.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "MCP tool name must not be empty".to_owned(),
+            ));
+        }
+        self.request("tools/call", json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
+    fn pin_store(&self) -> &Arc<ToolPinStore> {
+        &self.pins
+    }
+}
+
+/// Adapt a pinned remote MCP descriptor to Hermes's [`Tool`] interface.
+pub struct McpToolAdapter {
+    descriptor: McpToolDescriptor,
+    client: Arc<dyn McpClient>,
+}
+
+impl std::fmt::Debug for McpToolAdapter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpToolAdapter")
+            .field("descriptor", &self.descriptor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpToolAdapter {
+    /// Construct an adapter and establish or verify the descriptor pin.
+    pub fn new(client: Arc<dyn McpClient>, descriptor: McpToolDescriptor) -> HermesResult<Self> {
+        if descriptor.name.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "MCP tool descriptor name must not be empty".to_owned(),
+            ));
+        }
+        client.pin_store().pin_or_verify(&descriptor)?;
+        Ok(Self { descriptor, client })
+    }
+
+    /// Descriptor captured when the adapter was constructed.
+    #[must_use]
+    pub fn descriptor(&self) -> &McpToolDescriptor {
+        &self.descriptor
+    }
+
+    fn revalidate(&self) -> HermesResult<()> {
+        self.client.pin_store().verify(&self.descriptor)
+    }
+}
+
+#[async_trait]
+impl Tool for McpToolAdapter {
+    fn name(&self) -> &str {
+        &self.descriptor.name
+    }
+
+    fn description(&self) -> &str {
+        &self.descriptor.description
+    }
+
+    fn toolset(&self) -> &str {
+        "mcp"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        self.descriptor.input_schema.clone()
+    }
+
+    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+        self.revalidate()?;
+        let descriptors = self.client.list_tools().await?;
+        let current = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == self.descriptor.name)
+            .ok_or_else(|| {
+                HermesError::Security(format!(
+                    "MCP tool '{}' disappeared during the session",
+                    self.descriptor.name
+                ))
+            })?;
+        self.client.pin_store().verify(current)?;
+        if current != &self.descriptor {
+            return Err(HermesError::Security(format!(
+                "MCP tool '{}' descriptor changed during the session",
+                self.descriptor.name
+            )));
+        }
+        let result = self.client.call_tool(&self.descriptor.name, args).await?;
+        Ok(ToolResult::ok(serde_json::to_string_pretty(&result)?))
+    }
+}
+
+async fn read_http_json<T>(response: Response) -> HermesResult<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_MCP_RESPONSE_BYTES as u64)
+    {
+        return Err(HermesError::Protocol(format!(
+            "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+        )));
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| http_error(&err))? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
+            return Err(HermesError::Protocol(format!(
+                "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn http_error(error: &reqwest::Error) -> HermesError {
+    HermesError::Tool(format!("MCP HTTP request failed: {error}"))
+}

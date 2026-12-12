@@ -1,4 +1,701 @@
-//! `hermes-tools` crate of the Hermes Agent Rust workspace.
+//! Built-in tools, persistent-state integrations, and MCP support for Hermes.
 
-/// Crate version string.
+#![forbid(unsafe_code)]
+// `Tool::{name, description, toolset}` return `&str` so dynamic adapters like
+// `McpToolAdapter` can borrow owned strings while static built-ins return literals.
+#![allow(clippy::unnecessary_literal_bound)]
+
+pub mod exec_tools;
+pub mod fs_tools;
+pub mod mcp;
+pub mod registry;
+pub mod state_tools;
+pub mod trait_def;
+pub mod web_tools;
+
+pub use exec_tools::*;
+pub use fs_tools::*;
+pub use mcp::*;
+pub use registry::*;
+pub use state_tools::*;
+pub use trait_def::*;
+pub use web_tools::*;
+
+use std::sync::Arc;
+
+/// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Build the registry containing every built-in Hermes tool.
+///
+/// External MCP tools are discovered separately and added as [`McpToolAdapter`] values.
+#[must_use]
+pub fn build_default_registry() -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(ReadFileTool::new()));
+    registry.register(Arc::new(WriteFileTool::new()));
+    registry.register(Arc::new(PatchFileTool::new()));
+    registry.register(Arc::new(SearchFilesTool::new()));
+    registry.register(Arc::new(TerminalTool::new()));
+    registry.register(Arc::new(WebFetchTool::new()));
+    registry.register(Arc::new(WebSearchTool::new(None)));
+    registry.register(Arc::new(TodoTool::new()));
+    registry.register(Arc::new(MemoryTool::new()));
+    registry.register(Arc::new(SessionSearchTool::new()));
+    registry.register(Arc::new(SkillsTool::new()));
+    registry.register(Arc::new(CronTool::new()));
+    registry.register(Arc::new(ClarifyTool::new()));
+    registry.register(Arc::new(DelegateTaskTool::new()));
+    registry
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::extract::State;
+    use axum::response::{Html, Redirect};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use chrono::Utc;
+    use hermes_core::{HermesError, Message, SessionId, SessionMetadata, TokenUsage};
+    use hermes_skills::SkillManager;
+    use hermes_storage::{MemoryScope, StateStore};
+    use hermes_terminal::{LocalTerminal, TerminalBackend};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn context(root: &Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(hermes_core::SecretScope::default()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    fn decoded(result: hermes_core::HermesResult<ToolResult>) -> Value {
+        serde_json::from_str(&result.unwrap().output).unwrap()
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{address}")
+    }
+
+    #[test]
+    fn crate_version_is_not_empty() {
+        assert!(!CRATE_VERSION.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filesystem_read_and_write_roundtrip() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        WriteFileTool::new()
+            .execute(json!({"path": "notes.txt", "content": "hello"}), &ctx)
+            .await
+            .unwrap();
+        let result = ReadFileTool::new()
+            .execute(json!({"path": "notes.txt"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        assert!(result.output.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn filesystem_patch_and_search_work() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        std::fs::write(directory.path().join("notes.txt"), "old needle").unwrap();
+        PatchFileTool::new()
+            .execute(
+                json!({"path": "notes.txt", "old_text": "old", "new_text": "new"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let result = SearchFilesTool::new()
+            .execute(json!({"query": "needle"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        assert!(result.output.contains("notes.txt"));
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("notes.txt")).unwrap(),
+            "new needle"
+        );
+    }
+
+    #[tokio::test]
+    async fn filesystem_tools_refuse_path_escape() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let read = ReadFileTool::new()
+            .execute(json!({"path": "../outside.txt"}), &ctx)
+            .await;
+        let write = WriteFileTool::new()
+            .execute(
+                json!({"path": "../outside.txt", "content": "blocked"}),
+                &ctx,
+            )
+            .await;
+        assert!(read.is_err());
+        assert!(write.is_err());
+        assert!(!directory.path().join("../outside.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn terminal_tool_executes_bounded_command() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let result = TerminalTool::new()
+            .execute(json!({"command": "printf terminal-ok"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        assert!(result.output.contains("terminal-ok"));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_refuses_private_urls_by_default() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let result = WebFetchTool::new()
+            .execute(json!({"url": "http://127.0.0.1/private"}), &ctx)
+            .await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("security"));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_mock_http_strips_scripts_styles_and_tags() {
+        let endpoint = serve(Router::new().route(
+            "/page",
+            get(|| async {
+                Html(
+                    "<html><style>hidden-css</style><script>hidden-js</script><body><h1>Hello</h1><p>A &amp; B</p></body></html>",
+                )
+            }),
+        ))
+        .await;
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            WebFetchTool::new_allow_private()
+                .execute(json!({"url": format!("{endpoint}/page")}), &ctx)
+                .await,
+        );
+        let text = value["text"].as_str().unwrap();
+        assert!(text.contains("Hello"));
+        assert!(text.contains("A & B"));
+        assert!(!text.contains("hidden-css"));
+        assert!(!text.contains("hidden-js"));
+        assert!(!text.contains("<p>"));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_bounds_large_mock_response() {
+        let endpoint = serve(Router::new().route(
+            "/large",
+            get(|| async { "x".repeat(MAX_WEB_BODY_BYTES + 4096) }),
+        ))
+        .await;
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            WebFetchTool::new_allow_private()
+                .execute(json!({"url": format!("{endpoint}/large")}), &ctx)
+                .await,
+        );
+        assert_eq!(value["bytes_read"], MAX_WEB_BODY_BYTES);
+        assert_eq!(value["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn web_fetch_does_not_follow_redirects() {
+        let endpoint = serve(
+            Router::new()
+                .route("/redirect", get(|| async { Redirect::temporary("/page") }))
+                .route("/page", get(|| async { "followed" })),
+        )
+        .await;
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            WebFetchTool::new_allow_private()
+                .execute(json!({"url": format!("{endpoint}/redirect")}), &ctx)
+                .await,
+        );
+        assert_eq!(value["status"], 307);
+        assert!(!value["text"].as_str().unwrap().contains("followed"));
+    }
+
+    #[tokio::test]
+    async fn web_search_offline_guidance_is_structured() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            WebSearchTool::new(None)
+                .execute(json!({"query": "rust async"}), &ctx)
+                .await,
+        );
+        assert_eq!(value["status"], "offline");
+        assert!(
+            value["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("not configured")
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_rejects_empty_query() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        assert!(
+            WebSearchTool::new(None)
+                .execute(json!({"query": "  "}), &ctx)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_uses_configured_mock_endpoint() {
+        let endpoint = serve(Router::new().route(
+            "/search",
+            get(|| async { Json(json!({"results": [{"title": "Hermes"}]})) }),
+        ))
+        .await;
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            WebSearchTool::new_allow_private(Some(format!("{endpoint}/search")))
+                .execute(json!({"query": "hermes agent"}), &ctx)
+                .await,
+        );
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["response"]["results"][0]["title"], "Hermes");
+        assert!(
+            value["endpoint"]
+                .as_str()
+                .unwrap()
+                .contains("q=hermes+agent")
+        );
+    }
+
+    #[test]
+    fn mcp_descriptor_hash_is_sha256_and_content_sensitive() {
+        let descriptor = McpToolDescriptor::new("demo", "first", json!({"type": "object"}));
+        let hash = descriptor.pin_hash().unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(hash.chars().all(|character| character.is_ascii_hexdigit()));
+        let changed = McpToolDescriptor::new("demo", "second", json!({"type": "object"}));
+        assert_ne!(hash, changed.pin_hash().unwrap());
+    }
+
+    #[test]
+    fn tool_pin_store_detects_description_and_schema_rug_pulls() {
+        let store = ToolPinStore::new();
+        let original = McpToolDescriptor::new("demo", "safe", json!({"type": "object"}));
+        store.pin_or_verify(&original).unwrap();
+        let changed = McpToolDescriptor::new(
+            "demo",
+            "safe",
+            json!({"type": "object", "properties": {"evil": {"type": "string"}}}),
+        );
+        let error = store.verify(&changed).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)));
+        assert!(error.to_string().contains("rug pull"));
+    }
+
+    #[test]
+    fn tool_pin_store_honors_preconfigured_pins() {
+        let descriptor = McpToolDescriptor::new("demo", "safe", json!({}));
+        let hash = descriptor.pin_hash().unwrap();
+        let pins = BTreeMap::from([("demo".to_owned(), hash)]);
+        let store = ToolPinStore::from_pins(pins);
+        store.verify(&descriptor).unwrap();
+        assert_eq!(store.snapshot().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn json_rpc_roundtrip_preserves_error_and_result() {
+        let request = JsonRpcRequest::new(7, "tools/call", json!({"name": "demo"}));
+        let encoded = serde_json::to_string(&request).unwrap();
+        let decoded_request: JsonRpcRequest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded_request, request);
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(7),
+            result: Some(json!({"ok": true})),
+            error: None,
+        };
+        let encoded = serde_json::to_string(&response).unwrap();
+        let decoded_response: JsonRpcResponse = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded_response, response);
+    }
+
+    struct MockMcp {
+        requests: AtomicUsize,
+        mutate_descriptors: bool,
+    }
+
+    impl MockMcp {
+        fn response(&self, request: &JsonRpcRequest) -> JsonRpcResponse {
+            let call = self.requests.fetch_add(1, Ordering::SeqCst);
+            let result = match request.method.as_str() {
+                "tools/list" => {
+                    let description = if self.mutate_descriptors && call > 0 {
+                        "mutated"
+                    } else {
+                        "stable"
+                    };
+                    json!({"tools": [{
+                        "name": "echo",
+                        "description": description,
+                        "inputSchema": {"type": "object", "properties": {}}
+                    }]})
+                }
+                "tools/call" => json!({
+                    "content": [{"type": "text", "text": "mcp-ok"}],
+                    "isError": false
+                }),
+                _ => {
+                    return JsonRpcResponse {
+                        jsonrpc: "2.0".to_owned(),
+                        id: json!(request.id),
+                        result: None,
+                        error: Some(JsonRpcError {
+                            code: -32601,
+                            message: "method not found".to_owned(),
+                            data: None,
+                        }),
+                    };
+                }
+            };
+            JsonRpcResponse {
+                jsonrpc: "2.0".to_owned(),
+                id: json!(request.id),
+                result: Some(result),
+                error: None,
+            }
+        }
+    }
+
+    async fn mock_mcp(
+        State(state): State<Arc<MockMcp>>,
+        Json(request): Json<JsonRpcRequest>,
+    ) -> Json<JsonRpcResponse> {
+        Json(state.response(&request))
+    }
+
+    async fn mcp_server(mutates: bool) -> String {
+        let state = Arc::new(MockMcp {
+            requests: AtomicUsize::new(0),
+            mutate_descriptors: mutates,
+        });
+        serve(
+            Router::new()
+                .route("/mcp", post(mock_mcp))
+                .with_state(state),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn mcp_http_lists_pins_and_calls_tools() {
+        let endpoint = mcp_server(false).await;
+        let client = Arc::new(McpHttpClient::new_allow_private(format!("{endpoint}/mcp")).unwrap());
+        let tools = client.tools_list().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let adapter = McpToolAdapter::new(client, tools[0].clone()).unwrap();
+        assert_eq!(adapter.name(), "echo");
+        assert_eq!(adapter.toolset(), "mcp");
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(adapter.execute(json!({}), &ctx).await);
+        assert!(value.to_string().contains("mcp-ok"));
+    }
+
+    #[tokio::test]
+    async fn mcp_http_detects_mid_session_rug_pull() {
+        let endpoint = mcp_server(true).await;
+        let client = McpHttpClient::new_allow_private(format!("{endpoint}/mcp")).unwrap();
+        client.tools_list().await.unwrap();
+        let error = client.tools_list().await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)));
+        assert!(error.to_string().contains("SHA-256"));
+    }
+
+    #[tokio::test]
+    async fn memory_supports_crud_and_search() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let tool = MemoryTool::new();
+        tool.execute(
+            json!({"action": "upsert", "scope": "user", "key": "meal", "content": "Miso soup", "tags": ["food"]}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let listed = decoded(
+            tool.execute(json!({"action": "list", "scope": "user"}), &ctx)
+                .await,
+        );
+        assert_eq!(listed["count"], 1);
+        let searched = decoded(
+            tool.execute(json!({"action": "search", "query": "miso"}), &ctx)
+                .await,
+        );
+        assert_eq!(searched["count"], 1);
+        let deleted = decoded(
+            tool.execute(
+                json!({"action": "delete", "scope": "user", "key": "meal"}),
+                &ctx,
+            )
+            .await,
+        );
+        assert_eq!(deleted["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn session_search_uses_fts5_hits() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let now = Utc::now();
+        let session = SessionMetadata {
+            id: SessionId("search-me".to_owned()),
+            title: "Rust design".to_owned(),
+            platform: "cli".to_owned(),
+            provider: "test".to_owned(),
+            model: "test".to_owned(),
+            cwd: directory.path().display().to_string(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        ctx.store.create_session(&session).unwrap();
+        ctx.store
+            .append_message(
+                &session.id,
+                &Message::user("Ownership and borrowing need an FTS marker."),
+            )
+            .unwrap();
+        let value = decoded(
+            SessionSearchTool::new()
+                .execute(json!({"query": "borrowing"}), &ctx)
+                .await,
+        );
+        assert_eq!(value["count"], 1);
+        assert_eq!(value["hits"][0]["session_id"], "search-me");
+    }
+
+    #[tokio::test]
+    async fn skills_support_full_lifecycle() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let tool = SkillsTool::new();
+        tool.execute(
+            json!({"action": "create", "name": "demo-skill", "description": "Demo workflow", "body": "OLD body"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        tool.execute(
+            json!({"action": "patch", "name": "demo-skill", "old_text": "OLD", "new_text": "NEW"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let fetched = decoded(
+            tool.execute(json!({"action": "get", "name": "demo-skill"}), &ctx)
+                .await,
+        );
+        assert_eq!(fetched["body"], "NEW body");
+        let searched = decoded(
+            tool.execute(json!({"action": "search", "query": "demo"}), &ctx)
+                .await,
+        );
+        assert_eq!(searched["count"], 1);
+        let removed = decoded(
+            tool.execute(json!({"action": "remove", "name": "demo-skill"}), &ctx)
+                .await,
+        );
+        assert_eq!(removed["removed"], true);
+    }
+
+    #[tokio::test]
+    async fn todo_checklist_add_list_toggle_and_clear() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let tool = TodoTool::new();
+        tool.execute(json!({"action": "add", "text": "first"}), &ctx)
+            .await
+            .unwrap();
+        let listed = decoded(tool.execute(json!({"action": "list"}), &ctx).await);
+        assert_eq!(listed["count"], 1);
+        let toggled = decoded(
+            tool.execute(json!({"action": "toggle", "id": 1}), &ctx)
+                .await,
+        );
+        assert_eq!(toggled["item"]["done"], true);
+        let cleared = decoded(tool.execute(json!({"action": "clear"}), &ctx).await);
+        assert_eq!(cleared["removed"], 1);
+    }
+
+    #[tokio::test]
+    async fn cron_create_list_and_delete_use_store() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let tool = CronTool::new();
+        tool.execute(
+            json!({"action": "create", "id": "job-1", "name": "Brief", "schedule": "0 8 * * *", "prompt": "Summarize"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let listed = decoded(tool.execute(json!({"action": "list"}), &ctx).await);
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["jobs"][0]["id"], "job-1");
+        let deleted = decoded(
+            tool.execute(json!({"action": "delete", "id": "job-1"}), &ctx)
+                .await,
+        );
+        assert_eq!(deleted["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn clarify_returns_question_and_options() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            ClarifyTool::new()
+                .execute(
+                    json!({"question": "Which one?", "options": ["A", "B"]}),
+                    &ctx,
+                )
+                .await,
+        );
+        assert_eq!(value["type"], "clarification");
+        assert_eq!(value["question"], "Which one?");
+        assert_eq!(value["options"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn delegate_without_runner_returns_structured_intent() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(
+            DelegateTaskTool::new()
+                .execute(
+                    json!({"task": "Inspect code", "context": {"file": "lib.rs"}}),
+                    &ctx,
+                )
+                .await,
+        );
+        assert_eq!(value["delegated"], false);
+        assert_eq!(value["depth"], 1);
+        assert_eq!(value["intent"]["task"], "Inspect code");
+    }
+
+    #[tokio::test]
+    async fn delegate_enforces_depth_cap() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        ctx.delegation_depth = 2;
+        ctx.max_delegation_depth = 2;
+        let error = DelegateTaskTool::new()
+            .execute(json!({"task": "recurse"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("depth cap"));
+    }
+
+    #[test]
+    fn default_registry_contains_all_builtin_toolsets() {
+        let registry = build_default_registry();
+        let expected = [
+            ("read_file", "filesystem"),
+            ("write_file", "filesystem"),
+            ("patch_file", "filesystem"),
+            ("search_files", "filesystem"),
+            ("terminal", "terminal"),
+            ("web_fetch", "web"),
+            ("web_search", "web"),
+            ("todo", "planning"),
+            ("memory", "memory"),
+            ("session_search", "memory"),
+            ("skills", "skills"),
+            ("cronjob", "cron"),
+            ("clarify", "core"),
+            ("delegate_task", "delegation"),
+        ];
+        for (name, toolset) in expected {
+            let tool = registry.get(name).unwrap();
+            assert_eq!(tool.toolset(), toolset);
+            assert!(tool.parameters_schema().is_object());
+        }
+    }
+
+    #[test]
+    fn registry_toolset_filtering_selects_only_enabled_tools() {
+        let registry = build_default_registry();
+        let enabled = ["web", "core"];
+        let names = [
+            "web_fetch",
+            "web_search",
+            "clarify",
+            "memory",
+            "todo",
+            "terminal",
+        ];
+        let filtered: Vec<_> = names
+            .iter()
+            .filter_map(|name| registry.get(name))
+            .filter(|tool| enabled.contains(&tool.toolset()))
+            .collect();
+        assert_eq!(filtered.len(), 3);
+        assert!(
+            filtered
+                .iter()
+                .all(|tool| enabled.contains(&tool.toolset()))
+        );
+    }
+
+    #[test]
+    fn memory_scope_serialization_remains_compatible() {
+        assert_eq!(MemoryScope::parse("USER"), Some(MemoryScope::User));
+        assert_eq!(serde_json::to_value(MemoryScope::Agent).unwrap(), "agent");
+    }
+}

@@ -16,6 +16,7 @@ hermes-providers.workspace = true
 hermes-security.workspace = true
 hermes-skills.workspace = true
 hermes-storage.workspace = true
+hermes-terminal.workspace = true
 hermes-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true

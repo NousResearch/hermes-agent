@@ -862,6 +862,7 @@ dependencies = [
  "hermes-security",
  "hermes-skills",
  "hermes-storage",
+ "hermes-terminal",
  "hermes-tools",
  "serde",
  "serde_json",
@@ -882,7 +883,6 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
  "uuid",
  "zeroize",
 ]

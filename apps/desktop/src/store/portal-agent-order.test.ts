@@ -62,6 +62,61 @@ it('keeps filtered-out entries in their stored slots while a visible subset move
   expect(order.$portalAgentOrderByMachine.get()).toEqual({ local: ['y', 'hidden', 'x'] })
 })
 
+it('keeps an untouched list alphabetic and a stored hand order on manual until the user picks', async () => {
+  const order = await import('./portal-agent-order')
+
+  expect(order.effectiveAgentOrderMode(null, {})).toBe('alphabetic')
+  expect(order.effectiveAgentOrderMode(null, { local: [] })).toBe('alphabetic')
+  expect(order.effectiveAgentOrderMode(null, { local: ['research'] })).toBe('manual')
+  expect(order.effectiveAgentOrderMode('alphabetic', { local: ['research'] })).toBe('alphabetic')
+  expect(order.effectiveAgentOrderMode('recency', {})).toBe('recency')
+})
+
+it('sorts alphabetic by label and recency by activity, ignoring a stored hand order', async () => {
+  const order = await import('./portal-agent-order')
+
+  // Manual would put the stored key first. Alphabetic does not.
+  expect(order.compareAgentsByMode('manual', ['z'], 'a', 'z', 'Alpha', 'Zed')).toBeGreaterThan(0)
+  expect(order.compareAgentsByMode('alphabetic', ['z'], 'a', 'z', 'Alpha', 'Zed')).toBeLessThan(0)
+
+  // Newer activity first, even when the stored hand order names the older row.
+  expect(order.compareAgentsByMode('recency', ['a'], 'a', 'z', 'Alpha', 'Zed', 10, 100)).toBeGreaterThan(0)
+  // A missing clock sorts last. Equal clocks break on the label.
+  expect(order.compareAgentsByMode('recency', undefined, 'a', 'z', 'Alpha', 'Zed', 5, 0)).toBeLessThan(0)
+  expect(order.compareAgentsByMode('recency', undefined, 'a', 'z', 'Alpha', 'Zed', 0, 0)).toBeLessThan(0)
+})
+
+it('a drag writes the on-screen order and switches to manual together', async () => {
+  const order = await import('./portal-agent-order')
+
+  order.$portalAgentOrderMode.set('recency')
+  const same = ['a', 'b']
+  order.commitAgentReorder('local', same, same)
+  expect(order.$portalAgentOrderMode.get()).toBe('recency')
+  expect(order.$portalAgentOrderByMachine.get().local).toBeUndefined()
+
+  order.commitAgentReorder('local', same, ['b', 'a'])
+  expect(order.$portalAgentOrderMode.get()).toBe('manual')
+  expect(order.$portalAgentOrderByMachine.get().local).toEqual(['b', 'a'])
+})
+
+it('persists the agent-order mode and drops a value it does not know', async () => {
+  window.localStorage.setItem('hermes.desktop.portalSidebar.agentOrderMode.global.v1', 'recency')
+  let order = await import('./portal-agent-order')
+
+  expect(order.$portalAgentOrderMode.get()).toBe('recency')
+  order.$portalAgentOrderMode.set('alphabetic')
+
+  vi.resetModules()
+  order = await import('./portal-agent-order')
+  expect(order.$portalAgentOrderMode.get()).toBe('alphabetic')
+
+  window.localStorage.setItem('hermes.desktop.portalSidebar.agentOrderMode.global.v1', 'main')
+  vi.resetModules()
+  order = await import('./portal-agent-order')
+  expect(order.$portalAgentOrderMode.get()).toBeNull()
+})
+
 it('sorts custom-ordered entries first and alphabetises new/unordered ones after them', async () => {
   const order = await import('./portal-agent-order')
 
@@ -126,11 +181,7 @@ it('keeps backend order until projects are custom-ordered, then ignores stale id
 
   // A stored order leads; projects without a slot keep their input order after it,
   // and ids for deleted projects are simply ignored.
-  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual([
-    'p3',
-    'p1',
-    'p2'
-  ])
+  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
   expect(order.sortPortalProjects(projects, ['p3', 'p1', 'p2']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
 })
 

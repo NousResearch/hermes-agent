@@ -21,6 +21,26 @@ export function machineOrderKey(connectionId: null | string | undefined): string
 const MACHINE_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.machineOrder.v1'
 const AGENT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
 const PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
+const AGENT_ORDER_MODE_STORAGE_KEY = 'hermes.desktop.portalSidebar.agentOrderMode.global.v1'
+
+/** How the redesigned Agents list orders rows within a machine. Redesign-only, and global:
+ *  classic's Bots pane keeps `sortRosterBots` and does not read this key. */
+export const AGENT_ORDER_MODES = ['alphabetic', 'recency', 'manual'] as const
+export type AgentOrderMode = (typeof AGENT_ORDER_MODES)[number]
+
+const agentOrderModeCodec = {
+  decode: (raw: string): AgentOrderMode | null =>
+    AGENT_ORDER_MODES.includes(raw as AgentOrderMode) ? (raw as AgentOrderMode) : null,
+  encode: (value: AgentOrderMode | null) => value
+}
+
+/** Explicit choice. `null` means the user has never picked: a stored hand order still
+ *  presents as manual, and an untouched list presents as alphabetic. */
+export const $portalAgentOrderMode = persistentAtom<AgentOrderMode | null>(
+  AGENT_ORDER_MODE_STORAGE_KEY,
+  null,
+  agentOrderModeCodec
+)
 
 export const $portalMachineOrder = persistentAtom<string[]>(MACHINE_ORDER_STORAGE_KEY, [], Codecs.stringArray)
 
@@ -158,7 +178,7 @@ export function compareMachineOrder(
 }
 
 /** Sort comparator for one machine's agents: custom order first, then
- *  alphabetical by label. */
+ *  alphabetical by label. This is the manual mode. Alphabetic ignores `order`. */
 export function compareAgentOrder(
   order: readonly string[] | undefined,
   aKey: string,
@@ -167,6 +187,66 @@ export function compareAgentOrder(
   bLabel: string
 ): number {
   return compareOrdered(order, aKey, bKey, aLabel, bLabel)
+}
+
+/** Label, then key. The alphabetic mode, and the tie-break for the other two. */
+export function compareAgentLabel(aKey: string, bKey: string, aLabel: string, bLabel: string): number {
+  return aLabel.localeCompare(bLabel) || aKey.localeCompare(bKey)
+}
+
+/** Newer activity first. A missing clock is `0`, so it sorts last. Equal times break on the label.
+ *  The number is `rosterActivityMs` (created, else last message). This comparator does not know
+ *  which chat a row opens. */
+export function compareAgentRecency(
+  aKey: string,
+  bKey: string,
+  aLabel: string,
+  bLabel: string,
+  aActivity: number,
+  bActivity: number
+): number {
+  return bActivity - aActivity || compareAgentLabel(aKey, bKey, aLabel, bLabel)
+}
+
+/** The choice the list should paint. An explicit pick wins. Otherwise a hand order already stored
+ *  keeps today's manual-then-alphabetic list, and a list that was never dragged stays alphabetic. */
+export function effectiveAgentOrderMode(
+  stored: AgentOrderMode | null,
+  orderByMachine: Record<string, readonly string[] | undefined>
+): AgentOrderMode {
+  if (stored) {
+    return stored
+  }
+
+  for (const keys of Object.values(orderByMachine)) {
+    if (keys && keys.length > 0) {
+      return 'manual'
+    }
+  }
+
+  return 'alphabetic'
+}
+
+/** One machine's agent comparator for the active mode. Recency ignores the stored hand order
+ *  for display; manual is `compareAgentOrder`; alphabetic is the label alone. */
+export function compareAgentsByMode(
+  mode: AgentOrderMode,
+  order: readonly string[] | undefined,
+  aKey: string,
+  bKey: string,
+  aLabel: string,
+  bLabel: string,
+  aActivity = 0,
+  bActivity = 0
+): number {
+  switch (mode) {
+    case 'alphabetic':
+      return compareAgentLabel(aKey, bKey, aLabel, bLabel)
+    case 'recency':
+      return compareAgentRecency(aKey, bKey, aLabel, bLabel, aActivity, bActivity)
+    case 'manual':
+      return compareAgentOrder(order, aKey, bKey, aLabel, bLabel)
+  }
 }
 
 /** Projects in the user's stored order. Unlike agents, projects keep the input
@@ -248,6 +328,21 @@ export function persistAgentOrder(
     ...all,
     [machineKey]: mergeVisibleOrder(current, visibleKeys, nextVisibleKeys)
   })
+}
+
+/** A drag or Move up / Move down on the Agents list. Writes the on-screen sibling order and
+ *  switches to manual in the same turn, so the next paint does not sort by the mode being left. */
+export function commitAgentReorder(
+  machineKey: string,
+  visibleKeys: readonly string[],
+  nextVisibleKeys: readonly string[]
+): void {
+  if (nextVisibleKeys === visibleKeys) {
+    return
+  }
+
+  persistAgentOrder(machineKey, visibleKeys, nextVisibleKeys)
+  $portalAgentOrderMode.set('manual')
 }
 
 /** Persist a reorder of one agent's visible projects, keeping filtered-out

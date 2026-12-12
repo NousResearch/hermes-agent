@@ -2450,6 +2450,7 @@ export const zhOverrides = {
     back: '返回',
     searchPlaceholder: '搜索会话、视图与操作',
     goTo: '前往',
+    recent: '最近使用',
     goToSession: '前往会话',
     branches: '分支',
     projects: '项目',

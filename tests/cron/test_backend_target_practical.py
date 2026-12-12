@@ -1,5 +1,56 @@
 """Contract for backend-target cron jobs."""
 
+import pytest
+
+
+@pytest.mark.parametrize("options, expected", [
+    ({"script": "/workspace/task.py", "no_agent": True}, "backend"),
+    ({"script": "maintenance.sh", "target": "scheduler"}, "scheduler"),
+    ({}, "scheduler"),
+    ({"monitor_script": "monitor.sh"}, "scheduler"),
+])
+def test_new_job_persists_effective_target(options, expected):
+    from cron.jobs import create_job, get_job
+
+    job = create_job(prompt="Check", schedule="every 1h", **options)
+    stored = get_job(job["id"])
+    assert stored is not None
+    assert stored["target"] == expected
+
+
+@pytest.mark.parametrize("target", [None, "scheduler", "backend"])
+def test_schedule_and_delivery_edits_preserve_saved_target(target):
+    from cron.jobs import load_jobs, save_jobs, create_job, get_job, update_job
+
+    script = "/workspace/task.py" if target == "backend" else "maintenance.sh"
+    job = create_job(prompt="", schedule="every 1h", script=script, no_agent=True,
+                     target=target or "scheduler")
+    if target is None:
+        jobs = load_jobs()
+        next(row for row in jobs if row["id"] == job["id"]).pop("target")
+        save_jobs(jobs)
+    update_job(job["id"], {"schedule": "every 2h", "deliver": "origin"})
+    stored = get_job(job["id"])
+    assert stored is not None
+    assert stored.get("target") == target
+    assert stored["script"] == script
+    assert stored["deliver"] == "origin"
+
+
+def test_new_tool_script_uses_backend_without_target(tmp_path, monkeypatch):
+    import json
+    from cron.jobs import get_job
+    from tools.cronjob_tools import cronjob
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    script = tmp_path / "task.py"
+    script.write_text("print('scheduled')\n")
+    result = json.loads(cronjob(action="create", schedule="every 1h", script=str(script), no_agent=True))
+    assert result["success"], result
+    stored = get_job(result["job"]["job_id"])
+    assert stored is not None
+    assert stored["target"] == "backend"
+
 
 def test_backend_validation_exception_is_logged_without_secret(monkeypatch, caplog):
     import logging
@@ -309,15 +360,18 @@ def test_backend_rejects_interpreter_override_before_create():
                    target="backend", interpreter="/usr/bin/python3")
 
 
-def test_real_backend_script_runs_through_no_agent_scheduler(tmp_path, monkeypatch):
+def test_default_backend_script_runs_through_no_agent_scheduler(tmp_path, monkeypatch):
     from cron import scheduler
+    from cron.jobs import create_job, get_job
 
     script = tmp_path / "task.py"
     script.write_text("print('scheduled-output')\n")
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setattr(scheduler, "prepare_no_agent_delivery", lambda *args: None)
-    success, _, delivery, _ = scheduler._run_no_agent_job(
-        {"target": "backend", "script": str(script), "no_agent": True}, "test", "test", None)
+    created = create_job(prompt="", schedule="every 1h", script=str(script), no_agent=True)
+    job = get_job(created["id"])
+    assert job is not None
+    success, _, delivery, _ = scheduler._run_no_agent_job(job, job["id"], job["name"], None)
     assert success
     assert "scheduled-output" in delivery
 
@@ -377,6 +431,6 @@ def test_update_rejects_relative_path_for_backend():
     import pytest
     from cron.jobs import create_job, update_job
 
-    job = create_job(prompt="", schedule="every 1h", script="legacy.py", no_agent=True)
+    job = create_job(prompt="", schedule="every 1h", target="scheduler", script="legacy.py", no_agent=True)
     with pytest.raises(ValueError, match="absolute"):
         update_job(job["id"], {"target": "backend"})

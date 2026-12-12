@@ -53,7 +53,7 @@ class TestJobScriptField:
         job = create_job(
             prompt="Analyze the data",
             schedule="every 30m",
-            script="/path/to/monitor.py",
+            target="scheduler", script="/path/to/monitor.py",
         )
         assert job["script"] == "/path/to/monitor.py"
 

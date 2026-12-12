@@ -133,7 +133,7 @@ def test_create_job_monitor_rejected_with_no_agent(hermes_env):
         create_job(
             prompt=None,
             schedule="every 5m",
-            script="w.sh",
+            target="scheduler", script="w.sh",
             no_agent=True,
             monitor_script="w.sh",
         )
@@ -166,7 +166,7 @@ def test_update_job_rejects_adding_monitor_to_no_agent_job(hermes_env):
     job = create_job(
         prompt=None,
         schedule="every 5m",
-        script="w.sh",
+        target="scheduler", script="w.sh",
         no_agent=True,
         deliver="local",
     )

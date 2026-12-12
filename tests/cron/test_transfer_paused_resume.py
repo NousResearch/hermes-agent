@@ -61,7 +61,7 @@ def _failed_long_ago(hermes_home, witness):
     """A script-only interval routine whose last run, 30 hours ago, failed."""
     (hermes_home / "scripts").mkdir(exist_ok=True)
     (hermes_home / "scripts/probe.sh").write_text(f"printf 'fired\\n' >> '{witness}'\n")
-    job = create_job("Watch.", "every 1h", name="Watch", no_agent=True, script="probe.sh")
+    job = create_job("Watch.", "every 1h", name="Watch", no_agent=True, target="scheduler", script="probe.sh")
     rows = load_jobs()
     next(r for r in rows if r["id"] == job["id"]).update(
         last_status="error", last_error="boom", last_run_at=(datetime.now(UTC) - timedelta(hours=30)).isoformat())

@@ -1122,15 +1122,18 @@ A timed-out send is recorded in `last_delivery_error` as `standalone send to <ta
 
 ### Choosing where the script runs
 
-Scripts run on the **scheduler** by default, including jobs created before targets were introduced.
-Their paths are relative to the profile's `scripts/` directory. To run a script through the
-configured terminal backend instead, explicitly select the backend and use an absolute path visible
-there:
+New jobs with a `script` default to the configured terminal **backend** and save that choice.
+Use an absolute path visible to the backend:
 
 ```bash
-hermes cron create "every 5m" --no-agent --target backend \
+hermes cron create "every 5m" --no-agent \
   --script /storage/automation/watchdog.py --deliver local
 ```
+
+For host maintenance, explicitly choose `--target scheduler` and use a path relative to the
+profile's `scripts/` directory. Existing jobs keep their saved target; older jobs without one
+continue running on the scheduler. The script default does not apply to prompt-only jobs or
+scheduler-local `monitor_script` jobs.
 
 The script must remain available to the scheduled execution, not just the interactive session that
 created the job. A separate ephemeral container does not inherit another container's writable layer;
@@ -1147,7 +1150,7 @@ For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/mem
 ```bash
 hermes cron create "every 5m" \
   --no-agent \
-  --script memory-watchdog.sh \
+  --target scheduler --script memory-watchdog.sh \
   --deliver telegram \
   --name "memory-watchdog"
 ```
@@ -1160,7 +1163,7 @@ Semantics:
 - `{"wakeAgent": false}` on the last line → silent tick (same gate LLM jobs use).
 - No tokens, no model, no provider fallback — the job never touches the inference layer.
 
-For the default scheduler target, `.sh` / `.bash` files run under `bash` and other scripts use the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation. Place scheduler scripts in `$HERMES_HOME/scripts/` and supply a relative path. A scheduler-target Python `script` or `monitor_script` can pin a user-managed venv with `--interpreter`; see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The scheduler subprocess environment is sanitized; backend-target scripts instead receive the configured terminal backend's environment and its own security policy.
+For the scheduler target, `.sh` / `.bash` files run under `bash` and other scripts use the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation. Place scheduler scripts in `$HERMES_HOME/scripts/` and supply a relative path. A scheduler-target Python `script` or `monitor_script` can pin a user-managed venv with `--interpreter`; see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The scheduler subprocess environment is sanitized; backend-target scripts instead receive the configured terminal backend's environment and its own security policy.
 
 #### Giving a script a credential
 
@@ -1186,7 +1189,7 @@ Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, the
 
 ```python
 cronjob(action="create", schedule="every 5m",
-        script="memory-watchdog.sh", no_agent=True,
+        script="memory-watchdog.sh", target="scheduler", no_agent=True,
         deliver="telegram", name="memory-watchdog")
 ```
 
@@ -1549,7 +1552,7 @@ fi
 ```text
 cronjob(action="create", name="process-feed",
         schedule="every 30m",
-        script="feed-changed.sh",
+        script="feed-changed.sh", target="scheduler",
         prompt="A new ~/data/feed.json has landed. Summarize what changed.")
 ```
 
@@ -1569,7 +1572,7 @@ fi
 ```text
 cronjob(action="create", name="nightly-analysis",
         schedule="0 9 * * *",
-        script="flag-ready.sh",
+        script="flag-ready.sh", target="scheduler",
         prompt="Run the nightly analysis over today's batch.")
 ```
 
@@ -1592,7 +1595,7 @@ else:
 ```text
 cronjob(action="create", name="summarize-new-msgs",
         schedule="every 2h",
-        script="new-rows.py",
+        script="new-rows.py", target="scheduler",
         prompt="Summarize the new messages from the last 2 hours.")
 ```
 

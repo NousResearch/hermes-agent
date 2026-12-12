@@ -44,7 +44,7 @@ def test_scheduled_run_waits_out_a_held_ledger_lock(phase, tmp_path, monkeypatch
     script.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(started))}\n{body}echo ran\n",
                       encoding="utf-8")
     script.chmod(0o755)
-    job = J.create_job(prompt=None, schedule="every 1h", name="probe", script="job.sh",
+    job = J.create_job(prompt=None, schedule="every 1h", name="probe", target="scheduler", script="job.sh",
                        no_agent=True, deliver="local")
     stored = J.load_jobs()
     stored[0]["next_run_at"] = (J._hermes_now() - timedelta(minutes=1)).replace(microsecond=0).isoformat()

@@ -18,6 +18,15 @@ SCRIPT_IS_COMMAND_LINE_ERROR = (
 )
 
 
+def resolve_new_script_target(target: Optional[str], script: Optional[str]) -> str:
+    """Use only at creation; absence on a saved record means scheduler."""
+    if target is None:
+        return "backend" if script else "scheduler"
+    if target not in ("scheduler", "backend"):
+        raise ValueError("target must be 'scheduler' or 'backend'.")
+    return target
+
+
 def _validate_job_mode_invariants(
     monitor_script: Optional[str],
     monitor_url: Optional[str],

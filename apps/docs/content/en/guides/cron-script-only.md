@@ -75,6 +75,7 @@ cronjob(
     action="create",
     schedule="every 5m",
     script="memory-watchdog.sh",
+    target="scheduler",
     no_agent=True,
     deliver="telegram",
     name="memory-watchdog",
@@ -125,7 +126,7 @@ chmod +x ~/.hermes/scripts/memory-watchdog.sh
 # 2. Schedule it
 hermes cron create "every 5m" \
   --no-agent \
-  --script memory-watchdog.sh \
+  --target scheduler --script memory-watchdog.sh \
   --deliver telegram \
   --name "memory-watchdog"
 
@@ -151,7 +152,7 @@ The "silent when empty" behavior is the key to the classic watchdog pattern: the
 
 ## Script Rules
 
-Scripts must resolve inside `~/.hermes/scripts/`. This is enforced at run time — relative names, absolute paths, and `~`-prefixed paths are accepted when the resolved target stays in that directory; path traversal and symlink escapes are rejected. The same directory is shared with the pre-check script gate used by LLM jobs.
+This guide explicitly selects `scheduler` to run host maintenance scripts. Give the CLI or tool a relative path under the profile’s `scripts/` directory. Traversal and symlink escapes are rejected. If you omit the target on a new script job, it instead uses the configured terminal backend and requires an absolute backend-visible path.
 
 Interpreter choice is by file extension:
 
@@ -176,7 +177,7 @@ uv pip install --python ~/venvs/hermes-reporting/bin/python openpyxl
 # 2. Schedule the job with that interpreter.
 hermes cron create "0 8 * * *" \
   --no-agent \
-  --script daily-report.py \
+  --target scheduler --script daily-report.py \
   --interpreter ~/venvs/hermes-reporting/bin/python \
   --deliver telegram
 ```
@@ -253,7 +254,7 @@ chmod +x ~/.hermes/scripts/disk-alert.sh
 
 hermes cron create "*/15 * * * *" \
   --no-agent \
-  --script disk-alert.sh \
+  --target scheduler --script disk-alert.sh \
   --deliver telegram \
   --name "disk-alert"
 ```

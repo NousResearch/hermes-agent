@@ -45,6 +45,7 @@ from cron.jobs import (
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.prompt_scan import _scan_cron_prompt
+from cron.jobs_invariants import resolve_new_script_target
 from cron.job_args import (
     _apply_continuity,
     _canonical_skills,
@@ -697,7 +698,7 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
 
 
 def _action_create(a: dict[str, Any]) -> str:
-    prompt, script = a["prompt"], a["script"]
+    prompt, script = a["prompt"], _normalize_optional_job_value(a["script"])
     deliver = _normalize_deliver_param(a["deliver"])
     if not a["schedule"]:
         return tool_error("schedule is required for create", success=False)
@@ -715,9 +716,13 @@ def _action_create(a: dict[str, Any]) -> str:
                 success=False)
     elif not prompt and not canonical_skills:
         return tool_error("create requires either prompt or at least one skill", success=False)
+    try:
+        target = resolve_new_script_target(a["target"], script)
+    except ValueError as exc:
+        return tool_error(str(exc), success=False)
     error = (
         (prompt and _scan_cron_prompt(prompt))
-        or (script and (_validate_cron_script_path(script) if a["target"] != "backend"
+        or (script and (_validate_cron_script_path(script) if target == "scheduler"
                         else _validate_backend_script_path(script, a["workdir"])))
         or (a["monitor_script"] and _validate_cron_script_path(a["monitor_script"]))
         # A model-supplied base_url must not route a named provider's stored credential
@@ -749,7 +754,7 @@ def _action_create(a: dict[str, Any]) -> str:
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
-            script=_normalize_optional_job_value(script), target=a["target"], context_from=context_from,
+            script=script, target=target, context_from=context_from,
             # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
             enabled_toolsets=a["enabled_toolsets"] if a["enabled_toolsets"] is not None else None,
             workdir=_normalize_optional_job_value(a["workdir"]),
@@ -1172,8 +1177,9 @@ def cronjob(
 
 def _script_description(home: str) -> str:
     return (f"Optional script run each tick; stdout is injected into the agent's prompt as context (with no_agent=True "
-            f"the script IS the job). Relative paths resolve under {home}/scripts/; .sh/.bash via bash, else Python. "
-            "On update, '' clears.")
+            f"the script IS the job). New script jobs default to the configured terminal backend: use an absolute "
+            f"backend-visible path. For target='scheduler', use a relative path under {home}/scripts/. "
+            ".sh/.bash via bash, else Python. On update, '' clears.")
 
 
 def _cronjob_schema_overrides() -> dict:
@@ -1248,13 +1254,13 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "script": {
                 "type": "string",
-                "description": _script_description("the profile HERMES_HOME") + " For target=backend, provide an absolute path to a script in the configured terminal backend. The script must still exist in the backend when the job fires."
+                "description": _script_description("the profile HERMES_HOME")
             },
             "target": {"type": "string", "enum": ["scheduler", "backend"],
-                       "description": "Script execution target: scheduler (default, profile scripts directory) or backend (configured terminal backend). Select backend explicitly to run an agent-accessible backend script."},
+                       "description": "New script jobs default to backend (configured terminal backend; absolute script path). Select scheduler explicitly for files in the profile scripts directory. Existing jobs retain their saved target or legacy scheduler behavior."},
             "monitor": {
                 "type": "string",
-                "description": "Optional change-detector that gates the agent: an http(s) URL (fetched each tick) or a script path (same rules as `script`, run each tick) — cheap, no LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
+                "description": "Optional change-detector that gates the agent: an http(s) URL or a scheduler-local script relative to the profile scripts directory, checked each tick without using an LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
             },
             "no_agent": {
                 "type": "boolean",

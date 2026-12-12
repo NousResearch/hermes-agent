@@ -34,7 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
-from cron.jobs_invariants import _validate_job_mode_invariants, validate_schedule_knobs
+from cron.jobs_invariants import _validate_job_mode_invariants, resolve_new_script_target, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
@@ -1832,8 +1832,6 @@ def create_job(
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
     (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
-    if target not in (None, "scheduler", "backend"):
-        raise ValueError("target must be 'scheduler' or 'backend'.")
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1853,15 +1851,15 @@ def create_job(
     now = _hermes_now().isoformat()
 
     raw = locals()
-    effective_target = target or "scheduler"
-    if effective_target == "backend" and monitor_script:
-        raise ValueError("monitor_script is scheduler-local and cannot be combined with a backend target.")
-    if effective_target == "backend" and script:
-        _normalize_backend_workdir(script)
-    if effective_target == "backend" and script and interpreter:
-        raise ValueError("Explicit interpreter overrides are not supported for backend scripts.")
     f = {key: norm(raw[key]) for key, norm in _CREATE_FIELD_NORMALIZERS.items()
          if key != "workdir"}
+    effective_target = resolve_new_script_target(target, f["script"])
+    if effective_target == "backend" and monitor_script:
+        raise ValueError("monitor_script is scheduler-local and cannot be combined with a backend target.")
+    if effective_target == "backend" and f["script"]:
+        _normalize_backend_workdir(f["script"])
+    if effective_target == "backend" and f["script"] and interpreter:
+        raise ValueError("Explicit interpreter overrides are not supported for backend scripts.")
     if effective_target == "backend":
         f["workdir"] = _normalize_backend_workdir(workdir)
     else:

@@ -37,7 +37,8 @@ function systemText(updateSessionState: ReturnType<typeof statusContext>['update
   const updater = updateSessionState.mock.calls[0]?.[1]
 
   const next = updater?.({ messages: [] }) as
-    { messages: Array<{ parts: Array<{ text?: string }>; role: string }> } | undefined
+    | { messages: Array<{ parts: Array<{ text?: string }>; role: string }> }
+    | undefined
 
   return next?.messages.find(message => message.role === 'system')?.parts[0]?.text ?? ''
 }

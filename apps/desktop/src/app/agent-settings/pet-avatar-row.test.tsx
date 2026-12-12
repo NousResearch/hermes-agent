@@ -161,4 +161,3 @@ it('drops a pet pick whose thumbnail arrives after the gallery closed', async ()
   // The artwork gallery the user opened is still open.
   expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
 })
-

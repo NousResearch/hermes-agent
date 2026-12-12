@@ -23,8 +23,7 @@ function replies(count: number): string[][] {
 
 const corpus = [1, 2, 3, 4].flatMap(replies)
 
-const spoken = (paragraphs: string[], state: typeof sealed) =>
-  replySentences(paragraphs.join('\n\n'), state).join(' ')
+const spoken = (paragraphs: string[], state: typeof sealed) => replySentences(paragraphs.join('\n\n'), state).join(' ')
 
 describe('replySentences', () => {
   it('keeps every complete full-width paragraph of a CJK reply, not only the last', () => {

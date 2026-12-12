@@ -150,10 +150,18 @@ it('does not assign the foreground registry owner to a legacy untagged row', asy
   const write = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
   const legacy = { ...row, connection_id: undefined }
   const { result } = renderHook(() => useSimplifiedPinWrites('gateway-b', vi.fn()))
-  await act(async () => { await result.current.setPinned(legacy, true) })
-  expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: true }, {
-    connectionId: undefined, profile: 'research'
+  await act(async () => {
+    await result.current.setPinned(legacy, true)
   })
+  expect(write).toHaveBeenCalledWith(
+    'chat',
+    'PATCH',
+    { pinned: true },
+    {
+      connectionId: undefined,
+      profile: 'research'
+    }
+  )
   expect(result.current.value({ ...legacy, connection_id: 'gateway-b' })).toBeUndefined()
 })
 
@@ -279,10 +287,15 @@ it('pins an untagged research FTS hit through the research profile scope', async
     await result.current.setPinned(hit, true)
   })
 
-  expect(mutate).toHaveBeenCalledWith('older-research', 'PATCH', { pinned: true }, {
-    connectionId: undefined,
-    profile: 'research'
-  })
+  expect(mutate).toHaveBeenCalledWith(
+    'older-research',
+    'PATCH',
+    { pinned: true },
+    {
+      connectionId: undefined,
+      profile: 'research'
+    }
+  )
 })
 
 it('re-filters a bare search-only pin when the ambient request switches to another machine', async () => {

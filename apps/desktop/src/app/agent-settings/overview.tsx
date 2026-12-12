@@ -416,9 +416,12 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
         {advanced && (
           <Section title={copy.advanced}>
+            {/* The Workspace page edits terminal.cwd (Working directory), so the row reads that
+                value, not the profile's home folder. */}
             {row(copy.workspace, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'workspace' })),
-              value: profile?.path
+              onRetry: retryConfig,
+              value: value(configValue('terminal.cwd') || '—')
             })}
             {row(copy.runtimeLimits, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'limits' }))

@@ -229,6 +229,7 @@ def _build_child_agent(
     # effort that beats delegation.reasoning_effort, and the profile home the child runs as.
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
+    route_report: Optional[dict[str, Any]] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
@@ -242,7 +243,7 @@ def _build_child_agent(
     from run_agent import AIAgent
     from agent.delegation_context import delegated_child_context
     from agent.subagents.resumable import endpoint_identity
-    from agent.subagents.routes import delegated_profile_scope
+    from agent.subagents.routes import delegate_profile_name, delegated_profile_scope, route_label_from
     # Role is depth-derived: a child may delegate iff the kill switch is on and
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
@@ -270,6 +271,12 @@ def _build_child_agent(
     # Shared ref: session_id once the child exists, delegation_id once
     # delegate_task stamps it — both ride on every relayed event.
     child_session_ref: dict[str, Any] = {}
+    _delegate_profile = delegate_profile_name(profile_home)
+    _route_label = route_label_from(route_report)
+    if _delegate_profile is not None:
+        child_session_ref["delegate_profile"] = _delegate_profile
+    if _route_label is not None:
+        child_session_ref["route_label"] = _route_label
     child_progress_cb = _build_child_progress_callback(
         task_index, goal, parent_agent, task_count, subagent_id=subagent_id, parent_id=parent_subagent_id,
         depth=max(0, child_depth - 1),  # 0 = first-level child for the UI
@@ -373,11 +380,19 @@ def _build_child_agent(
     # parent delete orphans them (mirrors /branch's ``_branched_from``). The
     # subagent_id lets a viewer find the stored transcript once the live registry
     # has forgotten the child (``sessions``).
-    if parent_sid and getattr(child, "_session_init_model_config", None) is not None:
-        from agent.subagents.sessions import SUBAGENT_ID_KEY
-        child._session_init_model_config["_delegate_from"] = parent_sid
-        child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
+    init_mc = getattr(child, "_session_init_model_config", None)
+    if init_mc is not None:
+        if parent_sid:
+            from agent.subagents.sessions import SUBAGENT_ID_KEY
+            init_mc["_delegate_from"] = parent_sid
+            init_mc[SUBAGENT_ID_KEY] = subagent_id
+        if _delegate_profile is not None:
+            init_mc["_delegate_profile"] = _delegate_profile
+        if route_report is not None:
+            init_mc["_delegate_route"] = dict(route_report)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
+    if route_report is not None:
+        child._delegate_route = dict(route_report)
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
@@ -495,7 +510,9 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     """``_build_child_agent`` kwargs for one task route (``agent.subagents.routes.TaskRoute``)."""
     return {
         **_credential_overrides(route.creds, route.routing_cfg),
-        "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
+        "override_reasoning_effort": route.reasoning_effort,
+        "profile_home": route.profile_home,
+        "route_report": route.report(),
     }
 
 

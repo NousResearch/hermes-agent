@@ -6,6 +6,7 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import hermes_yaml as yaml
+from types import SimpleNamespace
 import pytest
 
 
@@ -533,3 +534,52 @@ def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_contai
             assert terminal_tool._resolve_container_task_id("parent-task") == "profile:coder"
     finally:
         clear_session_vars(tokens)
+
+
+def test_build_child_agent_emits_route_on_spawn_requested_and_persists_model_config(two_profiles, monkeypatch):
+    launch, coder = two_profiles
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: launch)
+    seen_events = []
+
+    parent = SimpleNamespace(
+        model="parent-model",
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="parent-key",
+        api_mode="chat_completions",
+        session_id="",
+        _delegate_depth=0,
+        _delegate_spinner=None,
+        tool_progress_callback=lambda ev, name, preview, args, **kw: seen_events.append((ev, kw)),
+        _session_db=None,
+        persistence=None,
+        _active_children=[],
+        enabled_toolsets=["terminal"],
+        disabled_toolsets=[],
+    )
+    from agent.subagents.spawn import _build_child_agent
+    child = _build_child_agent(
+        task_index=0,
+        goal="Fix bug",
+        context=None,
+        toolsets=["terminal"],
+        max_iterations=5,
+        task_count=1,
+        parent_agent=parent,
+        model="coder-model",
+        override_provider="custom",
+        override_base_url="https://coder.example/v1",
+        override_api_key="coder-key",
+        profile_home=coder,
+        route_report={"backend": "cli_coder", "label": "coder"},
+    )
+    try:
+        spawn_events = [kw for ev, kw in seen_events if ev == "subagent.spawn_requested"]
+        assert spawn_events, "expected subagent.spawn_requested event"
+        assert spawn_events[0]["route_label"] == "coder"
+        assert spawn_events[0]["delegate_profile"] == "coder"
+        mc = child._session_init_model_config
+        assert mc["_delegate_profile"] == "coder"
+        assert mc["_delegate_route"] == {"backend": "cli_coder", "label": "coder"}
+    finally:
+        child.close()

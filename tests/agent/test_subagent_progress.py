@@ -10,11 +10,19 @@ Verifies that:
 
 import io
 import sys
-import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.display import KawaiiSpinner
+from agent.subagents.child_run import _register_child
+from agent.subagents.registry import _active_subagents, _active_subagents_lock, _unregister_subagent
+from agent.subagents.routes import delegate_profile_name
 from agent.subagents.spawn import _build_child_progress_callback
+from gateway.session_ancillary import _SUBAGENT_FIELDS as _GATEWAY_SUBAGENT_FIELDS
+from tui_gateway.methods_subagents import _SUBAGENT_SNAPSHOT_FIELDS
+from tui_gateway.tool_progress import _subagent_payload
 
 
 # =========================================================================
@@ -211,6 +219,74 @@ class TestBatchFlush:
         cb._flush()  # Should not crash
 
 
+class TestDelegateRouteAndProfileSurfacing:
+    """Behaviour contracts for route_label and delegate_profile across relay, wire events, and snapshots."""
+
+    def test_delegate_profile_name_resolves_default_root_and_named_profile(self, monkeypatch, tmp_path):
+        root = tmp_path / ".hermes"
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+        assert delegate_profile_name(root) == "default"
+        assert delegate_profile_name(root / "profiles" / "deepseek") == "deepseek"
+        assert delegate_profile_name(None) is None
+
+    def test_progress_relay_and_wire_payload_emit_route_and_profile(self):
+        wire_events = []
+
+        def parent_cb(event_type, tool_name, preview, args, **kw):
+            wire_events.append((event_type, _subagent_payload(event_type, tool_name, preview, kw, show_reasoning=False)))
+
+        parent = SimpleNamespace(_delegate_spinner=None, tool_progress_callback=parent_cb)
+        session_ref = {
+            "session_id": "child-1",
+            "delegation_id": "deleg_1",
+            "route_label": "coder",
+            "delegate_profile": "deepseek",
+        }
+        cb = _build_child_progress_callback(
+            0, "Implement ticket", parent, 1,
+            subagent_id="sa-0-wire", depth=0, model="deepseek-v4.1-flash", session_ref=session_ref,
+        )
+        assert cb is not None
+        cb("subagent.spawn_requested", None, "Implement ticket")
+        cb("subagent.start", None, "Implement ticket")
+
+        assert len(wire_events) == 2
+        for _ev, payload in wire_events:
+            assert payload["route_label"] == "coder"
+            assert payload["delegate_profile"] == "deepseek"
+
+        plain_payload = _subagent_payload("subagent.start", None, "Plain", {"goal": "Plain"}, show_reasoning=False)
+        assert "route_label" not in plain_payload
+        assert "delegate_profile" not in plain_payload
+
+    def test_register_child_records_and_projects_route_and_profile(self, monkeypatch, tmp_path):
+        root = tmp_path / ".hermes"
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+        child = SimpleNamespace(
+            _subagent_id="sa-0-reg-meta",
+            _parent_subagent_id=None,
+            _delegate_depth=1,
+            _delegation_id="deleg_meta",
+            model="deepseek-v4.1-flash",
+            _parent_session_id="parent-1",
+            _delegate_route={"backend": "cli_coder", "label": "coder"},
+            _delegate_profile_home=root / "profiles" / "deepseek",
+            _session_db=None,
+        )
+        parent = SimpleNamespace(session_id="parent-1", _gateway_session_id=None)
+        sid = _register_child(child, parent, "Implement ticket", owner_session_id="ui-1", owner_transport=None, owner_session_record=None)
+        try:
+            with _active_subagents_lock:
+                record = dict(_active_subagents[sid])
+            gw_snap = {k: record.get(k) for k in _GATEWAY_SUBAGENT_FIELDS}
+            tui_snap = {k: record.get(k) for k in _SUBAGENT_SNAPSHOT_FIELDS}
+            assert gw_snap["route_label"] == "coder"
+            assert gw_snap["delegate_profile"] == "deepseek"
+            assert tui_snap["route_label"] == "coder"
+            assert tui_snap["delegate_profile"] == "deepseek"
+        finally:
+            _unregister_subagent(sid)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
-

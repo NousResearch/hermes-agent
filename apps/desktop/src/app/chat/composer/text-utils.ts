@@ -87,6 +87,14 @@ export function blobDedupeKey(blob: Blob): string {
 export function extractClipboardImageBlobs(clipboard: DataTransfer): Blob[] {
   const blobs: Blob[] = []
   const seen = new Set<string>()
+  const types = Array.from(clipboard.types ?? [])
+
+  // Word, Excel, PowerPoint and LibreOffice put RTF and a rendered picture of
+  // the selection beside the text: that copy is text, not a screenshot. A
+  // browser's "Copy image" also adds text/plain + text/html, but never RTF.
+  if (types.includes('text/plain') && types.includes('text/rtf')) {
+    return blobs
+  }
 
   const push = (blob: Blob | null) => {
     if (!blob || blob.size === 0) {

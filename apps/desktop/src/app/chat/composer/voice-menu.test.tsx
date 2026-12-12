@@ -83,9 +83,9 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
-        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Kore' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', voice: 'ara' }
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Kore' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', source: null, voice: 'ara' }
       },
       greeting: true,
       mode: 'chained',
@@ -132,7 +132,7 @@ describe('VoiceEngineRows Grok Voice sign-in', () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', voice: 'ara' }
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', source: null, voice: 'ara' }
       },
       greeting: true,
       mode: 'chained',
@@ -151,7 +151,7 @@ describe('VoiceEngineRows Grok Voice sign-in', () => {
       </I18nProvider>
     )
 
-    expect(screen.getByText('Sign in with your xAI account (SuperGrok / X Premium+) or add an xAI API key')).toBeTruthy()
+    expect(screen.getByText('Grok Voice: sign in or add an xAI API key')).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Sign in with xAI' }))
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
     clearPendingProviderOAuth()

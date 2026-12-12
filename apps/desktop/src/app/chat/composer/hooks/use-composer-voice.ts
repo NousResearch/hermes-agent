@@ -13,14 +13,19 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { isLiveEngineMode, LIVE_ENGINE_SIGN_IN, LIVE_ENGINE_VENDOR, type LiveEngineMode } from '@/lib/voice-live'
+import {
+  isLiveEngineMode,
+  LIVE_ENGINE_SIGN_IN,
+  LIVE_ENGINE_VENDOR,
+  type LiveAuthFallback,
+  type LiveEngineMode
+} from '@/lib/voice-live'
 import { isVoiceAsideNote, voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import { $todosBySession } from '@/store/todos'
 import {
@@ -29,7 +34,8 @@ import {
   configuredVoiceChatMode,
   engineStatusFor,
   refreshVoiceLiveStatus,
-  selectedVoiceChatMode
+  selectedVoiceChatMode,
+  setLiveEngineAuth
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
@@ -41,7 +47,7 @@ import type { ComposerTarget } from '../focus'
 import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
-import { engineKeyRoute, engineShortName } from '../voice-engine-rows'
+import { engineKeyRoute, engineShortName, signInForLiveEngine } from '../voice-engine-rows'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -325,7 +331,7 @@ export function useComposerVoice({
     const status = $voiceLiveStatus.get()
 
     if (configuredVoiceChatMode(status) !== 'auto') {
-      return false
+      return reportRefusedSubscription(error, refused)
     }
 
     autoRefusedRef.current = [...autoRefusedRef.current, refused]
@@ -346,6 +352,57 @@ export function useComposerVoice({
     return true
   }
 
+  /** A chosen engine whose call went to the subscription and was refused (allowance used up, or
+   *  voice not in the plan): say so in the user's words and offer the API key, switching this
+   *  engine to it in one click when a key exists. Anything else keeps the hook's own toast. */
+  const reportRefusedSubscription = (error: unknown, refused: LiveEngineMode): boolean => {
+    const engine = engineStatusFor($voiceLiveStatus.get(), refused)
+    const signIn = LIVE_ENGINE_SIGN_IN[refused]
+
+    if (!signIn || !engine?.credentials?.subscription || engine.auth === 'api_key') {
+      return false
+    }
+
+    const hasKey = engine.credentials.apiKey
+    notify({
+      action: hasKey
+        ? {
+            label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
+            onClick: () => void setLiveEngineAuth(refused, 'api_key').catch(err => notifyError(err, t.composer.voiceEngineChangeFailed))
+          }
+        : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      detail: error instanceof Error ? error.message : undefined,
+      id: 'voice-subscription-refused',
+      kind: 'warning',
+      message: t.notifications.voice.subscriptionRefused(
+        engineShortName(t.composer, refused),
+        signIn.plan,
+        LIVE_ENGINE_VENDOR[refused],
+        hasKey
+      )
+    })
+    setVoiceConversationActive(false)
+
+    return true
+  }
+
+  /** The call is up, but on the API key: the plan refused it or its allowance ran out. Say so once. */
+  const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
+    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+    if (!signIn) {
+      return
+    }
+
+    const copy = fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
+    notify({
+      detail: fallback.detail || undefined,
+      id: 'voice-auth-fallback',
+      kind: 'warning',
+      message: copy(engineShortName(t.composer, mode), signIn.plan, LIVE_ENGINE_VENDOR[mode])
+    })
+  }
+
   const liveConversation = useVoiceLiveConversation({
     turnProgress,
     voicePrompts,
@@ -354,6 +411,7 @@ export function useComposerVoice({
     consumePendingResponse,
     enabled: voiceConversationActive && activeLiveMode !== null,
     mode: activeLiveMode ?? 'gpt-live',
+    onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
@@ -390,7 +448,7 @@ export function useComposerVoice({
           ...(signIn && {
             action: {
               label: t.composer.voiceEngineSignIn(signIn.account),
-              onClick: () => startManualProviderOAuth(signIn.provider)
+              onClick: () => signInForLiveEngine(signIn.provider)
             }
           })
         })

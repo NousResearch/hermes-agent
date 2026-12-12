@@ -151,7 +151,7 @@ The `x_search` toolset auto-enables whenever xAI credentials (a SuperGrok / X Pr
 :::
 
 :::note[Grok Voice in the desktop voice chat]
-The desktop's Grok Voice engine (`voice.voice_chat_mode: grok-live`) mints its short-lived realtime token with your SuperGrok / X Premium+ sign-in, so no API key is needed. `voice.grok_live.api_key` overrides it; with both a sign-in and `XAI_API_KEY`, the sign-in is used first and the key only when xAI refuses the sign-in for realtime voice.
+The desktop's Grok Voice engine (`voice.voice_chat_mode: grok-live`) mints its short-lived realtime token with your SuperGrok / X Premium+ sign-in, so no API key is needed. With both a sign-in and an xAI API key (`XAI_API_KEY` or `voice.grok_live.api_key`), `voice.grok_live.auth: auto` (the default) uses the sign-in first and the key only when xAI refuses the sign-in or its allowance is used up; `subscription` and `api_key` pin one of them. See [Subscription or API key](../user-guide/features/voice-mode.md#subscription-or-api-key).
 :::
 
 ### Models

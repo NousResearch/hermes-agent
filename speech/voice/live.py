@@ -69,6 +69,7 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 # The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
 CHATGPT_LIVE_MODEL = "gpt-live-1-codex"
+WIRE_FRAMELESS = "frameless"  # data-channel dialect of the ChatGPT-subscription lane
 CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 _SDP_ANSWER_LIMIT = 256 * 1024
@@ -185,8 +186,12 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list])
         location = str(resp.headers.get("Location") or "")
     if not answer.startswith("v=0") or len(answer) > _SDP_ANSWER_LIMIT:
         raise RuntimeError("GPT-Live session creation failed: the ChatGPT call returned no SDP answer")
+    # ``wire``: the ChatGPT lane speaks Codex's frameless data-channel dialect, not the public
+    # Live one (``session.context.append`` / ``delegation.context.append`` /
+    # ``input_audio.pause|resume`` instead of ``session.{thinking,commentary,instructions}.append`` /
+    # ``session.input_audio.mute|unmute``), so the renderer translates what it sends.
     return {"session": {"id": location.rstrip("/").rsplit("/", 1)[-1] or call_id},
-            "transport": {"type": "webrtc", "sdp": answer}}
+            "transport": {"type": "webrtc", "sdp": answer}, "wire": WIRE_FRAMELESS}
 
 
 def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:

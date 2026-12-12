@@ -360,6 +360,76 @@ function appendText(content: string): string {
   return content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
 }
 
+/** The data-channel dialect a GPT-Live call speaks. `live` is the public Live API
+ *  (`/v1/live/sessions`); `frameless` is Codex's, which the ChatGPT-subscription lane
+ *  (`gpt-live-1-codex`) runs and which rejects the public `session.*.append` events
+ *  ("Invalid value … Supported values are: … 'session.context.append' …"). */
+export type LiveWire = 'frameless' | 'live'
+
+/** Codex caps one frameless context append at 500 UTF-8 bytes. */
+const FRAMELESS_APPEND_MAX_BYTES = 500
+
+function framelessChunks(text: string): string[] {
+  const encoder = new TextEncoder()
+  const chunks: string[] = []
+  let current = ''
+  let bytes = 0
+
+  for (const char of text) {
+    const size = encoder.encode(char).length
+
+    if (bytes + size > FRAMELESS_APPEND_MAX_BYTES && current) {
+      chunks.push(current)
+      current = ''
+      bytes = 0
+    }
+
+    current += char
+    bytes += size
+  }
+
+  if (current) {
+    chunks.push(current)
+  }
+
+  return chunks
+}
+
+/** Map one public-Live client event onto the frameless dialect (Codex
+ *  `codex-rs/codex-api/src/endpoint/realtime_websocket/protocol.rs`): thinking and
+ *  instructions become quiet `commentary`-channel context, commentary becomes `speakable`
+ *  context, a delegation id routes to `delegation.context.append`, mute/unmute become
+ *  `input_audio.pause|resume`. Everything else (e.g. `session.close`) passes through. */
+export function toFramelessWire(event: Record<string, unknown>): Array<Record<string, unknown>> {
+  const type = event.type
+
+  if (type === 'session.input_audio.mute' || type === 'session.input_audio.unmute') {
+    return [{ type: type === 'session.input_audio.mute' ? 'input_audio.pause' : 'input_audio.resume' }]
+  }
+
+  const channel =
+    type === 'session.commentary.append'
+      ? 'speakable'
+      : type === 'session.thinking.append' || type === 'session.instructions.append'
+        ? 'commentary'
+        : null
+
+  if (!channel) {
+    return [event]
+  }
+
+  const text = typeof event.content === 'string' ? event.content : ''
+  const delegationId = typeof event.delegation_id === 'string' && event.delegation_id ? event.delegation_id : null
+
+  return framelessChunks(text).map(chunk => ({
+    channel,
+    content: [{ text: chunk, type: 'input_text' }],
+    ...(delegationId
+      ? { delegation_item_id: delegationId, type: 'delegation.context.append' }
+      : { type: 'session.context.append' })
+  }))
+}
+
 /** Split a reply into append-sized chunks on sentence boundaries. */
 export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): string[] {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -483,6 +553,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private started = false
   /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
+  private wire: LiveWire = 'live'
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
@@ -550,7 +621,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       return false
     }
 
-    this.events.send(JSON.stringify(event))
+    for (const frame of this.wire === 'frameless' ? toFramelessWire(event) : [event]) {
+      this.events.send(JSON.stringify(frame))
+    }
 
     return true
   }
@@ -648,6 +721,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       ok: boolean
       session?: { id: string }
       transport?: { sdp: string; type: string }
+      wire?: string
     }>({
       ...ownerScoped(this.owner ?? undefined),
       body: { engine: 'gpt-live', history, sdp },
@@ -666,6 +740,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     this.sessionId = response.session?.id ?? null
     this.greeting = response.greeting?.trim() ?? ''
+    this.wire = response.wire === 'frameless' ? 'frameless' : 'live'
     const fallback = parseAuthFallback(response.auth_fallback)
 
     if (fallback) {

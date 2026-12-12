@@ -427,6 +427,46 @@ class TestInstall:
 
 class TestUpdate:
 
+    def test_update_default_distribution_preserves_root_profile(self, profile_env):
+        root = profile_env / ".hermes"
+        staged = profile_env / "upstream"
+        staged.mkdir()
+        write_manifest(staged, DistributionManifest(
+            name="upstream", version="2", distribution_owned=["SOUL.md", "config.yaml"],
+        ))
+        (staged / "SOUL.md").write_text("new persona")
+        (staged / "config.yaml").write_text("upstream: true")
+        write_manifest(root, DistributionManifest(name="default", version="1", source=str(staged)))
+        (root / "SOUL.md").write_text("old persona")
+        (root / "config.yaml").write_text("personal: true")
+
+        plan = update_distribution("default")
+
+        assert plan.target_dir == root
+        assert (root / "SOUL.md").read_text() == "new persona"
+        assert (root / "config.yaml").read_text() == "personal: true"
+        manifest = read_manifest(root)
+        assert (manifest.name, manifest.version, manifest.source) == ("default", "2", str(staged))
+
+    def test_update_refuses_to_copy_root_profile_onto_itself(self, profile_env):
+        root = profile_env / ".hermes"
+        write_manifest(root, DistributionManifest(name="default", source=str(root),
+                                                   distribution_owned=["SOUL.md"]))
+        (root / "SOUL.md").write_text("keep persona")
+
+        with pytest.raises(DistributionError, match="source must be separate"):
+            update_distribution("default")
+        assert (root / "SOUL.md").read_text() == "keep persona"
+
+    def test_force_install_still_refuses_default(self, profile_env):
+        staged = profile_env / "upstream"
+        staged.mkdir()
+        write_manifest(staged, DistributionManifest(name="upstream"))
+        with pytest.raises(DistributionError, match="Cannot install a distribution as 'default'"):
+            install_distribution(str(staged), name="default", force=True)
+        assert read_manifest(profile_env / ".hermes") is None
+
+
     def test_update_and_force_install_merge_owned_dirs_per_root(self, profile_env):
         """skills/ and cron/ are containers of roots: roots the payload ships are replaced
         wholesale (retired files disappear), roots the user added survive both paths."""
@@ -506,6 +546,7 @@ class TestUpdate:
         scripts.mkdir()
         assert not _merges_per_root(scripts, ("skills", "research", "web-search", "scripts"))
 
+    @pytest.mark.require_symlinks
     def test_an_owned_category_refuses_a_symlinked_subcategory_before_writing(self, profile_env, tmp_path):
         staged, plan = self._owned_category(profile_env, "rb")
         (staged / "skills" / "research" / "papers" / "summarize").mkdir(parents=True)

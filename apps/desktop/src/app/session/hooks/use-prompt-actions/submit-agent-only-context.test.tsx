@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -113,5 +114,51 @@ describe('agent-only context from a composer middleware', () => {
       expect.objectContaining({ text: '@research check the sources', api_text: '@research check the sources' + NOTE }),
       1_800_000
     )
+  })
+
+  it('is inlined into the text once when a backend predates api_text', async () => {
+    const submits: Record<string, unknown>[] = []
+
+    // A pre-v0.23 contract refuses the unknown key before any handler runs (4000, extra="forbid").
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'prompt.submit' && params) {
+        submits.push(params)
+
+        if ('api_text' in params) {
+          throw new JsonRpcGatewayError(
+            'invalid params for prompt.submit: api_text: Extra inputs are not permitted — the client and the Hermes backend are out of sync (different versions); run `hermes update` and restart both',
+            { code: 4000 }
+          )
+        }
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    const { result } = renderHook(() => useMiddlewareSubmit(handle!.submitText))
+    await result.current.onSubmit('@research check the sources')
+
+    expect(submits.map(({ text, api_text }) => ({ text, api_text }))).toEqual([
+      { text: '@research check the sources', api_text: '@research check the sources' + NOTE },
+      { text: '@research check the sources' + NOTE, api_text: undefined }
+    ])
+
+    submits.length = 0
+    await runRewindSubmit(
+      requestGateway,
+      RUNTIME_SESSION_ID,
+      '@research check the sources',
+      undefined,
+      undefined,
+      false
+    )
+
+    expect(submits.at(-1)).toMatchObject({ text: '@research check the sources' + NOTE })
+    expect(submits.at(-1)).not.toHaveProperty('api_text')
   })
 })

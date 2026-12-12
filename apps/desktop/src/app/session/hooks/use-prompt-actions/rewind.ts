@@ -41,6 +41,7 @@ import {
   isSessionNotFoundError,
   isVisibleUserMessage,
   readImageForRemoteAttach,
+  submitWithAgentNoteFallback,
   visibleUserIndexAtOrdinal,
   visibleUserMessageIndices,
   visibleUserOrdinal,
@@ -578,7 +579,9 @@ export async function runRewindSubmit(
       }
 
       try {
-        return await requestGateway<PromptSubmitResult>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+        return await submitWithAgentNoteFallback(params, sent =>
+          requestGateway<PromptSubmitResult>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+        )
       } catch (error) {
         // Desktop and backend can update independently. A 4000 naming one of
         // these fields is contract admission (the handler never ran), so the

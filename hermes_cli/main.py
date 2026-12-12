@@ -351,6 +351,7 @@ _startup_fast.ensure_project_root_on_path()
 # Set only when -p/--profile was on argv. Sticky active_profile must not count:
 # `hermes desktop` with no flag must not overwrite Desktop's stored profile.
 _explicit_cli_profile: str | None = None
+_hermes_home_env_pin: bool = False  # HERMES_HOME named a profile dir; a sticky profile rewrites it too.
 
 
 def _resolve_sudo_user_profile_env(name: str) -> str | None:
@@ -434,8 +435,8 @@ def explicit_cli_profile() -> str | None:
 
 def _apply_profile_override() -> None:
     """Pre-parse --profile/-p and set HERMES_HOME before imports."""
-    global _explicit_cli_profile
-    _explicit_cli_profile = None
+    global _explicit_cli_profile, _hermes_home_env_pin
+    _explicit_cli_profile, _hermes_home_env_pin = None, False
     argv = sys.argv[1:]
     from hermes_cli._parser import scan_profile_flag
 
@@ -451,6 +452,7 @@ def _apply_profile_override() -> None:
     hermes_home_env = os.environ.get("HERMES_HOME", "")
     if (profile_name is None and hermes_home_env
             and profile_layout_root(Path(hermes_home_env)) != Path(hermes_home_env)):
+        _hermes_home_env_pin = True
         return
 
     if (profile_name is None and not _under_gateway_supervisor(argv)
@@ -1137,11 +1139,9 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     last_id = _resolve_last_session(source="tui" if use_tui else "cli")
     if not last_id and use_tui:
         last_id = _resolve_last_session(source="cli")
-    hermes_home_env = os.environ.get("HERMES_HOME", "")
     refuse_foreign_workspace(
         last_id, _resolve_workspace_key(), get_hermes_home(), ("tui", "cli") if use_tui else ("cli",),
-        pinned=_explicit_cli_profile is not None
-        or bool(hermes_home_env) and Path(hermes_home_env).parent.name == "profiles",
+        pinned=_explicit_cli_profile is not None or _hermes_home_env_pin,
     )
     return last_id
 

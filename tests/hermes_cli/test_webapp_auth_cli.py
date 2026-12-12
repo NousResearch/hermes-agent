@@ -696,3 +696,17 @@ class TestAuthHintMessages:
         assert "hermes webapp register" in note
         assert "hermes webapp password" in note
         assert "hermes dashboard password" not in note
+
+    def test_no_auth_provider_message_reads_skip_reasons_from_registry(self, monkeypatch):
+        from hermes_cli import web_server
+        from hermes_cli.dashboard_auth.registry import clear_providers, record_skip_reason
+
+        clear_providers()
+        try:
+            record_skip_reason("nous", "client_id missing")
+            msg = web_server._no_auth_provider_message("0.0.0.0")
+            assert "• nous: client_id missing" in msg
+            record_skip_reason("nous", "")
+            assert "• nous: client_id missing" not in web_server._no_auth_provider_message("0.0.0.0")
+        finally:
+            clear_providers()

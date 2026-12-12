@@ -231,12 +231,19 @@ async def _send_matrix_via_adapter(pconfig, chat_id, message, media_files=None, 
     if live_adapter is not None:
         # Owned by the gateway — must NOT be disconnected (return before the ephemeral ``finally``).
         return await _matrix_send_core(live_adapter, chat_id, message, media_files, metadata)
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import _ensure_plugins_discovered
+
+    _ensure_plugins_discovered()
+    entry = platform_registry.get(Platform.MATRIX.value)
+    if entry is None or (entry.check_fn is not None and not entry.check_fn()):
+        return {"error": "Matrix dependencies not installed. Run: "
+                f"{install_hint('matrix')}"}
     try:
-        from plugins.platforms.matrix.adapter import MatrixAdapter
+        adapter = entry.adapter_factory(pconfig)
     except ImportError:
         return {"error": "Matrix dependencies not installed. Run: "
                 f"{install_hint('matrix')}"}
-    adapter = MatrixAdapter(pconfig)
     try:
         if not await adapter.connect():
             return _error("Matrix connect failed")

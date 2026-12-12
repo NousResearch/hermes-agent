@@ -228,17 +228,10 @@ class TestCloudProviderCachePolicy:
             "hermes_cli.config_effective.load_user_config_effective",
             lambda: {"browser": {}},
         )
+        monkeypatch.setattr("browser.session_cloud._ensure_browser_plugins_loaded", lambda: None)
 
-        bu_unconfigured = Mock()
-        bu_unconfigured.is_available.return_value = False
-        bb_unconfigured = Mock()
-        bb_unconfigured.is_available.return_value = False
-        monkeypatch.setattr(
-            "plugins.browser.browser_use.provider.BrowserUseBrowserProvider", lambda: bu_unconfigured
-        )
-        monkeypatch.setattr(
-            "plugins.browser.browserbase.provider.BrowserbaseBrowserProvider", lambda: bb_unconfigured
-        )
+        state = {"provider": None}
+        monkeypatch.setattr("agent.browser_registry._resolve", lambda configured: state["provider"])
 
         assert bs_cloud.get_cloud_provider() is None
         assert _resolution_cached() is False
@@ -246,7 +239,7 @@ class TestCloudProviderCachePolicy:
         # Credentials self-heal — next call must retry and pick up the provider.
         healed = Mock(name="healed-provider")
         healed.is_available.return_value = True
-        monkeypatch.setattr("plugins.browser.browser_use.provider.BrowserUseBrowserProvider", lambda: healed)
+        state["provider"] = healed
 
         assert bs_cloud.get_cloud_provider() is healed
         assert _resolution_cached() is True

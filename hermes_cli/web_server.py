@@ -913,10 +913,10 @@ def _no_auth_provider_message(host: str) -> str:
     """
     skip_reasons: list[str] = []
     try:
-        from plugins.dashboard_auth import nous as _nous_plugin
+        from hermes_cli.dashboard_auth.registry import list_skip_reasons
 
-        if _nous_plugin.LAST_SKIP_REASON:
-            skip_reasons.append(f"  • nous: {_nous_plugin.LAST_SKIP_REASON}")
+        for name, reason in list_skip_reasons().items():
+            skip_reasons.append(f"  • {name}: {reason}")
     except Exception:
         pass
 

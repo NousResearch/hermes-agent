@@ -12,6 +12,7 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
+from agent import browser_registry
 from agent.browser_provider import BrowserProvider
 from hermes_constants import get_hermes_home_override, hermes_home_key
 from tools.tool_backend_helpers import normalize_browser_cloud_provider
@@ -195,17 +196,12 @@ def _instantiate_explicit_provider(provider_key: str) -> Optional[BrowserProvide
 def _autodetect_provider() -> Optional[BrowserProvider]:
     """Browser Use, then Browserbase, from credentials; never raises. Third-party plugins are only reachable
     through an explicit ``browser.cloud_provider``."""
-    # Late import: a core tool must not execute bundled plugin code before a session is resolved.
-    from plugins.browser.browser_use.provider import BrowserUseBrowserProvider
-    from plugins.browser.browserbase.provider import BrowserbaseBrowserProvider
     try:
-        for cls in (BrowserUseBrowserProvider, BrowserbaseBrowserProvider):
-            provider = cls()
-            if provider.is_available():
-                return provider
+        _ensure_browser_plugins_loaded()
+        return browser_registry._resolve(None)
     except Exception:  # health: allow BLE001 -- auto-detect must never poison the cache
         logger.debug("Cloud provider auto-detect failed", exc_info=True)
-    return None
+        return None
 
 
 def _resolve_provider_uncached() -> tuple[Optional[BrowserProvider], bool]:

@@ -658,8 +658,9 @@ class TestMatrixMediaLiveAdapterReuse:
         with patch(
             "gateway.run._gateway_runner_ref",
             return_value=fake_runner,
-        ), patch.dict(
-            sys.modules, {"plugins.platforms.matrix.adapter": SimpleNamespace()}
+        ), patch(
+            "gateway.platform_registry.platform_registry.get",
+            side_effect=AssertionError("ephemeral fallback should not be consulted"),
         ):
             result = asyncio.run(
                 _send_matrix_via_adapter(
@@ -705,11 +706,15 @@ class TestMatrixMediaLiveAdapterReuse:
             async def disconnect(self):
                 calls.append(("disconnect",))
 
-        fake_module = SimpleNamespace(MatrixAdapter=EphemeralAdapter)
+        fake_entry = SimpleNamespace(adapter_factory=EphemeralAdapter, check_fn=lambda: True)
 
         with patch(
             "gateway.run._gateway_runner_ref", return_value=None
-        ), patch.dict(sys.modules, {"plugins.platforms.matrix.adapter": fake_module}):
+        ), patch(
+            "hermes_cli.plugins._ensure_plugins_discovered", return_value=None
+        ), patch(
+            "gateway.platform_registry.platform_registry.get", return_value=fake_entry
+        ):
             result = asyncio.run(
                 _send_matrix_via_adapter(
                     SimpleNamespace(enabled=True, token="tok", extra={}),

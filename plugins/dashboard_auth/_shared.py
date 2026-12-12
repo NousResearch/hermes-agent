@@ -1,7 +1,8 @@
 """Helpers shared by the bundled dashboard-auth providers.
 
-Each provider module keeps its own ``logger`` / ``LAST_SKIP_REASON`` (the gate reads
-those by module) and its ``register(ctx)``; the config/env resolution, skip/register
+Each provider module keeps its own ``logger`` / ``LAST_SKIP_REASON`` and its ``register(ctx)``;
+skip reasons are also recorded on ``hermes_cli.dashboard_auth.registry`` so the auth gate reads
+them without importing specific provider modules. Config/env resolution, skip/register
 bookkeeping, PKCE login start, token-endpoint exchange and JWT verification live here.
 """
 
@@ -23,6 +24,7 @@ import httpx
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
     classify_jwks_lookup_error)
+from hermes_cli.dashboard_auth.registry import record_skip_reason
 
 _log = logging.getLogger(__name__)
 
@@ -160,17 +162,21 @@ def register_provider(
     ``SkipRegistration`` (logged at its level) or construction raised ``ValueError`` /
     ``ProviderError`` (logged as a warning). Callers store the reason in ``LAST_SKIP_REASON``.
     """
+    provider_name = getattr(provider_cls, "name", tag)
     try:
         kwargs = settings()
         provider = provider_cls(**kwargs)
     except SkipRegistration as skip:
         getattr(logger, skip.level)("%s: %s", tag, skip.reason)
+        record_skip_reason(provider_name, skip.reason)
         return None, skip.reason
     except (ValueError, ProviderError) as exc:
         reason = f"{provider_cls.__name__} construction failed: {exc}"
         logger.warning("%s: %s", tag, reason)
+        record_skip_reason(provider_name, reason)
         return None, reason
     ctx.register_dashboard_auth_provider(provider)
+    record_skip_reason(provider_name, "")
     return kwargs, ""
 
 

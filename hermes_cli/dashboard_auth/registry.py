@@ -23,10 +23,29 @@ _registry: ProviderRegistry[DashboardAuthProvider] = ProviderRegistry(
 # contract, so only the storage and the snapshot/restore pair come from the shared engine.
 _providers = _registry._providers
 _scoped_providers = _registry._scoped_providers
+_skip_reasons: dict[str, dict[str, str]] = {}
 _lock = _registry._lock
 _target = _registry._target
 snapshot_registration = _registry.snapshot_registration
 restore_registration = _registry.restore_registration
+
+
+def record_skip_reason(name: str, reason: str, *, scope: Optional[str] = None) -> None:
+    """Record why a dashboard-auth plugin declined registration, or clear it when ``reason`` is empty."""
+    key = hermes_home_key(scope)
+    with _lock:
+        reasons = _skip_reasons.setdefault(key, {})
+        if reason:
+            reasons[name] = reason
+        else:
+            reasons.pop(name, None)
+
+
+def list_skip_reasons(*, scope: Optional[str] = None) -> dict[str, str]:
+    """Recorded provider skip reasons for ``scope``, in registration-attempt order."""
+    key = hermes_home_key(scope)
+    with _lock:
+        return dict(_skip_reasons.get(key, {}))
 
 
 def _merged(scope: Optional[str] = None) -> dict[str, DashboardAuthProvider]:
@@ -50,6 +69,7 @@ def register_provider(provider: DashboardAuthProvider, *, scope: Optional[str] =
         if provider.name in effective:
             raise ValueError(f"dashboard-auth provider already registered: {provider.name!r}")
         target[provider.name] = provider
+        _skip_reasons.get(hermes_home_key(scope), {}).pop(provider.name, None)
     _log_registered("provider ", provider)
 
 
@@ -111,4 +131,8 @@ def unregister_global_provider(name: str, provider: DashboardAuthProvider) -> bo
     return False
 
 
-clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations.
+def clear_providers() -> None:
+    """Test-only: drop all registrations and recorded skip reasons."""
+    _registry.reset_for_tests()
+    with _lock:
+        _skip_reasons.clear()

@@ -379,32 +379,35 @@ class CredentialPoolSelectionMixin:
             self._persist(  # ty: ignore[missing-attribute]
                 removed_ids=removed_ids, preserve_disk_order=not reordered and self._store_seen is None)
 
-    def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
-        entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+    def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+               as_called: AsCalled = None) -> Optional[PooledCredential]:
+        # ``as_called``: the same endpoint comparison ``choose``/``commit`` accept, so a
+        # counted pick with token refresh can rank rows by a caller-defined endpoint equivalence.
+        entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url, as_called=as_called)
         if pending_refresh:
             self._refresh_pending_entries(pending_refresh)
             # Re-select now that the refreshed entries are back in the pool.
             if entry is None:
-                entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+                entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url, as_called=as_called)
         if entry is not None:
             self._unmatched_rotation_streak = 0
         return entry
 
     def _select_under_lock(
-        self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+        self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None, as_called: AsCalled = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         with self._lock:
             if self._store_seen is None:
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+                return self._select_unlocked(model=model, endpoint_url=endpoint_url, as_called=as_called)
             # Refresh due tokens first (network, outside the store lock), then pick and record the pick
             # in one store transaction, so runtimes resolving at once each see the others' uses.
             self._available_entries(clear_expired=True, refresh=True, model=model)
             with self._store_synced(counters=True):
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+                return self._select_unlocked(model=model, endpoint_url=endpoint_url, as_called=as_called)
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
-        endpoint_url: Optional[str] = None,
+        endpoint_url: Optional[str] = None, as_called: AsCalled = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         """Select the best available entry; returns ``(entry, pending_refresh)``.
 
@@ -412,7 +415,7 @@ class CredentialPoolSelectionMixin:
         not going to serve a request (a forced-refresh target lookup).
         """
         available, pending_refresh = self._available_entries(clear_expired=True, refresh=refresh, model=model)
-        available = _serving(available, endpoint_url)
+        available = _serving(available, endpoint_url, as_called)
         if not available:
             self._current_id = None
             self._log_no_available_entries()

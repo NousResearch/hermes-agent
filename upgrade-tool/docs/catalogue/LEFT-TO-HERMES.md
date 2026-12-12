@@ -176,7 +176,7 @@
 | F04 | Damaged index or orphan shadows | safe rebuild and healthy source | BLOCKS | Z knows inline and modern detach, stale rebuild and doctor paths. |
 | F05 | Native bigram rebuild | compatible release binary | LOST | 0.23.1 retires C entirely. |
 | F06 | Unfinishable search cursor or trash collision | repairable frontier or free destination | BLOCKS | Explicit optimizer can recognize interrupted work, but malformed progress or collision cannot be assumed recoverable. |
-| O01 | Response body eviction | real retention pressure | STILL-WORKS | LRU, malformed-body recovery, settled-count and late-observer cleanup use existing bodies after schema. |
+| O01 | Response body eviction | real retention pressure | STILL-WORKS | Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
 | O02 | Unsettled response identity | actual terminal proof | STILL-WORKS-IF | Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | actual owner, ACK and clock | STILL-WORKS | After ADD defaults legacy owners remain readable. |
 | O04 | Verification ledger | enabled and permitted host | STILL-WORKS-IF | Keep gated store or absence. |
@@ -231,6 +231,10 @@ Evidence: `v1.0.2:hermes_cli/config_backups.py:46` · `v1.0.2:hermes_cli/config_
 Explicit restore and failed boot migration use actual images; no generic newest-image rollback. Protected-model already uses the same-run preimage, not this retention job.
 
 Evidence: `v1.0.2:hermes_cli/backup.py:1133` · `v1.0.2:hermes_cli/backup.py:1422` · `v1.0.2:hermes_cli/post_update.py:105`.
+
+**Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
+
+**O01:** Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. No new notice or input problem.
 
 ### C04 — xAI retirement
 
@@ -1746,7 +1750,7 @@ Evidence: `v1.0.2:persistence/sqlite/admin/_maintenance.py:180` · `v1.0.2:persi
 
 **STILL-WORKS** · `other-stores.md:239` · F+ · gateway / first applicable home or store open. Needs: real retention pressure.
 
-LRU, malformed-body recovery, settled-count and late-observer cleanup use existing bodies after schema. No conversion assumes eviction.
+Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores.
 
 Evidence: `v1.0.2:gateway/platforms/api_server_response_store.py:127` · `v1.0.2:gateway/platforms/api_server_response_store.py:201` · `v1.0.2:gateway/platforms/api_server_response_store.py:128` · `v1.0.2:gateway/platforms/api_server_response_store.py:215`.
 
@@ -2065,7 +2069,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | A23 | Google Chat user identity | Retry: identified account. Preserve unowned token at legacy path. |
 | A25 | Webhook subscriptions | Use: Core webhook loads persisted subscriptions on real use. |
 | A26 | Extracted adapter grants | Manual: Verify preserved subscription and account files in the original integration; reauthorize if required. |
-| O01 | Response body eviction | Use: LRU, malformed-body recovery, settled-count and late-observer cleanup use existing bodies after schema. |
+| O01 | Response body eviction | Use: Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
 | O02 | Unsettled response identity | Retry: actual terminal proof. Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | Use: After ADD defaults legacy owners remain readable. |
 | O05 | Discord recovery | Use: Old scan cursors and messages are inputs to real recovery, not an instruction to fetch. |
@@ -2287,7 +2291,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | A23 | Google Chat user identity | Retry: identified account. Preserve unowned token at legacy path. |
 | A25 | Webhook subscriptions | Use: Core webhook loads persisted subscriptions on real use. |
 | A26 | Extracted adapter grants | Manual: Verify preserved subscription and account files in the original integration; reauthorize if required. |
-| O01 | Response body eviction | Use: LRU, malformed-body recovery, settled-count and late-observer cleanup use existing bodies after schema. |
+| O01 | Response body eviction | Use: Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
 | O02 | Unsettled response identity | Retry: actual terminal proof. Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | Use: After ADD defaults legacy owners remain readable. |
 | O05 | Discord recovery | Use: Old scan cursors and messages are inputs to real recovery, not an instruction to fetch. |

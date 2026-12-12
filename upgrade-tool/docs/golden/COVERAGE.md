@@ -210,7 +210,7 @@ Seed provenance: seed.py + seed3.py release writers for config baseline, named p
 |telegram-topics-v2|0.20.1|NO|no pre-floor legacy shape verified after source release settlement|
 |telegram-topics-v3|0.21.1|YES|0.21.0/0.21.0 : state.db :: state_meta.telegram_dm_topic_schema_version=2 (marker only)|
 |vault-file-key-mode|0.21.2|NO|no vault file key|
-|verification-schema|0.20.1|YES|0.20.0/0.20.0 : verification_evidence.db :: verification_events (existing schema opener, not necessarily drift)|
+|verification-schema|0.20.1|YES|Rich root and profile: forced ledger opener, not idle start. The opener commits a `REPLACE` of the same version-1 `meta` stamp on every open, which can advance its rowid without changing logical rows (`v2026.8.13:agent/verification_evidence.py:146–150`; `v1.0.2` same file `:149–156`). Rich source/target files therefore differ physically; fresh lineages have no ledger at either stage.|
 
 ## Accounting
 

@@ -22,6 +22,10 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
 |Total|12|11|24|31|42|19|||
 
+**Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
+
+**O01:** Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. No new notice or input problem.
+
 ## Silent no-write slots: long jumps
 
 |ID|What remains on the final release|

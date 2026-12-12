@@ -69,7 +69,7 @@ Datum: fixed config.yaml
 ### Pass `protected-model`
 Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
-**Trigger:** update snapshot restore. Read only attributable pre-update snapshot, after all config passes; never select newest arbitrary backup.
+**Trigger:** update snapshot restore. Read only attributable pre-update snapshot, after all config passes; never select newest arbitrary backup. Snapshot creation is separate and pending in WRITERS §2.
 
 **Operations / exact per-variant input, side effects and termination:** [config-model-snapshot-restore](config.md#config-model-snapshot-restore).
 
@@ -321,7 +321,7 @@ Datum: fixed state.db
 ### Pass `responses-open`
 Datum: fixed response_store.db
 **each-home** · sqlite connection · response_store.db  
-**Trigger:** API responses store open. Read terminal admissions/tombstones in same-home state.db AFTER schema, replay before admission repair. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action.
+**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no response-store constructor writes and no API payload sweep. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement, not on all existing stores.
 
 **Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement).
 
@@ -339,7 +339,7 @@ Datum: fixed runs_idempotency.db
 ### Pass `verification-open`
 Datum: fixed verification_evidence.db
 **each-home** · sqlite connection · verification_evidence.db  
-**Trigger:** verification evidence ledger open. An idle start alone does not create this family.
+**Trigger:** Class (b), permitted live evidence/status use only. No offline open or mutation and no idle seed. Generic updater snapshot copy of an existing ledger is a separate, unassigned operation (WRITERS §2).
 
 **Operations / exact per-variant input, side effects and termination:** [verification-schema](other-stores.md#verification-schema).
 
@@ -1468,7 +1468,7 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.21.7..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/platforms/api_server_run_idempotency.py:RunIdempotencyStore.__init__(self, db_path: str | None=None)`; not authorization to call the enclosing service. `v0.21.7:gateway/platforms/api_server_run_idempotency.py:65`; `v1.0.2:gateway/platforms/api_server_run_idempotency.py:69`
 
 ### verification-open
-- **0.20.1..1.0.2** — VERIFIED BY READING: `agent/verification_evidence.py:_ensure_schema(conn)`; return without starting its surface `v2026.8.13:agent/verification_evidence.py:101`; `v1.0.2:agent/verification_evidence.py:149`
+- **0.20.1..1.0.2** — No offline recipe. A permitted live request reaches `agent/verification_evidence.py:_ensure_schema(conn)`; the forced reference open is not idle startup `v2026.8.13:agent/verification_evidence.py:101`; `v1.0.2:agent/verification_evidence.py:149`
 
 ### discord-open
 - **0.20.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `plugins/platforms/discord/recovery.py:DiscordRecoveryStore._initialize(self, conn: sqlite3.Connection)`; not authorization to call the enclosing service. `v2026.8.13:plugins/platforms/discord/recovery.py:55`; `v1.0.2:plugins/platforms/discord/recovery.py:53`

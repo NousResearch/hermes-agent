@@ -1,0 +1,458 @@
+"""GPT-6.3 Astra Persistent mode (dual protocol), max preservation (-900k parity), and zero Ultrafast."""
+
+from __future__ import annotations
+
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+
+
+def _chatgpt_oauth_token(account: str = "acct-63") -> str:
+    enc = lambda obj: base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+    return f"{enc({'alg': 'RS256'})}.{enc({'https://api.openai.com/auth': {'chatgpt_account_id': account}})}.sig"
+
+
+CODEX_URL = "https://chatgpt.com/backend-api/codex"
+PUBLIC_OPENAI_URLS = (
+    "https://api.openai.com/v1",
+    "https://us.api.openai.com/v1",
+    "https://eu.api.openai.com/v1",
+)
+ASTRA63_VARIANTS = ("gpt-6.3-astra", "gpt-6.3-astra-900k")
+
+
+class TestAstra63MaxAnd900kParity:
+    @pytest.mark.parametrize("model", [
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-900k",
+        "openai/gpt-6.3-astra",
+        "openai-codex/gpt-6.3-astra",
+        "openai-codex/gpt-6.3-astra-900k",
+    ])
+    def test_effort_vocabulary_preserves_max_and_excludes_none(self, model):
+        from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, clamp_effort, codex_supported_efforts
+
+        supported = codex_supported_efforts(model)
+        assert supported is CODEX_ASTRA_EFFORTS
+        assert clamp_effort("max", supported) == "max"
+        assert clamp_effort("ultra", supported) == "max"
+        assert clamp_effort("none", supported) == "low"
+        assert clamp_effort("minimal", supported) == "low"
+
+    @pytest.mark.parametrize("model", ASTRA63_VARIANTS)
+    def test_final_responses_payload_preserves_max_on_codex_oauth(self, model):
+        from agent.reasoning_effort import session_effort_wire
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        wire_label = session_effort_wire("max", "openai-codex", model, "codex_responses", CODEX_URL)
+        params = transport.build_kwargs(
+            model,
+            [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "test"}],
+            provider="openai-codex",
+            base_url=CODEX_URL,
+            is_codex_backend=True,
+            reasoning_config={"enabled": True, "effort": "max"},
+            request_overrides={"service_tier": "priority", "temperature": 0.7, "logprobs": True},
+        )
+        wire = transport.preflight_kwargs(params, sanitize_harmony_tokens=True)
+
+        assert wire["model"] == "gpt-6.3-astra"
+        assert wire["reasoning"]["effort"] == wire_label == "max"
+        assert wire["service_tier"] == "priority"
+        assert "temperature" not in wire
+        assert "logprobs" not in wire
+        assert "instructions" not in wire
+        assert wire["input"][0]["role"] == "developer"
+
+    @pytest.mark.parametrize("model", ASTRA63_VARIANTS)
+    @pytest.mark.parametrize("base_url", PUBLIC_OPENAI_URLS)
+    def test_final_responses_payload_preserves_max_on_public_openai_api(self, model, base_url):
+        from agent.reasoning_effort import session_effort_wire
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        wire_label = session_effort_wire("max", "openai-api", model, "codex_responses", base_url)
+        params = transport.build_kwargs(
+            model,
+            [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "test"}],
+            provider="openai-api",
+            base_url=base_url,
+            is_codex_backend=False,
+            reasoning_config={"enabled": True, "effort": "max"},
+            request_overrides={"service_tier": "priority", "temperature": 0.4},
+        )
+        wire = transport.preflight_kwargs(params, sanitize_harmony_tokens=True)
+
+        assert wire["model"] == "gpt-6.3-astra"
+        assert wire["reasoning"]["effort"] == wire_label == "max"
+        assert wire["service_tier"] == "priority"
+        assert "temperature" not in wire
+
+    def test_900k_variant_matches_base_wire_payload_and_context_windows(self, monkeypatch, tmp_path):
+        from agent import model_metadata as metadata
+        from agent.transports.codex import ResponsesApiTransport
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert metadata.is_codex_context_variant("gpt-6.3-astra-900k")
+        assert metadata._resolve_codex_oauth_context_length_with_source("gpt-6.3-astra") == (272_000, "fallback")
+        assert metadata._resolve_codex_oauth_context_length_with_source("gpt-6.3-astra-900k") == (900_000, "fallback")
+
+        monkeypatch.setattr(metadata, "_codex_oauth_context_cache", {})
+        monkeypatch.setattr(metadata, "_codex_oauth_max_context_cache", {})
+        monkeypatch.setattr(metadata.model_metadata_http, "get", lambda *a, **k: SimpleNamespace(
+            status_code=200,
+            json=lambda: {"models": [{
+                "slug": "gpt-6.3-astra", "context_window": 272_000, "max_context_window": 872_000,
+            }]},
+        ))
+        token = _chatgpt_oauth_token("ctx")
+        assert metadata.get_model_context_length(
+            "gpt-6.3-astra", provider="openai-codex", base_url=CODEX_URL, api_key=token,
+        ) == 272_000
+        assert metadata.get_model_context_length(
+            "gpt-6.3-astra-900k", provider="openai-codex", base_url=CODEX_URL, api_key=token,
+        ) == 872_000
+
+        transport = ResponsesApiTransport()
+        msgs = [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "Hi"}]
+        for effort in ("low", "high", "max", "persistent"):
+            base_kw = transport.build_kwargs(
+                "gpt-6.3-astra", msgs, provider="openai-codex", base_url=CODEX_URL,
+                is_codex_backend=True, reasoning_config={"enabled": True, "effort": effort},
+            )
+            var_kw = transport.build_kwargs(
+                "gpt-6.3-astra-900k", msgs, provider="openai-codex", base_url=CODEX_URL,
+                is_codex_backend=True, reasoning_config={"enabled": True, "effort": effort},
+            )
+            assert transport.preflight_kwargs(var_kw, sanitize_harmony_tokens=True) == (
+                transport.preflight_kwargs(base_kw, sanitize_harmony_tokens=True)
+            )
+
+
+class TestDualProtocolPersistentMode:
+    @pytest.mark.parametrize("model", ASTRA63_VARIANTS)
+    def test_codex_oauth_maps_persistent_to_disabled_on_the_wire(self, model):
+        """Per openai/codex rust-v0.177.3, local 'persistent' maps to wire effort 'disabled'."""
+        from agent.reasoning_effort import session_effort_wire
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        assert session_effort_wire("persistent", "openai-codex", model, "codex_responses", CODEX_URL) == "persistent"
+        params = transport.build_kwargs(
+            model,
+            [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "Run long task"}],
+            tools=[],
+            provider="openai-codex",
+            base_url=CODEX_URL,
+            is_codex_backend=True,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+            request_overrides={"temperature": 0.5, "logprobs": True, "prompt_cache_retention": "24h"},
+        )
+        wire = transport.preflight_kwargs(params, sanitize_harmony_tokens=True)
+
+        assert wire["model"] == "gpt-6.3-astra"
+        assert wire["reasoning"] == {"effort": "disabled", "summary": "auto"}
+        assert "experimental" not in wire["reasoning"]
+        assert "tools" not in wire
+        assert not ({"temperature", "logprobs", "prompt_cache_retention"} & wire.keys())
+
+    @pytest.mark.parametrize("model", ASTRA63_VARIANTS)
+    @pytest.mark.parametrize("base_url", PUBLIC_OPENAI_URLS)
+    def test_public_responses_api_emits_deadline_24h_and_clock_tool(self, model, base_url):
+        """Public Responses API omits reasoning.effort, sets experimental.persistent.deadline='24h', and adds clock."""
+        from agent.reasoning_effort import session_effort_wire
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        assert session_effort_wire("persistent", "openai-api", model, "codex_responses", base_url) == "persistent"
+        client_tool = {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Look up a record",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        params = transport.build_kwargs(
+            model,
+            [{"role": "system", "content": "You are Hermes."}, {"role": "user", "content": "Solve hard task"}],
+            tools=[client_tool],
+            provider="openai-api",
+            base_url=base_url,
+            is_codex_backend=False,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+            request_overrides={"temperature": 0.5, "top_p": 0.9, "prompt_cache_retention": "24h"},
+        )
+        wire = transport.preflight_kwargs(params, sanitize_harmony_tokens=True)
+
+        assert wire["model"] == "gpt-6.3-astra"
+        assert wire["reasoning"] == {
+            "experimental": {"persistent": {"deadline": "24h"}},
+            "summary": "auto",
+        }
+        assert "effort" not in wire["reasoning"]
+        assert "context" not in wire["reasoning"]
+        assert {"type": "clock"} in wire["tools"]
+        assert sum(1 for t in wire["tools"] if t.get("type") == "clock") == 1
+        assert any(t.get("type") == "function" and t.get("name") == "lookup" for t in wire["tools"])
+        assert wire["tool_choice"] == "auto"
+        assert wire["parallel_tool_calls"] is True
+        assert not ({"temperature", "top_p", "prompt_cache_retention"} & wire.keys())
+
+    def test_public_responses_api_adds_clock_even_with_empty_tools_and_aliases_client_clock(self):
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        empty_kw = transport.build_kwargs(
+            "gpt-6.3-astra",
+            [{"role": "user", "content": "Solve"}],
+            tools=[],
+            provider="openai-api",
+            base_url="https://api.openai.com/v1",
+            is_codex_backend=False,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+        )
+        empty_wire = transport.preflight_kwargs(empty_kw)
+        assert empty_wire["tools"] == [{"type": "clock"}]
+
+        client_clock = {
+            "type": "function",
+            "function": {"name": "clock", "description": "Local clock", "parameters": {"type": "object", "properties": {}}},
+        }
+        aliased_kw = transport.build_kwargs(
+            "gpt-6.3-astra",
+            [{"role": "user", "content": "Solve"}],
+            tools=[client_clock],
+            provider="openai-api",
+            base_url="https://api.openai.com/v1",
+            is_codex_backend=False,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+        )
+        aliased_wire = transport.preflight_kwargs(aliased_kw)
+        assert {"type": "clock"} in aliased_wire["tools"]
+        assert any(t.get("type") == "function" and t.get("name") == "hermes_clock" for t in aliased_wire["tools"])
+
+        fake_resp = SimpleNamespace(
+            status="completed",
+            output=[
+                SimpleNamespace(type="clock_call", status="in_progress", id="clk_1"),
+                SimpleNamespace(
+                    type="function_call", status="completed", id="fc_1", call_id="call_1",
+                    name="hermes_clock", arguments="{}",
+                ),
+            ],
+        )
+        normalized = transport.normalize_response(fake_resp)
+        assert normalized.finish_reason == "tool_calls"
+        assert normalized.tool_calls[0].name == "clock"
+
+    def test_clock_call_item_does_not_mark_completed_response_incomplete(self):
+        from agent.codex_responses_adapter import _normalize_codex_response
+
+        fake_resp = SimpleNamespace(
+            status="completed",
+            output=[
+                SimpleNamespace(type="clock_call", status="in_progress", id="clk_1"),
+                SimpleNamespace(
+                    type="message", role="assistant", status="completed",
+                    content=[SimpleNamespace(type="output_text", text="Finished.")],
+                ),
+            ],
+        )
+        msg, finish_reason = _normalize_codex_response(fake_resp, issuer_kind="other:https://api.openai.com/v1")
+        assert msg.content == "Finished."
+        assert finish_reason == "stop"
+
+    def test_sanitize_astra_guard_preserves_persistent_and_strips_conflicting_effort(self):
+        from agent.transports.codex import _sanitize_astra_request_kwargs
+
+        # Public Responses API: never injects effort="low", strips any conflicting effort, ensures clock tool.
+        pub_kwargs = {
+            "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}, "effort": "high", "summary": "auto"},
+            "temperature": 0.9,
+            "include": ["reasoning.encrypted_content", "message.output_text.logprobs"],
+        }
+        _sanitize_astra_request_kwargs(pub_kwargs, "gpt-6.3-astra", "https://api.openai.com/v1")
+        assert pub_kwargs["reasoning"] == {
+            "experimental": {"persistent": {"deadline": "24h"}},
+            "summary": "auto",
+        }
+        assert "effort" not in pub_kwargs["reasoning"]
+        assert pub_kwargs["tools"] == [{"type": "clock"}]
+        assert "temperature" not in pub_kwargs
+        assert pub_kwargs["include"] == ["reasoning.encrypted_content"]
+
+        # Raw override {"reasoning": {"effort": "persistent"}} also sanitizes cleanly on both protocols.
+        override_pub = {"reasoning": {"effort": "persistent", "summary": "auto"}}
+        _sanitize_astra_request_kwargs(override_pub, "gpt-6.3-astra-900k", "https://api.openai.com/v1")
+        assert override_pub["reasoning"] == {
+            "experimental": {"persistent": {"deadline": "24h"}},
+            "summary": "auto",
+        }
+        assert override_pub["tools"] == [{"type": "clock"}]
+
+        override_codex = {"reasoning": {"effort": "persistent", "summary": "auto"}}
+        _sanitize_astra_request_kwargs(override_codex, "gpt-6.3-astra-900k", CODEX_URL)
+        assert override_codex["reasoning"] == {"effort": "disabled", "summary": "auto"}
+        assert "tools" not in override_codex
+
+    def test_codex_app_server_preserves_persistent_for_astra63_and_clamps_others(self):
+        from agent.codex_runtime import _codex_turn_effort
+
+        for model in ASTRA63_VARIANTS:
+            agent = SimpleNamespace(
+                provider="openai-codex", base_url=CODEX_URL,
+                reasoning_config={"enabled": True, "effort": "persistent"},
+            )
+            assert _codex_turn_effort(agent, model) == "persistent"
+
+        older = SimpleNamespace(
+            provider="openai-codex", base_url=CODEX_URL,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+        )
+        assert _codex_turn_effort(older, "gpt-6.2-astra") == "max"
+
+    def test_non_persistent_models_and_routes_clamp_persistent_safely(self):
+        from agent.anthropic_adapter import ADAPTIVE_EFFORT_MAP
+        from agent.gemini_model_family import build_gemini_thinking_config
+        from agent.lmstudio_reasoning import resolve_lmstudio_effort
+        from agent.reasoning_effort import session_effort_wire
+        from agent.transports.codex import ResponsesApiTransport
+
+        transport = ResponsesApiTransport()
+        # Older Astra / GPT-6.2 / GPT-5.6 / legacy models clamp persistent -> max or xhigh, never disabled/clock.
+        for model, expected in (
+            ("gpt-6.2-astra", "max"),
+            ("gpt-6-astra", "max"),
+            ("gpt-5.6-sol", "max"),
+            ("gpt-5.5", "xhigh"),
+        ):
+            kw = transport.build_kwargs(
+                model, [{"role": "user", "content": "Hi"}],
+                provider="openai-codex", base_url=CODEX_URL, is_codex_backend=True,
+                reasoning_config={"enabled": True, "effort": "persistent"},
+            )
+            assert kw["reasoning"]["effort"] == expected
+            assert "experimental" not in kw["reasoning"]
+            assert "tools" not in kw
+            assert session_effort_wire("persistent", "openai-codex", model, "codex_responses", CODEX_URL) == expected
+
+        # OpenRouter / non-OpenAI routes clamp persistent -> max, never emit experimental.persistent or clock.
+        assert session_effort_wire("persistent", "openrouter", "openai/gpt-6.3-astra") == "max"
+        or_kw = transport.build_kwargs(
+            "openai/gpt-6.3-astra", [{"role": "user", "content": "Hi"}],
+            provider="openrouter", base_url="https://openrouter.ai/api/v1", is_codex_backend=False,
+            reasoning_config={"enabled": True, "effort": "persistent"},
+        )
+        assert or_kw["reasoning"]["effort"] == "max"
+        assert "experimental" not in or_kw["reasoning"]
+        assert "tools" not in or_kw
+
+        # Other providers map persistent cleanly to their strongest tier.
+        assert ADAPTIVE_EFFORT_MAP["persistent"] == "max"
+        assert build_gemini_thinking_config("gemini-4-argon", {"enabled": True, "effort": "persistent"})["thinkingLevel"] == "high"
+        assert resolve_lmstudio_effort({"enabled": True, "effort": "persistent"}, None) == "xhigh"
+
+
+class TestAstra63ZeroUltrafastAndCatalogCapabilities:
+    @pytest.mark.parametrize("model", [
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-900k",
+        "openai/gpt-6.3-astra",
+        "openai-codex/gpt-6.3-astra-900k",
+    ])
+    def test_zero_ultrafast_on_astra63_while_priority_fast_remains_supported(self, model):
+        from agent.codex_service_tiers import ultrafast_offered
+        from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+
+        assert model_supports_ultrafast(model) is False
+        for provider, base_url in (
+            ("openai-api", "https://api.openai.com/v1"),
+            ("openai-api", "https://us.api.openai.com/v1"),
+            ("openai-api", "https://eu.api.openai.com/v1"),
+            ("openai-codex", CODEX_URL),
+        ):
+            assert resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast") is None
+            assert ultrafast_offered(model, provider=provider, base_url=base_url) is False
+        for provider, base_url in (
+            ("openai-api", "https://api.openai.com/v1"),
+            ("openai-api", "https://us.api.openai.com/v1"),
+            ("openai-codex", CODEX_URL),
+        ):
+            assert resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="priority") == {
+                "service_tier": "priority",
+            }
+
+    def test_codex_catalog_gates_persistent_capability_and_never_sets_ultrafast(self, monkeypatch):
+        from agent import codex_service_tiers as tiers
+        from agent import model_metadata as mm
+        from hermes_cli import auth_codex
+        from hermes_cli.inventory import _apply_capabilities
+
+        monkeypatch.setattr(mm, "_codex_oauth_context_cache", {})
+        monkeypatch.setattr(mm, "_codex_oauth_max_context_cache", {})
+        monkeypatch.setattr(tiers, "_catalogs", {})
+        monkeypatch.setattr(tiers, "_reasoning_levels", {})
+
+        catalog_by_account = {
+            "WITH_PERSISTENT": [{
+                "slug": "gpt-6.3-astra",
+                "context_window": 272_000,
+                "max_context_window": 872_000,
+                "service_tiers": [{"id": "priority"}, {"id": "ultrafast"}],
+                "supported_reasoning_levels": [
+                    {"effort": "low"}, {"effort": "medium"}, {"effort": "high"},
+                    {"effort": "xhigh"}, {"effort": "max"}, {"effort": "ultra"},
+                    {"effort": "persistent"},
+                ],
+            }],
+            "NO_PERSISTENT": [{
+                "slug": "gpt-6.3-astra",
+                "context_window": 272_000,
+                "max_context_window": 872_000,
+                "service_tiers": [{"id": "priority"}],
+                "supported_reasoning_levels": [
+                    {"effort": "low"}, {"effort": "medium"}, {"effort": "high"},
+                    {"effort": "xhigh"}, {"effort": "max"},
+                ],
+            }],
+        }
+
+        def fake_get(url, **kwargs):
+            acct = kwargs["headers"]["ChatGPT-Account-ID"]
+            return SimpleNamespace(status_code=200, json=lambda: {"models": catalog_by_account[acct]})
+
+        monkeypatch.setattr(mm.model_metadata_http, "get", fake_get)
+
+        monkeypatch.setattr(
+            auth_codex, "resolve_codex_runtime_credentials",
+            lambda **kw: {"api_key": _chatgpt_oauth_token("WITH_PERSISTENT")},
+        )
+        rows = [
+            {"slug": "openai-codex", "models": ["gpt-6.3-astra", "gpt-6.3-astra-900k", "gpt-6.2-astra"]},
+            {"slug": "openai-api", "api_url": "https://api.openai.com/v1", "models": ["gpt-6.3-astra"]},
+            {"slug": "openrouter", "api_url": "https://openrouter.ai/api/v1", "models": ["openai/gpt-6.3-astra"]},
+        ]
+        _apply_capabilities(rows)
+        codex_caps = rows[0]["capabilities"]
+        assert codex_caps["gpt-6.3-astra"]["persistent_reasoning"] is True
+        assert codex_caps["gpt-6.3-astra-900k"]["persistent_reasoning"] is True
+        assert codex_caps["gpt-6.3-astra"].get("ultrafast", False) is False
+        assert codex_caps["gpt-6.3-astra-900k"].get("ultrafast", False) is False
+        assert codex_caps["gpt-6.2-astra"].get("persistent_reasoning", False) is False
+        assert rows[1]["capabilities"]["gpt-6.3-astra"]["persistent_reasoning"] is True
+        assert rows[1]["capabilities"]["gpt-6.3-astra"].get("ultrafast", False) is False
+        assert rows[2]["capabilities"]["openai/gpt-6.3-astra"].get("persistent_reasoning", False) is False
+
+        # When the signed-in account's Codex catalog omits 'persistent', the capability stays off.
+        monkeypatch.setattr(
+            auth_codex, "resolve_codex_runtime_credentials",
+            lambda **kw: {"api_key": _chatgpt_oauth_token("NO_PERSISTENT")},
+        )
+        rows_no = [{"slug": "openai-codex", "models": ["gpt-6.3-astra", "gpt-6.3-astra-900k"]}]
+        _apply_capabilities(rows_no)
+        assert rows_no[0]["capabilities"]["gpt-6.3-astra"].get("persistent_reasoning", False) is False
+        assert rows_no[0]["capabilities"]["gpt-6.3-astra-900k"].get("persistent_reasoning", False) is False

@@ -202,11 +202,18 @@ class CompactionWindowMixin:
         provider supplies context no further summaries are prepared (each would be thrown away)."""
         if self.prepared_compaction is None:
             return None
+        self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
         return self.prepared_compaction.take(
             messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
         )
+
+    def _save_prepared_summary(self) -> None:
+        """The chat leaves this compressor (session end, reset, rebind): keep its completed prepared summary on the
+        session row. /new and /reset already dropped it (``prepared_compaction.forget_for_agent``)."""
+        if self.prepared_compaction is not None:
+            self.prepared_compaction.save(self, "chat closed", "chat_closed")
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""

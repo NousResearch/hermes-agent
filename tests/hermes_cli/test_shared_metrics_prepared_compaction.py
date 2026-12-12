@@ -122,7 +122,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
         ("auto_disabled", "none", "provider_context", "none", "none"),
         ("discarded", "none", "provider_context", "none", "none"),
         *pass_rows, ("discarded", "none", "other_session", "none", "none"),
-        *pass_rows, ("discarded", "none", "session_boundary", "none", "none"),
+        *pass_rows, ("discarded", "none", "chat_closed", "none", "none"),
     ])
     assert {home for _m, _d, home, _t in marks} == {str(owner)}, "every row lands in the owning profile"
     assert {t for _m, d, _h, t in marks if d["event"] == "pass_completed"} == {"compaction-prepare"}

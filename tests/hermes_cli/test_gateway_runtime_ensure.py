@@ -729,3 +729,51 @@ def test_a_root_that_refuses_after_the_profile_joined_it_parks_the_profile(fast_
     monkeypatch.setattr(progress, "_cpu_seconds", lambda pid: time.monotonic())  # the root keeps burning CPU
     result = runtime.ensure_gateway_runtime(tmp_path / "profile")
     assert (result.state, result.reason_code, result.detail) == ("inaccessible", "profile_parked", "standalone")
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("second_reply_ready", [True, False], ids=["recovers", "persistent-eof"])
+def test_ensure_retries_an_incomplete_identify_response(second_reply_ready):
+    import socket
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+    from hermes_cli.gateway_runtime import ensure_gateway_runtime
+
+    # macOS's AF_UNIX path limit is shorter than some pytest temporary paths.
+    with tempfile.TemporaryDirectory(prefix="h-") as directory:
+        home = Path(directory).resolve()
+        control = home / "gateway.sock"
+        result = {
+            "runtime_protocol": 1,
+            "state": "ready",
+            "served_profiles": [{"home": str(home), "profile_id": str(home)}],
+            "capabilities": ["session-authority-v1"],
+            "authority_epoch": 1,
+            "instance_id": "test-owner",
+            "api_origin": "http://127.0.0.1:8765",
+            "supervisor": "none",
+        }
+        reply = (json.dumps({"ok": True, "protocol": 1, "id": 1, "result": result}) + "\n").encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(control))
+            control.chmod(0o600)
+            server.listen()
+            server.settimeout(4)
+
+            def handle_two_connections():
+                for response in (reply[:-1], reply if second_reply_ready else reply[:-1]):
+                    peer, _ = server.accept()
+                    with peer, peer.makefile("rb") as stream:
+                        peer.settimeout(4)
+                        assert json.loads(stream.readline()) == {"protocol": 1, "verb": "identify", "id": 1}
+                        peer.sendall(response)
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                served = executor.submit(handle_two_connections)
+                verdict = ensure_gateway_runtime(home, timeout=2)
+                if second_reply_ready:
+                    assert verdict.state == "ready", verdict
+                    assert verdict.endpoint.instance_id == "test-owner"
+                else:
+                    assert (verdict.state, verdict.reason_code) == ("inaccessible", "incomplete_control_response")
+                served.result()

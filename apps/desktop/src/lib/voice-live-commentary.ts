@@ -53,6 +53,16 @@ export class LiveCommentaryQueue {
     }
   }
 
+  /** A newer delegation took over: what is queued for any other one is never said. */
+  keepOnly(delegationId: string): void {
+    this.queue.splice(0, this.queue.length, ...this.queue.filter(item => item.delegationId === delegationId))
+  }
+
+  /** The user spoke over the reading: the voice answers them, and nothing queued behind it is said. */
+  clear(): void {
+    this.queue.length = 0
+  }
+
   dispose(): void {
     this.queue.length = 0
     this.reading = null

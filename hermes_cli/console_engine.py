@@ -305,7 +305,7 @@ _CLI_FAMILIES: dict[str, tuple[_CliSurface, str]] = {
     "profile": (
         _sub("profile", "build_profile_parser", "cmd_profile"),
         "list, show, info, *create, *use, *describe, *rename, *delete, *export, *import, "
-        "*install, *update"),
+        "*install, *update, *enable-coordinator-dispatch, *disable-coordinator-dispatch"),
     "cron": (_sub("cron", "build_cron_parser", "cmd_cron"), "*create, *edit, *remove, *tick"),
     "portal": (_CliSurface("adder", "hermes_cli.portal_cli", "add_parser"), "info, tools"),
     "project": (

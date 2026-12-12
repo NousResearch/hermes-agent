@@ -77,6 +77,18 @@ def _is_oauth_token(key: str) -> bool:
     return key.startswith(("sk-ant-", "eyJ", "cc-"))
 
 
+def _is_native_fallback_oauth_token(token: str) -> bool:
+    """True only for OAuth token shapes trusted by the keyless native fallback.
+
+    ``_is_oauth_token`` intentionally treats unrecognized ``sk-ant-*`` prefixes as
+    OAuth so ordinary explicit routes remain forward-compatible with future
+    Anthropic credentials. A route without its own credential has a stricter
+    boundary: ambient values must match a known OAuth/setup-token shape or are
+    rejected rather than being promoted to a bearer credential.
+    """
+    return bool(token) and token.startswith(("sk-ant-oat", "eyJ", "cc-"))
+
+
 def is_native_anthropic_host(base_url: Any) -> bool:
     """True when *base_url* is exactly ``api.anthropic.com`` (an empty base_url is the native default)."""
     text = str(base_url or "").strip()
@@ -877,21 +889,51 @@ def _available_anthropic_token(token: Optional[str], model: Optional[str]) -> Op
     return token
 
 
-def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
+def resolve_anthropic_token(
+    *, model: Optional[str] = None, allow_api_key: bool = True, oauth_only: bool = False,
+) -> Optional[str]:
     """Resolve an Anthropic token from all sources in priority order (see module docstring).
 
     With *model*, a token the credential pool has benched for that model resolves to ``None``
-    instead of being handed straight back to the caller that just saw it rate-limited."""
+    instead of being handed straight back to the caller that just saw it rate-limited. Set
+    *allow_api_key* false for a keyless native-route fallback: that lane may borrow OAuth
+    credentials, but must never promote ambient ``ANTHROPIC_API_KEY`` billing. With
+    *oauth_only*, accept only known OAuth/setup-token shapes from every ambient source."""
     _read_creds = functools.cache(read_claude_code_credentials)  # read the file at most once per resolve
-    token = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-    if token:
-        return _available_anthropic_token(
-            _prefer_refreshable_claude_code_token(token, _read_creds()) or token, model,
-        )
-    api_key = _first_env("ANTHROPIC_API_KEY")  # an explicit API key must not be shadowed by discovered OAuth creds
+    if oauth_only:
+        for env_name in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+            token = _first_env(env_name)
+            if not token:
+                continue
+            if not _is_native_fallback_oauth_token(token):
+                logger.debug("Ignoring non-OAuth %s for keyless native Anthropic fallback", env_name)
+                continue
+            resolved = _prefer_refreshable_claude_code_token(token, _read_creds()) or token
+            if _is_native_fallback_oauth_token(resolved):
+                return _available_anthropic_token(resolved, model)
+            logger.debug("Ignoring non-OAuth refreshed credential for keyless native Anthropic fallback")
+    else:
+        token = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+        if token:
+            return _available_anthropic_token(
+                _prefer_refreshable_claude_code_token(token, _read_creds()) or token, model,
+            )
+    api_key = _first_env("ANTHROPIC_API_KEY") if allow_api_key and not oauth_only else ""
+    # An explicit API key must not be shadowed by discovered OAuth creds. Native route fallbacks
+    # intentionally disable this source so only explicit route credentials can select a key.
     if api_key:
         return _available_anthropic_token(api_key, model)
     # The pool's claude_code row mirrors the same externally owned refresh grant.
+    if oauth_only:
+        for token in (
+            _resolve_anthropic_pool_token(skip_borrowed=True),
+            _resolve_claude_code_token_from_credentials(_read_creds()),
+        ):
+            if _is_native_fallback_oauth_token(token or ""):
+                return _available_anthropic_token(token, model)
+            if token:
+                logger.debug("Ignoring non-OAuth discovered credential for keyless native Anthropic fallback")
+        return None
     return _available_anthropic_token(
         _resolve_anthropic_pool_token(skip_borrowed=True) or _resolve_claude_code_token_from_credentials(_read_creds()),
         model,
@@ -900,10 +942,11 @@ def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
 
 def native_anthropic_fallback_token(base_url: Any, *, model: Optional[str] = None) -> str:
     """``resolve_anthropic_token()`` for a native-anthropic route that has no key of its own, except
-    at an Azure Foundry host: it rejects Claude Code OAuth tokens and must get its Azure key (#154242)."""
+    at an Azure Foundry host: it rejects Claude Code OAuth tokens and must get its Azure key (#154242).
+    This fallback never promotes ``ANTHROPIC_API_KEY``: Console keys remain explicit route credentials."""
     if base_url_host_matches(str(base_url or ""), "azure.com"):
         return ""
-    return resolve_anthropic_token(model=model) or ""
+    return resolve_anthropic_token(model=model, allow_api_key=False, oauth_only=True) or ""
 
 
 def run_oauth_setup_token() -> Optional[str]:

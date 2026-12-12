@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- existing config loader; dispatch validation belongs at this fail-closed boundary.
 """Configuration management for Hermes Agent: config.yaml / .env loading, saving,
 validation, migration, and the ``hermes config`` command."""
 
@@ -452,6 +453,16 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
     message += f" Details: {_yaml_error_details(parse_error)}"
     logger.error(message)
     raise InvalidUserConfigError(message) from parse_error
+
+
+def require_parseable_coordinator_config() -> None:
+    """Fail closed for an explicitly marked dispatch-only profile."""
+    from hermes_constants import coordinator_dispatch_identity_error, is_coordinator_dispatch_profile_home
+    identity_error = coordinator_dispatch_identity_error()
+    if identity_error is not None: raise InvalidUserConfigError(
+        f"Hermes stopped: invalid coordinator dispatch identity: {identity_error}")
+    if is_coordinator_dispatch_profile_home():
+        require_parseable_user_config(ignore_user_config=False)
 
 
 def get_env_path() -> Path:

@@ -124,6 +124,25 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_migrate.add_argument("old_name", help="Profile name before the rename")
     profile_migrate.add_argument("new_name", help="Profile name after the rename")
 
+    profile_dispatch = profile_subparsers.add_parser(
+        "enable-coordinator-dispatch",
+        help="Mark a named profile as dispatch-only",
+        description="Create the explicit, profile-local identity marker for the coordinator_dispatch "
+            "tool surface. Configure the route first, then restart/reset that profile. The marker is "
+            "independent of config.yaml so malformed YAML fails closed instead of restoring defaults.")
+    profile_dispatch.add_argument("profile_name", help="Named profile to mark as dispatch-only")
+
+    profile_dispatch_rollback = profile_subparsers.add_parser(
+        "disable-coordinator-dispatch",
+        help="Remove a named profile's dispatch-only marker",
+        description="Explicitly remove a valid coordinator dispatch identity marker. This preserves "
+            "config.yaml, state.db, auth.json, and OAuth credentials. The active profile is refused "
+            "unless --force-active is supplied; the rollback applies after restart/reset.")
+    profile_dispatch_rollback.add_argument("profile_name", help="Named profile to unmark")
+    profile_dispatch_rollback.add_argument(
+        "--force-active", action="store_true",
+        help="Allow explicit rollback of the sticky active profile; restart/reset it afterward")
+
     profile_export = profile_subparsers.add_parser("export", help="Export a profile to archive")
     profile_export.add_argument("profile_name", help="Profile to export")
     profile_export.add_argument(

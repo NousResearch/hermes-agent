@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- existing CLI entrypoint; dispatch startup validation is intentionally centralized here.
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -323,6 +324,7 @@ from hermes_cli.subcommands.journey import build_journey_parser
 from hermes_cli.subcommands.computer_use import build_computer_use_parser
 from hermes_cli.subcommands.sessions import build_sessions_parser, cmd_sessions_lazy
 from hermes_cli.subcommands.completion import build_completion_parser
+from hermes_cli.subcommands.coordinator_dispatch import build_coordinator_dispatch_parser
 
 
 def _require_tty(command_name: str) -> None:
@@ -2578,6 +2580,13 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
+    from hermes_cli.config import InvalidUserConfigError, require_parseable_coordinator_config
+    try:
+        require_parseable_coordinator_config()
+    except InvalidUserConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
     # --yolo chokepoint: HERMES_YOLO_MODE must be set before any discovery
     # below imports approval.gate, which freezes _YOLO_MODE_FROZEN at import.
     # main() sets it earlier too, but other launchers (Termux fast-CLI) reach
@@ -2624,8 +2633,9 @@ def _prepare_agent_startup(args) -> None:
     # `-t terminal` simply spawns nothing; `-t all` keeps the full set.
     try:
         from hermes_cli.mcp_startup import set_mcp_server_filter
-
-        set_mcp_server_filter(getattr(args, "toolsets", None))
+        from hermes_constants import is_coordinator_dispatch_profile_home
+        set_mcp_server_filter(["coordinator_dispatch"] if is_coordinator_dispatch_profile_home()
+                              else getattr(args, "toolsets", None))
     except Exception:
         logger.debug("MCP server filter setup failed", exc_info=True)
 
@@ -3041,6 +3051,7 @@ def _build_cli_parser():
     build_status_parser(subparsers, cmd_status=cmd_status)
     build_pause_parser(subparsers)
     build_cron_parser(subparsers, cmd_cron=cmd_cron)
+    build_coordinator_dispatch_parser(subparsers)
     build_webhook_parser(subparsers, cmd_webhook=cmd_webhook)
 
     from hermes_cli.subcommands.peer import build_peer_parser

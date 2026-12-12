@@ -131,6 +131,65 @@ In `platform_toolsets.<platform>`, a list that names no MCP server gets every en
 
 Plugins can register their own toolsets via `ctx.register_tool()` during plugin initialization. These appear alongside built-in toolsets and can be enabled/disabled the same way.
 
+### Coordinator dispatch
+
+The opt-in `coordinator_dispatch` toolset exposes only operator-configured, absolute argv routes.
+It never invokes a shell and takes a nonblocking per-profile route lock before starting a process.
+For example, a profile can expose a canonical BigFlow factory dispatcher while keeping generic
+terminal, cron, and code-execution toolsets disabled:
+
+```yaml
+platform_toolsets:
+  cli: [coordinator_dispatch]
+coordinator_dispatch:
+  routes:
+    bigflow_factory:
+      argv: ["/absolute/path/to/operator-bigflow-dispatcher", "factory"]
+      allowed_args: ["--dry-run"]
+      timeout_seconds: 120
+```
+
+For a profile that must remain dispatch-only even when `config.yaml` is damaged, first configure and
+validate its route, then explicitly create its profile-local identity marker:
+
+```bash
+hermes profile enable-coordinator-dispatch orchestrator
+```
+
+The marker is owner-only, contains a fixed versioned value, and is independent of YAML. A marked profile
+automatically denies terminal, cron, and code execution, does not merge default MCP servers, and refuses
+launch-time toolset overrides. A malformed YAML file or a damaged marker fails closed before discovery.
+The profile name is not special: `orchestrator` above is only an example. Existing profiles are not inferred
+from their directory name; migrate them deliberately by adding and validating the route, running the command,
+then restarting or resetting that profile. Other platform toolset selections keep their normal behavior.
+
+To roll back that identity, use the explicit profile command rather than deleting the marker by hand:
+
+```bash
+hermes profile disable-coordinator-dispatch orchestrator
+```
+
+It removes only a valid marker; `config.yaml`, `state.db`, `auth.json`, and OAuth credentials are preserved.
+The command refuses an active profile unless `--force-active` is supplied, and the broader surface applies only
+after that profile is restarted or reset. A damaged marker remains fail-closed and is not removed by rollback.
+
+### Coordinated BigFlow migration contract
+
+The dispatcher is not an authorization bypass for BigFlow or `hermes cron`. Do not enable a BigFlow coordinator
+route while its own integration declares the path prohibited. Coordinate activation in two releases: first deploy
+this Hermes boundary with the explicit marker and a validated absolute launcher route; then deploy the BigFlow
+launcher that owns claims, fences, and its scheduler lock. Validate with isolated homes and synthetic launchers:
+normal execution returns `executed`; the canonical launcher may report lock contention as exit `75`, which the
+dispatcher reports as `busy` without claiming execution. No migration step may invoke `hermes cron`, mutate jobs,
+claims, runtime state, or OAuth. Enable the marker only after both release owners have recorded the agreed launcher
+SHA and lock/exit contract; otherwise leave the BigFlow route disabled.
+
+After that coordinated release is explicitly enabled, the configured dispatcher executable owns BigFlow's
+canonical launcher, flock, claim, and worker behavior.
+The model may select a configured route and pass only exact `allowed_args`; it cannot supply shell
+text or change the executable. Missing, malformed, unknown, non-absolute, non-executable, or
+over-timeout routes fail closed. The tool does not invoke Hermes cron.
+
 ### Custom toolsets
 
 Define custom toolsets in `config.yaml` to create project-specific bundles:

@@ -23,6 +23,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from terminal_backends.remote_common import posix_exec_command, unframe_exec_output
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONNECT_TIMEOUT_S = 15.0
@@ -224,12 +226,6 @@ def forward_spec(local_port: int, remote_port: int, remote_host: str = "127.0.0.
     return f"127.0.0.1:{int(local_port)}:{remote_host}:{int(remote_port)}"
 
 
-def login_shell_quote(value: str) -> str:
-    """Quote for the login shell sshd invokes. fish treats ``\\`` inside ``'…'``; POSIX does not, so
-    close the quote and escape outside it so both decode identically."""
-    return "'" + re.sub(r"['\\]", lambda m: "'\\''" if m.group(0) == "'" else "'\\\\'", str(value)) + "'"
-
-
 def with_remote_timeout(remote_command: str, timeout_s: int = REMOTE_PROBE_TIMEOUT_S) -> str:
     """Wrap ONE remote command in a POSIX-sh watchdog (no GNU ``timeout``: macOS lacks it).
 
@@ -419,24 +415,29 @@ class SshConnection:
         except _SshTimeout:
             return  # transport failure: leave uncached, send this payload raw
         if probe.code != 255:
-            self._posix_remote = probe.code == 0 and probe.stdout.strip() in ("Linux", "Darwin")
+            # The answer ends the output: anything the login shell printed while starting precedes it,
+            # with or without a newline of its own.
+            answer = probe.stdout.strip()
+            self._posix_remote = probe.code == 0 and answer.endswith(("Linux", "Darwin"))
 
     def exec(self, remote_command: str, *, timeout_s: float | None = None, stdin_data: str | None = None) -> str:
         """Run one remote command over the master; stdout, or a classified SshReachError.
 
         sshd hands the command to the user's LOGIN shell; payloads are POSIX sh (fish rejects
-        ``help="$(…)"``), so Linux/Darwin remotes get them wrapped in ``sh -c``."""
+        ``help="$(…)"``, tcsh a quoted newline), so Linux/Darwin remotes get them as
+        ``posix_exec_command`` and only the payload's own stdout comes back."""
         budget = timeout_s if timeout_s is not None else self._exec_timeout_s
         if self._posix_remote is None:
             self._probe_posix(budget)
-        command = f"sh -c {login_shell_quote(remote_command)}" if self._posix_remote else remote_command
+        posix = bool(self._posix_remote)
+        command = posix_exec_command(remote_command) if posix else remote_command
         try:
             result = self._run(build_exec_args(self.endpoint, command, self._connect_timeout_s), budget, stdin_data)
         except _SshTimeout as exc:
             raise self._fail(exc) from None
         if not result.ok:
             raise self._fail(result)
-        return result.stdout
+        return unframe_exec_output(result.stdout) if posix else result.stdout
 
     def forward(self, local_port: int, remote_port: int, remote_host: str = "127.0.0.1") -> None:
         spec = forward_spec(local_port, remote_port, remote_host)

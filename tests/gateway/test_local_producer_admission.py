@@ -448,3 +448,63 @@ async def test_a_served_profiles_desktop_session_admits_its_own_process_notices(
     await gateway.settled(secondary, sid, 3)
     assert [(turn.profile, turn.chat, turn.policy) for turn in gateway.turns] == [
         ('beta', sid, ('desk-model', str(gateway.tmp_path)))] * 3
+
+
+def _reload_route_origin(gateway, authority, session_id, **changes):
+    """The session store's entry for the chat's route re-read while the chat stays live: an equal
+    origin that is no longer the live conversation's own source object (or, with *changes*, a
+    different one)."""
+    import copy
+    from gateway.session_identity import replace_source
+    live = authority.sessions[session_id]
+    store = gateway.runner.session_store
+    with store._lock:
+        store._ensure_loaded_locked()
+        entry = copy.copy(store._entries[live.route])
+        entry.origin = replace_source(entry.origin, **changes)
+        store._entries[live.route] = entry
+    assert entry.origin is not live.source
+    return live, entry
+
+
+@pytest.mark.asyncio
+async def test_a_live_local_chat_admits_notices_after_its_route_entry_is_reread(gateway):
+    """A chat that stays open is never retired and restored, so after its store entry is re-read the
+    stored origin is an equal copy, not the live source object the local admission check requires."""
+    secondary = gateway.secondary
+    desktop = gateway.connect(secondary)
+    sid = gateway.create(secondary, desktop, 'desktop', 'gui', model='desk-model').session_id
+    resumed = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
+    assert 'result' in resumed, resumed
+    submitted = await desktop.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {
+        'session_id': sid, 'input_id': 'start', 'text': 'run the job in the background'}})
+    assert 'result' in submitted, submitted
+    await gateway.settled(secondary, sid, 1)
+    _reload_route_origin(gateway, secondary, sid)
+
+    match = gateway.process_event(secondary, sid, 'watch_match', event_id='match-1', pattern='READY')
+    assert await gateway.drain(match) == [], 'the watch match was refused and requeued'
+    completion = gateway.process_event(secondary, sid, 'completion', exit_code=0)
+    assert await gateway.runner._deliver_completion_notification('[job finished]', completion) is True
+    await gateway.settled(secondary, sid, 3)
+    assert [(turn.profile, turn.chat) for turn in gateway.turns] == [('beta', sid)] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_stored_origin_for_another_user_never_borrows_the_live_source(gateway):
+    from gateway.session_detached import live_local_source
+    secondary = gateway.secondary
+    desktop = gateway.connect(secondary)
+    sid = gateway.create(secondary, desktop, 'desktop', 'gui', model='desk-model').session_id
+    resumed = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
+    assert 'result' in resumed, resumed
+    from gateway.session_authorities import owner_scope
+    live, equal = _reload_route_origin(gateway, secondary, sid)
+    evt = {'session_key': live.route}
+    with owner_scope(secondary):
+        assert live_local_source(gateway.runner, evt, equal.origin) is live.source
+        _, other_user = _reload_route_origin(gateway, secondary, sid, user_id='uid:2000')
+        assert live_local_source(gateway.runner, evt, other_user.origin) is other_user.origin
+        _, other_route = _reload_route_origin(gateway, secondary, sid)
+        assert live_local_source(gateway.runner, {'session_key': live.route + ':other'},
+                                  other_route.origin) is other_route.origin

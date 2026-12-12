@@ -34,11 +34,12 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
 from gateway.run_shutdown import _log_suppressed
+from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -65,13 +66,23 @@ class BuildPrint:
     can share a manifest name; it used to be the registration alone, so a platform another plugin took
     over kept its old adapter); ``env`` = the profile ``.env`` values the platform owns
     (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
-    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt)."""
+    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
+    taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
+    (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
+    once they are met, never while they stay unmet, and a built adapter never restarts over its probe."""
     config: str
     env: Optional[str] = None
+    ready: Optional[bool] = None
 
     def differs(self, other: BuildPrint) -> bool:
         return self.config != other.config or (
-            self.env is not None and other.env is not None and self.env != other.env)
+            self.env is not None and other.env is not None and self.env != other.env) or (
+            self.ready is False and other.ready is True)
+
+    def built(self) -> BuildPrint:
+        """This print once an adapter was built from it: its requirements no longer decide anything."""
+        return replace(self, ready=None) if self.ready is not None else self
 
 
 def _digest(material: Any) -> str:
@@ -107,9 +118,20 @@ def _platform_owner(name: str) -> str:
     return str(getattr(entry, "plugin_name", "") or "")
 
 
+def _requirements_met(entry: Any) -> Optional[bool]:
+    """The registered entry's passive requirements probe (no install); None without an entry."""
+    check = getattr(entry, "check_fn", None) if entry is not None else None
+    if check is None:
+        return None
+    with _log_suppressed(logging.DEBUG, "check_fn for %s raised", getattr(entry, "name", "?"), exc_info=True):
+        return bool(check())
+    return False
+
+
 def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
-    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry): run off-loop."""
+    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's
+    requirements probe): run off-loop."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import settled_plugin_registrations
     # Read between sweeps: mid force-reload (another plugin installed or enabled) every plugin platform is
@@ -124,13 +146,12 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     config = _digest([settings, registered, owner])
     if home is None:
         return BuildPrint(config)
-    from agent.secret_scope import load_env_file
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
     owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
-    return BuildPrint(config, _digest(owned))
+    return BuildPrint(config, _digest(owned), _requirements_met(entry))
 
 
 @dataclass(frozen=True)
@@ -226,7 +247,6 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
 
 
 def _read_dotenv(home: Path) -> dict:
-    from agent.secret_scope import load_env_file
     return load_env_file(home / ".env")
 
 
@@ -542,14 +562,22 @@ class GatewayPlatformReconcileMixin:
     def _primary_platform_wanted(self, platform, platform_config) -> bool:
         """Boot's and the reconcile's one filter: enabled, and under multiplex only with a credential in
         the default profile's own secrets (a secondary may own the token instead)."""
+        from gateway.config import Platform
         from gateway.run import _platform_has_bot_credential
-        if not platform_config.enabled:
-            return False
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        if not platform_config.enabled or (platform is Platform.RELAY and is_pool_unclaimed()):
+            return False  # an unclaimed warm-pool slot has no login to provision the relay with
         return not self._multiplex_on() or _platform_has_bot_credential(platform, platform_config)
 
     def _primary_build_print(self, platform, platform_config) -> BuildPrint:
-        """Blocking. Always taken unscoped (boot and reconcile alike), so equal inputs hash equal."""
-        return platform_build_print(platform, platform_config, self._primary_platform_home())
+        """Blocking. Under multiplex, runs inside the primary profile's runtime scope so ``check_fn``
+        sees that profile's ``get_hermes_home()`` and secrets at boot and on reconcile alike."""
+        home = self._primary_platform_home()
+        if self._multiplex_on():  # ty: ignore[missing-attribute]
+            from gateway.run import _profile_runtime_scope
+            with _profile_runtime_scope(home):
+                return platform_build_print(platform, platform_config, home)
+        return platform_build_print(platform, platform_config, home)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
@@ -562,6 +590,7 @@ class GatewayPlatformReconcileMixin:
         prints[platform] = build_print
         adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
+            prints[platform] = build_print.built()
             # Under multiplexing the default profile needs the same whole-handler runtime scope as a
             # secondary (authorization and prompt rendering run before the agent-turn scope).
             self._wire_adapter_handlers(adapter)
@@ -624,11 +653,11 @@ class GatewayPlatformReconcileMixin:
     def _read_primary_platforms(self, home: Path, installed: list) -> tuple:
         from gateway.run import _profile_runtime_scope
         if self._multiplex_on():
-            from agent.secret_scope import invalidate_env_file_cache
             invalidate_env_file_cache(home / ".env")
             with _profile_runtime_scope(home):
                 fresh = load_platform_config_strict()
                 wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
+                prints = {p: (c, platform_build_print(p, c, home)) for p, c in wanted}
         else:
             undo = self._apply_dotenv_changes(home)
             try:
@@ -637,7 +666,7 @@ class GatewayPlatformReconcileMixin:
                 undo()  # the running adapters keep reading the environment they were built from
                 raise
             wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
-        prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
+            prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
     def _apply_dotenv_changes(self, home: Path):
@@ -752,7 +781,7 @@ class GatewayPlatformReconcileMixin:
         prints = getattr(self, "_profile_build_prints", None)
         if prints is None:
             prints = self._profile_build_prints = {}
-        prints.setdefault(profile_name, {})[platform] = build_print
+        prints.setdefault(profile_name, {})[platform] = build_print.built()
 
     def _secondary_build_print(self, profile_home: Path, platform, platform_config) -> BuildPrint:
         """Blocking; call inside the profile's scope (its plugin registry decides ``registered``)."""

@@ -5,9 +5,14 @@ import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
+import type { DesktopAgentRoster } from '@/global'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
+import { $activeConnectionId } from '@/store/connections'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
+import type { ProfileInfo } from '@/types/hermes'
 
 import { GHOST_ICON_BTN } from '../control-classes'
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
@@ -15,14 +20,69 @@ import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import { PORTAL_TIP_DELAY } from './tip'
 import type { PortalConversation } from './types'
 
-/** Agent display name: the profile's own label when it has one, else "Hermes". */
-export function useAgentName(profile?: null | string): string {
+function metaTitle(metaByName: BotMetaSnapshot, keys: Array<null | string>): string {
+  for (const metaKey of keys) {
+    const title = metaKey ? (metaByName[metaKey]?.title ?? '').trim() : ''
+
+    if (title) {
+      return title
+    }
+  }
+
+  return ''
+}
+
+/** Another machine's agent: only its own roster row (and local rename record) can name it. */
+function remoteAgentName(
+  owner: string,
+  key: string,
+  metaByName: BotMetaSnapshot,
+  roster: DesktopAgentRoster | null
+): string {
+  const remote = roster?.agents.find(agent => agent.connectionId === owner && agent.profile === key)
+  const remoteTitle = (remote?.profileMetadata?.title ?? '').trim()
+  const remoteDisplay = (remote?.profileMetadata?.display_name ?? '').trim()
+
+  return metaTitle(metaByName, [`${owner}::${key}`]) || remoteTitle || remoteDisplay || defaultAgentDisplayName(key)
+}
+
+/** This machine's agent: its scoped rename record, then profile `bot_title`, then display name. */
+function localAgentName(
+  key: string,
+  owner: null | string,
+  activeConnectionId: null | string,
+  profiles: readonly ProfileInfo[],
+  metaByName: BotMetaSnapshot
+): string {
+  const local = profiles.find(candidate => candidate.name === key)
+  const legacyKey = activeConnectionId ? null : 'local'
+  const title = metaTitle(metaByName, [
+    owner ? `${owner}::${key}` : '',
+    activeConnectionId ? `${activeConnectionId}::${key}` : '',
+    legacyKey && (!owner || owner === legacyKey) ? `${legacyKey}::${key}` : '',
+    key
+  ])
+
+  return title || (local?.bot_title ?? '').trim() || (local ? profileLabel(local) : defaultAgentDisplayName(key))
+}
+
+/** The name a chat's agent shows: the scoped connection's own Bot Mode title,
+ *  then the profile's `bot_title`, then its display name — the same precedence
+ *  the Sessions sidebar reads. A remote connection has no local profile row, so
+ *  it takes its title/display name from the fleet roster. */
+export function useAgentName(profile?: null | string, connectionId?: null | string): string {
   const profiles = useStore($profiles)
   const activeProfile = useStore($activeProfile)
+  const activeConnectionId = useStore($activeConnectionId)
+  const metaByName = useStore($botMeta)
+  const roster = useStore($fleetRoster)
   const key = (profile || activeProfile || 'default').trim() || 'default'
-  const match = profiles.find(candidate => candidate.name === key)
+  const owner = (connectionId ?? '').trim() || null
+  const activeConnection = activeConnectionId ?? (owner === 'local' ? 'local' : null)
 
-  return match ? profileLabel(match) : defaultAgentDisplayName(key)
+  return owner && owner !== activeConnection
+    ? remoteAgentName(owner, key, metaByName, roster)
+    : localAgentName(key, owner, activeConnectionId, profiles, metaByName)
 }
 
 /**
@@ -63,23 +123,39 @@ export function PortalVoiceGlow({
   )
 }
 
+type VoiceStripCopy = Pick<
+  ReturnType<typeof useI18n>['t']['composer'],
+  'hermesListening' | 'hermesTalking' | 'thinking' | 'transcribing'
+>
+
+/** The spoken state after the mic: the reply plays, your words are transcribed, or the agent
+ *  works on its answer (the same states the classic conversation pill names). */
+const VOICE_STRIP_LABEL: Record<ConversationStatus, (agent: string, c: VoiceStripCopy) => string> = {
+  idle: (agent, c) => c.hermesListening(agent),
+  listening: (agent, c) => c.hermesListening(agent),
+  speaking: (agent, c) => c.hermesTalking(agent),
+  thinking: (_agent, c) => c.thinking,
+  transcribing: (_agent, c) => c.transcribing
+}
+
+function voiceStripLabel(status: ConversationStatus, agent: string, c: VoiceStripCopy): string {
+  return VOICE_STRIP_LABEL[status](agent, c)
+}
+
 interface PortalVoiceStripProps {
+  connectionId?: null | string
   conversation: PortalConversation
   disabled: boolean
   profile?: null | string
 }
 
 /** Talk to Hermes while it runs: avatar, spoken state, Mute, End. */
-export function PortalVoiceStrip({ conversation, disabled, profile }: PortalVoiceStripProps) {
+export function PortalVoiceStrip({ connectionId, conversation, disabled, profile }: PortalVoiceStripProps) {
   const { t } = useI18n()
   const c = t.composer
-  const agent = useAgentName(profile)
+  const agent = useAgentName(profile, connectionId)
   const speaking = conversation.status === 'speaking'
-  const label = conversation.muted
-    ? c.hermesMuted(agent)
-    : speaking
-      ? c.hermesTalking(agent)
-      : c.hermesListening(agent)
+  const label = conversation.muted ? c.hermesMuted(agent) : voiceStripLabel(conversation.status, agent, c)
 
   return (
     <div
@@ -89,7 +165,7 @@ export function PortalVoiceStrip({ conversation, disabled, profile }: PortalVoic
       data-speaking={speaking ? '' : undefined}
     >
       <span className="portal-voice-avatar">
-        <AgentOrb profile={profile || undefined} size={32} />
+        <AgentOrb connectionId={connectionId} profile={profile || undefined} size={32} />
       </span>
       <span className="portal-voice-status" data-slot="portal-voice-status">
         {label}

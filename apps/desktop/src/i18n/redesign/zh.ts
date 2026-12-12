@@ -218,8 +218,9 @@ export const zhRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '机器更新渠道',
         heldBody: (v: string) =>
-          `此版本比稳定版 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的稳定版发布前，Hermes 将保持当前版本。`
+          `此版本比版本 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的版本发布前，Hermes 将保持当前版本。`
       }
     },
     connections: {
@@ -800,7 +801,9 @@ export const zhRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '已移除的机器',
     terminalGatewayRemovedBody: '此终端所在的机器已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。'
+    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此机器上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的机器，此终端暂时无法打开。加载完成后会自动打开。'
   },
   preview: {
     saveScopeChanged: '请切换回原来的连接和智能体以保存此草稿。',

@@ -458,6 +458,8 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
     day: str
     frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
     visible_ms: float = 0
+    # The OS the window runs on, read in the renderer (the backend may run elsewhere); absent when unknown.
+    desktop_os: Literal["linux", "macos", "windows"] | None = None
 
 
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
@@ -544,6 +546,9 @@ class ModelCapabilities(Result):
     context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
+    # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
+    reasoning_efforts: list[str] | None = None
 
 
 class ProviderLimit(Result):

@@ -2,13 +2,13 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { MessageSquarePlus, Plus } from '@/lib/icons'
+import { MessageSquarePlus, MoreHorizontal, Plus } from '@/lib/icons'
 import type * as GroupRegistry from '@/plugins/hermes-bots/canonical-group-registry'
 import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
-import type * as BotsI18n from '@/plugins/hermes-bots/i18n'
+import * as BotsI18n from '@/plugins/hermes-bots/i18n'
 import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
@@ -277,4 +277,39 @@ it('marks canonical group timestamps in the hover-swapped meta slot beside the a
   expect(row).toBeTruthy()
   expect(meta?.textContent).toContain('29d')
   expect(action).toBeTruthy()
+})
+
+it('swaps a Desktop group chat’s member count for the row ellipsis in the same slot', () => {
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([])
+  $lastRoster.set(['one', 'two'].map(name => ({ connectionId: 'local', name })))
+  $groupChats.set({
+    'Hermes, Testing': {
+      engine: 'desktop',
+      log: [],
+      members: [
+        { connectionId: 'local', name: 'one', sourceScoped: true },
+        { connectionId: 'local', name: 'two', sourceScoped: true }
+      ],
+      roomId: 'pair',
+      watermarks: {}
+    }
+  })
+
+  const { container } = render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
+  const item = container.querySelector<HTMLElement>('.portal-session-item[data-actions]')
+  const meta = item?.querySelector<HTMLElement>("[data-slot='group-chat-meta']")
+  const action = item?.querySelector<HTMLElement>('.portal-row-action')
+
+  // The count rides the slot the sidebar fades out on hover, keyboard focus or an open menu; its hook,
+  // not a bare text node, is what the swap rule can reach (portal-sidebar.css).
+  expect(meta?.textContent?.trim()).toBe(BotsI18n.botsText().group.memberCount(2))
+  expect(action).toBeTruthy()
+  // Same glyph as every other chat row's action, so the swap never reads as a different control.
+  expect(action?.querySelector('svg')?.outerHTML).toBe(
+    render(<MoreHorizontal aria-hidden />).container.querySelector('svg')?.outerHTML
+  )
 })

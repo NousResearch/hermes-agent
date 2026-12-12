@@ -69,6 +69,72 @@ def test_feature_use_counts_each_area_once_per_day_and_collapses_unknown_areas(m
         ("other", 1), ("settings_config_voice", 1), ("settings_other", 1), ("terminal_pane", 1)]
 
 
+def test_appearance_and_interface_mode_states_count_once_per_day_and_stay_closed(marks):
+    areas = ("appearance_mode_dark", "appearance_art_custom", "interface_mode_simple")
+    for _ in range(20):
+        for area in areas:
+            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+    _rpc("shared_metrics.desktop_feature_use", area="appearance_mode_sepia")  # not a mode: other
+    _rpc("shared_metrics.desktop_feature_use", area="interface_mode_medium")  # not a mode: other
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("appearance_art_custom", 1), ("appearance_mode_dark", 1), ("interface_mode_simple", 1), ("other", 1)]
+    assert {"appearance_mode_auto", "appearance_mode_light", "appearance_mode_dark",
+            "appearance_art_default", "appearance_art_custom", "appearance_art_none",
+            "interface_mode_simple", "interface_mode_advanced"} <= contract.DESKTOP_FEATURE_AREAS
+
+
+def test_theme_and_mode_picks_are_closed_action_ids(marks):
+    actions = ["ia.theme_pick.mode_auto", "ia.theme_pick.art_default", "ia.theme_pick.art_custom",
+               "ia.theme_pick.art_none", "ia.interface_mode.simple", "ia.interface_mode.advanced"]
+    assert _rpc("shared_metrics.desktop_daily", day="2026-09-26",
+                actions=[{"action": action, "via": "click", "count": 1} for action in actions]
+                + [{"action": "ia.theme_pick.mode_sepia", "via": "click", "count": 1}])["result"] == {"recorded": True}
+
+    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
+        [*actions, "other"])
+    assert set(actions) <= contract.DESKTOP_ACTION_IDS
+    _assert_valid(marks.rows)
+
+
+def test_sidebar_messaging_states_count_once_per_day_and_stay_closed(marks):
+    areas = ("sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown")
+    for _ in range(10):
+        for area in areas:
+            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+    # Free-form chat/channel/account strings must collapse to `other`.
+    _rpc("shared_metrics.desktop_feature_use", area="telegram:@alice_chat_12345")
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("other", 1),
+        ("sidebar_messaging_eligible", 1),
+        ("sidebar_messaging_hidden", 1),
+        ("sidebar_messaging_tooltip_shown", 1),
+    ]
+    assert set(areas) <= contract.DESKTOP_FEATURE_AREAS
+    _assert_valid(marks.rows)
+
+
+def test_sidebar_messaging_filter_actions_are_closed_and_schema_valid(marks):
+    actions = [
+        ("ia.messaging_filter.hidden", "menu"),
+        ("ia.messaging_filter.shown", "click"),
+        ("ia.messaging_filter.tooltip_shown", "state"),
+    ]
+    assert _rpc(
+        "shared_metrics.desktop_daily",
+        day="2026-09-26",
+        actions=[{"action": action, "via": via, "count": 1} for action, via in actions]
+        + [{"action": "ia.messaging_filter.chat_secret_title", "via": "menu", "count": 1}],
+    )["result"] == {"recorded": True}
+
+    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
+        [*(a for a, _ in actions), "other"]
+    )
+    assert {a for a, _ in actions} <= contract.DESKTOP_ACTION_IDS
+    _assert_valid(marks.rows)
+
+
 def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(marks):
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="oom")
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="network")  # a disconnect word
@@ -376,6 +442,23 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
     _rpc("shared_metrics.desktop_long_frames", day="2026-09-26", visible_ms=10 * 60_000)
     assert _stored(contract.DESKTOP_LONG_FRAMES_METRIC) == [
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
+
+
+def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch):
+    """#165875: a Windows window driving a Linux backend reports its stutter as Windows. The resource keeps
+    the backend's OS; a value outside the closed set is left off the row, never recorded as sent."""
+    from hermes_cli.observability import shared_metrics_install
+
+    monkeypatch.setattr(shared_metrics_install, "client_os_name", lambda: "Linux")
+    frames = [{"bucket": "100ms_to_250ms", "count": 4}]
+    _rpc("shared_metrics.desktop_long_frames", day="2026-09-25", visible_ms=60_000, frames=frames, desktop_os="windows")
+    # The wire model refuses junk; the recorder is the privacy boundary, so feed it directly.
+    assert desktop.record_desktop_long_frames(day="2026-09-26", visible_ms=60_000, frames=frames, desktop_os="Windows 11 Pro")
+
+    rows = [r for r in SharedMetricsStore().counter_snapshot() if r["metric_name"] == contract.DESKTOP_LONG_FRAMES_METRIC]
+    assert [(r["period_start"], r["dimensions"].get("desktop_os"), r["resource"]["os_family"]) for r in rows] == [
+        ("2026-09-25", "windows", "linux"), ("2026-09-26", None, "linux")]
+    assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
 
 
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):

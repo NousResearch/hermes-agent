@@ -8,8 +8,9 @@ import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
 import { deConnectorCard } from './de_connector_card'
 import { deCronControl } from './de_cron_control'
+import { deDesktopHalf } from './de_desktop_half'
+import { deErrorCard } from './de_error_card'
 import { deErrorCodes } from './de_error_codes'
-import { deErrorLayers } from './de_error_layers'
 import { deFirstRun } from './de_first_run'
 import { deGatewayHost } from './de_gateway_host'
 import { deInbox } from './de_inbox'
@@ -36,6 +37,13 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  catalog: {
+    searchCategories: 'Kategorien suchen',
+    noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
+    clearSearch: 'Suche löschen',
+    showAllCategories: (count: number) => `Alle ${count} anzeigen`,
+    relevance: 'Relevanz'
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',
@@ -468,8 +476,13 @@ export const deOverrides = {
         `${name} MCP deaktiviert. Sie können es jederzeit unter Fähigkeiten → MCP wieder aktivieren.`,
       disableFailed: name => `${name} MCP konnte nicht deaktiviert werden.`
     },
+    configIssues: {
+      title: 'Probleme in config.yaml',
+      message: (count: number) => `Hermes hat ${count} ${count === 1 ? 'Problem' : 'Probleme'} in config.yaml gefunden. Diese Einstellungen werden bis zur Korrektur eventuell ignoriert.`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs-STT braucht ELEVENLABS_API_KEY.',
+      noSttProvider: 'Für diesen Agenten ist kein Speech-to-Text-Anbieter bereit. Wählen Sie einen unter Einstellungen → Stimme.',
       elevenLabsRejectedKey: 'ElevenLabs hat den API-Key abgelehnt (401).',
       diskFull: 'Festplatte voll – geben Sie Speicherplatz frei und versuchen Sie es dann erneut.',
       storageFailure:
@@ -813,6 +826,7 @@ export const deOverrides = {
       keybinds: 'Tastaturkürzel',
       keysTools: 'Tools',
       keysSettings: 'Einstellungen',
+      keysCustom: 'Eigene',
       mcp: 'MCP',
       archivedChats: 'Archivierte Chats',
       sessions: 'Sessions',
@@ -964,6 +978,16 @@ export const deOverrides = {
       optional: '(optional)',
       createdOn: date => `Hinzugefügt am ${date}`,
       deleteAction: 'Gespeicherten Eintrag entfernen',
+      editAction: 'Gespeicherten Eintrag bearbeiten',
+      editTitle: 'Gespeicherten Eintrag bearbeiten',
+      editDescription:
+        'Gespeicherte Geheimnisse werden nie wieder angezeigt. Lassen Sie ein geheimes Feld leer, um den gespeicherten Wert zu behalten.',
+      editConfirm: 'Änderungen speichern',
+      saving: 'Wird gespeichert…',
+      updated: 'Gespeicherter Eintrag aktualisiert',
+      keepSecretPlaceholder: 'Leer lassen zum Beibehalten',
+      editUnsupported:
+        'Diese Hermes-Version kann gespeicherte Einträge noch nicht bearbeiten. Aktualisieren Sie Hermes oder löschen Sie den Eintrag und fügen Sie ihn neu hinzu.',
       otpField: 'Authentifizierungsschlüssel',
       otpPlaceholder: 'Base32-Geheimnis oder otpauth://-Link',
       otpHint:
@@ -1276,6 +1300,7 @@ export const deOverrides = {
         }
       },
       stt: {
+        language: 'Gesprochene Sprache',
         enabled: 'Spracherkennung',
         echoTranscripts: 'Transkripte wiedergeben',
         provider: 'Spracherkennungs-Anbieter',
@@ -1471,6 +1496,7 @@ export const deOverrides = {
         }
       },
       stt: {
+        language: 'Die Sprache, die Sie sprechen; wird jedem Transkriptionsanbieter als Hinweis gesendet (en, es, …). Leer lassen für automatische Erkennung.',
         enabled: 'Lokale oder anbieterbasierte Sprachtranskription aktivieren.',
         echoTranscripts: 'Das rohe 🎙️-Transkript von Sprachnachrichten zurück in den Chat posten.',
         elevenlabs: {
@@ -1578,6 +1604,7 @@ export const deOverrides = {
         'Der Infobereich ist nicht verfügbar. Fenster werden normal minimiert und geschlossen. Schalten Sie die Option aus und wieder ein, um es erneut zu versuchen.',
       none: 'Keine',
       noneParen: '(keine)',
+      builtinEngine: 'Eingebaut',
       builtinOnly: 'Nur eingebaut',
       notSet: 'Nicht festgelegt',
       commaSeparated: 'durch Komma getrennte Werte',
@@ -1898,7 +1925,16 @@ export const deOverrides = {
     keys: {
       loading: 'API-Schlüssel und Anmeldedaten werden geladen…',
       failedLoad: 'API-Schlüssel konnten nicht geladen werden',
-      empty: 'In dieser Kategorie ist noch nichts konfiguriert.'
+      empty: 'In dieser Kategorie ist noch nichts konfiguriert.',
+      customTitle: 'Eigene Schlüssel',
+      customHint:
+        'Umgebungsvariablen in der .env, die Hermes nicht selbst definiert. Nutze sie für Skills, Skripte, MCP-Server oder eigene Tools.',
+      addCustomKey: 'Eigenen Schlüssel hinzufügen',
+      customKeyName: 'Variablenname',
+      customKeyNamePlaceholder: 'z. B. MY_SERVICE_API_KEY',
+      customKeyExists: 'Eine Variable mit diesem Namen existiert bereits.',
+      invalidKeyName: 'Nur Buchstaben, Ziffern und Unterstriche (muss mit einem Buchstaben oder Unterstrich beginnen).',
+      add: 'Hinzufügen'
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',
@@ -2380,6 +2416,9 @@ export const deOverrides = {
       nousAuthFailed: 'Die Nous-Portal-Anmeldung wurde nicht abgeschlossen',
       nousAuthFailedMessage: 'Versuchen Sie es erneut.',
       nousAuthTryAgain: 'Erneut versuchen',
+      oauthAuthDoneTitle: provider => `${provider} verbunden`,
+      oauthAuthDoneMessage: 'Anmeldung abgeschlossen. Dieses Backend ist einsatzbereit.',
+      oauthAuthFailed: provider => `Anmeldung bei ${provider} wurde nicht abgeschlossen`,
       noApiKeyRequired: 'Kein API-Key erforderlich.',
       postSetupHint: step =>
         `Dieses Backend braucht eine einmalige Installation (${step}). Läuft auf diesem Rechner – kann ein paar Minuten dauern.`,
@@ -2607,6 +2646,7 @@ export const deOverrides = {
       pinnedBadge: sha => `gepinnt @ ${sha}`,
       ...dePluginUpdate,
       ...dePluginUpdateAll,
+      ...deDesktopHalf,
       ...dePluginPreviewAccess,
       uninstall: 'Deinstallieren',
       uninstallTip: (name: string, profile: string) => `${name} aus ${profile} deinstallieren`,
@@ -2953,15 +2993,24 @@ export const deOverrides = {
       backupDesc: 'Konfiguration, Memories, Skills und Sessions als ZIP packen',
       debugShare: 'Debug-Freigabe',
       debugShareDesc:
-        'Eine Zusammenfassung hochladen (Versionen, Konfigurationsschlüssel, Fehlerzähler; kein Logtext), teilbaren Link erhalten (wird nach 6h automatisch gelöscht)',
-      debugShareConfirm: 'Debug-Bericht in ein öffentliches Paste hochladen?',
+        'Ein Debug-Paket mit vollständigen Logs privat an das Nous-Team senden (kein öffentliches Paste; wird nach 14 Tagen automatisch gelöscht)',
+      debugShareConfirm: 'Debug-Bericht privat an das Nous-Team senden?',
       debugShareConfirmDesc:
-        'Lädt eine Zusammenfassung zu einem öffentlichen Paste-Dienst hoch: Hermes-, Python- und OS-Versionen, Namen verbundener Plattformen und Toolsets, Konfigurationsschlüssel (ohne Werte) und Warnungs-/Fehlerzähler. Sie enthält keine Logzeilen und keinen Nachrichtentext. Pastes werden nach 6 Stunden automatisch gelöscht; ist paste.rs nicht erreichbar, bleiben sie beim Ausweichdienst dpaste.com 1 Tag öffentlich und lassen sich nicht vorzeitig löschen.',
-      debugShareRunning: 'Debug-Bericht wird hochgeladen...',
-      debugShareLinks: 'Freigabelinks',
+        'Lädt ein Debug-Paket in den internen Speicher von Nous hoch, nicht in ein öffentliches Paste. Es enthält Systeminformationen (Betriebssystem, Python- und Hermes-Version, Anbieter, welche API-Schlüssel konfiguriert sind, nie die Schlüssel selbst) sowie die vollständigen Logs des Agenten, des Hermes-Dienstes und der Desktop-App (je bis zu 512 KB, dazu Update-Logs, falls vorhanden), die wahrscheinlich Gesprächsinhalte, Tool-Ausgaben und Dateipfade enthalten. Geheimnisse werden vor dem Hochladen geschwärzt. Nur Nous-Mitarbeitende und freigeschaltete Discord-Moderatoren können es ansehen; es wird nach 14 Tagen automatisch gelöscht.',
+      debugShareSend: 'An Nous senden',
+      debugShareRunning: 'Wird an Nous gesendet...',
+      debugShareSent: 'Privat an das Nous-Team gesendet',
+      debugShareSentDesc:
+        'Nur Nous-Mitarbeitende können diesen Link öffnen. Teilen Sie ihn oder die Referenz-ID in Ihrem Support-Thread. Das Paket wird nach 14 Tagen automatisch gelöscht.',
+      debugShareViewLink: 'Link für Mitarbeitende',
+      debugShareReference: 'Referenz-ID',
       debugShareFailed: 'Debug-Freigabe fehlgeschlagen',
+      debugShareBackendTooOld:
+        'Nicht gesendet: Das verbundene Hermes ist zu alt für die private Debug-Freigabe. Aktualisieren Sie Hermes auf diesem Rechner und versuchen Sie es erneut.',
       copyLink: 'Link kopieren',
       linkCopied: 'Link kopiert',
+      copyId: 'ID kopieren',
+      idCopied: 'Referenz-ID kopiert',
       curator: 'Skill-Curator',
       curatorDesc: 'Hintergrundprüfung, die veraltete, von Agenten erstellte Skills archiviert',
       curatorPaused: 'Pausiert',
@@ -3526,6 +3575,7 @@ export const deOverrides = {
     failedDelete: 'Profil konnte nicht gelöscht werden',
     failedCopy: 'Setup-Befehl konnte nicht kopiert werden',
     failedLoadSoul: 'SOUL.md konnte nicht geladen werden',
+    unfinishedDelete: 'Löschen nicht abgeschlossen',
     failedSaveSoul: 'SOUL.md konnte nicht gespeichert werden',
     failedCreate: 'Profil konnte nicht erstellt werden',
     failedRename: 'Profil konnte nicht umbenannt werden'
@@ -3746,6 +3796,9 @@ export const deOverrides = {
       profile: 'Profil',
       project: 'Projekt',
       archived: 'Archiviert',
+      source: 'Quelle',
+      hideMessagingChats: 'Messaging-Chats ausblenden',
+      messagingChatsHidden: 'Messaging-Chats ausgeblendet',
       resetToDefaults: 'Auf Standard zurücksetzen',
       expandAll: 'Alle ausklappen',
       collapseAll: 'Alle einklappen',
@@ -3838,6 +3891,7 @@ export const deOverrides = {
       copyId: 'ID kopieren',
       export: 'Exportieren',
       branchFrom: 'Branch',
+      branchTag: branch => `Branch ${branch}`,
       rename: 'Umbenennen…',
       archive: 'Archivieren',
       unarchive: 'Archivierung aufheben',
@@ -3846,6 +3900,8 @@ export const deOverrides = {
       hideTabBar: 'Tab-Leiste ausblenden',
       openInNewTab: 'In neuem Tab öffnen',
       openInSplit: 'Im Split öffnen',
+      alreadyOpen: 'Bereits geöffnet',
+      openInNewTabAlreadyOpen: 'In neuem Tab öffnen, nicht verfügbar, bereits geöffnet',
       copyIdFailed: 'Session-ID konnte nicht kopiert werden',
       sessionActions: 'Session-Aktionen',
       sessionRunning: 'Session läuft',
@@ -4152,6 +4208,7 @@ export const deOverrides = {
     todos: (done, total) => `Aufgaben ${done}/${total}`,
     previousTodos: (done, total) => `Frühere Aufgaben ${done}/${total}`,
     running: 'Läuft',
+    tasksRunning: count => (count === 1 ? '1 Aufgabe läuft' : `${count} Aufgaben laufen`),
     stop: 'Stopp',
     dismiss: 'Verwerfen',
     exit: code => `exit ${code}`,
@@ -4765,7 +4822,9 @@ export const deOverrides = {
       smart: 'Smart',
       smartDescription: 'Aktionen automatisch beurteilen und bei Bedarf nachfragen',
       off: 'Aus',
-      offDescription: 'Ohne Genehmigungs-Abfragen ausführen'
+      offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
+      unread: 'Unbekannt',
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
     },
     statusbar: {
       unknown: 'unbekannt',
@@ -4819,6 +4878,7 @@ export const deOverrides = {
       toggleVersion: 'Version & Updates',
       toggleFreeTier: 'Gratis-Tarif',
       toggleWorkspace: 'Workspace',
+      moreProjects: 'Weitere Projekte',
       cacheHitRateTitle:
         'Prompt-Cache-Trefferquote dieser Session — gecachte Tokens kosten weniger, also ist höher günstiger',
       tokensPerSecondTitle: 'Ausgabe-Tokens pro Sekunde, gemittelt über die letzten 10 Modell-Aufrufe',
@@ -4933,6 +4993,8 @@ export const deOverrides = {
       'Der Gateway, auf dem dieses Terminal lief, wurde entfernt; es kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayNoShellBody:
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
+    terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
     addToChat: 'Zum Chat hinzufügen'
@@ -5010,6 +5072,12 @@ export const deOverrides = {
     advanced: {
       label: 'Erweitert',
       description: 'Für Entwickler. Terminal, Dateien, Diffs, Statusleiste und Layouts – so, wie Sie sie einrichten.'
+    },
+    actions: {
+      switchToAdvanced: 'Zum erweiterten Modus wechseln',
+      switchToSimple: 'Zum einfachen Modus wechseln',
+      currentlySimple: 'Derzeit einfach',
+      currentlyAdvanced: 'Derzeit erweitert'
     }
   },
   zones: {
@@ -5095,6 +5163,14 @@ export const deOverrides = {
       loadingResponse: 'Hermes lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,
       processingPrompt: 'Verarbeite Prompt',
+      waitingForModel: model => `Warte auf ${model}`,
+      waitingForResponse: 'Warte auf Antwort',
+      waitingFirstToken: model => `Warte auf ${model} · erstes Token`,
+      waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
+      waitingSlowResponse: 'Dauert länger als üblich',
+      stillThinking: 'Denkt weiter nach',
+      reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
+      continuingWithModel: model => `Weiter mit ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'
@@ -5103,6 +5179,8 @@ export const deOverrides = {
       thought: 'Gedanke',
       thoughtBriefly: 'Kurz nachgedacht',
       thoughtFor: duration => `${duration} nachgedacht`,
+      worked: 'Gearbeitet',
+      workedFor: duration => `${duration} gearbeitet`,
       turnDuration: duration => `Dieser Turn dauerte ${duration}`,
       today: time => `Heute, ${time}`,
       yesterday: time => `Gestern, ${time}`,
@@ -5114,7 +5192,7 @@ export const deOverrides = {
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
       responseStopped: 'Antwort gestoppt',
-      ...deErrorLayers,
+      ...deErrorCard,
       errorCodes: {
         ...deErrorCodes,
         auth: {
@@ -5240,7 +5318,7 @@ export const deOverrides = {
         },
         free_tier_rate_limited: {
           title: 'Kostenloses Kontingent aufgebraucht',
-          body: 'Es wird bald wieder aufgefüllt. Melden Sie sich mit einem Nous-Konto an, um ein größeres Kontingent zu erhalten – es ist kostenlos.'
+          body: 'Melden Sie sich bei Nous Portal an oder registrieren Sie sich, um weiterzumachen, oder verbinden Sie einen anderen Anbieter.'
         },
         free_tier_at_capacity: {
           title: 'Kostenloser Zugang ist ausgelastet',
@@ -5304,6 +5382,7 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',
       errorCompressFailed: 'Das Gespräch konnte nicht komprimiert werden',
@@ -5311,7 +5390,7 @@ export const deOverrides = {
       errorOpenHermesFolderFailed: 'Der Hermes-Ordner konnte nicht geöffnet werden',
       errorUpdateApiKey: 'API-Key aktualisieren',
       errorSignInAgain: provider => `Erneut bei ${provider} anmelden`,
-      errorSignInFreeTier: 'Mit einem Nous-Konto anmelden',
+      errorSignInFreeTier: 'Bei Nous Portal anmelden oder registrieren',
       errorOauthExpired: provider =>
         `Ihre Anmeldung bei ${provider} ist abgelaufen oder wurde widerrufen. Melden Sie sich erneut an, um weiterzuchatten.`,
       errorOpenLogs: 'Logs öffnen',
@@ -5328,6 +5407,11 @@ export const deOverrides = {
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
       contentRefusedNotice:
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      failedTurnRetry: {
+        before: 'Ihre Anfrage wurde nicht verarbeitet. ',
+        action: 'Senden Sie sie erneut',
+        after: ', wenn ich sie noch ausführen soll.'
+      },
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       pinPrompts: 'Prompts anheften',
@@ -5392,6 +5476,16 @@ export const deOverrides = {
       toolCount: count => (count === 1 ? '1 Tool' : `${count} Tools`),
       launchCommand: target => `Führt aus: ${target}`,
       launchRemote: target => `Verbindet mit: ${target}`,
+      updateTitle: 'MCP-Server aktualisieren',
+      updated: server => `${server} aktualisiert`,
+      disableTitle: 'MCP-Server deaktivieren',
+      removeTitle: 'MCP-Server entfernen',
+      updateAction: 'Aktualisieren',
+      disableAction: 'Deaktivieren',
+      removeAction: 'Entfernen',
+      disabled: server => `${server} deaktiviert`,
+      removed: server => `${server} entfernt`,
+      launchPrevious: target => `Vorher: ${target}`,
       launchEnv: keys => `Umgebung: ${keys}`,
       launchCwd: dir => `Arbeitsverzeichnis: ${dir}`,
       envRequired: 'Füllen Sie zuerst die erforderlichen Anmeldedaten aus',
@@ -5713,6 +5807,8 @@ export const deOverrides = {
     openImage: 'Bild öffnen',
     downloadImage: 'Bild herunterladen',
     savingImage: 'Speichert Bild',
+    previousImage: 'Vorheriges Bild',
+    nextImage: 'Nächstes Bild',
     imagePreviewFailed: 'Bildvorschau fehlgeschlagen',
     imageAttach: 'Bild anhängen',
     imageWriteFailed: 'Bild konnte nicht auf die Festplatte geschrieben werden.',

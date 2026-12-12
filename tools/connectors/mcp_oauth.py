@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
+from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
@@ -115,17 +117,46 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
+_SERVER_LOCKS_GUARD = threading.Lock()
+_SERVER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+
+
+def server_mutation_guard(server_name: str, hermes_home: Optional[str] = None) -> threading.RLock:
+    home = hermes_home or str(get_hermes_home().expanduser().resolve(strict=False))
+    key = (home, server_name)
+    with _SERVER_LOCKS_GUARD:
+        lock = _SERVER_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SERVER_LOCKS[key] = lock
+        return lock
+
+
+def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
+    # Serialize config/runtime mutations per (profile, server) and cancel any in-flight OAuth attempt before writing config.yaml.
+    stale_flow = None
+    with server_mutation_guard(server_name, hermes_home=hermes_home):
+        with _COMMIT_GUARD:
+            stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
+            if stale_flow is not None:
+                stale_flow.cancelled = True
+            mutate()
+    if stale_flow is not None:
+        stale_flow.mark_error("canceled", cancelled=True)
+
+
 def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
     from hermes_cli.mcp_config import _save_mcp_server
 
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
+        # Write .env before config.yaml so watchers never see an entry referencing a missing ${VAR}.
+        if on_commit is not None:
+            on_commit()
         if getattr(flow, "persist_config", True):
             if not _save_mcp_server(server_name, cfg):
                 raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
-        if on_commit is not None:
-            on_commit()
         if flow is not None:
             flow.committed = True
 
@@ -239,18 +270,44 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
                 self.send_response(404)
                 self.end_headers()
                 return
-            body = b"<h1>Authorization received</h1><p>You can close this tab and return to Hermes.</p>"
+            server_label = getattr(flow, "server_name", None) or "Connector"
+            parsed_query = _parse_redirect_query(parsed.query)
             status = 200
             try:
-                flow.deliver_callback(**_parse_redirect_query(parsed.query))
+                flow.deliver_callback(**parsed_query)
             except Exception:
-                body = b"<h1>OAuth callback rejected</h1><p>The callback was invalid or already used.</p>"
+                body = render_oauth_callback_page(
+                    heading="Sign-in link rejected.",
+                    subtitle="This callback was invalid or already used.",
+                    status="error",
+                    pill=server_label,
+                )
                 status = 400
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
+            else:
+                err_code = parsed_query.get("error")
+                if err_code == "access_denied":
+                    body = render_oauth_callback_page(
+                        heading="Sign-in canceled.",
+                        subtitle="You can close this tab and try again from Hermes Agent.",
+                        status="canceled",
+                        pill=server_label,
+                    )
+                elif err_code or not parsed_query.get("code"):
+                    body = render_oauth_callback_page(
+                        heading="Authorization failed.",
+                        subtitle="Return to Hermes Agent for details.",
+                        status="error",
+                        pill=server_label,
+                    )
+                else:
+                    body = render_oauth_callback_page(
+                        heading="Authorization received.",
+                        subtitle="You can close this tab and return to Hermes Agent.",
+                        status="success",
+                        pill=server_label,
+                    )
             with suppress(Exception):
-                self.wfile.write(body)
+                send_callback_html(self, body, status=status)
 
         def log_message(self, format, *args):
             return

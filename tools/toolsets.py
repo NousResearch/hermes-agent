@@ -538,12 +538,16 @@ def agent_tool_drops(agent: Any) -> frozenset:
 def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*tools* as *agent* carries them: :func:`agent_tool_drops` removed and, in a one-shot session or a gateway
     session that joins its delegations in the turn (``delegation.gateway_mode``), the joined ``delegate_task``
-    variant (``agent.oneshot_footprint.oneshot_tool_schemas``). Applied to FRESH definitions (load, MCP refresh)
-    before any merge: a pinned or carried entry keeps the bytes already sent."""
+    variant (``agent.oneshot_footprint.oneshot_tool_schemas``), and the ``device`` parameter when the agent was
+    built for a session with the user's computer (``tools.user_device``). Applied to FRESH definitions (load, MCP
+    refresh) before any merge: a pinned or carried entry keeps the bytes already sent."""
     from agent.oneshot_footprint import agent_is_oneshot, oneshot_tool_schemas
     from agent.subagents.config import agent_joins_delegation
+    from tools.user_device.schema import apply_device_parameter
     drops = agent_tool_drops(agent)
     tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
+    tools = apply_device_parameter(agent, tools, selected=lambda: _select_tool_names(
+        getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
     return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools
 
 
@@ -725,6 +729,12 @@ CONFIGURABLE_TOOLSETS = [
 # auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
 # toolsets (catalog / bundled plugin) that stay opt-in once installed.
 _DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
+
+# Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
+# ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
+# plugin engine is (see _get_platform_tools); ``discord``/``discord_admin`` serve the Discord adapter's
+# own sessions. ``hermes tools``, the dashboard/Desktop toolset list and enable/disable leave them out.
+UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin"})
 
 
 def _xai_credentials_present() -> bool:
@@ -943,9 +953,11 @@ def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: list[st
 
 
 def _context_engine_active(config: dict) -> bool:
-    context_cfg = config.get("context") or {}
-    name = str(context_cfg.get("engine") or "compressor").strip().lower() if isinstance(context_cfg, dict) else "compressor"
-    return bool(name) and name != "compressor"
+    """A plugin engine is selected (the built-in compressor, unset or legacy ``default`` adds no tools)."""
+    # Late: the CLI's startup path (e.g. `hermes update --help`) imports this module and needs no plugin package.
+    from plugins.context_engine import BUILTIN_ENGINE, configured_engine
+
+    return configured_engine(config) != BUILTIN_ENGINE
 
 
 def _coerce_platform_toolsets_value(value, platform: str):
@@ -1021,11 +1033,6 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if plugin_ts_keys:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
-    # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
-    # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
-        enabled_toolsets.add("context_engine")
-
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
     # An explicitly saved empty list means zero toolsets with no MCP merge
@@ -1045,6 +1052,12 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         from agent.skill_utils import parse_config_string_list
         disabled_names = [name.strip() for name in parse_config_string_list(disabled_toolsets) if name.strip()]
         enabled_toolsets = _prune_toolsets_stripped_by_disabled(enabled_toolsets, disabled_names)
+
+    # The active engine's tools come with the engine, not a switch: a saved list without ``context_engine``
+    # and an ``agent.disabled_toolsets`` entry for it (both written by the old toggles) cannot turn them
+    # off, so this runs after the suppression list. An explicit EMPTY list still means no tools at all.
+    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+        enabled_toolsets.add("context_engine")
 
     if explicitly_configured and toolset_names:
         _warn_all_invalid_platform_toolsets(platform, toolset_names, config)

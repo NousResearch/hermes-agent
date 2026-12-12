@@ -947,7 +947,7 @@ async function fetchRosterSnapshot(activeConnectionId: null | string | undefined
   }
 
   const activeBot = {
-    name: String(host.state.profile?.get?.() || 'default').trim() || 'default'
+    name: String(host.state.gatewayProfile?.get?.() || 'default').trim() || 'default'
   }
 
   // Ask the keyed connection by name rather than the ambient socket, which
@@ -1124,6 +1124,35 @@ export function cachedUnionRoster(): RosterSnapshot | null {
  *  source label so BotRow can badge them, warm the captured agent, and route
  *  every open directly through that descriptor. Pure — exercised directly by
  *  the tests. */
+function activeSourceRosterRow(profile: RosterRow, name: string, activeId: string): RosterRow {
+  if (!activeId) {
+    return { ...profile, name }
+  }
+
+  const route = {
+    connectionId: activeId,
+    mode: activeId === 'local' ? ('local' as const) : ('remote' as const),
+    profile: name,
+    targetProfile: String(profile?.targetProfile || name).trim() || name
+  }
+
+  // Keep single-device local rows untagged on `connectionId` / `sourceScoped`
+  // when the union is empty (preserving legacy single-source roster identity),
+  // while still pinning `route.connectionId = 'local'` so background sweeps
+  // never drift onto another gateway if the window switches before they run.
+  if (activeId === 'local') {
+    return { ...profile, name, route }
+  }
+
+  return {
+    ...profile,
+    connectionId: activeId,
+    name,
+    route,
+    sourceScoped: true
+  }
+}
+
 export function mergeMultiSourceRoster(
   local: RosterSnapshot | null | undefined,
   union: UnionRoster | null | undefined,
@@ -1184,10 +1213,7 @@ export function mergeMultiSourceRoster(
     }
 
     if (!activeByName.has(name)) {
-      activeByName.set(name, {
-        ...profile,
-        name
-      })
+      activeByName.set(name, activeSourceRosterRow(profile, name, activeId))
     }
   }
 

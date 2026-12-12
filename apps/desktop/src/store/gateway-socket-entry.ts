@@ -1,9 +1,21 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
+import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
-import { CloudSignInRequiredError } from '@/lib/browser-transport'
-import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import { UnservedProfileError } from '@/lib/browser-served-profiles'
+import { CloudMachineAsleepError, cloudSignInRefusalOf, offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { wakingWhile } from '@/lib/cloud-waking'
+import {
+  CLOUD_WAKE_TIMEOUT_MS,
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
+  SOURCE_SWITCH_DIAL_TIMEOUT_MS,
+  withTimeout
+} from '@/lib/with-timeout'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
 // dial the renderer still treats as in flight, or the pruner reaps the switch
@@ -25,8 +37,13 @@ export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
 
 /** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
  *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
-export const parksUntilSignIn = (error: unknown) =>
-  isGatewayReauthRequired(error) || error instanceof CloudSignInRequiredError
+export const parksUntilSignIn = (error: unknown): error is Error =>
+  isGatewayReauthRequired(error) || cloudSignInRefusalOf(error) !== null
+
+/** A refusal only the user's own open answers: a profile that gateway does not serve, or a sleeping
+ *  Cloud machine an automatic dial would have woken. No scheduled redial runs until then. */
+export const parksUntilOpen = (error: unknown): error is Error =>
+  error instanceof UnservedProfileError || error instanceof CloudMachineAsleepError
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */
 export interface Secondary {
@@ -129,6 +146,10 @@ export async function joinedDialOpened(entry: Secondary, wake: boolean): Promise
       entry.connectPromise = null
     }
 
+    // The joined automatic dial may have parked the entry (a sleeping Cloud machine): the user's
+    // own open re-arms it, or the socket it opens next would be closed at once.
+    entry.wantOpen = true
+
     return false
   }
 }
@@ -157,3 +178,80 @@ export function isLegacySecondary(entry: Secondary): boolean {
   // behind during a mode apply.
   return entry.connectionId == null
 }
+
+/** A profile name as the registry keys it (blank → `default`). */
+export const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
+
+// Read connection state through a call so TS control-flow analysis doesn't
+// narrow the getter to a constant across guards (it genuinely changes).
+export const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
+
+/** What a failed dial of a secondary throws: a Cloud machine's refused Nous login (from the
+ *  descriptor, the ticket mint or the socket, any step) as the one typed refusal both shells share,
+ *  its prompt offered when the user asked (`wake`); anything else as it came. */
+export function dialFailure(error: unknown, wake: boolean): unknown {
+  return (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
+}
+
+/** The registry dial of *entry* (`wake`: the user's own open). */
+export async function dialRoute(
+  getConnectionFor: NonNullable<Window['hermesDesktop']['getConnectionFor']>,
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean
+): Promise<HermesConnection> {
+  try {
+    return await getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+  } catch (error) {
+    throw dialFailure(error, wake)
+  }
+}
+
+/** The Hermes Cloud machine row a user's own open (*wake*) of *entry* dials, if it is one. */
+function wakingCloudRow(entry: Pick<Secondary, 'connectionId'>, wake: boolean) {
+  const row = wake ? $connectionsRegistry.get()?.connections.find(conn => conn.id === entry.connectionId) : undefined
+
+  return row?.cloudMachineId ? row : undefined
+}
+
+/** A user's whole open of a Cloud machine (descriptor, ticket mint, socket) waits out its cold start
+ *  saying so, as the Webapp's does, inside the one shared budget (CLOUD_WAKE_TIMEOUT_MS). */
+export function wakingDial<T>(entry: Pick<Secondary, 'connectionId'>, wake: boolean, dial: Promise<T>): Promise<T> {
+  const row = wakingCloudRow(entry, wake)
+  const typed = dial.catch(error => {
+    throw dialFailure(error, wake)
+  })
+
+  return row ? wakingWhile(row.id, row.label || row.id, typed) : typed
+}
+
+/** *entry*'s fresh WebSocket URL, its ticket minted within budget: a user's own open of a Cloud
+ *  machine waits out its cold start (CLOUD_WAKE_TIMEOUT_MS); every other mint keeps the
+ *  reconnect-class budget. */
+export function mintSecondaryWsUrl(
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean,
+  deps: Parameters<typeof resolveGatewayWsUrl>[0],
+  conn: HermesConnection
+): Promise<string> {
+  return withTimeout(
+    resolveGatewayWsUrl(deps, conn),
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
+  )
+}
+
+/** *entry*'s socket opened: the machine answered, so a sign-in prompt for it no longer applies (a
+ *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
+export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
+  keptRouteOpened(entry.connectionId, entry.profile)
+  const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
+
+  if ($notifications.get().some(notice => notice.id === prompt)) {
+    dismissNotification(prompt)
+  }
+}
+
+/** What a secondary declares for: its descriptor under the connection id its requests are tagged with (a legacy
+ *  profile route's descriptor may name a registry connection the app does not judge them as). */
+export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
+  entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }

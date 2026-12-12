@@ -59,14 +59,14 @@ DAEMON_STRIPPED_ENV = (
     # Human-presence/one-shot markers: inherited, every messaging/cron turn would read as attended or -q.
     "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT", "HERMES_PREFILL_MESSAGES_FILE", "HERMES_INFERENCE_PROVIDER",
-    "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", *SUPERVISOR_MARKER_ENV,
+    "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", "HERMES_SERVE_HEADLESS", *SUPERVISOR_MARKER_ENV,
 )
 
 
 def strip_supervisor_markers(env: dict) -> dict:
-    """Drop :data:`SUPERVISOR_MARKER_ENV` from a detached gateway's env, in place; returns *env*."""
-    from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV, carry_gateway_profile_pin
-    carry_gateway_profile_pin(env)  # the supervisor markers go; the gateway keeps its profile pin
+    """Drop :data:`SUPERVISOR_MARKER_ENV` and process-private flags from a detached gateway's env, in place."""
+    from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV, strip_supervised_process_identity
+    strip_supervised_process_identity(env)  # preserves profile pin; drops HERMES_SERVE_HEADLESS + supervisor identity
     if env.get("INVOCATION_ID"):
         # A `gateway run` under INVOCATION_ID skips the sticky active_profile (_under_gateway_supervisor):
         # without the pin a default respawn (no --profile) would boot the active named profile instead.

@@ -36,6 +36,14 @@ test('never latches a supervisor-owned respawn failure (it has its own bounded c
   assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, supervisorRecovery: false }), true)
 })
 
+test('FIX #162473: never latches a post-boot local canonical gateway reattach failure during service restart', () => {
+  // After a healthy local boot, systemd/launchd restarting hermes-gateway can
+  // transiently fail `gateway ensure` with service_identity_unverified while
+  // the new MainPID comes up on a new port; latching strands reconnect until relaunch.
+  assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, canonicalReattach: true }), false)
+  assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false, canonicalReattach: false }), true)
+})
+
 test('latches a CONFIRMED remote reauth failure so the overlay stays clickable', () => {
   // Without this the non-latching remote path re-runs startHermes on every
   // getConnection/api call, re-emits running:true, and the overlay hides

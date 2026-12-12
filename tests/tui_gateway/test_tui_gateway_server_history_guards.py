@@ -6,6 +6,7 @@ import threading
 import time
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
+from tests.tui_gateway.test_tui_gateway_server_rewind_and_profile_paths import _join_turn_thread
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
 _reap_leaked_notification_pollers = _base._reap_leaked_notification_pollers
@@ -1013,6 +1014,9 @@ def test_prompt_submit_row_id_accepts_full_lineage_ordinal(monkeypatch):
         # production. Popping alone leaks the lease, and the second session below
         # uses the same session_key -- so without this the test fences itself out
         # of its own key and never reaches the mismatch it is checking.
+        # Join the turn thread first, as _teardown_popped_session does: a thread
+        # that reaches admission after the release claims the slot again.
+        _join_turn_thread(sess, timeout=10.0)
         server._release_active_session_slot(sess)
         server._sessions.pop("lineage-row-sid", None)
 

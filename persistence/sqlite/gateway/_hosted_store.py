@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable, TypeVar
 
+from hermes_constants import profile_layout_root
 from persistence import PermanentStoreError, StoreContention
 from persistence.gateway.hosted_rooms import HostedPlacement
 from session_rules.hosted_rooms import _JOURNAL_MODE_LOCK_RETRIES
@@ -38,8 +39,7 @@ _file_locks_guard = threading.Lock()
 
 def shared_state_path(profile_dir: Path) -> Path:
     """The install's root ``shared-state.db`` for ``profile_dir``: beside ``profiles/`` for a named profile."""
-    home = Path(profile_dir)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / SHARED_STATE_NAME
+    return profile_layout_root(Path(profile_dir)) / SHARED_STATE_NAME
 
 
 def file_identity(path: Path) -> tuple[str, int, int] | None:

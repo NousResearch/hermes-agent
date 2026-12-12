@@ -294,8 +294,12 @@
   background: var(--portal-surface-brand);
 }
 
+/* The provider menu lists options directly (no .mp-section wrapper), so without an override it
+   inherits .mp-menu's 20px inter-section gap between every option. Match .mp-section's 4px
+   option gap while keeping option height, checkmark, and outer padding unchanged. */
 :root[data-shell='portal'] .mp-provider-menu {
   width: 224px;
+  gap: 4px;
 }
 
 :root[data-shell='portal'] .mp-help-anchor {
@@ -434,6 +438,34 @@
     flex: 1 1 auto;
     max-width: none;
     text-align: start;
+  }
+}
+
+/* The favorite star on model rows. A starred row keeps its solid glyph on
+   screen at rest; an unstarred row keeps the star's fixed 1rem box — so the
+   model name never shifts — and fades the outline in on row hover, on the
+   keyboard-active row highlight, or on the button's own focus ring. Classic is
+   untouched: every rule below is gated on the portal shell. */
+:root[data-shell='portal'] .mp-favorite-star[data-favorite='false'] {
+  opacity: 0;
+  transition: opacity var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-slot='dropdown-menu-sub-trigger']:hover,
+    [data-slot='dropdown-menu-sub-trigger']:focus-within,
+    [data-slot='dropdown-menu-sub-trigger'][data-kb-active]
+  )
+  .mp-favorite-star[data-favorite='false'],
+:root[data-shell='portal'] .mp-favorite-star[data-favorite='false']:focus-visible {
+  opacity: 1;
+}
+
+/* Coarse pointers never hover, so the star must be reachable by tapping it. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] .mp-favorite-star[data-favorite='false'] {
+    opacity: 1;
   }
 }
 

@@ -43,6 +43,7 @@ const runToolsetPostSetup = vi.fn()
 const getActionStatus = vi.fn()
 const startOAuthLogin = vi.fn()
 const pollOAuthSession = vi.fn()
+const cancelOAuthSession = vi.fn(async (_sessionId: string, _profile?: unknown) => ({ ok: true }))
 const getHermesConfigRecord = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
@@ -65,8 +66,12 @@ vi.mock('@/hermes', () => ({
   revealEnvVar: (key: string) => revealEnvVar(key),
   runToolsetPostSetup: (name: string, key: string) => runToolsetPostSetup(name, key),
   getActionStatus: (name: string, lines?: number) => getActionStatus(name, lines),
-  startOAuthLogin: (providerId: string) => startOAuthLogin(providerId),
-  pollOAuthSession: (providerId: string, sessionId: string) => pollOAuthSession(providerId, sessionId),
+  startOAuthLogin: (providerId: string, profile?: unknown) =>
+    profile === undefined ? startOAuthLogin(providerId) : startOAuthLogin(providerId, profile),
+  pollOAuthSession: (providerId: string, sessionId: string, profile?: unknown) =>
+    profile === undefined ? pollOAuthSession(providerId, sessionId) : pollOAuthSession(providerId, sessionId, profile),
+  cancelOAuthSession: (sessionId: string, profile?: unknown) =>
+    profile === undefined ? cancelOAuthSession(sessionId) : cancelOAuthSession(sessionId, profile),
   getHermesConfigRecord: () => getHermesConfigRecord(),
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown) => saveHermesConfig(config),
@@ -1039,6 +1044,153 @@ describe('ToolsetConfigPanel', () => {
       expect(within(cloudRow).getByText('Extract backend')).toBeTruthy()
       expect(within(selfRow).queryByText('Search backend')).toBeNull()
       expect(within(selfRow).queryByText('Extract backend')).toBeNull()
+    })
+  })
+
+  describe('in-app OAuth for credential-bootstrap post_setup rows', () => {
+    it('drives xai-oauth device-code sign-in with provider-accurate toast, selectable code, and refresh', async () => {
+      const { notify } = await import('@/store/notifications')
+
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-1',
+        user_code: 'XAI-9999',
+        verification_url: 'https://accounts.x.ai/device?user_code=XAI-9999',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'xai-sess-1', status: 'approved' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+
+        const signInBtn = await screen.findByRole('button', { name: 'Sign in' })
+        expect(screen.queryByRole('button', { name: /Run setup/i })).toBeNull()
+
+        getToolsetConfig.mockClear()
+        fireEvent.click(signInBtn)
+
+        await waitFor(() => expect(startOAuthLogin).toHaveBeenCalledWith('xai-oauth'))
+        expect(runToolsetPostSetup).not.toHaveBeenCalled()
+
+        const codeEl = await screen.findByText('XAI-9999')
+        expect(codeEl.getAttribute('data-selectable-text')).toBe('true')
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+        await waitFor(() => expect(pollOAuthSession).toHaveBeenCalledWith('xai-oauth', 'xai-sess-1'), { timeout: 4000 })
+        await waitFor(() =>
+          expect(notify).toHaveBeenCalledWith(
+            expect.objectContaining({
+              kind: 'success',
+              title: 'xAI Grok OAuth (SuperGrok / Premium+) connected'
+            })
+          )
+        )
+        await waitFor(() => expect(getToolsetConfig).toHaveBeenCalled())
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels an in-flight OAuth session on unmount', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'image_gen',
+          active_provider: 'OpenAI (Codex auth)',
+          providers: [
+            {
+              name: 'OpenAI (Codex auth)',
+              badge: 'subscription',
+              tag: 'ChatGPT / Codex OAuth',
+              env_vars: [],
+              post_setup: 'openai_codex',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'codex-sess-9',
+        user_code: 'CDX-4242',
+        verification_url: 'https://auth.openai.com/codex/device',
+        poll_interval: 5,
+        expires_in: 900
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'codex-sess-9', status: 'pending' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        const view = render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await screen.findByText('CDX-4242')
+        view.unmount()
+        expect(cancelOAuthSession).toHaveBeenCalledWith('codex-sess-9')
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels the backend OAuth session when pollOAuthSession rejects', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-fail',
+        user_code: 'XAI-FAIL',
+        verification_url: 'https://accounts.x.ai/device',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockRejectedValueOnce(new Error('network lost'))
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await waitFor(() => expect(cancelOAuthSession).toHaveBeenCalledWith('xai-sess-fail'), { timeout: 4000 })
+      } finally {
+        openSpy.mockRestore()
+      }
     })
   })
 })

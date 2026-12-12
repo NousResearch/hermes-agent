@@ -1,10 +1,19 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
+import {
+  portalBandLeadingInset,
+  titlebarBandHeight,
+  WINDOW_CONTROLS_RESERVE_CSS,
+  WINDOW_CONTROLS_TOP_CSS,
+  windowControlsBottom,
+  windowTopDragInset
+} from '@/app/shell/titlebar'
+import type { HermesConnection } from '@/global'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
+import { $windowControlsRect, type WindowControlsRect } from '@/store/native-chrome'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
@@ -58,6 +67,36 @@ export const $portalBandStart = computed([$connection, $widthClass, $portalShell
   )
 )
 
+/** Whether this window draws its own caption cluster (Windows/Linux/WSLg, not fullscreen). */
+function drawsCustomWindowControls(connection: HermesConnection | null): boolean {
+  const controlsEnd = connection?.nativeChrome?.end ?? connection?.nativeOverlayWidth ?? 0
+
+  return (
+    !connection?.isFullscreen &&
+    controlsEnd > 0 &&
+    (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
+  )
+}
+
+/** Where the redesign's window controls sit (see WindowControlsRect), for floating menus to clear.
+ *  Only the redesign clears them: classic keeps main's plain 8px menu edge. */
+const $controlsRect = computed([$connection, $portalShell], (connection, portal): WindowControlsRect | null => {
+  const chrome = connection?.nativeChrome
+  const customControls = drawsCustomWindowControls(connection)
+  const bottom = windowControlsBottom({ customControls, nativeTop: chrome?.top ?? 0 })
+
+  if (!portal || bottom <= 0) {
+    return null
+  }
+
+  // The self-drawn cluster owns the trailing corner only; native controls report both sides.
+  return {
+    bottom,
+    end: chrome?.end ?? connection?.nativeOverlayWidth ?? 0,
+    start: customControls ? 0 : (chrome?.start ?? 0)
+  }
+})
+
 /** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start
  *  as `--portal-band-start`. The shell scopes `--titlebar-height` (zero inside content, the band on its
  *  own chrome), so body-portalled surfaces — find bar, toast stack, palette HUDs, page toolbars — read these root
@@ -72,17 +111,48 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
   const stopChrome = $connection.subscribe(connection => {
     const chrome = connection?.nativeChrome
+    const controlsEnd = chrome?.end ?? connection?.nativeOverlayWidth ?? 0
+    // The renderer-drawn cluster (Windows/Linux/WSLg) is a rem-sized DOM surface, so its
+    // reservation must be rem too: a px value would drift from the buttons whenever the root
+    // font size (or a host that scales rem) changes. Native caption overlays stay in CSS px.
+    const customControls = drawsCustomWindowControls(connection)
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
-    root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
-    root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+    root.style.setProperty(
+      '--window-native-top',
+      customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`
+    )
+    root.style.setProperty(
+      '--window-controls-right',
+      customControls ? WINDOW_CONTROLS_RESERVE_CSS : `${controlsEnd}px`
+    )
+
+    // Windows/Linux/WSLg paint their caption cluster over the top-right corner; right-side
+    // sheets and narrow overlays keep their full height and shift their × / headers below it.
+    if (!connection?.isFullscreen && controlsEnd > 0) {
+      root.setAttribute('data-window-controls-end', '')
+    } else {
+      root.removeAttribute('data-window-controls-end')
+    }
+  })
+
+  // A new object per connection update would re-render every open menu; publish real changes only.
+  const stopControls = $controlsRect.subscribe(rect => {
+    const prev = $windowControlsRect.get()
+
+    if (prev?.bottom !== rect?.bottom || prev?.start !== rect?.start || prev?.end !== rect?.end) {
+      $windowControlsRect.set(rect)
+    }
   })
 
   return () => {
     stopHeight()
     stopStart()
     stopChrome()
+    stopControls()
     root.style.removeProperty('--window-native-start')
+    $windowControlsRect.set(null)
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
+    root.removeAttribute('data-window-controls-end')
   }
 }

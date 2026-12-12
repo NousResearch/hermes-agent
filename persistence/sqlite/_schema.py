@@ -36,7 +36,7 @@ from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
-    SESSIONS_LIST_REVISION_SQL,
+    SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
     _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
     base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
@@ -1102,6 +1102,7 @@ def _init_schema(holder: StoreHolder):
 
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
+    create_state_meta_value_indexes(cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so
@@ -1980,6 +1981,7 @@ def apply_declared_schema(cursor: sqlite3.Cursor, home: Path) -> None:
     _reconcile_columns(cursor, home)
     _execute_ddl_script_transactional(cursor, SCHEMA_SQL)
     _reconcile_columns(cursor, home)
+    create_state_meta_value_indexes(cursor)
 
 
 def reconcile_state_schema(conn: sqlite3.Connection, home: Path) -> None:

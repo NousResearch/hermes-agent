@@ -228,7 +228,12 @@ async def replace_queued(connection, ref, params):
     same new ``submission_id``) answers the same new admission; any other old admission under that
     ``submission_id`` is ``admission_conflict``, decided inside the admission's own transaction."""
     authority, actor, old_id = connection.authority, connection.actor, params['admission_id']
-    request = connection.submission(ref, {key: value for key, value in params.items() if key != 'admission_id'})
+    # Editing a text-only queued prompt must not sweep in or consume unrelated composer-staged images.
+    request = connection.submission(
+        ref,
+        {key: value for key, value in params.items() if key != 'admission_id'},
+        use_staged_images=False,
+    )
     receipt, row = await _queued(connection, ref, old_id)
     store = authority_persistence(authority)
     replacement = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,

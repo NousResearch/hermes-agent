@@ -462,8 +462,10 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
 }
 
 const idScopedPolicy: SessionDeletionPolicy = {
-  row: (storedId, _explicit, listed) =>
-    listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
+  // The clicked row (a search-only hit included) is the only copy that names its owner; fall back
+  // to the listed/archived row only when the caller has none.
+  row: (storedId, explicit, listed) =>
+    explicit ?? listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
   route: (removed, profile) =>
     removed?.connection_id ? { connectionId: removed.connection_id, profile: removed.profile || 'default' } : profile,
   owner: (_owner, profile, listed) => idScopedDeletion(profile, listed),

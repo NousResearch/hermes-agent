@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -210,6 +211,10 @@ _continuous_active = False
 _continuous_stopping = False
 _continuous_auto_restart: bool = True
 _continuous_recorder: Any = None
+# The caller's contextvars at ``start_continuous``: the recorder fires its silence callback on an
+# audio thread, and the forced-stop transcription runs on a thread of its own, neither of which
+# inherits them, so a profile-scoped caller's transcription resolved the launch profile's STT.
+_continuous_ctx: Optional[contextvars.Context] = None
 
 # TTS-vs-STT feedback guard: TTS over the speakers lands in the live mic and gets transcribed as
 # user input — an infinite loop the agent happily joins. Mirrors cli.py:_voice_tts_done: cleared
@@ -343,7 +348,7 @@ def start_continuous(
     ``on_partial`` receives live STT text while the user speaks (``stt.streaming``).
     """
     global _continuous_active, _continuous_recorder, _continuous_auto_restart, _continuous_no_speech_count
-    global _continuous_callbacks
+    global _continuous_callbacks, _continuous_ctx
 
     with _continuous_lock:
         if _continuous_active:
@@ -353,6 +358,7 @@ def start_continuous(
             _debug("start_continuous: stop/transcribe in progress — busy")
             return False
         _continuous_active = True
+        _continuous_ctx = contextvars.copy_context()
         _continuous_auto_restart = auto_restart
         _continuous_callbacks = (on_transcript, on_status, on_silent_limit, on_stop_phrase)
         if auto_restart:
@@ -373,7 +379,7 @@ def start_continuous(
     # conflict on macOS.
     _play_beep(frequency=880, count=1)
     try:
-        rec.start(on_silence_stop=_continuous_on_silence)
+        rec.start(on_silence_stop=_scoped_on_silence)
     except Exception as e:
         logger.error("failed to start continuous recording: %s", e)
         _debug(f"start_continuous: rec.start raised {type(e).__name__}: {e}")
@@ -416,7 +422,8 @@ def stop_continuous(force_transcribe: bool = False) -> None:
                 _safe_call(rec.cancel, warn="failed to cancel recorder: %s")
                 wav_path = None
             threading.Thread(
-                target=_finish_forced_stop, args=(wav_path, callbacks, track_no_speech), daemon=True
+                target=_in_continuous_scope, args=(_finish_forced_stop, wav_path, callbacks, track_no_speech),
+                daemon=True,
             ).start()
             return
         # cancel() (not stop()) discards buffered frames — the loop is over, we don't want to
@@ -459,6 +466,17 @@ def is_continuous_active() -> bool:
     """Whether a continuous voice loop is currently running."""
     with _continuous_lock:
         return _continuous_active
+
+
+def _in_continuous_scope(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run ``fn`` under the contextvars ``start_continuous`` was called with (a fresh copy per call:
+    one Context cannot be entered by two threads at once)."""
+    ctx = _continuous_ctx
+    return ctx.copy().run(fn, *args) if ctx is not None else fn(*args)
+
+
+def _scoped_on_silence() -> None:
+    _in_continuous_scope(_continuous_on_silence)
 
 
 def _continuous_on_silence() -> None:
@@ -534,7 +552,7 @@ def _rearm_after_turn(rec: Any, on_status, no_speech: int) -> None:
     _debug(f"_continuous_on_silence: restarting loop (no_speech={no_speech})")
     _play_beep(frequency=880, count=1)
     try:
-        rec.start(on_silence_stop=_continuous_on_silence)
+        rec.start(on_silence_stop=_scoped_on_silence)
     except Exception as e:
         logger.error("failed to restart continuous recording: %s", e)
         _debug(f"_continuous_on_silence: restart raised {type(e).__name__}: {e}")
@@ -675,7 +693,7 @@ def speak_text(text: str, stop_event: Optional[threading.Event] = None) -> None:
             with _continuous_lock:
                 if _continuous_active and _continuous_recorder is not None:
                     try:
-                        _continuous_recorder.start(on_silence_stop=_continuous_on_silence)
+                        _continuous_recorder.start(on_silence_stop=_scoped_on_silence)
                         _debug("speak_text: recording resumed after TTS")
                     except Exception as e:
                         logger.warning("failed to resume recorder after TTS: %s", e)

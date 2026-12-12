@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -48,6 +49,7 @@ import {
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { activateConnectionSkins } from '@/themes/backend-sync'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
@@ -126,8 +128,10 @@ const $activeConnectionProfile = computed(
 // request scope (setApiRequestConnection) moved, so the refetches land on the
 // backend the tags now name. `listen` (not `subscribe`) skips the mount-time
 // fire, and the computed dedupes equal ids, so this only runs on a real switch.
-$activeConnectionId.listen(() => {
+$activeConnectionId.listen(id => {
   invalidateProfileScopedQueries()
+  // Same-named custom skins on two gateways: the picked one paints its own palettes.
+  activateConnectionSkins(id)
   // The star map is a scan of one backend's skills and memory; same-named
   // profiles on two gateways are different graphs.
   resetStarmapGraph()
@@ -501,6 +505,10 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * side-effect free, so editing Settings in another window never changes the
  * active workspace.
  */
+function hasExplicitStartupTarget(): boolean {
+  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
   const freshSessionRequest = $freshSessionRequest.get()
   // Counted from window start, not from here: a chat can be opened before boot
@@ -518,7 +526,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  if (!registry || !defaultLoaded || restoreAttempted || hasExplicitStartupTarget()) {
     return registry
   }
 

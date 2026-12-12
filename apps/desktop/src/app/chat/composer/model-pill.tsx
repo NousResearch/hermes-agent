@@ -73,6 +73,12 @@ export function ModelPill({
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
   const restoreSelection = useRef<(() => void) | null>(null)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
@@ -143,13 +149,15 @@ export function ModelPill({
   // the text changes, and a provider that declines leaves the core label.
   const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
 
+  // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
+  // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
+  // `…` can show it again.
   const hideCaret = portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
   const label = (
     <ModelPillLabel
       compact={compact}
       currentModel={currentModel}
       fastMode={fastMode}
-      hideCaret={hideCaret}
       model={model}
       pillLabel={pillLabel}
       pinnedLabel={copy.modelPinned}
@@ -252,7 +260,6 @@ function ModelPillLabel({
   compact,
   currentModel,
   fastMode,
-  hideCaret,
   model,
   pillLabel,
   pinnedLabel,
@@ -263,7 +270,6 @@ function ModelPillLabel({
   compact: boolean
   currentModel: string
   fastMode: boolean
-  hideCaret: boolean
   model: ChatBarState['model']
   pillLabel: null | string | undefined
   pinnedLabel: string
@@ -303,7 +309,7 @@ function ModelPillLabel({
           role="img"
         />
       )}
-      {hideCaret ? null : <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />}
+      <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
     </>
   )
 }

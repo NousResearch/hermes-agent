@@ -274,6 +274,27 @@ def _cloud_machine_fields(entry: dict) -> dict:
     return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
 
 
+def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
+    """``normalizeDisconnectedCloudMachines``: ``(accountId, machineId)`` pairs the user explicitly
+    disconnected so auto-discovery skips them until reconnected or signed out."""
+    if not isinstance(raw, list):
+        return []
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_account, raw_machine = item.get("accountId"), item.get("machineId")
+        if not isinstance(raw_account, str) or not isinstance(raw_machine, str):
+            continue
+        account_id, machine_id = raw_account.strip(), raw_machine.strip()
+        if not account_id or not machine_id or (account_id, machine_id) in seen:
+            continue
+        seen.add((account_id, machine_id))
+        out.append({"accountId": account_id, "machineId": machine_id})
+    return out
+
+
 _SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -384,6 +405,9 @@ def normalize_registry(raw: Any) -> dict:
     }
     if norm.quarantined:
         out["quarantined"] = norm.quarantined
+    disconnected = normalize_disconnected_cloud_machines(parsed.get("disconnectedCloudMachines"))
+    if disconnected:
+        out["disconnectedCloudMachines"] = disconnected
     return out
 
 
@@ -514,16 +538,25 @@ def upsert_connection(registry: dict, entry: dict) -> dict:
     return {**registry, "connections": connections}
 
 
-def remove_connection(registry: dict, cid: str) -> dict:
+def remove_connection(registry: dict, cid: str, *, suppress_cloud: bool = True) -> dict:
     target = next((c for c in registry["connections"] if c["id"] == cid), None)
     if target is None:
         return registry
     if target["kind"] == "local":
         raise ConnectionStoreError("The local connection cannot be removed.")
     primary = LOCAL_CONNECTION_ID if registry["primary"] == cid else registry["primary"]
-    return {**registry, "primary": primary,
-            "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
-            "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    out = {**registry, "primary": primary,
+           "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
+           "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    if suppress_cloud:
+        link = _cloud_machine_fields(target)
+        if link:
+            prior = [*(registry.get("disconnectedCloudMachines") or ()), {
+                "accountId": link["cloudAccountId"],
+                "machineId": link["cloudMachineId"],
+            }]
+            out["disconnectedCloudMachines"] = normalize_disconnected_cloud_machines(prior)
+    return out
 
 
 def _require(registry: dict, cid: str) -> None:

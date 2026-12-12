@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { cloudSignInIpcSentinel, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -6,17 +7,25 @@ import type { HermesApiRequest } from '@/global'
 import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 
-import { offerNousSignIn, reachCloudMachine } from './browser-cloud-open'
+import { reachCloudMachine } from './browser-cloud-open'
+import { createBrowserConnectionBridge } from './browser-connection'
 import { createBrowserSavedConnections } from './browser-saved-connections'
 import type { BrowserBootstrap } from './browser-transport'
 import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
-import { onCloudSignInRefused } from './cloud-signin-refusal'
+import { listenForCloudSignIn, offerNousSignIn } from './cloud-signin'
 
 const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
 
 const ROWS = {
   connections: [
-    { cloudAccountId: 'a', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl', url: 'https://owl.test' },
+    {
+      cloudAccountId: 'a',
+      cloudMachineId: 'm1',
+      id: 'owl',
+      kind: 'cloud',
+      label: 'Night owl',
+      url: 'https://owl.test'
+    },
     { id: 'box', kind: 'remote', label: 'Box', url: 'https://box.test' }
   ],
   lastUsed: 'local',
@@ -26,7 +35,7 @@ const ROWS = {
 let unsubscribe: () => void = () => undefined
 
 beforeEach(() => {
-  unsubscribe = onCloudSignInRefused(offerNousSignIn)
+  unsubscribe = listenForCloudSignIn(() => undefined)
 })
 
 afterEach(() => {
@@ -36,16 +45,32 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const refusalBody = (reason = 'insufficient_scope') =>
+  JSON.stringify({ connection_id: 'owl', detail: 'x', error: 'cloud_signin_required', reason })
+
+// The serving gateway's relay marks its OWN refusals (webapp_relay_proxy.RELAY_REFUSAL_HEADER).
 const refused = (reason = 'insufficient_scope') =>
-  new Response(JSON.stringify({ connection_id: 'owl', detail: 'x', error: 'cloud_signin_required', reason }), {
+  new Response(refusalBody(reason), {
+    headers: { 'X-Hermes-Relay-Refusal': 'cloud_signin_required' },
     status: 409
   })
+
+/** Desktop main's refusal as the renderer receives it: preload's structured IPC rejection. */
+function desktopRefusal(reason = 'insufficient_scope'): unknown {
+  try {
+    unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'refused', reason }))
+  } catch (error) {
+    return error
+  }
+}
 
 const notices = (prefix: string) => $notifications.get().filter(n => n.id.startsWith(prefix))
 
 function relaysAnswering(status: (path: string) => Promise<Response>) {
   const fetchMock = vi.fn((url: URL) =>
-    url.pathname === '/api/gateway-connections' ? Promise.resolve(new Response(JSON.stringify(ROWS))) : status(url.pathname)
+    url.pathname === '/api/gateway-connections'
+      ? Promise.resolve(new Response(JSON.stringify(ROWS)))
+      : status(url.pathname)
   )
 
   vi.stubGlobal('fetch', fetchMock)
@@ -141,12 +166,110 @@ it('shares one reach (and one waking notice) between overlapping opens, and a go
 
 it('stops the open on this page’s own expired sign-in instead of dialing on', async () => {
   const { relays } = relaysAnswering(() =>
-    Promise.resolve(
-      new Response(JSON.stringify({ error: 'session_expired', login_url: '/login' }), { status: 401 })
-    )
+    Promise.resolve(new Response(JSON.stringify({ error: 'session_expired', login_url: '/login' }), { status: 401 }))
   )
 
   window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
   await relays.gateways()
   await expect(reachCloudMachine(relays, 'owl')).rejects.toBeInstanceOf(BrowserReauthRequiredError)
+})
+
+// Desktop's main process raises the same refusal (the relay's body as its message; an IPC rejection
+// keeps only the message): the user sees the identical prompt, never the remote-gateway OAuth text.
+it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required'])(
+  'shows Desktop’s %s refusal as the very prompt the Webapp shows for it',
+  async reason => {
+    const { relays } = relaysAnswering(() => Promise.resolve(refused(reason)))
+    await relays.gateways()
+    const webapp = await browserApi(relays.bootstrapFor('owl'), { path: '/api/status' }).catch((e: unknown) => e)
+    notifyError(webapp, 'Chat unavailable')
+    const webappPrompt = $notifications
+      .get()
+      .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+    clearNotifications()
+
+    notifyError(desktopRefusal(reason), 'Chat unavailable')
+    const desktopPrompt = $notifications
+      .get()
+      .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+
+    expect(desktopPrompt).toEqual(webappPrompt)
+    expect(desktopPrompt).toEqual([
+      expect.objectContaining({ id: 'cloud-signin:owl', label: 'Sign in to Nous', title: 'Sign in again' })
+    ])
+    $notifications.get()[0].action!.onClick()
+    expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'default' })
+    closeManualOnboarding()
+  }
+)
+
+// Only our own code raises the refusal, as a value: a machine's own 409 with the exact refusal body
+// relayed by the serving gateway (no relay mark), a JSON-RPC error or IPC message quoting the marker,
+// all stay ordinary errors, never the sign-in prompt.
+it('answers a refused Cloud machine’s background reads from its refusal until a request the user makes gets through', async () => {
+  let answer = () => refused()
+  const fetchMock = vi.fn((_url: URL) => Promise.resolve(answer()))
+  vi.stubGlobal('fetch', fetchMock)
+  const owl: BrowserBootstrap = { ...bootstrap, basePath: '/api/relay/polled-owl' }
+  const poll = () => browserApi(owl, { passive: true, path: '/api/profiles' })
+
+  // An open tab's roster/Bots polls: the first meets the refusal, the rest never leave the page.
+  for (let i = 0; i < 6; i++) {
+    await expect(poll()).rejects.toBeInstanceOf(CloudSignInRequiredError)
+  }
+
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(notices('cloud-signin:')).toHaveLength(0)
+
+  // The user's own request still goes (and prompts); once one gets through, polls go again.
+  await expect(browserApi(owl, { path: '/api/profiles' })).rejects.toBeInstanceOf(CloudSignInRequiredError)
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(notices('cloud-signin:')).toHaveLength(1)
+  answer = () => new Response(JSON.stringify({ profiles: [] }))
+  await browserApi(owl, { path: '/api/profiles' })
+  await poll()
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+})
+
+it('never reads marker text from a remote answer as a Cloud sign-in refusal', async () => {
+  const { cloudSignInRefusalOf } = await import('@/lib/browser-transport')
+  const { relays } = relaysAnswering(() => Promise.resolve(new Response(refusalBody(), { status: 409 })))
+  await relays.gateways()
+
+  const relayed = await browserApi(relays.bootstrapFor('owl'), { path: '/api/status' }).catch((e: unknown) => e)
+  expect(relayed).toBeInstanceOf(BrowserApiError)
+  expect(relayed).not.toBeInstanceOf(CloudSignInRequiredError)
+  expect(notices('cloud-signin:')).toHaveLength(0)
+
+  const body = refusalBody()
+  expect(cloudSignInRefusalOf(new Error(body))).toBeNull()
+  expect(cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${body}`))).toBeNull()
+  expect(cloudSignInRefusalOf(desktopRefusal())).toMatchObject({ connectionId: 'owl' })
+})
+
+it('keeps a Cloud machine listed with needsSignIn when a roster poll meets cloud_signin_required', async () => {
+  const { relays } = relaysAnswering(path => {
+    if (path === '/api/profiles') {
+      return Promise.resolve(new Response(JSON.stringify({ profiles: [{ name: 'default' }] })))
+    }
+
+    if (path === '/api/relay/owl/api/profiles') {
+      return Promise.resolve(refused('insufficient_scope'))
+    }
+
+    return Promise.resolve(new Response(JSON.stringify({ profiles: [] })))
+  })
+
+  const methods = createBrowserConnectionBridge({
+    api: request => browserApi(bootstrap, request),
+    bootstrap,
+    relays
+  })
+
+  const roster = await methods.getAgentRoster!()
+  expect(roster.agents.filter(agent => agent.connectionId === 'owl').map(agent => agent.profile)).toEqual(['default'])
+  expect(roster.sources.find(source => source.connectionId === 'owl')).toMatchObject({
+    needsSignIn: true,
+    reachable: true
+  })
 })

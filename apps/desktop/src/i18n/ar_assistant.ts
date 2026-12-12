@@ -6,6 +6,16 @@ export const arAssistant = {
     mcpSetup: {
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
+      updateTitle: 'تحديث خوادم MCP',
+      updated: server => `تم تحديث ${server}`,
+      disableTitle: 'تعطيل خوادم MCP',
+      removeTitle: 'إزالة خوادم MCP',
+      updateAction: 'تحديث',
+      disableAction: 'تعطيل',
+      removeAction: 'إزالة',
+      disabled: server => `تم تعطيل ${server}`,
+      removed: server => `تمت إزالة ${server}`,
+      launchPrevious: target => `سابقاً: ${target}`,
       launchEnv: keys => `متغيرات البيئة: ${keys}`,
       launchCwd: dir => `مجلد العمل: ${dir}`
     },
@@ -37,12 +47,22 @@ export const arAssistant = {
       showEarlier: 'عرض الرسائل الأقدم',
       showNewer: 'عرض الرسائل الأحدث',
       loadingResponse: 'جار تحميل الرد...',
+      waitingForModel: model => `بانتظار ${model}`,
+      waitingForResponse: 'بانتظار الرد',
+      waitingFirstToken: model => `بانتظار ${model} · الرمز الأول`,
+      waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
+      waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
+      stillThinking: 'ما زال يفكّر',
+      reviewingToolOutput: 'مراجعة مخرجات الأداة',
+      continuingWithModel: model => `المتابعة مع ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
       thought: 'فكّر',
       thoughtBriefly: 'فكّر قليلاً',
       thoughtFor: duration => `فكّر لمدة ${duration}`,
+      worked: 'عمل',
+      workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
@@ -123,6 +143,11 @@ export const arAssistant = {
           title: (_provider, model) => `${model || 'هذا النموذج'} غير متاح`,
           body: (provider, model) => `لا يوفّر ${provider} ${model || 'هذا النموذج'} في حسابك. اختر نموذجًا آخر.`
         },
+        data_policy_denied: {
+          title: 'تحتاج هذه المحادثة إلى نموذج لا يتدرّب على بياناتك',
+          body: (provider, model) =>
+            `تحتوي هذه المحادثة على نتيجة من تطبيق متصل. قد يتدرّب ${model || 'هذا النموذج'} لدى ${provider} على بياناتك، لذا لم يرسلها Hermes. اختر نموذجًا لا يفعل ذلك، أو ابدأ محادثة جديدة.`
+        },
         provider_policy_blocked: {
           title: (provider, model) => `إعدادات ${provider} تحظر ${model || 'هذا النموذج'}`,
           body: provider =>
@@ -173,7 +198,7 @@ export const arAssistant = {
         },
         free_tier_rate_limited: {
           title: 'نفدت الحصة المجانية',
-          body: 'تتجدد قريبًا. سجّل الدخول بحساب Nous للحصول على حصة أكبر، فهو مجاني.'
+          body: 'سجّل الدخول أو أنشئ حسابًا في Nous Portal للمتابعة، أو اربط مزوّدًا آخر.'
         },
         free_tier_at_capacity: {
           title: 'الفئة المجانية مزدحمة',
@@ -255,6 +280,13 @@ export const arAssistant = {
       errorRetryScheduledCancel: 'إلغاء',
       errorStartNewSession: 'بدء جلسة جديدة',
       errorSwitchProvider: 'تبديل المزوّد',
+      errorUpgradePlan: 'ترقية الخطة',
+      errorChooseCompressionModel: 'اختيار نموذج الضغط',
+      errorDataPolicyFreeModel: {
+        title: 'لا يمكن للنماذج المجانية قراءة هذه المحادثة',
+        body: 'تحتوي هذه المحادثة على نتيجة من تطبيق متصل، وقد تتدرّب النماذج المجانية على بياناتك. قم بترقية الخطة لاستخدام نموذج لا يفعل ذلك، أو ابدأ محادثة جديدة دون تلك النتيجة.'
+      },
+      errorConnectProvider: 'استخدام مزوّد آخر',
       errorSignInAgain: provider => `تسجيل الدخول إلى ${provider} مجدداً`,
       errorOauthExpired: provider =>
         `انتهت صلاحية تسجيل دخولك إلى ${provider} أو أُلغي. سجّل الدخول مجدداً لمتابعة المحادثة.`,
@@ -271,6 +303,11 @@ export const arAssistant = {
       copyFullResponse: 'نسخ الرد الكامل',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
+      failedTurnRetry: {
+        before: 'لم تتم معالجة طلبك. ',
+        action: 'أرسله مرة أخرى',
+        after: ' إذا كنت لا تزال تريدني أن أنفذه.'
+      },
       editMessage: 'تحرير الرسالة',
       pinPrompts: 'تثبيت الرسائل',
       unpinPrompts: 'إلغاء تثبيت الرسائل',
@@ -321,6 +358,15 @@ export const arAssistant = {
         alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      device: {
+        title: 'هل تريد التشغيل على حاسوبك؟',
+        allowOnce: 'السماح مرة واحدة',
+        allowSession: 'السماح لهذه المحادثة',
+        deny: 'رفض',
+        badge: 'حاسوبك',
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
+        sendFailed: 'تعذر إرسال إجابتك'
       }
     },
     clarify: {

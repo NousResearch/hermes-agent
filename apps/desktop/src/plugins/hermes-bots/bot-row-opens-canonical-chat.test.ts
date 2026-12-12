@@ -131,7 +131,7 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
   it('a null canonical open without a roster hint reports failure and keeps the current conversation', async () => {
     // #130980: an empty relay roster must not turn a canonical miss into a side chat.
     openBotCanonicalChat.mockResolvedValueOnce(null)
-    const newChat = vi.spyOn(host, 'newChat').mockImplementation(() => undefined)
+    const newChat = vi.spyOn(host, 'newChat').mockResolvedValue(undefined)
     const navigate = vi.spyOn(host, 'navigate').mockImplementation(() => undefined)
     $selectedStoredSessionId.set('current-conversation')
 

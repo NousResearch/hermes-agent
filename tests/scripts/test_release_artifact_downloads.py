@@ -961,3 +961,4 @@ def test_materialize_strips_special_mode_bits_when_replacing_target(tmp_path, mo
     assert target.read_bytes() == payload
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
     assert [p.name for p in out.iterdir()] == [target.name]
+

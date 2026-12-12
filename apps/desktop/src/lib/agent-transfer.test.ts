@@ -46,6 +46,8 @@ interface FakeOptions {
   messagingOff?: string[]
   /** How many scheduled jobs the cloud agent's finished restore reports it paused. */
   routinesPaused?: number
+  /** How many jobs the source's `hermes backup --routines-paused` reports it paused. */
+  backupPaused?: number
 }
 
 /** Both backends with the contract's routes. */
@@ -124,8 +126,9 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
     const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
+    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
 
-    return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off, ...paused }
+    return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
   }
 
   const routes: Record<string, Handler> = {
@@ -155,6 +158,16 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
 
 describe('transferAgent', () => {
+  it('sends the jobs paused, so a cloud agent that does not pause them on restore still never runs them', async () => {
+    // An agent older than the restore's --routines-paused reports no count of its own.
+    const { calls, request } = fakeBackends(new Uint8Array(10), { backupPaused: 3 })
+
+    const result = await transferAgent(request, SOURCE, TARGET, () => undefined, { timing: instant })
+
+    expect(calls.find(c => c.req.path === '/api/ops/backup')?.req.body).toEqual({ routines_paused: true })
+    expect(result.routinesPaused).toBe(3)
+  })
+
   it('streams the archive chunk by chunk from the source to the cloud agent, then restores it', async () => {
     const archive = Uint8Array.from({ length: 300 }, (_, i) => i % 251)
 
@@ -333,6 +346,58 @@ describe('failureText', () => {
     expect(failureText(lines)).toBe('Warnings (1 files skipped):\nmemories/MEMORY.md: [Errno 13] Permission denied')
     expect(failureText(['a', 'b', 'c', 'Error: bad archive'])).toBe('b\nc\nError: bad archive')
   })
+
+  it('stops at the end of the warning list and says a retry may finish an import that installed memory providers', () => {
+    const lines = [
+      '  Warnings (1 files skipped):',
+      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '',
+      'Note: The hermes-agent codebase was not included in the backup.',
+      '  If this is a fresh install, run: hermes update',
+      "Import incomplete: 1 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
+      'Run the same import again; it may restore them.'
+    ]
+
+    expect(failureText(lines).split('\n')).toEqual([
+      'Warnings (1 files skipped):',
+      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      'Try again: this run installed memory provider plugins, and the next run may restore these files.'
+    ])
+  })
+
+  it('takes the retry line only as the last non-empty line of the log', () => {
+    const lines = [
+      '  Warnings (1 files skipped):',
+      '  memories/MEMORY.md: [Errno 13] Permission denied',
+      '',
+      'Run the same import again; it may restore them.',
+      'Import incomplete: 1 file(s) were not restored (see Warnings above). Fix the cause and re-run the import.'
+    ]
+
+    expect(failureText(lines)).toBe('Warnings (1 files skipped):\nmemories/MEMORY.md: [Errno 13] Permission denied')
+    expect(failureText(['  hermes -p default import --force -- /b.zip', 'Run the same import again; it may restore them.', '']).split('\n').at(-1)).toBe(
+      'Try again: this run installed memory provider plugins, and the next run may restore these files.'
+    )
+  })
+
+  it('promises nothing when other files failed too', () => {
+    const lines = [
+      '  Warnings (2 files skipped):',
+      '  memories/MEMORY.md: [Errno 13] Permission denied',
+      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '',
+      "Import incomplete: 2 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
+      '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
+      'Fix the cause for the other 1, then run the same import again; it may restore the 1 left out for now.'
+    ]
+
+    expect(failureText(lines).split('\n')).toEqual([
+      'Warnings (2 files skipped):',
+      'memories/MEMORY.md: [Errno 13] Permission denied',
+      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path"
+    ])
+  })
 })
 
 describe('createUndoLedger', () => {
@@ -362,6 +427,30 @@ describe('undoTransfer', () => {
       }
     })
     expect(calls.at(-1)?.req.path).toBe('/api/actions/import/status?lines=40')
+  })
+
+  it('asks for the undo again, never the transfer it reverses, when a second run may finish it', async () => {
+    const lines = [
+      '  Warnings (1 files skipped):',
+      "  _external/host-state/marker.txt: left out because no memory provider installed when this import started declares this path; this import installed memory provider plugin 'hostprov', so running the same import again may restore this file",
+      '',
+      "Import incomplete: 1 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'hostprov'; running the same import again may restore 1 of them.",
+      '  hermes -p default import --force --keep-host -- /cloud/backups/undo.zip',
+      'Run the same import again; it may restore them.'
+    ]
+
+    const request: TransferRequestFn = async <T>(_owner: TransferEndpoint, req: HermesApiRequest) =>
+      (req.path === '/api/ops/import' ? { name: 'import', ok: true } : { exit_code: 1, lines, running: false }) as T
+
+    const failure = await undoTransfer(request, TARGET, '/cloud/backups/undo.zip', undefined, instant).catch(
+      (error: Error) => error
+    )
+
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).not.toMatch(/transfer/i)
+    expect((failure as Error).message.split('\n').at(-1)).toBe(
+      'Try again: this run installed memory provider plugins, and the next run may restore these files.'
+    )
   })
 
   it('refuses without an undo archive before sending an import', async () => {

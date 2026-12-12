@@ -6,7 +6,7 @@ export const zhSharedMetrics = {
   whatIsCollected: '统计哪些内容',
   collectedActivity: '会话：时长、结果、错误类型、每天的活跃时间',
   collectedModels: '模型：使用了哪些模型、token 总量',
-  collectedNames: '功能：使用或关闭的内置工具、命令、应用区域和设置',
+  collectedNames: '功能：使用的内置工具、命令、应用区域，以及更改或关闭的设置',
   collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和任务的数量',
   collectedReliability: '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的网关数量、它们的登录与启动方式以及连接是否成功',
   collectedUsage: '代理质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',

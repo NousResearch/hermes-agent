@@ -276,6 +276,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         delivery = snapshot_destination(adapter, adapter._delivery_info.get(event.source.chat_id))
         envelope['webhook_delivery'] = delivery
         envelope['webhook_route'] = route_digest(adapter, event.source.chat_id)
+        # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
+        # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
+        envelope['webhook_identity'] = 1
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:
@@ -349,8 +352,13 @@ def restore_native(payload, runner=None):
     if 'webhook_delivery' in envelope:
         # Only the validated target names the committed destination carries, never its extras.
         event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))
+    if source.platform.value == 'webhook':
+        event.allow_gateway_control = False  # a row an earlier build committed stores the flag on
     if 'automation' in envelope:
         event.internal = True
+        # A producer's text is never a gateway command. The row keeps no flag; admission already
+        # refused command-shaped text from producers that left it on.
+        event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
         event.metadata = {'gateway_session_key': envelope['route'],

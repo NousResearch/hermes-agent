@@ -21,10 +21,11 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
+import { $userSessionOpenRevision, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
@@ -78,21 +79,29 @@ export function overlayStyle({
   wcOverlap
 }: OverlayStyleInput): CSSProperties {
   const underBand = portal || hostHas('narrowOverlayChrome')
-  const paddingTop = underBand ? titlebarHeight : wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
+  const controlsTop = wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
 
   if (portal && side === 'left') {
     return {
-      paddingTop,
+      paddingTop: titlebarHeight,
       width: chatSidebar
         ? 'var(--portal-sheet-panel-width)'
         : `min(${overlayWidth ?? '18rem'}, var(--portal-sheet-panel-max-width))`
     }
   }
 
-  const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
+  // The redesign's right sheet gets its top padding from CSS: the band inset normally, and the
+  // 34px self-drawn window-control bar under [data-window-controls-end] (portal-shell.css). The
+  // global/developer rails take space outside this overlay's layout root. Its viewport cap is in
+  // screen px, so Webapp zoom > 100% divides it by the UI scale like the left sheet's.
+  if (portal) {
+    return {
+      maxWidth: 'var(--portal-sheet-end-max-width, 100%)',
+      width: `min(${overlayWidth ?? '18rem'}, calc(85vw / var(--browser-ui-scale, 1)))`
+    }
+  }
 
-  // The redesign's global/developer rails take space outside this overlay's layout root.
-  return portal ? { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', paddingTop, width } : { paddingTop, width }
+  return { paddingTop: underBand ? titlebarHeight : controlsTop, width: `min(${overlayWidth ?? '18rem'}, 85vw)` }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap
@@ -131,6 +140,25 @@ export function NarrowOverlays() {
   const routeCollapsed = useStore($routeCollapsedPanes)
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
 
+  // A chat opened from this drawer is an explicit open intent: dismiss the
+  // Portal sheet so the transcript it revealed is actually visible. Keyed on the
+  // intent revision, NOT on $activeSessionId — choosing a chat that is already
+  // on screen (a tile, or main) moves focus without changing the active id,
+  // and the sheet has to close in that case too. Listen rather than subscribe
+  // so mounting or toggling into Portal after an earlier open never dismisses a
+  // revealed drawer, and keep Classic pinned overlays untouched.
+  useEffect(() => {
+    if (!portal) {
+      return
+    }
+
+    return $userSessionOpenRevision.listen(revision => {
+      if (revision !== LAUNCH_USER_SESSION_OPEN) {
+        setReveal(null)
+      }
+    })
+  }, [portal])
+
   // The revealed overlay spans the full viewport height (inset-y-0 below), so
   // its tab strip starts at the top edge — under the native window controls
   // (macOS traffic lights) when the sidebar is on the left. Reserve their rect
@@ -139,6 +167,7 @@ export function NarrowOverlays() {
   const overlayRef = useRef<HTMLDivElement>(null)
   const outsidePress = useRef<{ id: number; x: number; y: number } | null>(null)
   const wcOverlap = useWindowControlsOverlap(overlayRef, reveal !== null)
+  const wcDragOverlap = windowControlsDragOverlap(wcOverlap)
 
   const onMouseLeave = useCallback<MouseEventHandler<HTMLDivElement>>(event => {
     // The overlay's chrome and its stable guest are DOM siblings, but one
@@ -380,11 +409,11 @@ export function NarrowOverlays() {
             wcOverlap
           })}
         >
-          {wcOverlap && (
+          {wcDragOverlap && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
-              style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
+              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
+              style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
             />
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip

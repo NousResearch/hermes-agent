@@ -9,7 +9,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
-import { hasClarifyOther, hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
+import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
   draftKey,
@@ -89,6 +89,9 @@ interface UseComposerSubmitArgs {
   queuedPrompts: QueuedPromptEntry[]
   sessionId: string | null | undefined
   setComposerText: (value: string) => void
+  /** The routed session is still loading (HADESK-620): its runtime may still belong to the previous
+   *  chat, so sends and steers are held until it resumes. The draft stays editable. */
+  sessionLoading?: boolean
   stashAt: (scope: string | null, text?: string, attachments?: ComposerAttachment[]) => void
   /** Restored-send identity (see use-composer-draft); absent = every send is a new message. */
   rememberDraftRetry?: (scope: string | null, retry: ComposerDraftRetry) => void
@@ -131,6 +134,7 @@ export function useComposerSubmit({
   queuedPrompts,
   sessionId,
   setComposerText,
+  sessionLoading = false,
   stashAt,
   rememberDraftRetry,
   takeDraftRetry
@@ -286,6 +290,7 @@ export function useComposerSubmit({
           surfaceId !== null &&
           requestedSurfaceId === surfaceId &&
           paneVisible &&
+          !sessionLoading &&
           !refusesExternalSubmit(inputDisabled, backendTransition)
         ) {
           const current = externalSubmitRef.current
@@ -362,7 +367,7 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, surfaceId]
+    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply
@@ -513,17 +518,13 @@ export function useComposerSubmit({
     // /btw and /bg run beside the turn (snapshot / separate session) and touch
     // no parked card. With attachments the draft isn't routed as a slash
     // command, so it falls back to the ordinary-message behavior.
-    //
-    // Text typed for a clarify's Other is that question's answer, read literally like the card's own
-    // field: a leading slash there is words, not a command.
-    const command = !attachments.length && !hasClarifyOther(sessionId)
-    const isSideQuestion = command && isSideTaskSlashCommand(text)
+    const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
 
     if (!payloadPresent || queueEdit || isSideQuestion) {
       return null
     }
 
-    const slashCommand = command && SLASH_COMMAND_RE.test(text.trim())
+    const slashCommand = !attachments.length && SLASH_COMMAND_RE.test(text.trim())
 
     // Like dispatchSubmit's restore: an answer that never reached the backend gives the words back.
     const answeredScope = draftScopeRef.current
@@ -628,7 +629,7 @@ export function useComposerSubmit({
   }
 
   const submitDraft = () => {
-    if (disabled && !replyPaused) {
+    if (sessionLoading || (disabled && !replyPaused)) {
       return
     }
 
@@ -727,6 +728,10 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
+    if (sessionLoading) {
+      return
+    }
+
     const text = draftRef.current.trim()
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
     const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
@@ -804,7 +809,7 @@ export function useComposerSubmit({
 
   const queueDraft = () => {
     // A paused reply's chat queues like a busy one (see submitDraft).
-    if ((disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
+    if (sessionLoading || (disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
       return
     }
 

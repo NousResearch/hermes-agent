@@ -115,6 +115,15 @@ export function requireReleaseVersion(tag) {
   return version
 }
 
+/** Filename-safe version token for release artifacts and R2 object keys
+ * (hermes_cli/update_channel.py artifact_version): replaces SemVer `+` with `_`
+ * while app metadata and update feeds keep the SemVer `+` version intact.
+ * @param {string} version @returns {string}
+ */
+export function artifactFileVersion(version) {
+  return String(version || '').replace(/\+/g, '_')
+}
+
 /**
  * @param {string} stamp YYYYMMDDTHHMMSSZ
  * @returns {number} epoch seconds
@@ -390,7 +399,7 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
   }
   if (identity.store) {
     return { identity, version: storePackageVersion(String(tag), repoRoot),
-      fileVersion: requireReleaseVersion(String(tag)), name: identity.artifactNamePascal }
+      fileVersion: artifactFileVersion(requireReleaseVersion(String(tag))), name: identity.artifactNamePascal }
   }
   if (COMMIT_TAG_RE.test(String(tag)) && !process.env.HERMES_BUILD_COMMIT) {
     throw new Error('A commit build tag requires HERMES_BUILD_COMMIT (the commit identity)')
@@ -399,7 +408,7 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
     return {
       identity,
       version: nativeQuad(String(tag), releaseEpoch(String(tag), repoRoot)),
-      fileVersion: requireReleaseVersion(String(tag)),
+      fileVersion: artifactFileVersion(requireReleaseVersion(String(tag))),
       name: identity.artifactNamePascal,
     }
   }

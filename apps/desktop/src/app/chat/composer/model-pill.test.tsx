@@ -373,8 +373,9 @@ describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-5
 
     const withEffort = screen.getByTestId('model-pill')
 
+    // Hidden by CSS, not dropped: the narrow lane folds Effort into `…` and shows this caret again.
     expect(withEffort.getAttribute('data-caret-hidden')).toBe('true')
-    expect(withEffort.querySelector('.portal-composer-pill-caret')).toBeNull()
+    expect(withEffort.querySelector('.portal-composer-pill-caret')).toBeTruthy()
     unmount()
 
     // Model-only mode (effort unavailable): ModelPill keeps its caret.

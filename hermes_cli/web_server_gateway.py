@@ -461,8 +461,9 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from terminal_backends.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps, keep_launch_login_name
             keep_deployment_stamps(action_env)
+            keep_launch_login_name(action_env, target_home)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"
     # A config.yaml allow_all_users grant bridged into os.environ must not outlive the config that

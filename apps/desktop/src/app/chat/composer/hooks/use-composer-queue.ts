@@ -105,6 +105,9 @@ interface UseComposerQueueArgs {
   /** Ask the owner to replace a server-queued admission with edited text (default: through the
    *  active gateway, routed to the session's owner). */
   replaceServerQueued?: (admissionId: string, text: string, submissionId: string) => Promise<unknown>
+  /** The routed session is still loading: its runtime may still be the previous chat's, so the
+   *  queue waits for the switch to settle before auto-draining (HADESK-620). */
+  sessionLoading?: boolean
   sessionId: string | null | undefined
 }
 
@@ -142,7 +145,12 @@ export function useComposerQueue({
   queueEditRef,
   queueSessionKey,
   sessionId,
+  sessionLoading = false,
   replaceServerQueued = (admissionId, text, submissionId) => {
+    if (sessionLoading) {
+      return Promise.reject(new Error('Session loading'))
+    }
+
     const gateway = activeGateway()
 
     return gateway
@@ -526,7 +534,7 @@ export function useComposerQueue({
   const runDrain = useCallback(
     async (pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined): Promise<boolean | null> => {
       // Held while the profile's backend is away on purpose: sent now, it would land on a backend going away.
-      if (backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
+      if (sessionLoading || backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
         return false
       }
 
@@ -588,7 +596,7 @@ export function useComposerQueue({
         drainingQueueRef.current = false
       }
     },
-    [activeQueueSessionKey, backendSwitching, onSubmit, sessionId, t.composer]
+    [activeQueueSessionKey, backendSwitching, onSubmit, sessionId, sessionLoading, t.composer]
   )
 
   const pickDrainHead = useCallback(
@@ -610,7 +618,7 @@ export function useComposerQueue({
   const sendQueuedNow = useCallback(
     (id: string) => {
       // Held like the rest of the queue while the profile's backend is in a planned transition (runDrain).
-      if (backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
+      if (sessionLoading || backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
         return false
       }
 
@@ -637,7 +645,7 @@ export function useComposerQueue({
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain]
+    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
@@ -649,7 +657,14 @@ export function useComposerQueue({
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
-      if (backendSwitching || !onSteer || !busy || !activeQueueSessionKey || id === queueEditRef.current?.entryId) {
+      if (
+        sessionLoading ||
+        backendSwitching ||
+        !onSteer ||
+        !busy ||
+        !activeQueueSessionKey ||
+        id === queueEditRef.current?.entryId
+      ) {
         return false
       }
 
@@ -690,7 +705,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, sessionLoading, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -718,8 +733,11 @@ export function useComposerQueue({
 
   const deliverQueuedNow = useCallback(
     async (id: string) => {
-      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
+      if (sessionLoading) {
+        return false
+      }
 
+      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
       if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
         return sendQueuedUnlessPaused(id)
       }
@@ -740,7 +758,7 @@ export function useComposerQueue({
           sendQueuedUnlessPaused(id))
       )
     },
-    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, steerQueuedUnlessPaused]
+    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, sessionLoading, steerQueuedUnlessPaused]
   )
 
   // Edge-independent auto-drain: send the head whenever the session is idle and
@@ -830,7 +848,10 @@ export function useComposerQueue({
   useEffect(() => {
     // Match the background drainer: preserve the retry budget while session
     // discovery runs at boot, on a gateway/profile switch, or over an empty list.
-    if (sessionsLoading) {
+    // A chat switch is the same window for a different reason: busy/idle still
+    // describe the OUTGOING chat until the new runtime resumes, so draining here
+    // would send the new chat's queued turn into the old one (HADESK-620).
+    if (sessionsLoading || sessionLoading) {
       return
     }
 
@@ -839,7 +860,7 @@ export function useComposerQueue({
     if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, queueLength: queuedPrompts.length })) {
       return autoDrainNext()
     }
-  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
+  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionLoading, sessionsLoading])
 
   // Queue-edit cleanup: on session swap the scope effect already stashed the
   // edit snapshot; only restore into the composer when still on the same scope.

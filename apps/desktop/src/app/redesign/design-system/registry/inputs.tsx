@@ -29,12 +29,12 @@ import { everyOf, type GalleryEntry } from './types'
 
 const CONTROL_SIZES = everyOf<NonNullable<ControlVariantProps['size']>>()('xs', 'sm', 'default', 'lg')
 
-function SelectDemo() {
+function SelectDemo({ invalid, size }: { invalid?: boolean; size?: ControlVariantProps['size'] }) {
   const [value, setValue] = useState('daily')
 
   return (
     <Select onValueChange={setValue} value={value}>
-      <SelectTrigger aria-label="How often">
+      <SelectTrigger aria-invalid={invalid || undefined} aria-label="How often" size={size}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -156,6 +156,10 @@ export const INPUTS: readonly GalleryEntry[] = [
       {
         label: 'default',
         render: () => <Textarea aria-label="Instructions" placeholder="What should this agent do?" />
+      },
+      {
+        label: 'invalid',
+        render: () => <Textarea aria-invalid aria-label="Invalid instructions" defaultValue="{{ unclosed" />
       }
     ]
   },
@@ -197,7 +201,11 @@ export const INPUTS: readonly GalleryEntry[] = [
     source: 'components/ui/select.tsx',
     use: 'One choice from a list too long for a segmented control.',
     group: 'inputs',
-    examples: [{ label: 'grouped', render: () => <SelectDemo /> }]
+    examples: [
+      { label: 'grouped', render: () => <SelectDemo /> },
+      ...CONTROL_SIZES.map(size => ({ label: `size ${size}`, render: () => <SelectDemo size={size} /> })),
+      { label: 'invalid', render: () => <SelectDemo invalid /> }
+    ]
   },
   {
     title: 'SegmentedControl',

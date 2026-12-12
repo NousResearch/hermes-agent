@@ -1,16 +1,17 @@
 name: branchwork
 title: Vetvovod / Ветвовод
 repo: https://github.com/Kabankok/hermes-vetvovod
-sha: "6b57a21b7272ba74e1855ed46da4f0e4540a589f"
-version: "0.1.1"
+sha: "d9582c5b5ae4af3fccf40f1229c2d6dfe4037a4b"
+version: "0.1.2"
 maintainer: Kabankok
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/Kabankok/hermes-vetvovod/tree/6b57a21b7272ba74e1855ed46da4f0e4540a589f#readme
+docs_url: https://github.com/Kabankok/hermes-vetvovod/tree/d9582c5b5ae4af3fccf40f1229c2d6dfe4037a4b#readme
+image: https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/d9582c5b5ae4af3fccf40f1229c2d6dfe4037a4b/docs/assets/catalog-cover.png
 screenshots:
-  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/6b57a21b7272ba74e1855ed46da4f0e4540a589f/docs/assets/mind-map.en.png
-  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/6b57a21b7272ba74e1855ed46da4f0e4540a589f/docs/assets/board-chat.en.png
+  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/d9582c5b5ae4af3fccf40f1229c2d6dfe4037a4b/docs/assets/mind-map.en.png
+  - https://raw.githubusercontent.com/Kabankok/hermes-vetvovod/d9582c5b5ae4af3fccf40f1229c2d6dfe4037a4b/docs/assets/board-chat.en.png
 description: "Project mind maps with editable dependencies, resizable sticky notes and a built-in chat. Build maps by hand or ask Hermes to edit a selected branch. Maps are scoped to a Hermes profile and can be linked to a project and chat. Derived from whiteboard. Disclosure — Derived from whiteboard. Map chat starts a hidden Hermes session with tools disabled and sends the map context to the selected model. The profile backend reads brief excerpts from project files and, read-only from Hermes' session database, the last few messages of the linked chat. Clicking a source opens that project file or web link in your system's default app. Image generation uses the configured Hermes provider. Maps, drafts and images stay in Desktop storage. No telemetry, shell commands or credential access."
 capabilities:
   provides_tools: []

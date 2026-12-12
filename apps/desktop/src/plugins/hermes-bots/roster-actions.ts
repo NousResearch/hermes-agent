@@ -421,6 +421,9 @@ export async function openRosterBot(
   $pendingBotOpen.set({ generation, key })
 
   try {
+    // The click is the user's own open: a parked window machine (a Cloud primary waiting on its
+    // Sign in again prompt) is redialed first, as Reconnect would.
+    await host.prepareUserOpen(bot.connectionId ?? null)
     // Activation selects this row's source only. Canonical identity is resolved
     // after that by the owner profile's "Bot Chat" title registry.
     await prepareBotSource(bot)

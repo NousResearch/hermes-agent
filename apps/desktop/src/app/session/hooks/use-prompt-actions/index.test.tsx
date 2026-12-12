@@ -112,7 +112,7 @@ describe('durable submit acknowledgement', () => {
     const entries = new Map<string, string>()
     const previous = window.hermesDesktop
     // The private-file journal accepts the preparation write, then the disk fills before retirement.
-    window.hermesDesktop = { ...previous, preparedSubmissions: {
+    window.hermesDesktop = { ...previous, notify: vi.fn(async () => true), preparedSubmissions: {
       read: async () => JSON.stringify(Object.fromEntries([...entries].map(([key, entry]) => [key, JSON.parse(entry)]))),
       update: async (key, entry) => {
         if (entry === null) {throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })}

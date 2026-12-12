@@ -220,8 +220,9 @@ export const deRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Rechner-Update-Kanal',
         heldBody: (v: string) =>
-          `Dieser Build ist neuer als das stabile Release ${v}, und deine Chats nutzen bereits seine Hermes-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres stabiles Release erscheint.`
+          `Dieser Build ist neuer als Release ${v}, und deine Chats nutzen bereits seine Hermes-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres Release erscheint.`
       }
     },
     connections: {
@@ -809,7 +810,9 @@ export const deRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Der Rechner, auf dem dieses Terminal lief, wurde entfernt; es kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayNoShellBody:
-      'Dieser Rechner bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.'
+      'Dieser Rechner bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
+    terminalGatewayTooOldBody: 'Das Hermes auf diesem Rechner ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Rechner nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.'
   },
   preview: {
     saveScopeChanged:

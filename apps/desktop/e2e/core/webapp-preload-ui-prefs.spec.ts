@@ -22,6 +22,8 @@ interface ManifestEntry {
 // The code highlighter (the @pierre/highlights WebAssembly lexer) is reached
 // only through this dynamic entry; its chunks must stay off the startup path.
 const LAZY_HIGHLIGHTER_ENTRY = 'src/components/chat/highlight-engine.ts'
+// The lexer chunk is ~270 KB; a stub-only lazy set is well under this.
+const LAZY_HIGHLIGHTER_MIN_BYTES = 100_000
 
 /** Files reachable from `roots` through static imports only. */
 function staticClosure(manifest: Record<string, ManifestEntry>, roots: string[]): Set<string> {
@@ -59,7 +61,16 @@ function readMainManifestAssets(): { lazyHighlighterFiles: string[]; mainCss: st
   // boot path by design; only what the highlighter alone pulls in is lazy.
   const bootFiles = staticClosure(manifest, ['src/main.tsx'])
   const lazyHighlighterFiles = [...staticClosure(manifest, [LAZY_HIGHLIGHTER_ENTRY])].filter(f => !bootFiles.has(f))
-  expect(lazyHighlighterFiles, 'the highlighter has lazy-only chunks to guard').not.toEqual([])
+  // A static import from the boot path pulls the lexer into bootFiles and
+  // leaves only the entry's re-export stub here, so the lazy-only files must
+  // still carry the lexer itself, not just exist.
+  const lazyHighlighterBytes = lazyHighlighterFiles.reduce(
+    (total, file) => total + fs.statSync(path.join(DESKTOP_ROOT, 'dist-webapp', file)).size,
+    0
+  )
+  expect(lazyHighlighterBytes, 'the highlighter lexer stays out of the boot bundle').toBeGreaterThan(
+    LAZY_HIGHLIGHTER_MIN_BYTES
+  )
 
   return { lazyHighlighterFiles: lazyHighlighterFiles.map(f => `/${f}`), mainCss: `/${mainCss}`, mainJs: `/${mainEntry.file}` }
 }

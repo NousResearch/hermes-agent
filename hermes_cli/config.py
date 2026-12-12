@@ -2922,15 +2922,16 @@ def _exit_if_key_managed(key: str, action: str) -> None:
     """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
     hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
     .env writers, which carry their own guard."""
-    if managed_scope.is_key_managed(key):
-        print(
-            f"Cannot {action} '{key}': it is managed by your administrator ({_managed_source('config.yaml')}) "
-            f"and cannot be changed. Contact your administrator to modify it.", file=sys.stderr)
-        sys.exit(1)
-    level = get_config_backend().locked(get_config_path().parent, key)  # remote locks, prefix-aware (D7)
-    if level:
-        print(f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config and cannot be "
-              "changed from this agent.", file=sys.stderr)
+    from hermes_cli.config_backend import ConfigLockedError
+    from hermes_cli.config_store import check_key_write_locks
+
+    try:
+        if action == "unset":
+            check_key_write_locks(get_config_path().parent, unsets=(key,))
+        else:
+            check_key_write_locks(get_config_path().parent, sets=(key,))
+    except ConfigLockedError as exc:
+        print(str(exc), file=sys.stderr)
         sys.exit(1)
 
 
@@ -2997,12 +2998,10 @@ def set_config_value(key: str, value: str, force: bool = False):
         managed_error("set configuration values")
         return
     # Empty segments (``"agent."``) would write config["agent"][""] into a live schema section.
-    if key != key.strip() or not key.strip():
-        _exit_invalid(f"✗ Invalid config key: {key!r} (empty or surrounding whitespace).")
-    if "" in _split_key_path(key):
-        _exit_invalid(
-            f"✗ Invalid config key: {key!r} — contains an empty path segment "
-            "(leading, trailing, or doubled '.').")
+    from hermes_cli.config_store import invalid_config_key_reason
+
+    if reason := invalid_config_key_reason(key):
+        _exit_invalid(f"✗ {reason}")
     _exit_if_key_managed(key, "set")
     if _is_env_config_key(key):
         from hermes_cli.credential_lifecycle import save_provider_env_credential

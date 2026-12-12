@@ -1097,7 +1097,15 @@ def test_board_read_cost_does_not_grow_with_heartbeat_history(client, monkeypatc
     api = sys.modules["hermes_dashboard_plugin_kanban_test"]
     with contextlib.closing(kbc.connect()) as conn:
         task = kb.create_task(conn, title="Completed card")
-        kb.complete_task(conn, task, summary="Finished follow-up t_ffff00001234")
+        # Terminal cards skip the phantom-refs advisory
+        # (their completion text is historical), so the measured read targets a
+        # live card carrying the same event rather than a completed one.
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_events(task_id, kind, payload, created_at) "
+                "VALUES (?, 'suspected_hallucinated_references', ?, 1)",
+                (task, json.dumps({"phantom_refs": ["t_ffff00001234"]})),
+            )
 
     instructions = 0
     open_board = api._board_conn
@@ -1122,8 +1130,9 @@ def test_board_read_cost_does_not_grow_with_heartbeat_history(client, monkeypatc
         nonlocal instructions
         instructions = 0
         data = client.get("/api/plugins/kanban/board").json()
-        done = next(col for col in data["columns"] if col["name"] == "done")
-        assert done["tasks"][0]["diagnostics"][0]["data"]["phantom_refs"] == ["t_ffff00001234"]
+        card = next(c for col in data["columns"] for c in col["tasks"] if c["id"] == task)
+        diags = {d["kind"]: d for d in card["diagnostics"]}
+        assert diags["prose_phantom_refs"]["data"]["phantom_refs"] == ["t_ffff00001234"]
         return data["latest_event_id"], instructions
 
     tail_before, steps_before = read_card()

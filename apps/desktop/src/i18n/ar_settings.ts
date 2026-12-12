@@ -1059,6 +1059,8 @@ export const arSettings = {
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ اقطع الاتصال من هناك. تشغيل "${command}" يمنح هذا الملف الشخصي تسجيل دخول خاصًا به.`,
       removeTerminalConfirm: (provider, command) =>
         `قطع اتصال ${provider}؟ هذا يشغّل "${command}" في الطرفية لمسح بيانات الاعتماد.`,
       removeTerminalRunning: provider => `جار تشغيل قطع اتصال ${provider} في الطرفية…`,

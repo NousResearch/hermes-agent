@@ -1341,6 +1341,8 @@ export const jaOverrides = {
       otherProviders: 'その他のプロバイダー',
       removeConfirm: provider => `${provider} を削除しますか？`,
       removeKeyManaged: provider => `${provider} は API キーで設定されています。API Keys から削除してください。`,
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトプロファイル経由でサインインしています。接続はそこで解除してください。"${command}" を実行すると、このプロファイル専用のサインインを作成できます。`,
       removedTitle: 'アカウントを削除しました',
       removedMessage: provider => `${provider} を削除しました。`,
       revokeFailedTitle: 'ローカルの認証情報を削除しました — リモートでの取り消しに失敗しました',

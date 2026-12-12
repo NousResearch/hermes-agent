@@ -2371,6 +2371,8 @@ export const frOverrides = {
       removeConfirm: provider => `Supprimer ${provider} ?`,
       removeExternalGeneric: provider => `${provider} est géré par sa propre CLI — supprimez-le là-bas.`,
       removeKeyManaged: provider => `${provider} est configuré depuis une clé API. Supprimez-le depuis les clés API.`,
+      removeInherited: (provider, command) =>
+        `${provider} est connecté via le profil par défaut ; déconnectez-le depuis ce profil. « ${command} » donne à ce profil sa propre connexion.`,
       removeTerminalConfirm: (provider, command) =>
         `Déconnecter ${provider} ? Cela exécute « ${command} » dans le terminal pour effacer l'identifiant.`,
       removeTerminalRunning: provider => `Exécution de la déconnexion ${provider} dans le terminal…`,

@@ -1769,6 +1769,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       removeConfirm: (provider: string) => string
       removeExternalGeneric: (provider: string) => string
       removeKeyManaged: (provider: string) => string
+      removeInherited: (provider: string, command: string) => string
       removeTerminalConfirm: (provider: string, command: string) => string
       removeTerminalRunning: (provider: string) => string
       removedTitle: string

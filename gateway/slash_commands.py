@@ -1116,7 +1116,7 @@ class GatewaySlashCommandsMixin(
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
-        from approval.yolo import toggle_session_yolo
+        from approval.yolo import approval_bypass_refusal_async, toggle_session_yolo
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
@@ -1140,6 +1140,11 @@ class GatewaySlashCommandsMixin(
                     event.source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
                     thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False)):
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
+            refusal = await approval_bypass_refusal_async(
+                surface="command", session_key=session_key, platform=event.source.platform,
+                user_id=event.source.user_id, default=t("gateway.hooks.command_blocked", command="yolo"))
+            if refusal is not None:
+                return EphemeralReply(refusal)
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))

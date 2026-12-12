@@ -158,11 +158,17 @@ async def yolo_config(connection, ref, params, write):
     persisted = getattr(entry, 'yolo', False) is True
     enabled = is_session_yolo_enabled(live.route) or persisted
     if write:
+        target = not enabled if value is None else _YOLO_WORDS[str(value).strip().lower()]
+        if target and not enabled:
+            from approval.yolo import approval_bypass_refusal_async
+            refusal = await approval_bypass_refusal_async(surface="session_api", session_key=live.route,
+                                                          identity=getattr(connection, '_identity', None))
+            if refusal is not None:
+                raise AuthorityRefusal('permission_denied', detail=refusal)
         persist = (lambda on: store.set_session_yolo(live.route, on)) if store is not None else None
         # Off the loop: the persist is a routing-store write (thread-safe), as in the messaging /yolo.
         enabled = await asyncio.to_thread(
-            toggle_session_yolo, live.route, None if value is None else _YOLO_WORDS[str(value).strip().lower()],
-            persisted=persisted, persist=persist)
+            toggle_session_yolo, live.route, enabled=target, persist=persist)
     return {'key': 'yolo', 'value': '1' if enabled else '0', 'scope': 'session'}
 
 

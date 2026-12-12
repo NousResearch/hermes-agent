@@ -1054,6 +1054,8 @@ def _(rid, params: dict) -> dict:
     sid = params.get("session_id", "")
     if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
         return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
+    if (refused := _slash_yolo_refused(rid, session, base)) is not None:  # methods_config_set
+        return refused
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})

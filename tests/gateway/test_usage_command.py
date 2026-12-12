@@ -1,8 +1,8 @@
-from hermes_state import AsyncSessionDB
 """Tests for gateway /usage command — agent cache lookup and output fields."""
 
 import threading
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -51,6 +51,7 @@ def _make_runner(session_key, agent=None, cached_agent=None):
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     runner.session_store = MagicMock()
+    runner.session_store.persistence = None
 
     if agent is not None:
         runner._running_agents[session_key] = agent
@@ -65,6 +66,14 @@ def _make_runner(session_key, agent=None, cached_agent=None):
 
 
 SK = "agent:main:telegram:private:12345"
+
+
+def _handle(session=None, route=None):
+    """A storage interface handle whose session record and most recent route are fixed."""
+    handle = MagicMock()
+    handle.aio.sessions.get = AsyncMock(return_value=session)
+    handle.aio.usage.recent_route = AsyncMock(return_value=route)
+    return handle
 
 
 class TestUsageCachedAgent:
@@ -110,11 +119,10 @@ class TestUsageAccountSection:
     @pytest.mark.asyncio
     async def test_usage_command_uses_persisted_provider_when_agent_not_running(self, monkeypatch):
         runner = _make_runner(SK)
-        runner._session_db = AsyncSessionDB(MagicMock())
-        runner._session_db._db.get_session.return_value = {
-            "billing_provider": "openai-codex",
-            "billing_base_url": "https://chatgpt.com/backend-api/codex",
-        }
+        runner.session_store.persistence = _handle(session=SimpleNamespace(
+            billing_provider="openai-codex",
+            billing_base_url="https://chatgpt.com/backend-api/codex",
+        ))
         session_entry = MagicMock()
         session_entry.session_id = "sess-1"
         runner.session_store.get_or_create_session.return_value = session_entry
@@ -146,7 +154,7 @@ class TestUsageAccountSection:
         )
         # The credits block routes through the shared nous_credits_lines() helper;
         # stub it so this account-section test stays hermetic (no portal/auth lookup).
-        monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
+        monkeypatch.setattr("agent.account_usage_nous.nous_credits_lines", lambda **_kw: [])
 
         event = MagicMock()
         result = await runner._handle_usage_command(event)
@@ -160,9 +168,7 @@ class TestUsageAccountSection:
         """#15167: no agent, no persisted route, empty transcript -> still fetch account limits
         for the configured provider instead of the bare "no data" stub."""
         runner = _make_runner(SK)
-        runner._session_db = AsyncSessionDB(MagicMock())
-        runner._session_db._db.get_session.return_value = {}
-        runner._session_db._db.get_recent_session_model_route.return_value = None
+        runner.session_store.persistence = _handle()
         session_entry = MagicMock()
         session_entry.session_id = "sess-fresh"
         runner.session_store.get_or_create_session.return_value = session_entry
@@ -175,7 +181,8 @@ class TestUsageAccountSection:
             return fn(*args, **kwargs)
 
         monkeypatch.setattr("gateway.run.asyncio.to_thread", _fake_to_thread)
-        monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"model": {"provider": "openai-codex"}})
+        # The route the session's first turn resolves (a profile on Codex).
+        runner._resolve_session_agent_runtime = lambda **kw: ("gpt-5.5", {"provider": "openai-codex"})
         monkeypatch.setattr(
             "gateway.slash_commands_status.fetch_account_usage",
             lambda provider, base_url=None, api_key=None: object(),
@@ -185,7 +192,7 @@ class TestUsageAccountSection:
             lambda snapshot, markdown=False: ["📈 **Account limits**", "Provider: openai-codex (Plus)",
                                               "Weekly: 91% remaining (9% used)"],
         )
-        monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
+        monkeypatch.setattr("agent.account_usage_nous.nous_credits_lines", lambda **_kw: [])
 
         result = await runner._handle_usage_command(MagicMock())
 
@@ -195,16 +202,18 @@ class TestUsageAccountSection:
     @pytest.mark.asyncio
     async def test_usage_command_prefers_recent_persisted_route(self, monkeypatch):
         runner = _make_runner(SK)
-        runner._session_db = AsyncSessionDB(MagicMock())
-        runner._session_db._db.get_session.return_value = {
-            "billing_provider": "nous",
-            "billing_base_url": "https://inference-api.nousresearch.com/v1/",
-        }
-        runner._session_db._db.get_recent_session_model_route.return_value = {
-            "model": "z-ai/glm-5.2",
-            "billing_provider": "nvidia",
-            "billing_base_url": "https://integrate.api.nvidia.com/v1/",
-        }
+        runner.session_store.persistence = _handle(
+            session=SimpleNamespace(
+                billing_provider="nous",
+                billing_base_url="https://inference-api.nousresearch.com/v1/",
+            ),
+            route=SimpleNamespace(route=SimpleNamespace(
+                model="z-ai/glm-5.2",
+                billing_provider="nvidia",
+                billing_base_url="https://integrate.api.nvidia.com/v1/",
+                billing_mode=None,
+            ), api_call_count=0),
+        )
         session_entry = MagicMock(session_id="sess-1")
         runner.session_store.get_or_create_session.return_value = session_entry
 
@@ -223,7 +232,7 @@ class TestUsageAccountSection:
             "gateway.slash_commands_status.render_account_usage_lines",
             lambda snapshot, markdown=False: ["account limits"],
         )
-        monkeypatch.setattr("agent.account_usage.nous_credits_lines", lambda **_kw: [])
+        monkeypatch.setattr("agent.account_usage_nous.nous_credits_lines", lambda **_kw: [])
 
         await runner._handle_usage_command(MagicMock())
 
@@ -305,3 +314,52 @@ class TestUsageContextBreakdown:
         # Zero-token category is dropped, not rendered.
         assert "Conversation" not in result
 
+
+
+@pytest.mark.asyncio
+async def test_policy_usage_is_fetched_and_rendered_inside_the_owning_profile_scope(monkeypatch):
+    """A provider declaring ``account_usage_policy()`` (plugin installed only in the owning
+    profile) is fetched AND rendered under that profile: rendering reads the declared policy, so
+    rendering outside the scope fell back to the ambient profile's legacy lines."""
+    from contextlib import contextmanager
+
+    runner = _make_runner(SK)
+    runner.session_store.persistence = _handle(session=SimpleNamespace(
+        billing_provider="acme-pooled", billing_base_url=None))
+    runner.session_store.get_or_create_session.return_value = MagicMock(session_id="sess-1")
+    runner.session_store.load_transcript.return_value = []
+    scoped = threading.local()
+
+    @contextmanager
+    def owner_scope(source):
+        scoped.on = True
+        try:
+            yield
+        finally:
+            scoped.on = False
+
+    runner._profile_scope_for_source = owner_scope
+    runner._declares_usage_policy = lambda source, provider: provider == "acme-pooled"
+    seen = []
+
+    def fetch(provider, base_url=None, api_key=None):
+        seen.append(("fetch", getattr(scoped, "on", False)))
+        return object()
+
+    def render(snapshot, markdown=False):
+        seen.append(("render", getattr(scoped, "on", False)))
+        return ["Acme pooled allowance: 99.9% used"] if getattr(scoped, "on", False) else ["ambient legacy"]
+
+    monkeypatch.setattr("gateway.slash_commands_status.fetch_account_usage", fetch)
+    monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines", render)
+    monkeypatch.setattr("agent.account_usage_nous.nous_credits_lines", lambda **_kw: [])
+
+    result = await runner._handle_usage_command(MagicMock())
+    assert seen == [("fetch", True), ("render", True)]
+    assert "Acme pooled allowance: 99.9% used" in result and "ambient legacy" not in result
+
+    def broken(snapshot, markdown=False):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines", broken)
+    assert "Acme pooled allowance" not in await runner._handle_usage_command(MagicMock())

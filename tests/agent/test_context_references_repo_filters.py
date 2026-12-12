@@ -141,8 +141,7 @@ async def test_unbuildable_repository_environment_warns_without_spawning_git(tmp
         spawned.append(list(argv))
         return real_popen(argv, *args, **kwargs)
 
-    monkeypatch.setattr(context_references, "noninteractive_repo_git_env", lambda cwd, base=None: None,
-                        raising=False)
+    monkeypatch.setattr(context_references, "workspace_git", lambda cwd, base=None: None)
     monkeypatch.setattr(context_references.subprocess, "Popen", counting_popen)
 
     result = await _expand(repo, "review @diff")

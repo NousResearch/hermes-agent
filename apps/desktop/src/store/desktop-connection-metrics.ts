@@ -1,0 +1,498 @@
+/**
+ * Machine-connection telemetry: how many connections this Desktop has saved and of which type,
+ * which types it actually used each day, and how connecting to them went. It rides the
+ * shared-metrics opt-in (`$desktopMetricsGate`, desktop-metrics.ts): a day keeps only what bound
+ * scopes contributed while their collection was on, and a scope reading or turning off drops
+ * everything it contributed.
+ *
+ * Unlike the per-profile records in desktop-metrics.ts, this is ONE record per app
+ * (localStorage `hermes.desktop.connection-metrics.v1`): the saved connections are a fact about this
+ * Desktop, and reporting them through every connected backend would count one person once per
+ * machine. Each finished UTC day is pinned to the first opted-in scope it is sent through and is
+ * retried only there, even after that scope turns off (that backend's day latch makes a retry after a
+ * lost reply a no-op), then dropped; unsent days expire after a week. Every change to the record
+ * runs under one `navigator.locks` lock, so windows never overwrite each other's counts or purges. Connection ids stay in this record; only counts and
+ * connection types are sent, never a label, host, URL, user or key path.
+ */
+
+import type { SharedMetricsDesktopConnectionInventory, SharedMetricsDesktopConnectionsParams } from '@hermes/shared'
+
+import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
+import { readJson, writeJson } from '@/lib/storage'
+import { isTimeoutError } from '@/lib/with-timeout'
+
+import { $connectionsRegistry } from './connection-registry-state'
+import type { SharedMetricsRequester } from './shared-metrics'
+
+export type ConnectionSwitchTrigger = 'launch' | 'switch'
+export type ConnectionSwitchStage = 'failed_activate' | 'failed_dial' | 'failed_sign_in'
+export type ConnectionSwitchOutcome = ConnectionSwitchStage | 'ok' | 'timed_out'
+
+interface ScopeDay {
+  connections: string[]
+  kinds: DesktopConnectionKind[]
+  /** `kind|trigger|outcome` -> attempts. */
+  switches: Record<string, number>
+}
+
+interface StoredRecord {
+  days: Record<string, Record<string, ScopeDay>>
+  /** day -> the scope it was first sent through. */
+  sent: Record<string, string>
+  v: 1
+}
+
+export const CONNECTION_METRICS_KEY = 'hermes.desktop.connection-metrics.v1'
+const PENDING_DAYS_MAX = 7
+const HELD_MAX = 50
+const KINDS: readonly DesktopConnectionKind[] = ['cloud', 'local', 'remote', 'ssh']
+const TRIGGERS: readonly ConnectionSwitchTrigger[] = ['launch', 'switch']
+const OUTCOMES: readonly ConnectionSwitchOutcome[] = ['failed_activate', 'failed_dial', 'failed_sign_in', 'ok', 'timed_out']
+
+/** The bound scope hash while its collection is on; null between scopes. */
+let activeScope: string | null = null
+/** With no scope on: `hold` = a new scope was published and its consent is not read yet, so an
+ *  outcome waits for that read; `drop` = the bound scope is off, undecided or unreadable. */
+let between: 'drop' | 'hold' = 'drop'
+/** `scope|connection|day` last written, so repeated interactions cost no storage write. */
+let lastNoted: string | null = null
+/** Outcomes noted while a published scope's consent is being read, with when they finished. */
+let held: { at: number; key: string }[] = []
+let flushing = false
+/** The bound collector's consent permit (desktop-metrics): a window whose cached gate outlived a
+ *  withdrawal elsewhere records nothing. */
+let permitted: () => boolean = () => true
+/** This window's record changes, in order; `navigator.locks` orders them against other windows. */
+let chain: Promise<void> = Promise.resolve()
+const RECORD_LOCK = `${CONNECTION_METRICS_KEY}.write`
+
+function serialize(task: () => Promise<void> | void): Promise<void> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  const run = async () => {
+    if (locks) {
+      await locks.request(RECORD_LOCK, async () => task())
+    } else {
+      await task()
+    }
+  }
+  const next = chain.then(run, run)
+
+  chain = next.catch(() => undefined)
+
+  return next
+}
+
+export function setConnectionMetricsPermit(permit: () => boolean): void {
+  permitted = permit
+}
+
+function utcDay(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10)
+}
+
+function isKind(value: unknown): value is DesktopConnectionKind {
+  return typeof value === 'string' && (KINDS as readonly string[]).includes(value)
+}
+
+function isSwitchKey(key: string): boolean {
+  const [kind, trigger, outcome] = key.split('|')
+
+  return isKind(kind) && (TRIGGERS as readonly string[]).includes(trigger) &&
+    (OUTCOMES as readonly string[]).includes(outcome)
+}
+
+function readScopeDay(raw: unknown): ScopeDay | null {
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+
+  const entry = raw as Partial<ScopeDay>
+
+  const switches = Object.fromEntries(
+    Object.entries(entry.switches ?? {}).filter(([key, count]) =>
+      isSwitchKey(key) && typeof count === 'number' && count > 0)
+  )
+
+  return {
+    connections: Array.isArray(entry.connections) ? entry.connections.filter(id => typeof id === 'string') : [],
+    kinds: Array.isArray(entry.kinds) ? entry.kinds.filter(isKind) : [],
+    switches
+  }
+}
+
+function read(): StoredRecord {
+  const raw = readJson<Partial<StoredRecord>>(CONNECTION_METRICS_KEY)
+  const days: StoredRecord['days'] = {}
+
+  for (const [day, scopes] of Object.entries(raw?.v === 1 && raw.days ? raw.days : {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !scopes || typeof scopes !== 'object') {
+      continue
+    }
+
+    for (const [scope, entry] of Object.entries(scopes)) {
+      const parsed = readScopeDay(entry)
+
+      if (parsed) {
+        days[day] = { ...days[day], [scope]: parsed }
+      }
+    }
+  }
+
+  const sent = Object.fromEntries(
+    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(([day, owner]) => day in days && typeof owner === 'string')
+  )
+
+  return { days, sent, v: 1 }
+}
+
+function write(record: StoredRecord, now = Date.now()): void {
+  const oldest = utcDay(now - PENDING_DAYS_MAX * 86_400_000)
+  const days = Object.fromEntries(
+    Object.entries(record.days).filter(([day, scopes]) => day >= oldest && Object.keys(scopes).length > 0)
+  )
+  const sent = Object.fromEntries(Object.entries(record.sent).filter(([day]) => day in days))
+
+  writeJson(CONNECTION_METRICS_KEY, Object.keys(days).length > 0 ? { days, sent, v: 1 } : null)
+}
+
+function mutateScopeDay(scope: string, update: (entry: ScopeDay) => void, now = Date.now()): void {
+  const record = read()
+  const day = utcDay(now)
+  const entry = record.days[day]?.[scope] ?? { connections: [], kinds: [], switches: {} }
+
+  update(entry)
+  record.days[day] = { ...record.days[day], [scope]: entry }
+  write(record, now)
+}
+
+function commit(scope: string, outcomes: readonly { at: number; key: string }[]): Promise<void> {
+  if (outcomes.length === 0) {
+    return Promise.resolve()
+  }
+
+  // Each outcome lands on the UTC day it finished, even when its scope's read came after midnight.
+  return serialize(() => {
+    for (const { at, key } of outcomes) {
+      mutateScopeDay(scope, entry => {
+        entry.switches[key] = (entry.switches[key] ?? 0) + 1
+      }, at)
+    }
+  })
+}
+
+function connectionKind(connectionId: string): DesktopConnectionKind | null {
+  const kind = $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
+
+  return kind ?? (connectionId === 'local' ? 'local' : null)
+}
+
+/** The bound scope's collection is on: outcomes count under it, and those waiting for its read land. */
+export function activateConnectionScope(scope: string): Promise<void> {
+  if (!permitted()) {
+    return Promise.resolve()
+  }
+
+  activeScope = scope
+  const waiting = held
+
+  held = []
+
+  return commit(scope, waiting)
+}
+
+/** The user worked in the bound scope while its collection is on: its connection was used today.
+ *  `connectionId` '' or null is the local pool. */
+export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): Promise<void> {
+  if (!permitted()) {
+    return Promise.resolve()
+  }
+
+  const landed = activateConnectionScope(scope)
+  const id = connectionId || 'local'
+  const kind = connectionKind(id)
+  const noted = `${scope}|${id}|${kind}|${utcDay(now)}`
+
+  if (noted === lastNoted) {
+    return landed
+  }
+
+  lastNoted = noted
+
+  return serialize(() =>
+    mutateScopeDay(scope, entry => {
+      if (!entry.connections.includes(id)) {
+        entry.connections.push(id)
+      }
+
+      if (kind && !entry.kinds.includes(kind)) {
+        entry.kinds.push(kind)
+      }
+    }, now))
+}
+
+/** A new scope was published (`hold`: outcomes wait for its consent read), or the bound scope read
+ *  off or undecided (`drop`: nothing is kept until a scope turns on). */
+export function releaseConnectionScope(next: 'drop' | 'hold'): void {
+  activeScope = null
+  between = next
+
+  if (next === 'drop') {
+    held = []
+  }
+}
+
+/** The published scope's consent read failed: nobody vouches for what waited on it. */
+export function dropHeldConnectionOutcomes(): void {
+  if (activeScope === null) {
+    releaseConnectionScope('drop')
+  }
+}
+
+/** One finished connect to a saved connection: the launch restore (`launch`) or a user switch. */
+export function noteConnectionSwitch(
+  kind: DesktopConnectionKind,
+  launch: boolean,
+  outcome: ConnectionSwitchOutcome,
+  now = Date.now()
+): void {
+  try {
+    const trigger: ConnectionSwitchTrigger = launch ? 'launch' : 'switch'
+    const key = `${kind}|${trigger}|${outcome}`
+
+    if (!isSwitchKey(key)) {
+      return
+    }
+
+    if (activeScope) {
+      if (permitted()) {
+        void commit(activeScope, [{ at: now, key }])
+      }
+    } else if (between === 'hold') {
+      held = [...held, { at: now, key }].slice(-HELD_MAX)
+    }
+  } catch {
+    // Telemetry never surfaces.
+  }
+}
+
+/** A connect that failed in `stage` (a timeout at any stage reads `timed_out`). A pick the user
+ *  abandoned (aborted, not by a timeout) is not a failed connect and records nothing. */
+export function noteConnectionSwitchFailure(
+  kind: DesktopConnectionKind,
+  launch: boolean,
+  stage: ConnectionSwitchStage,
+  error: unknown,
+  aborted: boolean
+): void {
+  const timedOut = isTimeoutError(error)
+
+  if (timedOut || !aborted) {
+    noteConnectionSwitch(kind, launch, timedOut ? 'timed_out' : stage)
+  }
+}
+
+/** A scope read or turned collection off, or its profile was deleted: drop what it contributed,
+ *  and anything waiting for a scope. */
+export function purgeConnectionMetrics(scope: string): Promise<void> {
+  lastNoted = null
+
+  if (activeScope === scope || activeScope === null) {
+    releaseConnectionScope('drop')
+  }
+
+  held = []
+
+  // A day's first destination stays pinned even when it goes off: its backend may have recorded
+  // the day already, so the rest of that day expires rather than reach a second backend.
+  return serialize(() => {
+    const record = read()
+
+    for (const scopes of Object.values(record.days)) {
+      delete scopes[scope]
+    }
+
+    write(record)
+  })
+}
+
+/** A profile rename: its contribution moves with it, so turning the new name off still removes it. */
+export function renameConnectionMetricsScope(from: string, to: string): Promise<void> {
+  if (from === to) {
+    return Promise.resolve()
+  }
+
+  lastNoted = null
+
+  if (activeScope === from) {
+    releaseConnectionScope('hold')
+  }
+
+  return serialize(() => {
+    const record = read()
+
+    for (const scopes of Object.values(record.days)) {
+      const moved = scopes[from]
+
+      if (moved) {
+        const into = scopes[to] ?? { connections: [], kinds: [], switches: {} }
+
+        moved.connections.forEach(id => into.connections.includes(id) || into.connections.push(id))
+        moved.kinds.forEach(kind => into.kinds.includes(kind) || into.kinds.push(kind))
+
+        for (const [key, count] of Object.entries(moved.switches)) {
+          into.switches[key] = (into.switches[key] ?? 0) + count
+        }
+
+        scopes[to] = into
+        delete scopes[from]
+      }
+    }
+
+    for (const [day, owner] of Object.entries(record.sent)) {
+      if (owner === from) {
+        record.sent[day] = to
+      }
+    }
+
+    write(record)
+  })
+}
+
+/** Counts read from the saved registry when a day is reported (no label, host, URL or id). */
+export function connectionInventory(registry: DesktopConnectionsRegistry): SharedMetricsDesktopConnectionInventory {
+  const saved = (kind: DesktopConnectionKind) => registry.connections.filter(entry => entry.kind === kind)
+  const remoteLike = [...saved('remote'), ...saved('cloud')]
+  // Two saved connections reporting one backend install id are one machine.
+  const backends = new Set(registry.connections.map(entry => entry.installId ?? `connection:${entry.id}`))
+  const primary = registry.connections.find(entry => entry.id === registry.primary)?.kind
+
+  return {
+    access_headers: registry.connections.filter(entry => (entry.headerNames?.length ?? 0) > 0).length,
+    cloud_manual: saved('cloud').filter(entry => !entry.autoDiscovered).length,
+    cloud_synced: saved('cloud').filter(entry => entry.autoDiscovered).length,
+    distinct_backends: backends.size,
+    launch_mode: registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
+    oauth_auth: remoteLike.filter(entry => entry.authMode === 'oauth').length,
+    primary_kind: primary ?? 'unknown',
+    saved_cloud: saved('cloud').length,
+    saved_remote: saved('remote').length,
+    saved_ssh: saved('ssh').length,
+    token_auth: remoteLike.filter(entry => entry.authMode !== 'oauth').length
+  }
+}
+
+function mergeDay(scopes: Record<string, ScopeDay>): Omit<SharedMetricsDesktopConnectionsParams, 'day' | 'inventory'> {
+  const connections = new Set<string>()
+  const kinds = new Set<DesktopConnectionKind>()
+  const switches: Record<string, number> = {}
+
+  for (const entry of Object.values(scopes)) {
+    entry.connections.forEach(id => connections.add(id))
+    entry.kinds.forEach(kind => kinds.add(kind))
+
+    for (const [key, count] of Object.entries(entry.switches)) {
+      switches[key] = (switches[key] ?? 0) + count
+    }
+  }
+
+  return {
+    used_count: connections.size,
+    used_kinds: KINDS.filter(kind => kinds.has(kind)),
+    switches: Object.entries(switches).map(([key, count]) => {
+      const [kind, trigger, outcome] = key.split('|') as [DesktopConnectionKind, ConnectionSwitchTrigger, ConnectionSwitchOutcome]
+
+      return { count, kind, outcome, trigger }
+    })
+  }
+}
+
+async function sendFinishedDays(request: SharedMetricsRequester, through: string, now: number): Promise<void> {
+  const registry = $connectionsRegistry.get()
+
+  if (!registry) {
+    return
+  }
+
+  const today = utcDay(now)
+
+  for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
+    const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
+
+    // Claim and acknowledge under the write lock; the request runs outside it, so no window's
+    // counts, purges or renames wait on the network.
+    await serialize(() => {
+      const record = read()
+      const scopes = record.days[day]
+
+      // A day already sent elsewhere is retried only there: a second backend would count it again.
+      if (!scopes || (record.sent[day] ?? through) !== through) {
+        return
+      }
+
+      record.sent[day] = through
+      write(record, now)
+      claim.params = { day, inventory: connectionInventory(registry), ...mergeDay(scopes) }
+    })
+
+    if (!claim.params) {
+      continue
+    }
+
+    const result = await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...claim.params })
+
+    if (result?.recorded !== true) {
+      return
+    }
+
+    await serialize(() => {
+      const record = read()
+
+      delete record.days[day]
+      delete record.sent[day]
+      write(record, now)
+    })
+  }
+}
+
+/** Send every finished day through `request`, the opted-in backend of scope `through`. One window
+ *  sends at a time. */
+export async function flushConnectionDays(
+  request: SharedMetricsRequester,
+  through: string,
+  now = Date.now()
+): Promise<void> {
+  if (flushing) {
+    return
+  }
+
+  flushing = true
+
+  try {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+
+    if (locks) {
+      await locks.request(`${CONNECTION_METRICS_KEY}.flush`, { ifAvailable: true }, async lock => {
+        if (lock) {
+          await sendFinishedDays(request, through, now)
+        }
+      })
+    } else {
+      await sendFinishedDays(request, through, now)
+    }
+  } catch {
+    // An older backend (no such method) or a flap: the day waits for the next attach.
+  } finally {
+    flushing = false
+  }
+}
+
+/** Test-only: forget in-memory state (localStorage is the test's to clear). */
+export function resetConnectionMetricsForTests(): void {
+  activeScope = null
+  between = 'drop'
+  lastNoted = null
+  held = []
+  flushing = false
+  permitted = () => true
+  chain = Promise.resolve()
+}

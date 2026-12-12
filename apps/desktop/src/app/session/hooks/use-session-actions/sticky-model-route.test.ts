@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query'
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setPrimaryGatewayConnection } from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentProvider,
@@ -32,6 +35,7 @@ vi.mock('@/lib/guarded-model-switch', () => ({ surfaceModelSwitchConfirm: confir
 vi.mock('@/store/notifications', () => ({ dismissNotification: vi.fn(), notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
+  ensureGatewayAgent: vi.fn(async () => undefined),
   ensureGatewayProfile: vi.fn(async () => undefined)
 }))
 
@@ -81,6 +85,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setPrimaryGatewayConnection(null)
+  $activeGatewayProfile.set('default')
   clearComposerSelectionOwner()
   $activeSessionId.set(null)
   setCurrentModelSource('')
@@ -89,6 +95,54 @@ afterEach(() => {
 })
 
 describe('new chats launch on the picked route', () => {
+  it('does not leak a multiplexed secondary profile’s manual pick onto the primary profile', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('work')
+    setComposerSelectionOwner('local', 'work')
+    setCurrentModel('work-manual-model')
+    setCurrentProvider('work-manual-provider')
+    markComposerSelectionManual()
+
+    const defaultRoute = { connectionId: 'local', profile: 'default' }
+    const defaultParams = await desktopSessionCreateParams('/default-project', defaultRoute)
+    expect(defaultParams).not.toHaveProperty('model')
+    expect(defaultParams).not.toHaveProperty('provider')
+
+    setComposerSelectionOwner('local', 'default')
+    setCurrentModel('default-manual-model')
+    setCurrentProvider('default-manual-provider')
+    markComposerSelectionManual()
+    setComposerSelectionOwner('local', 'work')
+
+    await expect(desktopSessionCreateParams('/default-project', defaultRoute)).resolves.toMatchObject({
+      model: 'default-manual-model',
+      provider: 'default-manual-provider'
+    })
+  })
+
+  it('does not send the previous profile’s manual model when sending before activation', async () => {
+    setComposerSelectionOwner('studio', 'previous')
+    setCurrentModel('previous-model')
+    setCurrentProvider('previous-provider')
+    markComposerSelectionManual()
+
+    const route = { connectionId: 'studio', profile: 'project' }
+    const defaultParams = await desktopSessionCreateParams('/project', route)
+    expect(defaultParams).not.toHaveProperty('model')
+    expect(defaultParams).not.toHaveProperty('provider')
+
+    setComposerSelectionOwner('studio', 'project')
+    setCurrentModel('project-model')
+    setCurrentProvider('project-provider')
+    markComposerSelectionManual()
+    setComposerSelectionOwner('studio', 'previous')
+
+    await expect(desktopSessionCreateParams('/project', route)).resolves.toMatchObject({
+      model: 'project-model',
+      provider: 'project-provider'
+    })
+  })
+
   // #143323: a fallback to another provider serving the same model id fails nothing and bills the wrong
   // account; a named provider's runtime reports the bare `custom` class, which cannot resolve on create.
   it.each(['opencode-go', 'custom'])('not the runtime the pill shows (%s)', async provider => {

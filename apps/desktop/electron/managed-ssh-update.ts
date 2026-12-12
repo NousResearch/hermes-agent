@@ -14,6 +14,8 @@
  * by main.ts.
  */
 
+import { rerunFinishesFollowup } from '../../shared/src/update-debt'
+
 import { expandRemotePath, shq } from './remote-lifecycle'
 import { REMOTE_MARKER_JUDGE_PY } from './remote-update-marker-programs'
 import { encodedPowerShell, powerShellCommand, psLiteral } from './windows-remote-lifecycle'
@@ -514,6 +516,7 @@ function managedUpdateMessage(
   const followups = receipt?.followups ?? []
   const userAction = receipt?.userAction
   const owed = [...followups, ...(userAction ? [userAction] : [])]
+  const rerunnable = followups.filter(step => rerunFinishesFollowup(step.step))
 
   const status =
     outcome === 'updated'
@@ -534,9 +537,10 @@ function managedUpdateMessage(
     ].join('; ') +
     '.' +
     // Only follow-ups are finished by a rerun; a user action (e.g. a parked
-    // stash) is the producer's exact manual instruction, shown verbatim.
-    (followups.length
-      ? ` Re-run \`hermes update\` on the remote to finish ${followups.map(step => step.step).join(', ')}.`
+    // stash) is the producer's exact manual instruction, shown verbatim, and a
+    // self-remedied follow-up's reason already names its own fix command.
+    (rerunnable.length
+      ? ` Re-run \`hermes update\` on the remote to finish ${rerunnable.map(step => step.step).join(', ')}.`
       : '') +
     (userAction?.reason ? ` ${userAction.reason}` : '')
 
@@ -1024,6 +1028,7 @@ function refusedManagedSshUpdate(connectionId: string, correlationId: string, er
 }
 
 const DARWIN_DRAIN_UNSUPPORTED = 'darwin-drain-unsupported'
+const REMOTE_GATEWAY_ATTACHED = 'remote-gateway-attached'
 
 // The POSIX drain signals the owned serve only through a pidfd, which binds the
 // signal to the verified process. Darwin has no equivalent, so
@@ -1032,8 +1037,21 @@ const DARWIN_DRAIN_UNSUPPORTED = 'darwin-drain-unsupported'
 // forwards only to hit the refusal would disrupt healthy sessions for nothing.
 // A macOS remote with no live Desktop-owned serve needs no drain and updates.
 function managedSshDrainBlocker(
-  scopes: Array<{ profile: string; state?: { remotePlatform?: string } | null }>
+  scopes: Array<{ profile: string; state?: { gateway?: unknown; remotePlatform?: string } | null }>
 ): null | { reason: string; message: string } {
+  // A connection attached to the host's own gateway owns nothing to drain, and Desktop never stops
+  // or restarts that gateway (its turns may belong to other clients): the host updates itself.
+  const attached = scopes.filter(scope => scope.state?.gateway).map(scope => scope.profile)
+
+  if (attached.length > 0) {
+    return {
+      reason: REMOTE_GATEWAY_ATTACHED,
+      message:
+        `Skipped: this connection uses the Hermes gateway running on the remote (${attached.join(', ')}), ` +
+        'and Desktop does not stop or restart it. Run `hermes update` on the remote; Desktop reconnects when its gateway is back.'
+    }
+  }
+
   const blocked = scopes.filter(scope => scope.state?.remotePlatform === 'Darwin').map(scope => scope.profile)
 
   if (blocked.length === 0) {

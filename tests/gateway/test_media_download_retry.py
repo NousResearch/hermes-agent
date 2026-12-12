@@ -119,7 +119,7 @@ class TestCacheImageFromBytes:
 # cache_image_from_url (base.py)
 # ---------------------------------------------------------------------------
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestCacheImageFromUrl:
     """Tests for gateway.platforms.base.cache_image_from_url"""
 
@@ -204,7 +204,7 @@ class TestCacheImageFromUrlConnectGuard:
 # cache_audio_from_url (base.py)
 # ---------------------------------------------------------------------------
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestCacheAudioFromUrl:
     """Tests for gateway.platforms.base.cache_audio_from_url"""
 
@@ -288,7 +288,7 @@ class TestSSRFRedirectGuard:
             return url == "https://public.example.com/image.png"
 
         async def run():
-            with patch("tools.url_safety.is_safe_url", side_effect=fake_safe), \
+            with patch("utils.url_safety.is_safe_url", side_effect=fake_safe), \
                  patch("httpx.AsyncClient", side_effect=factory):
                 from gateway.platforms.base import cache_image_from_url
                 await cache_image_from_url(
@@ -378,7 +378,7 @@ class TestSlackDownloadSlackFile:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 return await adapter._download_slack_file(
-                    "https://files.slack.com/img.jpg", ext=".jpg"
+                    "https://files.slack.com/files-pri/T1-F1/img.jpg", ext=".jpg"
                 )
 
         path = asyncio.run(run())
@@ -403,7 +403,7 @@ class TestSlackDownloadSlackFile:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 await adapter._download_slack_file(
-                    "https://files.slack.com/img.jpg", ext=".jpg"
+                    "https://files.slack.com/files-pri/T1-F1/img.jpg", ext=".jpg"
                 )
 
         with pytest.raises(ValueError, match="HTML instead of media"):
@@ -440,7 +440,7 @@ class TestSlackDownloadSlackFileBytes:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 return await adapter._download_slack_file_bytes(
-                    "https://files.slack.com/file.bin"
+                    "https://files.slack.com/files-pri/T1-F1/file.bin"
                 )
 
         result = asyncio.run(run())
@@ -478,7 +478,7 @@ def _make_aiohttp_resp(status: int, content: bytes = b"file bytes",
     return resp
 
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestMattermostSendUrlAsFile:
     """Tests for MattermostAdapter._send_url_as_file"""
 

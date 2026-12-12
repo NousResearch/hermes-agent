@@ -280,7 +280,7 @@ export function UserSectionMenu({
       <DropdownMenuTrigger asChild>
         <button
           aria-label={b.sections.options(name)}
-          className="shrink-0 rounded-md p-0.5 text-(--ui-text-quaternary) opacity-0 transition hover:text-foreground group-hover/section:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+          className="shrink-0 rounded-md p-0.5 text-(--ui-text-quaternary) opacity-0 transition hover:text-foreground group-has-[:focus-visible]/section:opacity-100 group-hover/section:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
           type="button"
         >
           <Codicon name="ellipsis" />

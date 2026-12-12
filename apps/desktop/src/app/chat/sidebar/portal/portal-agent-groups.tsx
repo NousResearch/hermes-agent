@@ -723,12 +723,17 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   }
 
   // A section with no members anywhere still belongs to the sidebar: it is somewhere the user made
-  // and can rename, file into or delete. It draws once, under this window's own machine (or the
-  // first one shown), never as a copy under every machine that merely lacks members.
+  // and can rename, file into or delete. It draws once, under this window's own machine when that
+  // machine lists agents, else under the first machine that does — never as a copy under every
+  // machine that merely lacks members, and never under a machine that draws no cards (an
+  // unreachable or empty one), where nothing would render the heading.
   const emptySectionIds = new Set(
     (sectionsOf?.(agents) ?? []).filter(block => block.id && block.rows.length === 0).map(block => block.id!)
   )
-  const emptySectionsMachine = machineKeys.includes(machineOrderKey(owner)) ? machineOrderKey(owner) : machineKeys[0]
+  const populatedMachineKeys = orderedGroups.filter(([, { agents: group }]) => group.length > 0).map(([key]) => key)
+  const emptySectionsMachine = populatedMachineKeys.includes(machineOrderKey(owner))
+    ? machineOrderKey(owner)
+    : (populatedMachineKeys[0] ?? machineKeys[0])
 
   const agentDragState: AgentDragState = {
     dragging: dragAgent,
@@ -791,14 +796,16 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // Bot Mode sections group the cards INSIDE each machine, as the classic Bots pane nests them under
   // its gateway headings. A machine none of whose agents is filed stays a plain list: one lone
   // "Unassigned" heading there would say nothing. A section emptied everywhere still keeps its
-  // heading under this window's machine while it exists, so it can be renamed, refilled or deleted.
+  // heading under the machine sections draw on while it exists, so it can be renamed, refilled or
+  // deleted — never while a search or filter narrows the list, where an empty heading would only
+  // add noise to what matched.
   const renderMachineAgents = (
     connectionId: null | string,
     machineKey: string,
     group: SimplifiedAgent[],
     deviceOpen: boolean
   ) => {
-    const ownerMachine = !query && machineKey === emptySectionsMachine
+    const ownerMachine = !query && !props.filtering && machineKey === emptySectionsMachine
     const blocks = sectionsOf?.(group).filter(
       block => block.rows.length > 0 || (block.id && ownerMachine && emptySectionIds.has(block.id))
     )

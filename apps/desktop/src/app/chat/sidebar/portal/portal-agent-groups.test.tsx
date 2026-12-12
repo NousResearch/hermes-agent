@@ -1007,6 +1007,48 @@ describe('Bot Mode roster sections', () => {
     expect(sectionsShown()).toEqual([['Writing', 'drafts · Studio']])
   })
 
+  it('draws a section emptied everywhere under a machine with agents when this window’s own has none', () => {
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    $botMeta.set(filed('lab', 'ops', 'w'))
+    // This window is on Studio, which lists no agent (empty or unreachable): its row still draws,
+    // but nothing under it could carry an empty section's heading — Lab box has to.
+    mount([agent('lab', 'ops', 'Lab box')], {}, () => {}, '', new Map(), 'studio')
+
+    expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'ops · Lab box'],
+      ['Ops']
+    ])
+  })
+
+  it('hides a section with no members while a status filter narrows the list', () => {
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    $botMeta.set(filed('studio', 'drafts', 'w'))
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+    const sessions = new Map(agents.map(one => [agentKey(one), [{} as SessionInfo]]))
+    const view = mount(agents, {}, () => {}, '', sessions, 'studio', true)
+
+    // The filter asked for chats: an empty folder's heading is not something it matched.
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+
+    // Clearing it brings the heading back: hidden while filtering, never lost.
+    view.rerender(groupsTree(agents, {}, () => {}, '', sessions, 'studio', false))
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio'],
+      ['Ops'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+  })
+
   it('deletes a section with no members from the sidebar heading’s menu', async () => {
     $notifications.set([])
     $botSections.set([

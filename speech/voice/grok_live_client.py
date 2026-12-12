@@ -1,0 +1,902 @@
+"""Grok Voice for the CLI and Discord voice channels: the Python client of the Grok Voice engine.
+
+The Desktop drives Grok Voice from the renderer (``apps/desktop/src/lib/grok-live.ts``); surfaces
+that own their audio in Python (``/voice on`` in the interactive CLI, a Discord voice channel)
+use this client instead. Both sides speak to the same engine, ``speech.voice.grok_live``: it
+resolves the profile's xAI credential, mints the short-lived client secret and builds the
+``session.update`` (shared persona, the ``ask_hermes`` / ``steer_hermes`` / ``cancel_hermes``
+hand-off tools, VAD, audio formats), so the persona and the delegation contract are the same on
+every surface. This module owns the transport: the WebSocket, 16 kHz PCM16 microphone frames, 24 kHz
+PCM16 playback with barge-in flush, reconnects, the idle pause, and Hermes' replies spoken with
+``force_message`` (exact text, queued so one never cuts off another).
+
+The microphone and the speaker are injected per surface (``mic_factory``,
+``playout_sink_factory``); the defaults are the local sounddevice devices. Heavy dependencies
+(websockets, sounddevice, numpy) import lazily: voice is an optional extra.
+
+From Jaaneek's realtime session in #163685.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import math
+import queue
+import re
+import struct
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, Optional
+
+from agent.memory_provider import spawn_context_thread
+from hermes_cli.version_info import hermes_user_agent
+from speech.voice import grok_live
+from speech.voice.live_engines import normalize_voice_chat_mode
+from speech.voice.live_policy import MissingLiveCredential, greeting_text
+from utils.env import is_truthy_value
+
+logger = logging.getLogger(__name__)
+
+INPUT_SAMPLE_RATE = grok_live.INPUT_SAMPLE_RATE
+OUTPUT_SAMPLE_RATE = grok_live.OUTPUT_SAMPLE_RATE
+FRAME_MS = 100  # xAI guidance: ~100 ms per append
+FRAME_SAMPLES = INPUT_SAMPLE_RATE * FRAME_MS // 1000
+# After the last delay fails the session goes "dead" (the surface falls back).
+RECONNECT_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
+_PREBUFFER_MAX_FRAMES = 20
+# A connection that stays up at least this long resets the reconnect budget.
+_STABLE_CONNECTION_S = 5.0
+# A forced message that never starts (dropped server-side) must not hold the speech queue.
+_FORCED_MESSAGE_START_S = 2.5
+# A response whose transcript has fewer words than this did not acknowledge the hand-off.
+SPOKEN_ACK_MIN_WORDS = 2
+# 408 (timeout) and 429 (rate limit) clear up on their own; any other 4xx is the request itself
+# (xAI answers a bad API key with 400, not 401).
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
+WakeNamePolicy = Literal["auto", "true", "false"]
+_WAKE_NAME_ALIASES = {"always": "true", "never": "false", "on": "true", "off": "false"}
+
+
+class GrokVoiceError(RuntimeError):
+    """The Grok Voice session cannot be started."""
+
+
+class GrokVoiceRejected(GrokVoiceError):
+    """xAI refused the session (no or bad credential, a refused mint or connection): redialling
+    with the same request cannot help, so the session gives up at once instead of backing off."""
+
+
+def _wake_name_policy(raw: Any) -> WakeNamePolicy:
+    if isinstance(raw, bool):
+        return "true" if raw else "false"
+    policy = str(raw or "auto").strip().lower()
+    policy = _WAKE_NAME_ALIASES.get(policy, policy)
+    return policy if policy in ("auto", "true", "false") else "auto"
+
+
+def _number(raw: Any, default: float, accept: Callable[[float], bool]) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    value = float(raw)
+    return value if math.isfinite(value) and accept(value) else default
+
+
+@dataclass(frozen=True)
+class GrokVoiceSurfaceConfig:
+    """The surface-side ``voice`` settings, parsed once. The engine-side ones (model, voice,
+    instructions, credentials) stay in ``voice.grok_live`` and are read by ``speech.voice.grok_live``."""
+
+    voice: dict  # the profile's whole ``voice:`` section, handed to the engine at every mint
+    full_duplex: bool = False  # voice.grok_live.full_duplex: mic stays hot while the voice speaks
+    barge_in: bool = True  # voice.barge_in
+    barge_multiplier: float = 3.0  # voice.barge_in_threshold_multiplier
+    idle_pause_seconds: float = 120.0  # voice.grok_live.idle_pause_seconds; 0 disables
+    discord: bool = False  # voice.grok_live.discord
+    require_wake_name: WakeNamePolicy = "auto"  # voice.grok_live.require_wake_name
+    wake_names: tuple[str, ...] = ()  # voice.grok_live.wake_names
+    discord_text_mirror: bool = False  # voice.grok_live.discord_text_mirror
+
+
+def load_surface_config(voice_cfg: Any) -> GrokVoiceSurfaceConfig:
+    voice = voice_cfg if isinstance(voice_cfg, dict) else {}
+    raw_section = voice.get("grok_live")
+    section: dict = raw_section if isinstance(raw_section, dict) else {}
+    names = section.get("wake_names")
+    return GrokVoiceSurfaceConfig(
+        voice=voice,
+        full_duplex=is_truthy_value(section.get("full_duplex"), default=False),
+        barge_in=is_truthy_value(voice.get("barge_in"), default=True),
+        barge_multiplier=_number(voice.get("barge_in_threshold_multiplier"), 3.0, lambda m: m > 1.0),
+        idle_pause_seconds=_number(section.get("idle_pause_seconds"), 120.0, lambda s: s >= 0),
+        discord=is_truthy_value(section.get("discord"), default=False),
+        require_wake_name=_wake_name_policy(section.get("require_wake_name", "auto")),
+        wake_names=tuple(str(n).strip() for n in names if str(n).strip())[:16] if isinstance(names, list) else (),
+        discord_text_mirror=is_truthy_value(section.get("discord_text_mirror"), default=False),
+    )
+
+
+def cli_grok_voice_selected(voice_cfg: Any) -> bool:
+    """True when ``/voice on`` should run Grok Voice: ``voice.voice_chat_mode`` names it. ``auto``
+    stays on the chained pipeline in the CLI, so an upgrade never starts a metered live call."""
+    voice = voice_cfg if isinstance(voice_cfg, dict) else {}
+    return normalize_voice_chat_mode(voice.get("voice_chat_mode")) == "grok-live"
+
+
+def check_requirements(voice_cfg: Any, *, require_local_audio: bool = True,
+                       check_credential: bool = True) -> tuple[bool, str]:
+    """``(ok, detail)``: the packages (and, unless ``check_credential`` is off, the xAI credential)
+    Grok Voice needs. Never raises."""
+    try:
+        import websockets.sync.client
+        if require_local_audio:
+            import numpy
+            import sounddevice
+    except (ImportError, OSError):  # sounddevice raises OSError when PortAudio itself is missing
+        return False, "websockets/sounddevice/numpy not installed (pip install 'hermes-agent[voice]')"
+    if not check_credential:
+        return True, ""
+    try:
+        status = grok_live.grok_live_status(voice_cfg if isinstance(voice_cfg, dict) else {})
+    except Exception as exc:  # a readiness probe reports a broken credential store, never raises
+        logger.debug("Grok Voice readiness check failed", exc_info=True)
+        return False, f"xAI credential check failed: {exc}"
+    if not status.get("available"):
+        return False, str(status.get("reason") or grok_live.NO_CREDENTIAL_REASON)
+    return True, ""
+
+
+def _refusal_status(exc: BaseException) -> Optional[int]:
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        return status
+    match = re.search(r"\((\d{3})\)", str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _is_permanent(status: Optional[int]) -> bool:
+    return status is not None and 400 <= status < 500 and status not in _RETRYABLE_CLIENT_STATUSES
+
+
+def _default_connect(url: str, token: str) -> Any:
+    """Open the realtime socket with the minted client secret (the same subprotocol the
+    Desktop renderer uses, since browsers cannot set upgrade headers)."""
+    from websockets.exceptions import InvalidStatus  # lazy: optional voice extra
+    from websockets.sync.client import connect
+    from websockets.typing import Subprotocol
+
+    try:
+        return connect(url, subprotocols=[Subprotocol(f"xai-client-secret.{token}")],
+                       additional_headers={"User-Agent": hermes_user_agent("Hermes-Agent")},
+                       open_timeout=10, max_size=2**22)
+    except InvalidStatus as exc:
+        status = exc.response.status_code
+        if not _is_permanent(status):
+            raise
+        body = bytes(exc.response.body or b"").decode("utf-8", "replace")[:300]
+        raise GrokVoiceRejected(f"xAI rejected the realtime connection (HTTP {status}): {body}") from exc
+
+
+def _close_quietly(resource: Any, what: str) -> None:
+    """Close a mic, socket or sink during teardown; surfaces inject their own, so a failure is
+    logged and the rest of the teardown still runs."""
+    try:
+        resource.close()
+    except Exception:
+        logger.debug("Grok Voice %s close failed", what, exc_info=True)
+
+
+def _poll(callback: Callable[[], Any], fallback: bool, what: str) -> bool:
+    try:
+        return bool(callback())
+    except Exception:
+        logger.debug("Grok Voice %s callback failed", what, exc_info=True)
+        return fallback
+
+
+def _sink_pending(sink: Any) -> bool:
+    """True while a buffering sink (the Discord mixer) still holds audio it was given."""
+    pending = getattr(sink, "pending", None)
+    return pending is not None and _poll(pending, False, "playout sink pending")
+
+
+class _SounddevicePlayoutSink:
+    """Default speaker: local output at 24 kHz mono int16, marked in ``speech.voice.mode``'s
+    audio-output refcount so the CLI's gate, idle and barge logic see it like any playback."""
+
+    def __init__(self):
+        import numpy as np  # lazy: optional voice extra
+        import sounddevice as sd
+
+        from speech.voice.mode import mark_audio_output_active
+
+        self._np = np
+        self._stream_error = sd.PortAudioError
+        self._mark = mark_audio_output_active
+        self._stream = sd.OutputStream(samplerate=OUTPUT_SAMPLE_RATE, channels=1, dtype="int16")
+        self._stream.start()
+
+    def write(self, chunk: bytes) -> None:
+        self._stream.write(self._np.frombuffer(chunk, dtype=self._np.int16))
+
+    def set_active(self, active: bool) -> None:
+        self._mark(active)
+
+    def close(self) -> None:
+        try:
+            self._stream.stop()
+            self._stream.close()
+        except self._stream_error:
+            logger.debug("Grok Voice speaker close failed", exc_info=True)
+
+
+class _SounddeviceMic:
+    """Default microphone: 16 kHz mono int16 InputStream → frame callback."""
+
+    def __init__(self, on_frame: Callable[[bytes], None]):
+        import sounddevice as sd  # lazy: optional voice extra
+
+        def _callback(indata, frames, _time, status):
+            if status:
+                logger.debug("Grok Voice mic status: %s", status)
+            on_frame(bytes(indata.tobytes()))
+
+        self._stream = sd.InputStream(samplerate=INPUT_SAMPLE_RATE, channels=1, dtype="int16",
+                                      blocksize=FRAME_SAMPLES, callback=_callback)
+        self._stream.start()
+
+    def close(self) -> None:
+        try:
+            self._stream.stop()
+        finally:
+            self._stream.close()
+
+
+def _rms(frame: bytes) -> int:
+    sample_bytes = len(frame) - (len(frame) % 2)
+    if not sample_bytes:
+        return 0
+    try:
+        samples = struct.iter_unpack("<h", memoryview(frame)[:sample_bytes])
+        return int(math.sqrt(math.fsum(s * s for (s,) in samples) / (sample_bytes // 2)))
+    except (TypeError, ValueError, struct.error):
+        return 0
+
+
+class GrokVoiceSession:
+    """One Grok Voice call: microphone → socket → server VAD, the voice's speech → speaker.
+
+    Callbacks fire on session threads; keep them fast and thread-safe:
+
+    * ``on_transcript(text)`` — the user's finished utterance (armed and gate open only)
+    * ``on_reply_text(text)`` — what the voice said in a finished response
+    * ``on_speech_started()`` / ``on_speech_stopped()`` — server VAD edges
+    * ``on_state(state, detail)`` — ``connected`` | ``reconnecting`` | ``dead``
+    * ``on_idle_pause()`` — the idle timer fired; the session disarmed itself first
+    * ``input_gate()`` — False drops mic frames and suppresses speech events
+    * ``activity_hold()`` — True while the user is correctly silent; the idle timer waits
+    * ``on_function_call(name, call_id, args_json)`` — a hand-off tool call
+    * ``history()`` — recent chat turns for the engine's prior-context brief, read at each mint
+    """
+
+    def __init__(
+        self,
+        cfg: GrokVoiceSurfaceConfig,
+        *,
+        on_transcript: Callable[[str], Any],
+        on_reply_text: Optional[Callable[[str], Any]] = None,
+        on_speech_started: Optional[Callable[[], Any]] = None,
+        on_speech_stopped: Optional[Callable[[], Any]] = None,
+        on_state: Optional[Callable[[str, str], Any]] = None,
+        on_idle_pause: Optional[Callable[[], Any]] = None,
+        input_gate: Optional[Callable[[], bool]] = None,
+        activity_hold: Optional[Callable[[], bool]] = None,
+        on_function_call: Optional[Callable[[str, str, str], Any]] = None,
+        history: Optional[Callable[[], Optional[list]]] = None,
+        connect_fn: Optional[Callable[[str, str], Any]] = None,
+        mint_fn: Optional[Callable[[dict, Optional[list]], dict]] = None,
+        mic_factory: Optional[Callable[[Callable[[bytes], None]], Any]] = None,
+        playout_sink_factory: Optional[Callable[[], Any]] = None,
+        require_local_audio: bool = True,
+    ):
+        self._cfg = cfg
+        self._require_local_audio = require_local_audio
+        self._on_transcript = on_transcript
+        self._on_reply_text = on_reply_text
+        self._on_speech_started = on_speech_started
+        self._on_speech_stopped = on_speech_stopped
+        self._on_state = on_state
+        self._on_idle_pause = on_idle_pause
+        self._input_gate = input_gate
+        self._activity_hold = activity_hold
+        self._on_function_call = on_function_call
+        self._history = history
+        self._connect_fn = connect_fn or _default_connect
+        self._mint_fn = mint_fn or grok_live.create_grok_session
+        self._mic_factory = mic_factory if mic_factory is not None else _SounddeviceMic
+        self._playout_sink_factory = playout_sink_factory or _SounddevicePlayoutSink
+
+        self._armed = threading.Event()
+        self._stop = threading.Event()
+        self._dead = threading.Event()
+        self._frames: queue.Queue[bytes] = queue.Queue(maxsize=100)
+        self._prebuffer: deque = deque(maxlen=_PREBUFFER_MAX_FRAMES)
+        self._ws: Any = None
+        self._send_lock = threading.Lock()
+        self._mic: Any = None
+        self._net_thread: Optional[threading.Thread] = None
+        self._pump_thread: Optional[threading.Thread] = None
+        self._last_voice_activity = time.monotonic()
+        self._current_rms = 0
+        self._greeted = False
+        # Speech playback.
+        self._playout_q: queue.Queue[bytes] = queue.Queue(maxsize=400)
+        self._playout_thread: Optional[threading.Thread] = None
+        self._playout_sink: Any = None
+        self._playing = False
+        # Response bookkeeping: xAI refuses a second response while one runs, and a forced message
+        # cuts off the one still being spoken, so both wait for ``response.done``.
+        self._speech_lock = threading.Lock()
+        self._active_response = False
+        self._response_words = 0
+        self._response_text: list[str] = []
+        self._speech_queue: deque[str] = deque()
+        self._pending_response = False
+        self._forced_timer: Optional[threading.Timer] = None
+        # Loud barge-in while half-duplex speech plays: the tracked speaker-bleed floor,
+        # consecutive hot frames, the open-mic window after a trigger, and a short tail of gated
+        # frames replayed so the start of the user's words is not clipped.
+        self._bleed_floor = 0.0
+        self._barge_hot_frames = 0
+        self._barge_until = 0.0
+        self._gated_tail: deque = deque(maxlen=5)
+
+    # -- public surface ----------------------------------------------------
+
+    @property
+    def config(self) -> GrokVoiceSurfaceConfig:
+        return self._cfg
+
+    @property
+    def alive(self) -> bool:
+        return (self._net_thread is not None and self._net_thread.is_alive()
+                and not self._dead.is_set() and not self._stop.is_set())
+
+    @property
+    def connected(self) -> bool:
+        return self.alive and self._ws is not None
+
+    @property
+    def current_rms(self) -> int:
+        """Mic level for the CLI's audio meter (same contract as AudioRecorder)."""
+        return self._current_rms
+
+    @property
+    def armed(self) -> bool:
+        return self._armed.is_set()
+
+    @property
+    def speaking(self) -> bool:
+        """True while speech is queued, playing, or draining inside a buffering sink."""
+        if self._playing or not self._playout_q.empty():
+            return True
+        return _sink_pending(self._playout_sink)
+
+    @property
+    def barge_active(self) -> bool:
+        """True right after a loud barge-in: the gate lets mic frames through over the speech."""
+        return time.monotonic() < self._barge_until
+
+    @property
+    def last_response_spoke(self) -> bool:
+        """Whether the response in progress (or the last one) said a few words."""
+        return self._response_words >= SPOKEN_ACK_MIN_WORDS
+
+    def start(self) -> None:
+        """Open the mic and start connecting (non-blocking; results via ``on_state``, where a
+        missing or refused credential reports ``dead``). Raises ``GrokVoiceError`` only when the
+        packages or the mic are missing."""
+        ok, detail = check_requirements(self._cfg.voice, require_local_audio=self._require_local_audio,
+                                        check_credential=False)
+        if not ok:
+            raise GrokVoiceError(detail)
+        try:
+            self._mic = self._mic_factory(self._enqueue_frame)
+        except Exception as exc:
+            raise GrokVoiceError(f"microphone open failed: {exc}") from exc
+        self._last_voice_activity = time.monotonic()
+        # Threads do not inherit ContextVars: every session thread is spawned in the caller's
+        # context, so each mint (connect and reconnect) reads the caller's profile credential.
+        self._net_thread = spawn_context_thread(self._net_loop, name="grok-voice-net")
+        self._pump_thread = spawn_context_thread(self._pump_loop, name="grok-voice-pump")
+        try:
+            self._net_thread.start()
+            self._pump_thread.start()
+        except RuntimeError as exc:  # the interpreter cannot start another thread
+            self.stop()
+            raise GrokVoiceError(f"could not start Grok Voice: {exc}") from exc
+
+    def stop(self) -> None:
+        """Tear down mic, socket and threads. Idempotent."""
+        self._stop.set()
+        self._armed.clear()
+        self.clear_playout()
+        mic, self._mic = self._mic, None
+        if mic is not None:
+            _close_quietly(mic, "mic")
+        self._close_ws()
+        for thread in (self._net_thread, self._pump_thread, self._playout_thread):
+            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=3)
+
+    def set_armed(self, armed: bool) -> None:
+        """Arm or disarm listening; disarming clears the server buffer so a paused mic cannot
+        produce a stale utterance."""
+        if armed:
+            self._last_voice_activity = time.monotonic()
+            self._armed.set()
+            return
+        self._armed.clear()
+        self._send_event({"type": "input_audio_buffer.clear"})
+        self.clear_playout()
+
+    def speak_verbatim(self, text: str) -> bool:
+        """Say exact text in the voice (xAI ``force_message``), after whatever is being said."""
+        text = (text or "").strip()
+        if not text:
+            return False
+        with self._speech_lock:
+            if self._active_response or self._speech_queue:
+                self._speech_queue.append(text)
+                return True
+        return self._send_forced(text)
+
+    def system_note(self, text: str) -> bool:
+        """Context for the voice model that starts no response (status of Hermes' work)."""
+        return self._send_event({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "system", "content": [{"type": "input_text", "text": text}]},
+        })
+
+    def send_function_output(self, call_id: str, output: Any, *, respond: bool = True) -> None:
+        """Complete a tool call; ``respond`` asks the voice for a turn (now, or once the response
+        in progress is done). ``respond=False`` completes it silently (a wake-name miss)."""
+        payload = output if isinstance(output, str) else json.dumps(output)
+        self._send_event({
+            "type": "conversation.item.create",
+            "item": {"type": "function_call_output", "call_id": call_id, "output": payload},
+        })
+        if respond:
+            self._request_response()
+
+    def cancel_response(self) -> None:
+        """Stop the voice's speech in flight (wake-name miss, barge-in)."""
+        self.clear_playout()
+        with self._speech_lock:
+            self._active_response = False
+            self._speech_queue.clear()
+            self._pending_response = False
+        self._send_event({"type": "response.cancel"})
+
+    def clear_playout(self) -> None:
+        """Drop queued speech audio (barge-in, pause)."""
+        try:
+            while True:
+                self._playout_q.get_nowait()
+        except queue.Empty:
+            pass
+        clear = getattr(self._playout_sink, "clear", None)  # buffering sinks hold written audio too
+        if clear is not None:
+            try:
+                clear()
+            except Exception:
+                logger.debug("playout sink clear failed", exc_info=True)
+
+    # -- responses and forced speech ----------------------------------------
+
+    def _request_response(self) -> None:
+        with self._speech_lock:
+            if self._active_response:
+                self._pending_response = True
+                return
+        self._send_event({"type": "response.create"})
+
+    def _send_forced(self, text: str) -> bool:
+        with self._speech_lock:
+            # response.created marks it active; until then nothing else may start speaking over it.
+            self._active_response = True
+            self._response_words = 0
+            self._response_text = []
+            if self._forced_timer is not None:
+                self._forced_timer.cancel()
+            self._forced_timer = threading.Timer(_FORCED_MESSAGE_START_S, self._forced_never_started)
+            self._forced_timer.daemon = True
+            self._forced_timer.start()
+        return self._send_event({
+            "type": "conversation.item.create",
+            "item": {"type": "force_message", "role": "assistant", "interruptible": True,
+                     "content": [{"type": "output_text", "text": text}]},
+        })
+
+    def _forced_never_started(self) -> None:
+        if not self._response_text:
+            self._response_finished()
+
+    def _response_finished(self) -> None:
+        with self._speech_lock:
+            self._active_response = False
+            if self._forced_timer is not None:
+                self._forced_timer.cancel()
+                self._forced_timer = None
+            queued = self._speech_queue.popleft() if self._speech_queue else None
+            respond = queued is None and self._pending_response
+            if respond:
+                self._pending_response = False
+        if queued:
+            self._send_forced(queued)
+        elif respond:
+            self._send_event({"type": "response.create"})
+
+    # -- internals ----------------------------------------------------------
+
+    def _gate_open(self) -> bool:
+        return self._input_gate is None or _poll(self._input_gate, True, "input gate")
+
+    def _emit(self, callback: Optional[Callable], *args: Any) -> None:
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except Exception:
+            logger.warning("Grok Voice surface callback failed", exc_info=True)
+
+    def _enqueue_frame(self, frame: bytes) -> None:
+        try:
+            self._frames.put_nowait(frame)
+            return
+        except queue.Full:
+            pass
+        try:  # drop the oldest frame rather than block the audio callback
+            self._frames.get_nowait()
+            self._frames.put_nowait(frame)
+        except (queue.Empty, queue.Full):
+            pass
+
+    def _pump_loop(self) -> None:
+        """Mic frame consumer: level meter, gating, loud barge-in, idle pause.
+
+        A source that only emits while someone talks (Discord RTP) goes quiet by sending nothing;
+        server VAD needs real silence to end the turn, so a source quiet for two frame periods gets
+        keep-alive zeros at one frame per FRAME_MS. A single empty poll of a local mic is callback
+        jitter, not silence, and gets nothing.
+        """
+        silence = b"\x00" * (FRAME_SAMPLES * 2)
+        frame_s = FRAME_MS / 1000.0
+        last_fed = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                frame = self._frames.get(timeout=frame_s)
+            except queue.Empty:
+                self._check_idle_pause()
+                now = time.monotonic()
+                if now - last_fed < 2 * frame_s:
+                    continue
+                if self._armed.is_set() and self._gate_open() and self._ws is not None:
+                    self._send_frame(silence)
+                last_fed = max(last_fed + frame_s, now - 2 * frame_s)
+                continue
+            last_fed = time.monotonic()
+            self._current_rms = _rms(frame)
+            self._update_barge_detector()
+            self._check_idle_pause()
+            if not self._armed.is_set() or not self._gate_open():
+                if self._playing:
+                    self._gated_tail.append(frame)
+                continue
+            if self._gated_tail:
+                # The tail is speaker bleed behind the closed gate: replay it only when a barge-in
+                # opened the gate (it holds the onset of the user's words), never after playback.
+                while self.barge_active and self._gated_tail:
+                    self._send_frame(self._gated_tail.popleft())
+                self._gated_tail.clear()
+            self._send_frame(frame)
+
+    def _send_frame(self, frame: bytes) -> None:
+        if self._ws is None or not self._send_event(
+                {"type": "input_audio_buffer.append", "audio": base64.b64encode(frame).decode("ascii")}):
+            self._prebuffer.append(frame)
+
+    def _update_barge_detector(self) -> None:
+        """Half-duplex loud barge-in: the user talking clearly OVER the speech (level well above
+        the tracked speaker-bleed floor) cuts playback and opens the mic."""
+        if self._cfg.full_duplex or not self._cfg.barge_in:
+            return
+        if not self._playing:
+            self._barge_hot_frames = 0
+            self._bleed_floor = 0.0  # recalibrate on the next playback
+            return
+        rms = float(self._current_rms)
+        floor = self._bleed_floor
+        if floor <= 0:
+            self._bleed_floor = max(rms, 200.0)
+            return
+        # Rise slowly (a shout must not become the floor), fall quickly.
+        self._bleed_floor = floor + (0.05 if rms > floor else 0.3) * (rms - floor)
+        if rms <= max(self._bleed_floor, 200.0) * self._cfg.barge_multiplier:
+            self._barge_hot_frames = max(0, self._barge_hot_frames - 1)
+            return
+        self._barge_hot_frames += 1
+        if self._barge_hot_frames >= 2:  # ~200 ms sustained
+            self._barge_hot_frames = 0
+            self._barge_until = time.monotonic() + 4.0
+            self.cancel_response()
+
+    def _check_idle_pause(self) -> None:
+        limit = self._cfg.idle_pause_seconds
+        if limit <= 0 or not self._armed.is_set():
+            return
+        if not self._gate_open() or (
+                self._activity_hold is not None and _poll(self._activity_hold, False, "activity hold")):
+            self._last_voice_activity = time.monotonic()  # suppressed input or a busy turn is not idle
+            return
+        if time.monotonic() - self._last_voice_activity >= limit:
+            self.set_armed(False)
+            self._emit(self._on_idle_pause)
+
+    def _net_loop(self) -> None:
+        attempt = 0
+        while not self._stop.is_set():
+            try:
+                ws = self._open_session()
+            except Exception as exc:  # any failure to connect is retried, then reported dead
+                logger.debug("Grok Voice connect attempt failed", exc_info=True)
+                if self._stop.is_set():
+                    return
+                if isinstance(exc, GrokVoiceRejected) or attempt >= len(RECONNECT_DELAYS):
+                    logger.warning("Grok Voice connection failed permanently: %s", exc)
+                    self._dead.set()
+                    self._emit(self._on_state, "dead", str(exc))
+                    return
+                delay = RECONNECT_DELAYS[attempt]
+                attempt += 1
+                self._emit(self._on_state, "reconnecting", f"retry in {delay:.0f}s: {exc}")
+                if self._stop.wait(delay):
+                    return
+                continue
+            connected_at = time.monotonic()
+            try:
+                self._recv_loop(ws)
+            except Exception:  # a dropped connection ends the loop; the session reconnects
+                logger.debug("Grok Voice receive loop ended", exc_info=True)
+            finally:
+                self._ws = None
+                _close_quietly(ws, "socket")
+                self._response_finished()
+            if self._stop.is_set():
+                return
+            # A connection that lived was healthy: reconnect at once with a fresh budget. One the
+            # server closed right away (refused session, quota) counts as a failed attempt, or the
+            # loop would redial forever without ever reporting the session dead.
+            if time.monotonic() - connected_at >= _STABLE_CONNECTION_S:
+                attempt = 0
+                self._emit(self._on_state, "reconnecting", "connection lost")
+                continue
+            if attempt >= len(RECONNECT_DELAYS):
+                self._dead.set()
+                self._emit(self._on_state, "dead", "connection closed repeatedly after connect")
+                return
+            delay = RECONNECT_DELAYS[attempt]
+            attempt += 1
+            self._emit(self._on_state, "reconnecting", f"connection lost; retry in {delay:.0f}s")
+            if self._stop.wait(delay):
+                return
+
+    def _mint(self) -> dict:
+        history = self._history() if self._history is not None else None
+        try:
+            return self._mint_fn(self._cfg.voice, history)
+        except MissingLiveCredential as exc:
+            raise GrokVoiceRejected(str(exc)) from exc
+        except RuntimeError as exc:
+            if _is_permanent(_refusal_status(exc)):
+                raise GrokVoiceRejected(str(exc)) from exc
+            raise
+
+    def _open_session(self) -> Any:
+        grant = self._mint()
+        ws = self._connect_fn(str(grant["url"]), str(grant["token"]))
+        # A blocking connect cannot be interrupted: stop() may have run while we dialled, and a
+        # configured socket would fire "connected" (and bill a call) on a surface already gone.
+        if self._stop.is_set():
+            _close_quietly(ws, "socket")
+            raise GrokVoiceError("session stopped during connect")
+        with self._send_lock:
+            ws.send(json.dumps(grant["session_update"]))
+            while self._prebuffer:  # audio buffered while disconnected
+                frame = self._prebuffer.popleft()
+                ws.send(json.dumps({"type": "input_audio_buffer.append",
+                                    "audio": base64.b64encode(frame).decode("ascii")}))
+        self._ws = ws
+        self._emit(self._on_state, "connected", "")
+        return ws
+
+    def _recv_loop(self, ws: Any) -> None:
+        while not self._stop.is_set():
+            raw = ws.recv()
+            if isinstance(raw, (bytes, bytearray, memoryview)):
+                continue  # audio arrives as base64 JSON deltas, not binary frames
+            try:
+                event = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(event, dict):
+                handler = self._EVENT_HANDLERS.get(str(event.get("type") or ""))
+                if handler is not None:
+                    handler(self, event)
+
+    def _send_event(self, event: dict[str, Any]) -> bool:
+        ws = self._ws
+        if ws is None:
+            return False
+        try:
+            with self._send_lock:
+                ws.send(json.dumps(event))
+            return True
+        except Exception:  # a closing socket; the net loop reconnects
+            logger.debug("Grok Voice send failed", exc_info=True)
+            return False
+
+    def _close_ws(self) -> None:
+        ws, self._ws = self._ws, None
+        if ws is not None:
+            _close_quietly(ws, "socket")
+
+    # -- speech playback ----------------------------------------------------
+
+    def _enqueue_playout(self, chunk: bytes) -> None:
+        # A sink exception ends the playout loop; a dead-but-referenced thread would silently drop
+        # all later speech, so a dead one is replaced.
+        if self._playout_thread is None or not self._playout_thread.is_alive():
+            self._playout_thread = spawn_context_thread(self._playout_loop, name="grok-voice-playout")
+            self._playout_thread.start()
+        try:
+            self._playout_q.put_nowait(chunk)
+        except queue.Full:
+            pass  # a sustained overrun: dropping late audio beats blocking the receive loop
+
+    def _playout_loop(self) -> None:
+        try:
+            sink = self._playout_sink_factory()
+        except Exception:  # no speaker device, or a surface sink that failed to open
+            logger.warning("Grok Voice playback unavailable", exc_info=True)
+            return
+        self._playout_sink = sink
+        set_active = getattr(sink, "set_active", None)
+
+        def _mark(active: bool) -> None:
+            if self._playing == active:
+                return
+            self._playing = active
+            if set_active is not None:
+                try:
+                    set_active(active)
+                except Exception:
+                    logger.debug("playout sink set_active failed", exc_info=True)
+
+        try:
+            while not self._stop.is_set():
+                try:
+                    chunk = self._playout_q.get(timeout=0.25)
+                except queue.Empty:
+                    if not _sink_pending(sink):  # buffering sinks stay audible after the queue drains
+                        _mark(False)
+                    continue
+                _mark(True)
+                sink.write(chunk)
+        except Exception:  # a sink write failure ends playback; the next audio respawns the loop
+            logger.warning("Grok Voice playback stopped", exc_info=True)
+        finally:
+            _mark(False)
+            self._playout_sink = None
+            _close_quietly(sink, "playout sink")
+
+    # -- server events (dispatched by ``type`` through _EVENT_HANDLERS) -------
+
+    def _evt_session_updated(self, event: dict[str, Any]) -> None:
+        if self._greeted:
+            return
+        self._greeted = True
+        greeting = greeting_text(self._cfg.voice)
+        if greeting:
+            self.speak_verbatim(greeting)
+
+    def _evt_speech_started(self, event: dict[str, Any]) -> None:
+        self._last_voice_activity = time.monotonic()
+        # The server interrupts its own response in VAD mode; drop the local remainder and any
+        # queued forced speech to match.
+        self.clear_playout()
+        with self._speech_lock:
+            self._speech_queue.clear()
+        if self._armed.is_set() and self._gate_open():
+            self._emit(self._on_speech_started)
+
+    def _evt_speech_stopped(self, event: dict[str, Any]) -> None:
+        self._last_voice_activity = time.monotonic()
+        if self._armed.is_set() and self._gate_open():
+            self._emit(self._on_speech_stopped)
+
+    def _evt_transcription_completed(self, event: dict[str, Any]) -> None:
+        self._last_voice_activity = time.monotonic()
+        # xAI repeats "completed" with status in_progress while the user is still talking; only
+        # the final one is the utterance, else one sentence becomes several turns.
+        if event.get("status") == "in_progress":
+            return
+        transcript = str(event.get("transcript") or "").strip()
+        if transcript and self._armed.is_set() and self._gate_open():
+            self._emit(self._on_transcript, transcript)
+
+    def _evt_response_created(self, event: dict[str, Any]) -> None:
+        with self._speech_lock:
+            self._active_response = True
+            self._response_words = 0
+            self._response_text = []
+
+    def _evt_response_done(self, event: dict[str, Any]) -> None:
+        said = "".join(self._response_text).strip()
+        if said:
+            self._emit(self._on_reply_text, said)
+        self._response_finished()
+
+    def _evt_reply_transcript(self, event: dict[str, Any]) -> None:
+        delta = event.get("delta")
+        if isinstance(delta, str):
+            self._response_text.append(delta)
+            self._response_words = len("".join(self._response_text).split())
+
+    def _evt_audio_delta(self, event: dict[str, Any]) -> None:
+        b64 = event.get("delta") or event.get("audio") or ""
+        if self._armed.is_set() and b64:
+            try:
+                self._enqueue_playout(base64.b64decode(b64))
+            except (ValueError, TypeError):
+                logger.debug("Grok Voice: bad base64 audio delta")
+
+    def _evt_function_call_done(self, event: dict[str, Any]) -> None:
+        name, call_id = str(event.get("name") or ""), str(event.get("call_id") or "")
+        args = event.get("arguments")
+        if name and call_id:
+            self._emit(self._on_function_call, name, call_id,
+                       args if isinstance(args, str) else json.dumps(args or {}))
+
+    def _evt_error(self, event: dict[str, Any]) -> None:
+        logger.warning("Grok Voice server error: %s", event.get("error") or event.get("message") or event)
+
+    _EVENT_HANDLERS: dict[str, Callable[[GrokVoiceSession, dict[str, Any]], None]] = {
+        "session.updated": _evt_session_updated,
+        "input_audio_buffer.speech_started": _evt_speech_started,
+        "input_audio_buffer.speech_stopped": _evt_speech_stopped,
+        "conversation.item.input_audio_transcription.completed": _evt_transcription_completed,
+        "response.created": _evt_response_created,
+        "response.done": _evt_response_done,
+        "response.output_audio_transcript.delta": _evt_reply_transcript,
+        "response.audio_transcript.delta": _evt_reply_transcript,
+        "response.output_audio.delta": _evt_audio_delta,
+        "response.audio.delta": _evt_audio_delta,
+        "response.function_call_arguments.done": _evt_function_call_done,
+        "error": _evt_error,
+    }
+
+
+__all__ = [
+    "GrokVoiceError",
+    "GrokVoiceRejected",
+    "GrokVoiceSession",
+    "GrokVoiceSurfaceConfig",
+    "check_requirements",
+    "cli_grok_voice_selected",
+    "load_surface_config",
+]

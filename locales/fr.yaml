@@ -711,7 +711,6 @@ gateway:
       Canal vocal **{name}** rejoint.
       Je lirai mes réponses à voix haute et je vous écouterai. Utilisez /voice leave pour me déconnecter.
     channel_pipeline_supervisor: "Pipeline vocal : **superviseur en temps réel (grok)** — réponses instantanées, le vrai travail est délégué à Hermes."
-    channel_pipeline_ears: "Pipeline vocal : **transcription en temps réel (grok ears)**."
     channel_pipeline_classic: "Pipeline vocal : **transcription classique** (enregistrement → STT → agent → TTS)."
     channel_not_joined: "Pas dans un canal vocal."
     channel_left: "Canal vocal quitté."
@@ -1419,7 +1418,6 @@ platform:
       ack_4: "Une seconde."
       ack_5: "Je m'en occupe."
       left_inactivity: "Canal vocal quitté (délai d'inactivité dépassé)."
-      realtime_greeting: "Je suis là."
       realtime_lost: "*Voix en temps réel perdue — retour à la transcription classique.*"
     security:
       unauthorized_slash_alert: |-
@@ -2539,7 +2537,6 @@ cli:
       state_failed: "échec (repli classique actif)"
       state_idle: "activé (inactif)"
       brain_supervisor: "supervisor (grok discute, Hermes est consulté)"
-      brain_ears: "ears (chaque énoncé → Hermes)"
   render:
     response_transformed: "[Réponse transformée après la diffusion en continu]"
     banner_tagline: "{name} - Framework d'agent IA"

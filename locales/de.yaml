@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "Beitritt zum Sprachkanal fehlgeschlagen. Prüfen Sie die Bot-Berechtigungen (Verbinden + Sprechen)."
     channel_joined: "Sprachkanal **{name}** beigetreten.\nIch spreche meine Antworten und höre Ihnen zu. Verwenden Sie /voice leave zum Trennen."
     channel_pipeline_supervisor: "Sprach-Pipeline: **Echtzeit-Supervisor (grok)** — sofortige Antworten, die eigentliche Arbeit übernimmt Hermes."
-    channel_pipeline_ears: "Sprach-Pipeline: **Echtzeit-Transkription (grok ears)**."
     channel_pipeline_classic: "Sprach-Pipeline: **klassische Transkription** (Aufnahme → STT → Agent → TTS)."
     channel_not_joined: "Nicht in einem Sprachkanal."
     channel_left: "Sprachkanal verlassen."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "Eine Sekunde bitte."
       ack_5: "Bin dran."
       left_inactivity: "Sprachkanal verlassen (Zeitüberschreitung wegen Inaktivität)."
-      realtime_greeting: "Ich bin da."
       realtime_lost: "*Echtzeit-Sprachverbindung verloren — zurück zur klassischen Transkription.*"
     security:
       unauthorized_slash_alert: "⚠️ Nicht autorisierter Discord-Slash-Versuch\nBenutzer: {user_name} ({user_id})\nKanal: {chan_id} (Guild {guild_id})\nBefehl: {command_text}\nGrund: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "fehlgeschlagen (klassischer Fallback aktiv)"
       state_idle: "aktiviert (nicht aktiv)"
       brain_supervisor: "supervisor (grok spricht, Hermes wird befragt)"
-      brain_ears: "ears (jede Äußerung → Hermes)"
   render:
     response_transformed: "[Antwort nach dem Streaming umgewandelt]"
     banner_tagline: "{name} - KI-Agenten-Framework"

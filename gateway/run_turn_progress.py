@@ -159,15 +159,15 @@ class GatewayTurnProgressMixin:
     def _skip_discord_voice_consult_text_progress(self) -> bool:
         """True while a realtime supervisor consult owns this turn and tool progress must not post
         to the bound Discord text channel ("running terminal" bubbles in #general for a spoken
-        task). ``voice.realtime.discord_text_mirror`` opts back in; typed turns and classic/ears
+        task). ``voice.grok_live.discord_text_mirror`` opts back in; typed turns and classic/ears
         voice turns keep their tool progress as usual.
         """
-        if not getattr(self._runner, "_voice_realtime_controllers", None):
+        if not getattr(self._runner, "_voice_realtime_controllers", None):  # ty: ignore[missing-attribute]
             return False
-        ctrl = self._runner._voice_realtime_controller_for_ack(self._ctx)
+        ctrl = self._runner._voice_realtime_controller_for_ack(self._ctx)  # ty: ignore[missing-attribute]
         if ctrl is None or not getattr(ctrl, "consult_active", False):
             return False
-        return not self._runner._voice_discord_text_mirror(ctrl, reload=False)
+        return not self._runner._voice_discord_text_mirror(ctrl, reload=False)  # ty: ignore[missing-attribute]
 
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
@@ -1021,18 +1021,18 @@ class GatewayTurnProgressMixin:
         ctx = self._ctx
         if ctx._voice_ack_guild[0] is None or not ctx._run_still_current():
             return
-        # Realtime supervisor consult: narrate progress through the voice model's own speech
-        # (rate-limited inside narrate_tool) instead of the one-shot TTS ack.
-        if getattr(self._runner, "_voice_realtime_controllers", None):
-            _rt_ctrl = self._runner._voice_realtime_controller_for_ack(ctx)
+        # Grok Voice hand-off: a silent status note to the voice (rate-limited inside
+        # narrate_tool) instead of the one-shot TTS ack.
+        if getattr(self._runner, "_voice_realtime_controllers", None):  # ty: ignore[missing-attribute]
+            _rt_ctrl = self._runner._voice_realtime_controller_for_ack(ctx)  # ty: ignore[missing-attribute]
             if _rt_ctrl is not None and _rt_ctrl.consult_active:
                 _rt_ctrl.narrate_tool(tool_name)
                 return
         # Any other turn (typed message) while a supervisor session is live: grok owns the
         # speaker — skip the classic TTS ack entirely. The session lives on the turn's own
         # (profile) adapter.
-        _rt_brain = getattr(self._runner._delivery_adapter_for(ctx.source), "voice_realtime_brain", None)
-        if _rt_brain is not None and _rt_brain(ctx._voice_ack_guild[0]) == "supervisor":
+        _rt_session = getattr(self._runner._delivery_adapter_for(ctx.source), "voice_realtime_session", None)  # ty: ignore[missing-attribute]
+        if _rt_session is not None and _rt_session(ctx._voice_ack_guild[0]) is not None:
             return
         if ctx._voice_ack_fired[0]:
             return

@@ -1264,7 +1264,7 @@ class CLIModalMixin:
             self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
             # Voice supervisor: the user may be away from the screen — say so.
             _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
-            if _rt_ctrl is not None and self._voice_realtime_supervisor_active():
+            if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
                 _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
             self._paint_now()
 

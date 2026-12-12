@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "Falha ao entrar no canal de voz. Verifique as permissões do bot (Connect + Speak)."
     channel_joined: "Entrei no canal de voz **{name}**.\nVou falar minhas respostas e ouvir você. Use /voice leave para desconectar."
     channel_pipeline_supervisor: "Pipeline de voz: **supervisor em tempo real (grok)** — respostas instantâneas, o trabalho real é delegado ao Hermes."
-    channel_pipeline_ears: "Pipeline de voz: **transcrição em tempo real (grok ears)**."
     channel_pipeline_classic: "Pipeline de voz: **transcrição clássica** (gravar → STT → agente → TTS)."
     channel_not_joined: "Não estou em um canal de voz."
     channel_left: "Saí do canal de voz."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "Só um segundo."
       ack_5: "Deixa comigo."
       left_inactivity: "Saí do canal de voz (tempo limite de inatividade)."
-      realtime_greeting: "Estou aqui."
       realtime_lost: "*Voz em tempo real perdida — voltando à transcrição clássica.*"
     security:
       unauthorized_slash_alert: "⚠️ Tentativa não autorizada de comando slash no Discord\nUsuário: {user_name} ({user_id})\nCanal: {chan_id} (guild {guild_id})\nComando: {command_text}\nMotivo: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "falhou (alternativa clássica ativa)"
       state_idle: "ativado (não ativo)"
       brain_supervisor: "supervisor (grok conversa, o Hermes é consultado)"
-      brain_ears: "ears (cada fala → Hermes)"
   render:
     response_transformed: "[Resposta transformada após o streaming]"
     banner_tagline: "{name} - Framework de Agentes de IA"

@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "음성 채널 참여에 실패했어요. 봇 권한(Connect + Speak)을 확인하세요."
     channel_joined: "음성 채널 **{name}**에 참여했어요.\n답변을 음성으로 말하고 사용자의 말을 들을게요. 연결을 끊으려면 /voice leave를 사용하세요."
     channel_pipeline_supervisor: "음성 파이프라인: **실시간 감독 (grok)** — 즉시 답하고, 실제 작업은 Hermes에 맡겨요."
-    channel_pipeline_ears: "음성 파이프라인: **실시간 음성 인식 (grok ears)**."
     channel_pipeline_classic: "음성 파이프라인: **기존 음성 인식** (녹음 → STT → 에이전트 → TTS)."
     channel_not_joined: "음성 채널에 참여하고 있지 않아요."
     channel_left: "음성 채널에서 나갔어요."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "잠깐만 기다려 주세요."
       ack_5: "바로 할게요."
       left_inactivity: "음성 채널에서 나갔어요 (비활성 시간 초과)."
-      realtime_greeting: "여기 있어요."
       realtime_lost: "*실시간 음성 연결이 끊겼어요 — 기존 음성 인식으로 전환할게요.*"
     security:
       unauthorized_slash_alert: "⚠️ 권한 없는 Discord 슬래시 명령 시도\n사용자: {user_name} ({user_id})\n채널: {chan_id} (길드 {guild_id})\n명령: {command_text}\n사유: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "실패 (기본 방식으로 대체 중)"
       state_idle: "활성화됨 (실행 안 됨)"
       brain_supervisor: "supervisor (grok이 대화하고 Hermes에게 자문)"
-      brain_ears: "ears (모든 발화 → Hermes)"
   render:
     response_transformed: "[스트리밍 후 응답이 변환됨]"
     banner_tagline: "{name} - AI 에이전트 프레임워크"

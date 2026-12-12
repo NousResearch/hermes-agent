@@ -1,7 +1,7 @@
-"""Discord gateway ↔ realtime-voice supervisor bridge.
+"""Discord gateway ↔ Grok Voice hand-off bridge.
 
-Supplies the Discord :class:`~agent.voice_supervisor.TurnRunner` for
-:class:`agent.voice_supervisor.VoiceSupervisorController`. Consults are
+Supplies the Discord :class:`~speech.voice.live_delegation.TurnRunner` for
+:class:`speech.voice.live_delegation.LiveDelegationController`. Hand-offs are
 normal agent turns (not the STT pipeline): no fuzzy transcript dedup, no
 ``MessageType.VOICE``. Busy/queue state comes from the adapter session guards.
 
@@ -32,23 +32,10 @@ class DiscordVoiceTurnRunner:
         self._op_tail: Optional[Future] = None
 
     def _speaker_user_id(self) -> int:
-        transcribed = getattr(self._adapter, "_voice_realtime_last_transcribed", {}).get(
-            self._guild_id
-        )
-        if transcribed:
-            try:
-                uid = int(transcribed)
-                if uid:
-                    return uid
-            except (TypeError, ValueError):
-                pass
-        last = getattr(self._adapter, "_voice_realtime_last_speaker", {}).get(
-            self._guild_id
-        ) or 0
-        try:
-            return int(last)
-        except (TypeError, ValueError):
+        grok = getattr(self._adapter, "_grok_voice", None)
+        if grok is None:
             return 0
+        return int(grok.last_transcribed.get(self._guild_id) or grok.last_speaker.get(self._guild_id) or 0)
 
     def _turn_user_id(self) -> int:
         return self._active_user_id or self._speaker_user_id()

@@ -851,8 +851,18 @@ def test_request_review_on_unclaimed_ready_synthesizes_run(kanban_home: Path) ->
         assert evs[0][1]["summary"] == "done without a claim"
 
 
-def test_reviewer_reassigns_for_autonomous_dispatch(kanban_home: Path) -> None:
+def test_reviewer_reassigns_for_autonomous_dispatch(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An explicit reviewer routes the review run while preserving implementer provenance."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config",
+        lambda *args, **kwargs: {"kanban": {"review_dispatch": True}},
+    )
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="route reviewer", assignee="worker")
         claimed = kb.claim_task(conn, tid)
@@ -862,10 +872,16 @@ def test_reviewer_reassigns_for_autonomous_dispatch(kanban_home: Path) -> None:
             expected_run_id=claimed.current_run_id,
         )
         assert ok is True
-        assert kb.get_task(conn, tid).assignee == "lead-reviewer"
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.assignee == "lead-reviewer"
         ev = _events(conn, tid, kind="review_requested")[0][1]
         assert ev["reviewer"] == "lead-reviewer"
         assert ev["implementer"] == "worker"
+
+        result = kbd.dispatch_once(conn, dry_run=True)
+        assert result.spawned == [(tid, "lead-reviewer", "")]
+        assert "worker" not in [assignee for _, assignee, _ in result.spawned]
 
 
 def test_review_handoff_without_live_run_attributes_run_to_implementer(kanban_home: Path) -> None:

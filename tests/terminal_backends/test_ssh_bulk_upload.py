@@ -199,6 +199,45 @@ class TestSSHBulkUpload:
 
 
 
+class TestSSHBulkUploadRemoteTarPortability:
+    """Regression: the remote extract must not hand a GNU-only flag to bsdtar.
+
+    macOS ships bsdtar, which rejects ``--no-overwrite-dir`` and exits before
+    reading stdin.  The local tar then dies on SIGPIPE and every upload fails
+    with ``tar create failed (rc=-13)`` and empty stderr — a sync that is
+    silently broken rather than noisy.
+    """
+
+    def test_remote_extract_guards_gnu_only_flag(self, mock_env, tmp_path):
+        f1 = tmp_path / "p.txt"
+        f1.write_text("p")
+        files = [(str(f1), "/home/testuser/.hermes/skills/p.txt")]
+        ssh_commands = []
+
+        def capture(cmd, **kwargs):
+            if cmd[0] == "ssh":
+                ssh_commands.append(cmd[-1])
+            m = MagicMock()
+            m.stdout = MagicMock()
+            m.returncode = 0
+            m.poll.return_value = 0
+            m.communicate.return_value = (b"", b"")
+            m.stderr = MagicMock()
+            m.stderr.read.return_value = b""
+            return m
+
+        with patch.object(subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(subprocess, "Popen", side_effect=capture):
+            mock_env._ssh_bulk_upload(files)
+
+        assert ssh_commands, "ssh should have been invoked for the tar pipe"
+        remote = ssh_commands[-1]
+        assert "GNU tar" in remote, "extract must probe the remote tar before using the flag"
+        assert "--no-overwrite-dir" in remote, "GNU remotes keep the StrictModes protection"
+        assert "else tar xf - -C" in remote, "bsdtar remotes need a flagless extract"
+
+
 class TestSSHBulkUploadEdgeCases:
     """Edge cases for _ssh_bulk_upload."""
 

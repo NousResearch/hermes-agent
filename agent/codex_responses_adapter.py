@@ -1216,10 +1216,10 @@ def _preflight_codex_api_kwargs(
 
 # --- Response extraction helpers ----------------------------------------------
 
-def _text_chunks(parts: Any, types: Optional[set] = None) -> list[str]:
-    """Non-empty ``.text`` of each part (optionally filtered by ``.type``); [] if not a list."""
-    selected = [part for part in _as_list(parts) if types is None or getattr(part, "type", None) in types]
-    return [text for text in (getattr(part, "text", None) for part in selected) if _nonempty_str(text)]
+def _text_chunks(parts: Any, part_type: Optional[str] = None) -> list[str]:
+    """Non-empty text of each part, optionally filtered by type."""
+    selected = [part for part in _as_list(parts) if part_type is None or _field(part, "type") == part_type]
+    return [text for text in (_field(part, "text") for part in selected) if _nonempty_str(text)]
 
 
 def _responses_message_parts(item: Any) -> list[dict[str, str]]:
@@ -1236,10 +1236,14 @@ def _responses_message_parts(item: Any) -> list[dict[str, str]]:
 
 
 def _extract_responses_reasoning_text(item: Any) -> str:
-    """Compact reasoning text from a Responses reasoning item (summary, else ``text``)."""
-    chunks = _text_chunks(getattr(item, "summary", None))
-    text = getattr(item, "text", None)
-    return "\n".join(chunks).strip() if chunks else (text.strip() if isinstance(text, str) else "")
+    """Read reasoning from the summary, legacy text, or typed content parts."""
+    summary = "\n".join(_text_chunks(_field(item, "summary"))).strip()
+    if summary:
+        return summary
+    text = _field(item, "text")
+    if _nonblank(text):
+        return text.strip()
+    return "\n".join(_text_chunks(_field(item, "content"), "reasoning_text")).strip()
 
 
 def _format_responses_error(error_obj: Any, response_status: str) -> str:

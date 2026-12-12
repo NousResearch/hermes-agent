@@ -139,8 +139,9 @@ export function useMachineRowFactsOf(): (connectionId: null | string) => Machine
 }
 
 /**
- * Whether a machine other than the window's own answers, read exactly as its sidebar dot reads it
- * (`machineState`): what this window's socket to it says, else the roster's reach. A machine
+ * Whether a machine answers, read exactly as its sidebar dot reads it (`machineState`): for the
+ * window's own machine its gateway state, for another what this window's socket to it says, else
+ * the roster's reach. A machine
  * nothing has spoken for yet is not called unreachable. Every "is that gateway reachable" reader
  * (the fleet rail's dividers and menu dots, the overview pane, opening an agent) goes through here,
  * so none of them keeps showing a stopped gateway as reachable after its socket dropped.
@@ -148,9 +149,12 @@ export function useMachineRowFactsOf(): (connectionId: null | string) => Machine
 export function machineReachable(
   connectionId: null | string,
   roster: null | { sources: readonly RosterSourceReach[] },
-  facts: MachineRowFacts = NO_ROW_FACTS
+  facts: MachineRowFacts = NO_ROW_FACTS,
+  /** The window's own gateway state, when *connectionId* is the window's machine: its live socket
+   *  speaks for it, never a pooled side socket to the same machine that dropped on its own. */
+  ownGatewayState?: MachineState
 ): boolean {
-  const state = machineState(connectionId, false, 'idle', roster, facts)
+  const state = machineState(connectionId, ownGatewayState !== undefined, ownGatewayState ?? 'idle', roster, facts)
 
   return state !== 'closed' && state !== 'error'
 }

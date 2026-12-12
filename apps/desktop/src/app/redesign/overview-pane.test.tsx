@@ -41,6 +41,7 @@ import {
   setApprovalRequest
 } from '@/store/prompts'
 import {
+  $connection,
   $gatewayState,
   setActiveSessionId,
   setSelectedStoredSessionId,
@@ -463,8 +464,31 @@ describe('OverviewPane', () => {
   })
 
   it('reads a remote agent offline once its gateway’s socket dropped, though the roster last found it reachable', async () => {
+    // The window is on This device; the chat in front belongs to Studio, a second gateway.
+    setSessions([{ ...row('far', 'Remote plan'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('far')
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'remote', connectionKind: 'remote', connectionLabel: 'Studio', handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'remote', kind: 'remote', label: 'Studio', reachable: true }]
+    })
+
+    const { container } = renderPane()
+    const status = () => container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')
+    await waitFor(() => expect(status()).toBeTruthy())
+    expect(status()).not.toBe('offline')
+
+    act(() => reportConnectionSocket({}, 'remote', 'closed'))
+
+    await waitFor(() => expect(status()).toBe('offline'))
+  })
+
+  it('keeps the window’s own agent Ready when only a side socket to its machine dropped', async () => {
     setSessions([])
     setSelectedStoredSessionId(null)
+    $connection.set({ connectionId: 'remote' } as never)
     $apiRequestScope.set({ connectionId: 'remote', profile: 'default' })
     $fleetRoster.set({
       agents: [
@@ -477,11 +501,13 @@ describe('OverviewPane', () => {
     const { container } = renderPane()
     const status = () => container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')
     await waitFor(() => expect(status()).toBeTruthy())
-    expect(status()).not.toBe('offline')
 
+    // A named profile's pooled socket to the same machine drops; the window's own socket stays open.
     act(() => reportConnectionSocket({}, 'remote', 'closed'))
+    await new Promise(resolve => setTimeout(resolve, 600))
 
-    await waitFor(() => expect(status()).toBe('offline'))
+    expect(status()).not.toBe('offline')
+    $connection.set(null)
   })
 
   it('names a remote chat’s agent neutrally while its roster loads, never with a same-named local profile', async () => {

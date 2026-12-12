@@ -3921,6 +3921,7 @@ export const ruOverrides = {
       reviewChanges: 'Проверить',
       readAloudFailed: 'Не удалось зачитать вслух',
       saidAloud: 'Сказано вслух',
+      youSaid: 'Вы сказали:',
       preparingAudio: 'Подготовка аудио...',
       stopReading: 'Остановить чтение',
       readAloud: 'Зачитать вслух',

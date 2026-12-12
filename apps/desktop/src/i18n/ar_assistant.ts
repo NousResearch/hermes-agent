@@ -299,6 +299,7 @@ export const arAssistant = {
       reviewChanges: 'مراجعة',
       readAloudFailed: 'فشلت القراءة بصوت عال',
       saidAloud: 'قيل بصوت عال',
+      youSaid: 'قلت:',
       preparingAudio: 'جار تجهيز الصوت',
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',

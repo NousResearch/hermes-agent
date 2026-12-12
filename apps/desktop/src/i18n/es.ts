@@ -5444,6 +5444,7 @@ export const esOverrides = {
       reviewChanges: 'Revisar',
       readAloudFailed: 'Falló la lectura en voz alta',
       saidAloud: 'Dicho en voz alta',
+      youSaid: 'Dijiste:',
       preparingAudio: 'Preparando audio...',
       stopReading: 'Detener lectura',
       readAloud: 'Leer en voz alta',

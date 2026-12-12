@@ -226,7 +226,7 @@ export function useComposerVoice({
 
   // A line the voice starts saying is bound to the chat on screen now (store/voice-spoken-lines.ts):
   // display only, it never becomes a message, a submit or model input.
-  const beginSpokenLine = () => voiceSpokenLineRecorder(view.$transcriptStoredId.get())
+  const beginSpokenLine = () => voiceSpokenLineRecorder(view.$transcriptStoredId.get(), view.$transcriptStoredId)
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())

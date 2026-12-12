@@ -19,10 +19,11 @@ import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
-import { createLiveSpokenLineBuffer, echoesShownText } from '@/store/voice-spoken-lines'
+import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
+import { LiveVoiceCaptions } from './live-voice-captions'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -70,7 +71,7 @@ interface VoiceLiveConversationOptions {
   /** The voice starts a line in its own words: where to show it once it is over (bound now, to
    *  the chat on screen), or null. Shown in the chat only (store/voice-spoken-lines.ts), never
    *  submitted or given to any model. */
-  beginSpokenLine?: () => null | ((text: string) => void)
+  beginSpokenLine?: () => null | VoiceSpokenLineSink
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
@@ -262,19 +263,17 @@ export function useVoiceLiveConversation({
   // What the voice was handed to say that the chat already shows (Hermes' answer, a card's
   // question): its own lines that repeat it stay out of the captions. Newest last, bounded.
   const shownRef = useRef<string[]>([])
-  const [spokenLines] = useState(() =>
-    createLiveSpokenLineBuffer({
-      begin: () => latest.current.beginSpokenLine?.() ?? null,
-      isSpeaking: () => speakingRef.current,
-      onLine: (line, show) => {
-        const reply = latest.current.pendingResponse()?.text
-        const shown = reply ? [...shownRef.current, reply] : shownRef.current
+  const [spokenLines] = useState(
+    () =>
+      new LiveVoiceCaptions({
+        begin: () => latest.current.beginSpokenLine?.() ?? null,
+        isSpeaking: () => speakingRef.current,
+        shown: () => {
+          const reply = latest.current.pendingResponse()?.text
 
-        if (show && !echoesShownText(line, shown)) {
-          show(line)
+          return reply ? [...shownRef.current, reply] : shownRef.current
         }
-      }
-    })
+      })
   )
 
   /** Hand the voice text the chat already shows, to say for Hermes. */
@@ -282,7 +281,7 @@ export function useVoiceLiveConversation({
   // run-on line with the answer it reads next, which the echo check would drop whole.
   const sayShown = useCallback(
     (session: VoiceLiveTransport, delegationId: null | string, text: string) => {
-      spokenLines.flush()
+      spokenLines.handOff()
       shownRef.current = [...shownRef.current, text].slice(-SHOWN_TEXTS_KEPT)
       session.speak(delegationId, text)
     },
@@ -492,12 +491,12 @@ export function useVoiceLiveConversation({
       // transcript once the utterance settles.
       onTranscript: fragment => {
         if (fragment.speaker !== 'user') {
-          spokenLines.push(fragment.text)
+          spokenLines.voiceSaid(fragment.text)
 
           return
         }
 
-        spokenLines.flush()
+        spokenLines.userSaid(fragment.text)
         floor.userHeard(Date.now())
         resultFlowingRef.current = false
         sendFinishedNote()
@@ -570,6 +569,8 @@ export function useVoiceLiveConversation({
           return
         }
 
+        // What the user just said became a Hermes request: its prompt row shows it.
+        spokenLines.delegated()
         const heard = delegationPrompt(context)
         const heardPrompt = options?.request?.trim() || heard.prompt
 
@@ -816,7 +817,7 @@ export function useVoiceLiveConversation({
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
         sayShown(session, delegationId, cutReplyClosing(capped, pointer))
       } else if (capped.cut) {
-        spokenLines.flush()
+        spokenLines.handOff()
         shownRef.current = [...shownRef.current, response.text].slice(-SHOWN_TEXTS_KEPT)
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }

@@ -4756,6 +4756,7 @@ export const zhOverrides = {
       reviewChanges: '查看',
       readAloudFailed: '朗读失败',
       saidAloud: '语音说出',
+      youSaid: '你说：',
       preparingAudio: '正在准备音频...',
       stopReading: '停止朗读',
       readAloud: '朗读',

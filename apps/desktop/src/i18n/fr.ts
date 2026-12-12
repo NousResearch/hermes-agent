@@ -5469,6 +5469,7 @@ export const frOverrides = {
       reviewChanges: 'Examiner',
       readAloudFailed: 'Échec de la lecture à voix haute',
       saidAloud: 'Dit à voix haute',
+      youSaid: 'Vous avez dit :',
       preparingAudio: "Préparation de l'audio…",
       stopReading: 'Arrêter la lecture',
       readAloud: 'Lire à voix haute',

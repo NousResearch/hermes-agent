@@ -270,31 +270,46 @@ def _slack_has_raw_name(entry: dict[str, Any]) -> bool:
     return entry.get("name", "").startswith(_SLACK_RAW_ID_PREFIXES)
 
 
+_SLACK_CONVERSATION_TYPES = ("public_channel,private_channel", "public_channel")
+
+
 async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict[str, Any]]:
-    """``users.conversations`` for one workspace (public + private member channels), paginated."""
-    channels: list[dict[str, Any]] = []
-    try:
-        cursor: Optional[str] = None
-        for _page in range(20):  # safety cap on pagination
-            response = await client.users_conversations(
-                types="public_channel,private_channel", exclude_archived=True, limit=200, cursor=cursor,
-            )
-            if not response.get("ok"):
-                error_code = response.get("error", "unknown")
-                _report_slack_failure(team_id, error_code, f"users.conversations not ok: {error_code}")
-                break
-            for ch in response.get("channels", []):
-                cid, name = ch.get("id"), ch.get("name")
-                if not cid or not name or cid in seen_ids:
-                    continue
-                seen_ids.add(cid)
-                channels.append({"id": cid, "name": name, "type": "private" if ch.get("is_private") else "channel"})
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                break
-    except Exception as e:
-        _report_slack_failure(team_id, _slack_api_error_code(e), str(e))
-    return channels
+    """``users.conversations`` for one workspace (public + private member channels), paginated.
+
+    ``private_channel`` needs ``groups:read``, which the Slack guide documents as optional. Without
+    it Slack rejects the whole combined request with ``missing_scope``, so retry once with
+    ``public_channel`` alone instead of leaving the workspace with no discovered channels."""
+    for types in _SLACK_CONVERSATION_TYPES:
+        channels: list[dict[str, Any]] = []
+        found: set = set()
+        error_code: Optional[str] = None
+        try:
+            cursor: Optional[str] = None
+            for _page in range(20):  # safety cap on pagination
+                response = await client.users_conversations(
+                    types=types, exclude_archived=True, limit=200, cursor=cursor,
+                )
+                if not response.get("ok"):
+                    error_code = response.get("error", "unknown")
+                    _report_slack_failure(team_id, error_code, f"users.conversations not ok: {error_code}")
+                    break
+                for ch in response.get("channels", []):
+                    cid, name = ch.get("id"), ch.get("name")
+                    if not cid or not name or cid in seen_ids or cid in found:
+                        continue
+                    found.add(cid)
+                    channels.append({"id": cid, "name": name, "type": "private" if ch.get("is_private") else "channel"})
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    break
+        except Exception as e:
+            error_code = _slack_api_error_code(e)
+            _report_slack_failure(team_id, error_code, str(e))
+        if error_code == "missing_scope" and not channels and "private_channel" in types:
+            continue  # no groups:read: list public channels only
+        seen_ids.update(found)
+        return channels
+    return []
 
 
 async def _slack_resolve_raw_names(client, channels: list[dict[str, Any]]) -> None:

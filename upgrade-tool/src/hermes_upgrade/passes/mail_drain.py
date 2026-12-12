@@ -1,0 +1,176 @@
+"""Inspect pending Bot Chat files without starting the scheduler.
+
+Canonical admission receipts at runtime/bot_live_delivery start in 0.22.1
+(v0.22.1:gateway/session_bot.py:557 and tools/bot_live_delivery.py:315-327;
+no admission receipt in the preceding v0.22.2 data format).
+"""
+
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from hermes_upgrade.engine.api import HomeView, StepContext
+from hermes_upgrade.engine.versions import index_of
+from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.passes.api import Binding, Member, NoticePredicate
+from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.mail_drain_memory import (
+    EXEC,
+    QUEUE,
+    ROOT,
+    Record,
+    paths,
+    queue_row,
+    read_record,
+)
+from hermes_upgrade.routines import cron_mail_disposition, cron_mail_settle_suppression
+
+VARIANTS = (*cron_mail_disposition.VARIANTS, *cron_mail_settle_suppression.VARIANTS)
+
+
+# Copied from hermes-agent v1.0.2 cron/bot_chat_legacy.py:37-54; changes: check directory ordering first.
+def members(ctx: StepContext) -> Iterator[Member]:
+    early = ctx.target in ("0.21.4", "0.21.5")
+    old_lane = early or ctx.target in ("0.21.6", "0.21.7", "0.22.0", "0.22.2")
+    queued, damaged = [], []
+    for key in paths(ctx.home):
+        item = read_record(ctx.home, key, bom=not early)
+        if item.damaged:
+            damaged.append(key)
+        elif item.data is not None and (old_lane or item.data.get("status") == "queued"):
+            sequence = item.data.get("sequence") if old_lane else item.data.get("sequence", 0)
+            if old_lane and "sequence" not in item.data:
+                yield Member(ctx.home, ROOT)
+                return
+            if item.data.get("status") == "queued":
+                queued.append((sequence, key))
+            elif old_lane:
+                queued.append((sequence, None))
+    try:
+        queued.sort(key=lambda pair: pair[0])
+    except TypeError:
+        yield Member(ctx.home, ROOT)
+        return
+    # Successful inspection is not permission to dispose of a queued file.
+    yield from (Member(ctx.home, key) for key in damaged)
+
+
+@contextmanager
+def open_work(
+    ctx: StepContext, member: Member, write: bool, machine: Machine
+) -> Iterator[tuple[Record, None]]:
+    record = (
+        Record(None, True)
+        if member.key == ROOT
+        else read_record(member.home, member.key, bom=ctx.target not in ("0.21.4", "0.21.5"))
+    )
+    yield record, None
+
+
+def _status(home: HomeView, eid: str):
+    if not home.store_exists(QUEUE):
+        return None
+    try:
+        db = home.store_reader(QUEUE)
+        return queue_row(db, eid)
+    except OSError, sqlite3.Error:
+        return None
+
+
+def claimed(ctx: StepContext) -> Iterator[str]:
+    for key in paths(ctx.home):
+        record = read_record(ctx.home, key, bom=ctx.target not in ("0.21.4", "0.21.5")).data or {}
+        job = record.get("job")
+        eid = job.get("execution_id") if isinstance(job, dict) else None
+        if record.get("status") == "claimed":
+            row = _status(ctx.home, str(eid)) if eid else None
+            if not row or row[0] != "delivered":
+                yield key
+
+
+def missing_outcome(ctx: StepContext) -> Iterator[str]:
+    if not ctx.home.store_exists(EXEC):
+        return
+    db = ctx.home.store_reader(EXEC)
+    if not sqlitex.has_column(db, "executions", "delivery_outcome"):
+        return
+    for key in paths(ctx.home):
+        record = read_record(ctx.home, key, bom=True).data or {}
+        job = record.get("job")
+        eid = job.get("execution_id") if isinstance(job, dict) else None
+        if not eid or record.get("status") not in {"suppressed", "transferred", "settled"}:
+            continue
+        active = db.execute(
+            "SELECT 1 FROM executions WHERE id=? AND delivery_outcome='queued'", (str(eid),)
+        ).fetchone()
+        receipt = _status(ctx.home, str(eid))
+        if active and (not receipt or receipt[0] not in {"delivered", "suppressed", "failed", "unknown"}):
+            yield key
+
+
+def retired_local_fallback(ctx: StepContext) -> Iterator[str]:
+    """Find legacy queued candidates; the files cannot establish live owner absence."""
+    for key in paths(ctx.home):
+        record = read_record(ctx.home, key, bom=True).data or {}
+        if record.get("status") != "queued":
+            continue
+        if not all(
+            isinstance(record.get(field), str) and record[field] for field in ("id", "home", "content")
+        ):
+            continue
+        if not isinstance(record.get("profile"), str):
+            continue
+        if (
+            "sequence" in record
+            and isinstance(record.get("job"), dict)
+            and not _has_admission(ctx, record["id"])
+        ):
+            yield key
+
+
+def _has_admission(ctx: StepContext, delivery_id: str) -> bool:
+    # v1.0.2:bots/live_delivery.py:131-138,341-354 uses the validated ID as the receipt filename.
+    if not re.fullmatch(r"[0-9a-f]{32,64}", delivery_id):
+        return False
+    home = ctx.home
+    key = f"runtime/bot_live_delivery/{delivery_id}.json"
+    try:
+        for path, kind in (("runtime", "dir"), ("runtime/bot_live_delivery", "dir"), (key, "file")):
+            info = home.info(path, follow_symlinks=False)
+            if info is None or info.kind != kind:
+                return False
+        receipt = read_record(home, key, bom=True).data or {}
+    except OSError:
+        return False
+    # v1.0.2:gateway/session_bot.py:27-67,745,983-984. The canonical writer can omit `id`.
+    status = receipt.get("status")
+    if (
+        receipt.get("delivery_id") != delivery_id
+        or receipt.get("id", delivery_id) != delivery_id
+        or receipt.get("profile_home") != home.location()
+        or not all(
+            isinstance(receipt.get(field), str) and receipt[field] for field in ("session_id", "principal_id")
+        )
+        or not isinstance(receipt.get("message"), str)
+        or status not in ("canonical", "queued", "claimed", "settled", "failed", "cancelled", "ambiguous")
+    ):
+        return False
+    if "admission_id" in receipt:
+        admission = receipt["admission_id"]
+        return isinstance(admission, str) and bool(admission)
+    # v0.22.3:gateway/session_bot.py:746-758,831-843 adds a definitive never-admitted answer.
+    return (
+        status == "failed"
+        and receipt.get("refused") is True
+        and all(isinstance(receipt.get(field), str) for field in ("reply", "error", "reason"))
+        and index_of(ctx.target) >= index_of("0.22.3")
+    )
+
+
+BINDING = Binding(open_work, members=members)
+NOTICES = {
+    "cron-claimed-delivery": NoticePredicate(entries=claimed),
+    "cron-missing-outcome": NoticePredicate(entries=missing_outcome),
+    "cron-retired-local-fallback": NoticePredicate(entries=retired_local_fallback),
+}

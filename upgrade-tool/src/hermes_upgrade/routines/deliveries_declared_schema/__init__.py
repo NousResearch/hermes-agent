@@ -1,0 +1,79 @@
+"""Delivery queue and terminal tombstone declarations."""
+
+import sqlite3
+
+from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.passes.api import Variant
+from hermes_upgrade.passes.deliveries_open_memory import WIDE, State, attempted
+from hermes_upgrade.passes.executions_open_memory import READONLY_COPY
+
+# Copied from hermes-agent v2026.9.7 cron/delivery_queue.py:98-124; changes: extracted SQL.
+DDL = (
+    """CREATE TABLE IF NOT EXISTS deliveries (
+                     execution_id TEXT PRIMARY KEY,
+                     job_json TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     for_failure INTEGER NOT NULL DEFAULT 0,
+                     status TEXT NOT NULL CHECK(status IN
+                       ('pending','delivering','delivered','failed','unknown')),
+                     owner_process_id TEXT,
+                     owner_pid INTEGER,
+                     owner_started_at INTEGER,
+                     created_at TEXT NOT NULL,
+                     finished_at TEXT,
+                     error TEXT
+                   )""",
+    """CREATE TABLE IF NOT EXISTS delivery_tombstones (
+                     execution_id TEXT PRIMARY KEY,
+                     terminal_status TEXT NOT NULL CHECK(terminal_status IN
+                       ('delivered','failed','unknown')),
+                     finished_at TEXT
+                   )""",
+)
+
+
+# Original: probe for the exact target declarations and mode updates.
+def pending(db: sqlite3.Connection, state: State) -> bool:
+    return (
+        (state.extra.private and "mode-not-decided" not in attempted(state))
+        or state.extra.journal.enable_wal
+        or not sqlitex.has_column(db, "deliveries", "for_failure")
+        or not sqlitex.table_exists(db, "delivery_tombstones")
+    )
+
+
+# Original: project the shared initializer's released literal indentation and CHECK choice.
+def ddl_for(target: str) -> tuple[str, str]:
+    delivery, tombstone = DDL
+    if target in ("0.21.1", "0.21.2"):
+        return delivery, tombstone
+    delivery, tombstone = (s.replace("\n        ", "\n") for s in (delivery, tombstone))
+    if target in WIDE:
+        return (
+            delivery.replace("'unknown'", "'unknown','suppressed'"),
+            tombstone.replace("'unknown'", "'unknown','suppressed'"),
+        )
+    return delivery, tombstone
+
+
+# Copied from hermes-agent v2026.9.7 cron/delivery_queue.py:97-124; changes: staged SQLite connection.
+def declare(db: sqlite3.Connection, target: str) -> None:
+    for ddl in ddl_for(target):
+        db.execute(ddl)
+    try:
+        db.execute("ALTER TABLE deliveries ADD COLUMN for_failure INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower():
+            raise
+
+
+# Copied from hermes-agent v2026.9.21 cron/delivery_queue.py:107-134; changes: select release CHECK by target.
+def run(db: sqlite3.Connection, state: State) -> None:
+    declare(db, state.target)
+
+
+VARIANTS = (
+    Variant("deliveries-declared-schema", "0.21.1", pending, run, deviations=(READONLY_COPY,)),
+    Variant("deliveries-declared-schema", "0.21.4", pending, run, deviations=(READONLY_COPY,)),
+)
+__all__ = ["VARIANTS", "declare"]

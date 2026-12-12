@@ -130,6 +130,28 @@ def make_session(client: FakeClient, **kwargs) -> CodexAppServerSession:
     )
 
 
+def test_compaction_honors_stop_during_thread_start_and_clears_it_for_the_next_attempt(monkeypatch):
+    client = FakeClient()
+    session = make_session(client)
+    start = session.ensure_started
+
+    def start_and_stop():
+        thread_id = start()
+        session.request_interrupt()
+        return thread_id
+
+    client.queue_notification('turn/started', threadId='thread-fake-001', turn={'id': 'compact'})
+    client.queue_notification('turn/completed', threadId='thread-fake-001',
+                              turn={'id': 'compact', 'status': 'completed'})
+    monkeypatch.setattr(session, 'ensure_started', start_and_stop)
+    interrupted = session.compact_thread(turn_timeout=2)
+    assert interrupted.interrupted
+    assert not any(method == 'thread/compact/start' for method, _ in client.requests)
+    monkeypatch.setattr(session, 'ensure_started', start)
+    completed = session.compact_thread(turn_timeout=2)
+    assert not completed.interrupted and completed.error is None
+
+
 # ---- choice mapping ----
 
 class TestApprovalChoiceMapping:
@@ -575,6 +597,39 @@ class TestRunTurn:
 
 
 class TestCompactThread:
+    @pytest.mark.parametrize("fresh_usage", [None, {"inputTokens": 200, "outputTokens": 30}])
+    def test_compact_thread_ignores_usage_before_its_turn_starts(self, fresh_usage):
+        client = FakeClient()
+        client.queue_notification(
+            "thread/tokenUsage/updated", threadId="thread-fake-001",
+            tokenUsage={"last": {"inputTokens": 777777, "outputTokens": 33},
+                        "modelContextWindow": 999999},
+        )
+        client.queue_notification(
+            "turn/started", threadId="thread-fake-001", turn={"id": "compact-turn-1"},
+        )
+        client.queue_notification(
+            "item/completed", threadId="thread-fake-001", turnId="compact-turn-1",
+            item={"type": "contextCompaction", "id": "compact-item-1"},
+        )
+        if fresh_usage is not None:
+            client.queue_notification(
+                "thread/tokenUsage/updated", threadId="thread-fake-001",
+                tokenUsage={"last": fresh_usage, "modelContextWindow": 200000},
+            )
+        client.queue_notification(
+            "turn/completed", threadId="thread-fake-001",
+            turn={"id": "compact-turn-1", "status": "completed"},
+        )
+
+        result = make_session(client).compact_thread(turn_timeout=2.0)
+
+        assert result.error is None
+        assert result.compacted is True
+        assert result.turn_id == "compact-turn-1"
+        assert result.token_usage_last == fresh_usage
+        assert result.model_context_window == (200000 if fresh_usage is not None else None)
+
     def test_compact_thread_sends_rpc_and_waits_for_completion(self):
         client = FakeClient()
         client.queue_notification(

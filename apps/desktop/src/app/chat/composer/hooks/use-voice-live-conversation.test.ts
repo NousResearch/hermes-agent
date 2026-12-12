@@ -1082,6 +1082,86 @@ describe('Live voice while Hermes works', () => {
     expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
   })
 
+  it('words GPT-Live keeps to itself reach the task while it runs, when they break into its result or win a promise of work', async () => {
+    const onAside = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    let reply: null | VoiceReply = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+    // The user says it, GPT-Live answers (`voice`) and opens no delegation.
+    const keptToItself = async (said: string, voice: string) => {
+      act(() => handlers.onTranscript?.(fragment('user', said)))
+      transport.context = [fragment('user', said), fragment('assistant', voice)]
+      await wait(1_600)
+      act(() => {
+        void handlers.onDelegation('d1', transport.context, { action: 'aside', request: said })
+      })
+      await wait(5_000)
+    }
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+
+    // While Hermes still works, the change joins the running task as a note.
+    await keptToItself('Actually, swap Paris for Rome.', 'Okay, checking Lisbon, Madrid and Rome.')
+    expect(onAside).toHaveBeenCalledWith('Actually, swap Paris for Rome.')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    reply = voiceReply(false, ['a1', 'Lisbon is warmest at 15 degrees. Rome reaches 14.'])
+    hook.rerender({ busy: false })
+    await wait(6_000)
+    expect(session.speak).toHaveBeenCalledWith('d1', 'Lisbon is warmest at 15 degrees. Rome reaches 14.')
+    act(() => handlers.onSpeakingChange?.(true))
+    await wait(3_000)
+    act(() => handlers.onSpeakingChange?.(false))
+    await wait(2_000)
+
+    // After the result was heard in full, small talk is the voice's to answer...
+    await keptToItself('Thanks, that sounds great.', "You're welcome!")
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // ...but a change it promises to go and check is a new request.
+    await keptToItself('And can you add Berlin too?', "Sure, I'll add Berlin and compare all four.")
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(onSubmit).toHaveBeenLastCalledWith('And can you add Berlin too?', expect.any(String))
+
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    reply = voiceReply(false, ['a2', 'Berlin is coldest at 4 degrees.'])
+    hook.rerender({ busy: false })
+    await wait(2_500)
+    expect(session.speak).toHaveBeenCalledWith('d1', 'Berlin is coldest at 4 degrees.')
+
+    // Words breaking into a result the voice is saying count, whatever it answers.
+    act(() => handlers.onSpeakingChange?.(true))
+    await keptToItself('No, I meant Munich, not Berlin.', 'Oh.')
+    expect(onSubmit).toHaveBeenCalledTimes(3)
+    expect(onAside).toHaveBeenCalledOnce()
+  })
+
   it('a request superseding a running one still gets its answer spoken across the turn gap', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { handlers, hook, session, wait } = await delegating(turn)

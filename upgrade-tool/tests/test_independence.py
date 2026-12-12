@@ -153,6 +153,7 @@ def test_isolated_imports(tmp_path: Path) -> None:
     dependencies = {sysconfig.get_path('purelib'), sysconfig.get_path('platlib')}
     script = f'import sys\nsys.path[:0] = {[str(SRC)]!r}\nsys.path.extend({sorted(dependencies)!r})\n'
     script += '\n'.join(f'import {module}' for module in modules)
-    result = subprocess.run([sys.executable, '-I', '-W', 'error', '-S', '-c', script],
+    # -B: -I ignores PYTHONDONTWRITEBYTECODE, and this test must not write into the source tree.
+    result = subprocess.run([sys.executable, '-I', '-B', '-W', 'error', '-S', '-c', script],
                             cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr

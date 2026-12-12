@@ -187,7 +187,24 @@ _FULLWIDTH_PIPE = "\uff5c"
 
 _TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 _IMAGE_PART_TYPES = {"image_url", "input_image"}
+_AUDIO_PART_TYPES = {"audio", "input_audio"}
 _VIDEO_PART_TYPES = {"video", "video_url", "input_video"}
+# Responses ``input_audio`` takes an inline base64 ``audio_url`` with one of these media types (or a
+# ``file_id``). Keyed by Chat Completions ``format`` name or MIME subtype, so aliases such as
+# ``audio/x-wav`` go out canonical. Limits: developers.openai.com/api/docs/guides/audio-understanding.
+_AUDIO_MEDIA_TYPES = {
+    "wav": "audio/wav", "x-wav": "audio/wav", "wave": "audio/wav", "vnd.wave": "audio/wav",
+    "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "m4a": "audio/mp4", "x-m4a": "audio/mp4", "mp4": "audio/mp4",
+    "webm": "audio/webm", "ogg": "audio/ogg", "pcm": "audio/pcm",
+}
+_MAX_INLINE_AUDIO_URL_CHARS = 50 * 1024 * 1024  # the documented cap includes the prefix and base64
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+_UNSUPPORTED_AUDIO_FORMAT = "unsupported audio format (send wav, mp3, m4a, webm, ogg or pcm)"
+_AUDIO_ROLE_OMISSIONS = {
+    "assistant": "only user messages can carry audio", "developer": "only user messages can carry audio",
+    "tool": "this endpoint takes audio only in user messages",
+}
+_MEDIA_LOG_LABELS = {"image": "image", "audio": "audio clip"}
 _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
@@ -300,7 +317,7 @@ def _neutralize_harmony_structure(value: Any) -> Any:
 # --- Multimodal content helpers ---------------------------------------------
 
 def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
-    """Yield ``("text", str)`` / ``("image", part)`` for recognized chat parts."""
+    """Yield ``("text", str)`` / ``("image", part)`` / ``("audio", part)`` for recognized chat parts."""
     for part in content:
         if isinstance(part, str) and part:
             yield "text", part
@@ -310,6 +327,8 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "text", part["text"]
             elif ptype in _IMAGE_PART_TYPES:
                 yield "image", part
+            elif ptype in _AUDIO_PART_TYPES:
+                yield "audio", part
 
 
 def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
@@ -343,11 +362,85 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
     return image_part
 
 
+_AudioSource = tuple[Optional[dict[str, Any]], str]  # (wire part, "") or (None, fixed omission reason)
+
+
+def _inline_audio_wire_part(mime: Optional[str], data: str) -> _AudioSource:
+    """One inline clip as a canonical data URL. Malformed base64 never reaches the wire: once in history
+    it would 400 every later turn."""
+    if mime is None:
+        return None, _UNSUPPORTED_AUDIO_FORMAT
+    if len(data) + len(mime) + len("data:;base64,") > _MAX_INLINE_AUDIO_URL_CHARS:
+        return None, "inline audio is over the 50 MiB limit"
+    if not data or len(data) % 4 or _BASE64_RE.fullmatch(data) is None:
+        return None, "inline audio is not valid base64"
+    return {"type": "input_audio", "audio_url": f"data:{mime};base64,{data}"}, ""
+
+
+def _chat_audio_source(payload: Any) -> _AudioSource:
+    """Chat Completions ``input_audio: {data, format}``; the Codex backend 400s it sent verbatim
+    (``Missing required parameter: ...audio_url``)."""
+    if not isinstance(payload, dict) or not _nonblank(data := payload.get("data")):
+        return None, "the clip has no data"
+    return _inline_audio_wire_part(_AUDIO_MEDIA_TYPES.get(_lower_or_none(payload.get("format")) or ""), data.strip())
+
+
+def _inline_audio_source(url: Any) -> _AudioSource:
+    """Responses ``audio_url``: a base64 data URL whose media type is sent canonical (``audio/x-wav`` → ``audio/wav``)."""
+    if not _nonblank(url):
+        return None, "the clip has no data"
+    header, _, data = url.strip().partition(",")
+    if not header.lower().startswith("data:"):
+        return None, "remote audio URLs are not supported; send the clip inline"
+    media_type, *params = header[len("data:"):].lower().split(";")
+    if "base64" not in (param.strip() for param in params):
+        return None, "inline audio must be base64-encoded"
+    subtype = media_type.strip().removeprefix("audio/") if media_type.strip().startswith("audio/") else ""
+    return _inline_audio_wire_part(_AUDIO_MEDIA_TYPES.get(subtype), data)
+
+
+def _file_audio_source(file_id: Any) -> _AudioSource:
+    if not _nonblank(file_id):
+        return None, "the clip has no data"
+    return {"type": "input_audio", "file_id": file_id.strip()}, ""
+
+
+_AUDIO_SOURCES: dict[str, Callable[[Any], _AudioSource]] = {
+    "file_id": _file_audio_source, "input_audio": _chat_audio_source, "audio_url": _inline_audio_source,
+}
+
+
+def _has_value(value: Any) -> bool:
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
+
+
+def _input_audio_part(part: dict[str, Any], role: str = "user") -> dict[str, Any]:
+    """Responses ``input_audio`` part from a Chat Completions (``input_audio: {data, format}``) or
+    Responses (``audio_url`` / ``file_id``) audio part. Only user content carries audio; ``role`` "tool"
+    is a tool result on a route not proven to take it there (see :func:`_tool_output_items`).
+    Anything this request cannot carry becomes an explicit ``[audio omitted: ...]`` text part, never a
+    silent drop: the model must not answer as if it heard the clip (#168365), and a part the API rejects
+    would 400 every later turn once it sits in history (the #29711 failure for images). Reasons are fixed
+    strings, so no caller-supplied text reaches the wire through them."""
+    sources = [key for key in _AUDIO_SOURCES if _has_value(part.get(key))]
+    if role != "user":
+        reason = _AUDIO_ROLE_OMISSIONS[role]
+    elif len(sources) != 1:
+        reason = "the clip names more than one source" if sources else "the clip has no data"
+    else:
+        wire_part, reason = _AUDIO_SOURCES[sources[0]](part[sources[0]])
+        if wire_part is not None:
+            return wire_part
+    return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+
+
 def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> list[dict[str, Any]]:
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
-    ``input_image`` is only legal on user messages (see :func:`_input_image_part`). Unsupported
-    video parts fail closed instead of silently turning a video request into a text-only request."""
+    ``input_image`` is only legal on user messages (see :func:`_input_image_part`), and so is
+    ``input_audio`` (see :func:`_input_audio_part`; ``role="tool"`` is a tool result on a route that takes
+    images there but not audio). Unsupported video parts fail closed instead of silently turning a video
+    request into a text-only request."""
     for part in _as_list(content):
         if isinstance(part, dict) and (ptype := _part_type(part)) in _VIDEO_PART_TYPES:
             raise ValueError(
@@ -358,6 +451,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
     for kind, payload in _iter_content_parts(_as_list(content)):
         if kind == "text":
             converted.append({"type": text_type, "text": payload})
+        elif kind == "audio":
+            converted.append(_input_audio_part(payload, role))
         elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
             converted.append(part)
     return converted
@@ -365,7 +460,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
 
 def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
     """Flatten message content to plain text: text parts joined with ``sep`` (``" "`` for logs; ``"\\n"`` for memory
-    providers feeding regexes), images → ``[N image(s)]`` marker, ``""`` for None, ``str(content)`` for other scalars."""
+    providers feeding regexes), images → ``[N image(s)]`` and audio → ``[N audio clip(s)]`` markers, ``""`` for None,
+    ``str(content)`` for other scalars."""
     if not isinstance(content, list):
         try:
             return _str_or_empty(content)
@@ -373,9 +469,9 @@ def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
             return ""
     parts = list(_iter_content_parts(content))
     text_bits = [payload for kind, payload in parts if kind == "text"]
-    image_count = len(parts) - len(text_bits)
-    note = f"[{image_count} image{'s' if image_count != 1 else ''}]" if image_count else ""
-    return " ".join(bit for bit in (note, sep.join(text_bits).strip()) if bit)
+    counts = {kind: sum(1 for k, _ in parts if k == kind) for kind in _MEDIA_LOG_LABELS}
+    notes = [f"[{n} {_MEDIA_LOG_LABELS[kind]}{'s' if n != 1 else ''}]" for kind, n in counts.items() if n]
+    return " ".join(bit for bit in (*notes, sep.join(text_bits).strip()) if bit)
 
 
 # --- ID helpers ---------------------------------------------------------------
@@ -648,8 +744,13 @@ def _replay_tool_call_items(
     return replayed
 
 
-def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] = None) -> list[dict[str, Any]]:
-    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable)."""
+def _tool_output_items(
+    msg: dict[str, Any], *, tool_audio: bool, wire_ids: Optional[_WireCallIds] = None,
+) -> list[dict[str, Any]]:
+    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
+    the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
+    CLI sends it); the public Responses API documents audio in user messages only, so elsewhere the clip
+    becomes an explicit omission rather than a part that could 400 every later turn."""
     raw_tool_call_id = msg.get("tool_call_id")
     call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
     if not _nonblank(call_id):
@@ -660,10 +761,13 @@ def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] 
             call_id = raw_tool_call_id.strip()
     if not _nonblank(call_id):
         return []
-    # ``output`` may be a string or an ``input_text``/``input_image`` array.
+    # ``output`` may be a string or an ``input_text``/``input_image``/``input_audio`` array.
     tool_content = msg.get("content")
     is_parts = isinstance(tool_content, list)
-    output_value: Any = (_chat_content_to_responses_parts(tool_content) or "") if is_parts else str(tool_content or "")
+    parts_role = "user" if tool_audio else "tool"
+    output_value: Any = (
+        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+    )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
 
@@ -731,7 +835,7 @@ def _chat_messages_to_responses_input(
             continue
         role = msg.get("role")
         if role == "tool":
-            emit(_tool_output_items(msg, wire_ids=wire_ids), msg)
+            emit(_tool_output_items(msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids), msg)
             continue
         if role not in {"user", "assistant"}:
             continue
@@ -905,14 +1009,16 @@ def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _Prefli
         raise ValueError(f"Codex Responses input[{idx}] function_call_output is missing call_id.")
     output = item.get("output", "")
     if isinstance(output, list):
-        # Multimodal tool result: keep recognised input_text/input_image parts, drop the rest (4xx otherwise).
+        # Multimodal tool result: keep recognised input_text/input_image/input_audio parts, drop the rest (4xx otherwise).
         cleaned: list[dict[str, Any]] = []
         for part in output:
-            ptype = part.get("type") if isinstance(part, dict) else None
+            ptype = _part_type(part) if isinstance(part, dict) else None
             if ptype == "input_text" and _nonempty_str(part.get("text")):
                 cleaned.append({"type": "input_text", "text": ctx.sanitize_text(part["text"])})
             elif ptype == "input_image" and _nonempty_str(part.get("image_url")):
                 cleaned.append(_input_image_part(part, keep_empty_url=False))
+            elif ptype in _AUDIO_PART_TYPES:
+                cleaned.append(_input_audio_part(part))
         output_value: Any = cleaned or ""
     else:
         output_value = ctx.sanitize_text(_str_or_empty(output))
@@ -991,6 +1097,8 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
             validated.append({"type": text_type, "text": ctx.sanitize_text(text)})
         elif ptype in _IMAGE_PART_TYPES:
             validated.append(_input_image_part(part, role, keep_empty_url=True))
+        elif ptype in _AUDIO_PART_TYPES:
+            validated.append(_input_audio_part(part, role))
         else:
             raise ValueError(
                 f"Codex Responses input[{idx}].content[{part_idx}] has unsupported type {part.get('type')!r}."

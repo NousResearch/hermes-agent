@@ -1,3 +1,6 @@
+import base64
+import io
+import wave
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +14,7 @@ from agent.codex_responses_adapter import (
     _neutralize_harmony_tokens,
     _preflight_codex_api_kwargs,
     _preflight_codex_input_items,
+    _summarize_user_message_for_log,
 )
 
 
@@ -168,6 +172,120 @@ def test_chat_content_rejects_video_instead_of_sending_text_only(part_type):
     ]
     with pytest.raises(ValueError, match=f"does not support {part_type} input"):
         _chat_messages_to_responses_input([{"role": "user", "content": content}])
+
+
+def _wav_base64() -> str:
+    """A real 16 kHz mono WAV with a few non-silent frames."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(16000)
+        clip.writeframes(bytes(range(64)))
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+_WAV_B64 = _wav_base64()
+_WAV_DATA_URL = f"data:audio/wav;base64,{_WAV_B64}"
+_CODEX_BACKEND_URL = "https://chatgpt.com/backend-api/codex"
+_EXPECTED_TEXT_TYPE = {"user": "input_text", "assistant": "output_text"}
+
+
+def _audio_turn(audio_part, tool_parts=None):
+    """A user clip plus a tool result carrying one: the two carriers the Codex backend accepts audio on."""
+    return [
+        {"role": "user", "content": [{"type": "text", "text": "Describe this."}, audio_part]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_a1", "type": "function", "function": {"name": "get_clip", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_a1", "content": tool_parts or [audio_part]},
+    ]
+
+
+def _main_transport_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    """The main loop's request for ``messages``, built the way ``AIAgent`` builds it for the route."""
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    route = {"base_url": base_url, "is_codex_backend": base_url == _CODEX_BACKEND_URL}
+    return transport.preflight_kwargs(transport.build_kwargs("gpt-6.3-astra", messages, **route))["input"]
+
+
+def _auxiliary_adapter_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), "gpt-6.3-astra")
+    return adapter._build_responses_kwargs({"model": "gpt-6.3-astra", "messages": messages})[0]["input"]
+
+
+def _user_and_tool_output(items):
+    user = next(item for item in items if item.get("role") == "user")
+    return user["content"], next(item for item in items if item.get("type") == "function_call_output")["output"]
+
+
+@pytest.mark.parametrize("wire_input", [_main_transport_input, _auxiliary_adapter_input], ids=["main_transport", "auxiliary"])
+@pytest.mark.parametrize(("audio_part", "expected"), [
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "wav"}},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "input_audio": {}, "audio_url": _WAV_DATA_URL},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+], ids=["chat_completions_shape", "responses_shape_alias_mime", "empty_chat_payload_beside_url", "uploaded_file"])
+def test_audio_reaches_the_codex_wire_in_order(wire_input, audio_part, expected):
+    """#168365: GPT-6.3 Astra takes ``input_audio`` on the Codex backend, in user content and in a
+    function_call_output, but only with ``audio_url`` (or ``file_id``). The clip used to vanish and the
+    model answered as if it had heard it; both production entry points must now carry it, in order."""
+    user_content, tool_output = _user_and_tool_output(wire_input(_audio_turn(audio_part)))
+    assert user_content == [{"type": "input_text", "text": "Describe this."}, expected]
+    assert tool_output == [expected]
+    assert _summarize_user_message_for_log(_audio_turn(audio_part)[0]["content"]) == "[1 audio clip] Describe this."
+
+
+def test_tool_result_audio_is_an_omission_off_the_codex_backend_and_keeps_its_place():
+    """Only the Codex backend is proven to take audio in a tool result; the public Responses API documents
+    it for user messages only. Elsewhere the user clip still goes out and the tool clip says it was left out,
+    in its place among the other parts, instead of a part that could 400 every later turn."""
+    tool_parts = [
+        {"type": "text", "text": "before"},
+        {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+    ]
+    turn = _audio_turn({"type": "input_audio", "audio_url": _WAV_DATA_URL}, tool_parts)
+    for wire_input in (_main_transport_input, _auxiliary_adapter_input):
+        user_content, tool_output = _user_and_tool_output(wire_input(turn, base_url="https://api.openai.com/v1"))
+        assert user_content[1] == {"type": "input_audio", "audio_url": _WAV_DATA_URL}
+        assert [part["type"] for part in tool_output] == ["input_text", "input_text", "input_image"]
+        assert tool_output[1]["text"] == "[audio omitted: this endpoint takes audio only in user messages]"
+
+
+# The documented 50 MiB inline cap counts the whole data URL: this payload fits alone, its prefix tips it over.
+_OVER_LIMIT_BASE64 = "A" * (50 * 1024 * 1024 - 20)
+
+
+@pytest.mark.parametrize(("part", "role", "reason"), [
+    ({"type": "input_audio", "audio_url": "https://example.invalid/clip.wav"}, "user", "remote audio URLs"),
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "flac"}}, "user", "unsupported audio format"),
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "<|start|>"}}, "user", "unsupported audio format"),
+    ({"type": "input_audio", "audio_url": "data:audio/wav,raw"}, "user", "must be base64"),
+    ({"type": "input_audio", "input_audio": {"data": "%%%%", "format": "wav"}}, "user", "not valid base64"),
+    ({"type": "input_audio", "file_id": "file-clip", "audio_url": _WAV_DATA_URL}, "user", "more than one source"),
+    ({"type": "input_audio", "input_audio": {"data": _OVER_LIMIT_BASE64, "format": "wav"}}, "user", "50 MiB"),
+    ({"type": "audio", "audio": {"url": _WAV_DATA_URL}}, "user", "no data"),
+    ({"type": "input_audio", "audio_url": _WAV_DATA_URL}, "assistant", "only user messages"),
+], ids=["remote_url", "unsupported_format", "reserved_token_format", "not_base64", "malformed_base64",
+        "conflicting_sources", "over_limit_with_prefix", "unknown_shape", "assistant_role"])
+def test_audio_the_request_cannot_carry_is_an_explicit_omission_not_a_silent_drop(part, role, reason):
+    """A clip that cannot go on the wire says so in the turn the model reads, in both the history
+    converter and the last-seam preflight; sending it instead would 400 every later turn from history.
+    The reason is fixed text: nothing the caller supplied is echoed onto the wire."""
+    converted = _chat_content_to_responses_parts([part], role=role)
+    responses_part = {"type": "input_audio", **{k: v for k, v in part.items() if k != "type"}}
+    preflighted = _preflight_codex_input_items([{"role": role, "content": [responses_part]}])[0]["content"]
+    for parts in (converted, preflighted):
+        assert len(parts) == 1 and parts[0]["type"] == _EXPECTED_TEXT_TYPE[role]
+        assert parts[0]["text"].startswith("[audio omitted: ") and reason in parts[0]["text"]
+        assert "<|" not in parts[0]["text"] and _WAV_B64 not in parts[0]["text"]
 
 
 def test_preflight_rewrites_raw_assistant_images_to_text_markers():

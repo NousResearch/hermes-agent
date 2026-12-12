@@ -17,12 +17,16 @@ import { isBrowserHostedDesktop } from '@/lib/platform'
 type Host = 'browser' | 'native'
 
 export const HOST_CAPABILITIES = Object.freeze({
+  /** OS notifications go through the browser's Notification API and its per-site permission. */
+  browserNotifications: 'browser',
   /** Mouse back/forward buttons are the app's to handle; a browser tab keeps its own history. */
   appMouseHistoryButtons: 'native',
   /** The browser opens its own context menu, which the app menu must cancel or let through. */
   browserContextMenu: 'browser',
   /** Shortcuts whose native chord the browser takes first (new tab, close tab) default to another chord. */
   browserShortcutDefaults: 'browser',
+  /** Hermes Cloud sign-in runs here (a portal window); the Webapp signs in from Settings ▸ Providers. */
+  cloudPortalLogin: 'native',
   /** Writes go through Electron's clipboard IPC before `navigator.clipboard`. */
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
@@ -39,12 +43,19 @@ export const HOST_CAPABILITIES = Object.freeze({
   nativeFolderPicker: 'native',
   /** Host files are read through the Electron bridge, not the gateway's REST routes. */
   nativeHostFiles: 'native',
+  /** Main can enumerate the OS windows around this one (read_window_below); a browser tab cannot. */
+  osWindowEnumeration: 'native',
   /** Preferences are stored per serving origin (and per profile) in this tab. */
   originScopedPrefs: 'browser',
   /** The profile rail shows its squares (drag, hold-to-recolor) instead of always condensing. */
   profileRailSquares: 'native',
+  /** A terminal opens on a URL or Cloud gateway's own host terminal (the Webapp's tabs reach saved
+   *  gateways through its relay instead). */
+  remoteHostTerminals: 'native',
   /** A failed terminal spawn arms a retry (the shell runs on the server). */
   retryTerminalSpawn: 'browser',
+  /** Preview file watches poll the gateway host instead of the local OS filesystem. */
+  serverBackedPreviewWatch: 'browser',
   /** The roster names profiles this one gateway does not serve. */
   servedProfileRoster: 'browser',
   /** The connection is the serving origin's, and its primary is the profile it launched as. */
@@ -61,6 +72,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   touchSizedControls: 'browser',
   /** A session token may ride a URL (plugin socket, file download link). */
   urlTokenAuth: 'native',
+  /** A remote agent may run commands on this computer (Settings ▸ Your computer); Electron main is its authority. */
+  userDeviceExecution: 'native',
   /** This machine can serve the Webapp (Settings → Web access). */
   webAccessHost: 'native',
   /** User-facing copy names the Webapp. */

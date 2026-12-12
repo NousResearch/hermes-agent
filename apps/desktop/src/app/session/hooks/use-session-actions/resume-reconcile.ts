@@ -12,7 +12,7 @@
  * transcript refresh.
  */
 
-import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -21,8 +21,9 @@ import { appendLiveSessionProjection, reconcileDurableHistory } from './utils'
 
 /**
  * Whether a re-resume of the chat on screen must keep the live transcript: a
- * turn of the resumed runtime settled after the resume started (`startedAtS`,
- * seconds). A cold open has no live transcript of its own to keep.
+ * turn of the resumed runtime settled on screen after the resume started
+ * (`startedAtS`, seconds). A cold open has no live transcript of its own to
+ * keep, and a settle the unbound view never painted leaves it nothing newer.
  */
 export function liveTurnSettledDuringResume(
   resumed: Pick<SessionResumeResult, 'session_id'>,
@@ -72,6 +73,22 @@ export function livePromptStreamId(
   const live = projections.find(Boolean)
 
   return live ? { awaitingResponse: false, sawAssistantPayload: true, streamId: live.streamId } : {}
+}
+
+/**
+ * What a resumed chat shows: the first pending-prompt projection that applies,
+ * else the stored transcript, and on a running session its last unanswered
+ * tool call re-armed. A projection only, like the clarify row: the durable
+ * tail cache keeps stored truth.
+ */
+export function resumedViewMessages(
+  stored: ChatMessage[],
+  running: boolean,
+  projections: ({ messages: ChatMessage[] } | null)[]
+): ChatMessage[] {
+  const settled = projections.find(Boolean)?.messages ?? stored
+
+  return running ? rearmRunningToolTail(settled) : settled
 }
 
 /**

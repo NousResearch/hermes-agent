@@ -208,7 +208,8 @@ def _cmd_show(args) -> int:
 def _cmd_doctor(args) -> int:
     """Report install state, active companion, config, and terminal capability."""
     from agent.companion import store
-    from agent.companion.render import detect_terminal_graphics, resolve_mode
+    from agent.companion.render import resolve_mode
+    from agent.terminal_image import detect_terminal_graphics
 
     cfg = _companion_config()
     enabled = _companion_enabled(cfg)

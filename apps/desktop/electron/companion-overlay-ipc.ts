@@ -15,7 +15,7 @@ export interface CompanionOverlayIpcDeps {
 // display, or re-centered on the main window's display when it is on none
 // (see resolveCompanionOverlayBounds). Null for garbage bounds.
 export function placeCompanionOverlay(bounds, mainWindow: BrowserWindow | null) {
-  let anchor = null
+  let anchor: Electron.Rectangle | null = null
 
   try {
     if (mainWindow && !mainWindow.isDestroyed()) {

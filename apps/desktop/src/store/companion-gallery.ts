@@ -58,11 +58,20 @@ export type GatewayRequest = <T>(
   signal?: AbortSignal
 ) => Promise<T>
 
-/** Profile-scoped companion RPC. Companions are per-profile, so every call carries the active
- *  profile (the gateway no-ops it for the launch profile). One chokepoint so no
- *  call site can forget it. */
-const companionRpc = <T>(request: GatewayRequest, method: string, params: Record<string, unknown> = {}): Promise<T> =>
-  request<T>(method, { ...params, profile: companionProfile() })
+/** Profile-scoped companion RPC. Companions are per-profile, so every call carries the shown
+ *  companion's profile (the gateway no-ops it for the launch profile). One chokepoint so
+ *  no call site can forget it. An operation that awaits or defers passes the
+ *  profile it started for: the shown companion follows the focused chat, so a later
+ *  `companionProfile()` can name another agent. */
+const companionRpc = <T>(
+  request: GatewayRequest,
+  method: string,
+  params: Record<string, unknown> = {},
+  profile: string = companionProfile()
+): Promise<T> => request<T>(method, { ...params, profile })
+
+/** Whether `profile`'s companion is still the one on screen (a reply for another agent must not paint it). */
+const stillShown = (profile: string): boolean => companionProfile() === profile
 
 /** A JSON-RPC "method not found" — the backend predates the companion RPCs. */
 export const $companionGallery = atom<CompanionGallery | null>(null)
@@ -121,6 +130,8 @@ export function loadCompanionGallery(request: GatewayRequest, options: { force?:
     return galleryLoad
   }
 
+  const owner = companionProfile()
+
   galleryLoad = (async () => {
     if (!$companionGallery.get()) {
       $companionGalleryStatus.set('loading')
@@ -132,9 +143,13 @@ export function loadCompanionGallery(request: GatewayRequest, options: { force?:
       // Phase 1: local companions only — instant, never blocks on the remote companiondex
       // manifest. The user's own/generated companions render right away.
       const [local] = await Promise.all([
-        companionRpc<CompanionGallery>(request, 'companion.gallery', { localOnly: true }),
-        syncInfo(request)
+        companionRpc<CompanionGallery>(request, 'companion.gallery', { localOnly: true }, owner),
+        syncInfo(request, owner)
       ])
+
+      if (!stillShown(owner)) {
+        return
+      }
 
       if (local) {
         $companionGallery.set(local)
@@ -159,9 +174,9 @@ export function loadCompanionGallery(request: GatewayRequest, options: { force?:
     // manifest fetch never hides the local companions shown in phase 1.
     if (localOk) {
       try {
-        const full = await companionRpc<CompanionGallery>(request, 'companion.gallery')
+        const full = await companionRpc<CompanionGallery>(request, 'companion.gallery', {}, owner)
 
-        if (full) {
+        if (full && stillShown(owner)) {
           $companionGallery.set(full)
           $companionGalleryStatus.set('ready')
         }
@@ -176,27 +191,27 @@ export function loadCompanionGallery(request: GatewayRequest, options: { force?:
 
 // Push the live mascot state (cheap, local config read) without re-pulling the
 // network gallery — the floating companion repaints, the picker keeps its cache.
-async function syncInfo(request: GatewayRequest): Promise<void> {
+async function syncInfo(request: GatewayRequest, owner: string = companionProfile()): Promise<void> {
   try {
     let meta: CompanionInfoMeta | null = null
 
     try {
-      meta = await companionRpc<CompanionInfoMeta>(request, 'companion.info.meta')
+      meta = await companionRpc<CompanionInfoMeta>(request, 'companion.info.meta', {}, owner)
     } catch (e) {
       if (!isMissingRpcMethod(e)) {
         throw e
       }
 
-      const info = await companionRpc<CompanionInfo>(request, 'companion.info')
+      const info = await companionRpc<CompanionInfo>(request, 'companion.info', {}, owner)
 
-      if (info) {
+      if (info && stillShown(owner)) {
         setCompanionInfo(info)
       }
 
       return
     }
 
-    if (!meta) {
+    if (!meta || !stillShown(owner)) {
       return
     }
 
@@ -218,9 +233,9 @@ async function syncInfo(request: GatewayRequest): Promise<void> {
       return
     }
 
-    const info = await companionRpc<CompanionInfo>(request, 'companion.info')
+    const info = await companionRpc<CompanionInfo>(request, 'companion.info', {}, owner)
 
-    if (info) {
+    if (info && stillShown(owner)) {
       setCompanionInfo(info)
     }
   } catch {
@@ -398,15 +413,18 @@ let scalePersist: ReturnType<typeof setTimeout> | undefined
  */
 export function setCompanionScale(request: GatewayRequest, scale: number): void {
   const next = clampCompanionScale(scale)
+  // The resize belongs to the companion on screen NOW; the debounced write must not land on
+  // whichever agent's chat is focused 200 ms later.
+  const owner = companionProfile()
 
   setCompanionInfo({ ...$companionInfo.get(), scale: next })
 
   clearTimeout(scalePersist)
   scalePersist = setTimeout(() => {
-    companionRpc<{ ok: boolean; scale?: number }>(request, 'companion.scale', { scale: next })
+    companionRpc<{ ok: boolean; scale?: number }>(request, 'companion.scale', { scale: next }, owner)
       .then(result => {
         // Reconcile with the server's clamp (cheap; only matters at the bounds).
-        if (typeof result?.scale === 'number' && result.scale !== $companionInfo.get().scale) {
+        if (typeof result?.scale === 'number' && stillShown(owner) && result.scale !== $companionInfo.get().scale) {
           setCompanionInfo({ ...$companionInfo.get(), scale: result.scale })
         }
       })

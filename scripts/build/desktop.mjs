@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { bundleElectronMain, electronOutputs } from '../../apps/desktop/scripts/bundle-electron-main.mjs'
+import { bundleElectronMain, isElectronOutput } from '../../apps/desktop/scripts/bundle-electron-main.mjs'
 import { checkDistBuilt } from '../../apps/desktop/scripts/assert-dist-built.mjs'
 import { classifyNativeBinary } from '../../apps/desktop/scripts/stage-native-deps.mjs'
 import { copyNativeTree } from '../../apps/desktop/scripts/prepared-native-deps.mjs'
@@ -20,7 +20,11 @@ function validateNativeTree(nativeDeps, platform) {
       throw new Error(`Prepared node-pty binding does not match ${platform}: ${binding}`)
     }
   }
-  if (platform === 'darwin' && !existsSync(join(nativeDeps, 'get-windows/main'))) {
+  // get-windows is optional: stage-native-deps leaves it out (a degraded tree) when the install
+  // left it absent or half-extracted (#90829) or its helper is missing, and the app ships without
+  // read_window_below. Only a staged package without its macOS helper is an incomplete tree.
+  const getWindows = join(nativeDeps, 'get-windows')
+  if (platform === 'darwin' && existsSync(getWindows) && !existsSync(join(getWindows, 'main'))) {
     throw new Error('Prepared get-windows is missing its macOS helper')
   }
 }
@@ -30,7 +34,8 @@ function validateNativeTree(nativeDeps, platform) {
 // leaves the published renderer valid: reuse it when the receipt proves those inputs and the
 // output bytes are unchanged, and rebuild only what carries the stamp. The native trees are
 // recopied from nativeDeps below either way.
-const notReused = new Set([...Object.values(electronOutputs), 'node_modules', 'native'])
+const notReusedDirs = new Set(['node_modules', 'native'])
+const isReusedRendererEntry = name => !notReusedDirs.has(name) && !isElectronOutput(name)
 
 /** Pure desktop compilation. out is the dist directory, not the source app. */
 export async function buildDesktop({ source, out, icons, stamp, nativeDeps, typecheck = false, platform = process.platform }) {
@@ -40,7 +45,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
     // Source children can be symlinks outside the checkout. Protect their
     // canonical paths, but leave generated dist/build trees to productOutput.
     ...readdirSync(join(resolve(source), app)).filter(name => !['dist', 'build'].includes(name)).map(name => `${app}/${name}`),
-    `${app}/scripts`, 'scripts/build', 'package.json', 'package-lock.json',
+    `${app}/scripts`, 'scripts/build', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
     'apps/shared', 'node_modules',
     ...[join(resolve(icons), app, 'public'), stamp, nativeDeps].map(input => relative(resolve(source), resolve(input))),
   ]))
@@ -52,7 +57,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
   const reuse = !typecheck && rendererCurrent(out, inputs)
   await withProduct(out, async (product, scratch) => {
     if (reuse) {
-      cpSync(out, product, { recursive: true, filter: file => !notReused.has(relative(out, file).split(sep)[0]) })
+      cpSync(out, product, { recursive: true, filter: file => isReusedRendererEntry(relative(out, file).split(sep)[0]) })
     } else await compileRenderer(product, scratch)
     // The receipt must carry the clock this output BAKED, not whatever the live
     // stamp says by now: electron-builder copies that live file into the bundle

@@ -1,7 +1,7 @@
 import { useStdout } from '@hermes/ink'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { CompanionGrid } from '../components/companionSprite.js'
+import type { CellGrid } from '../components/cellImage.js'
 import { createCompanionSingleFlight, requestCompanionUpdate } from '../lib/companionPolling.js'
 
 import { $companionFlash } from './companionFlashStore.js'
@@ -66,7 +66,7 @@ interface CompanionCellsResult {
   enabled?: boolean
   frameMs?: number
   // unicode mode: cell grids; kitty mode: transmit-escape strings.
-  frames?: CompanionGrid[] | string[]
+  frames?: CellGrid[] | string[]
   graphics?: string
   imageId?: number
   placeholder?: string[]
@@ -76,7 +76,7 @@ interface CompanionCellsResult {
 }
 
 type CacheEntry =
-  | { kind: 'cells'; frameMs: number; frames: CompanionGrid[] }
+  | { kind: 'cells'; frameMs: number; frames: CellGrid[] }
   | { kind: 'kitty'; frameMs: number; frames: string[]; placeholder: string[]; color: string }
 
 const FRAME_MS = 160
@@ -89,7 +89,7 @@ const IS_TTY = Boolean(process.stdout?.isTTY)
 
 export interface CompanionRender {
   enabled: boolean
-  grid: CompanionGrid | null
+  grid: CellGrid | null
   kitty: KittyView | null
 }
 
@@ -112,7 +112,7 @@ export function useCompanion(): CompanionRender {
   const { gw } = useGateway()
   const { write } = useStdout()
   const [enabled, setEnabled] = useState(false)
-  const [grid, setGrid] = useState<CompanionGrid | null>(null)
+  const [grid, setGrid] = useState<CellGrid | null>(null)
   const [kitty, setKitty] = useState<KittyView | null>(null)
 
   const cache = useRef<Map<string, CacheEntry>>(new Map())
@@ -279,7 +279,7 @@ export function useCompanion(): CompanionRender {
         } else if (res.frames?.length) {
           cache.current.set(`${slug}:${state}`, {
             frameMs: res.frameMs ?? FRAME_MS,
-            frames: res.frames as CompanionGrid[],
+            frames: res.frames as CellGrid[],
             kind: 'cells'
           })
         }

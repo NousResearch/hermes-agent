@@ -1,6 +1,9 @@
 import type { GatewayClient } from '../gatewayClient.js'
 
 import { asRpcResult } from './rpc.js'
+import { detectTerminalGraphics } from './terminalGraphics.js'
+
+const TERMINAL = detectTerminalGraphics()
 
 export interface CompanionMetaResult {
   enabled?: boolean
@@ -64,7 +67,9 @@ export async function requestCompanionUpdate<TCells>(
       return { cells: null, meta }
     }
 
-    const cells = asRpcResult(await gateway.request('companion.cells', { graphics, state })) as TCells | null
+    const cells = asRpcResult(
+      await gateway.request('companion.cells', { graphics, state, terminal: TERMINAL })
+    ) as TCells | null
 
     return { cells, meta }
   } catch {

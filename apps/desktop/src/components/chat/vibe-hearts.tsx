@@ -3,6 +3,7 @@ import { type CSSProperties } from 'react'
 import { createParticleEmitter, ParticleField, type ParticleFieldConfig } from '@/components/particles/particle-field'
 import { $companionActive, flashCompanionActivity } from '@/store/companion'
 import { $companionOverlayActive, forwardCompanionReaction } from '@/store/companion-overlay'
+import { $portalShell } from '@/store/shell-variant'
 import { $vibeHeartsEnabled } from '@/store/vibe-hearts-enabled'
 
 /**
@@ -60,6 +61,11 @@ export const playVibeHearts = (count?: number) => emitter.burst(count)
  *  - no companion          → play here (composer)
  */
 export const burstVibeHearts = (count?: number) => {
+  // The portal redesign dropped vibe hearts: no chat, stream or companion caller fires them there.
+  if ($portalShell.get()) {
+    return
+  }
+
   if (!$vibeHeartsEnabled.get()) {
     return
   }

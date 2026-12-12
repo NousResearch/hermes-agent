@@ -1,0 +1,90 @@
+/**
+ * Every redesigned-shell copy module's resolver (`./redesign-copy`), so the key export
+ * (`scripts/i18n-keys.mjs`) can list their keys under `redesign.<namespace>.*` beside the catalog's
+ * for `hermes plugins validate`. A new `redesignCopy(...)` module belongs here too; the module
+ * itself works with packs either way, this list only feeds the validator.
+ */
+
+import { isRecord } from '@hermes/shared/i18n'
+
+import { agentSettingsCopy } from '@/app/agent-settings/copy'
+import { agentDirectoryCopy } from '@/app/agent-settings/directory-copy'
+import { overviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
+import { agentOverviewCopy } from '@/app/agent-settings/overview-copy'
+import { agentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
+import { agentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
+import { connectionsCopyResolver } from '@/app/capabilities/connectors/redesign/connections-copy'
+import { capabilitiesPageDescription } from '@/app/capabilities/page-copy'
+import { agentCapabilityCopy } from '@/app/capabilities/ui/agent-capability-copy'
+import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
+import { hiddenAgentCopy } from '@/app/chat/sidebar/hidden-agent-copy'
+import { portalBranchCopyFor } from '@/app/chat/sidebar/portal/portal-branch-copy'
+import { pinnedEmptyCopy } from '@/app/chat/sidebar/portal/portal-pinned-empty'
+import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-copy'
+import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
+import { discoveryCopy } from '@/app/discovery/discovery-copy'
+import { firstTimeCopy } from '@/app/discovery/first-time-copy'
+import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
+import { libraryCopy } from '@/app/library/library-copy'
+import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
+import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
+import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
+import { routinesCopy } from '@/app/routines/routines-copy'
+import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
+import { readingWidthLabels } from '@/app/settings/appearance-advanced-copy'
+import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
+import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
+import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
+import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
+import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
+import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
+
+import type { RedesignCopy } from './redesign-copy'
+
+export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
+  agentCapabilityCopy,
+  agentDirectoryCopy,
+  agentOverviewCopy,
+  agentSettingsCopy,
+  agentSettingsEditorCopy,
+  agentSettingsLayoutCopy,
+  appearanceAdvancedCopy,
+  appearanceOverviewCopy,
+  appearanceThemeCopy,
+  capabilitiesPageDescription,
+  chatItemsCopy,
+  cloudMachinesCopy,
+  connectionsCopyResolver,
+  designSystemCopy,
+  discoveryCopy,
+  firstTimeCopy,
+  hiddenAgentCopy,
+  libraryCopy,
+  newSessionCopy,
+  overviewActionsCopy,
+  pageFrameCopy,
+  pinnedEmptyCopy,
+  portalBranchCopyFor,
+  portalProjectsCopy,
+  portalStatusBarCopy,
+  readingWidthLabels,
+  redesignNavigationCopy,
+  routinesCopy,
+  settingsHomeCopy,
+  settingsPagesCopy,
+  usageStatsCopy
+]
+
+/** A tuple's slots are keys of their own (`rows.0`, `rows.1`): pack values are text only. */
+function indexTuples(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return Object.fromEntries(value.map((slot, index) => [String(index), indexTuples(slot)]))
+  }
+
+  return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, slot]) => [key, indexTuples(slot)])) : value
+}
+
+/** `{ [namespace]: english copy }`: the tree whose dotted leaves a pack may translate. */
+export function redesignCopyEnglish(): Record<string, unknown> {
+  return Object.fromEntries(REDESIGN_COPY_MODULES.map(module => [module.namespace, indexTuples(module.english)]))
+}

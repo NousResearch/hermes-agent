@@ -1,6 +1,9 @@
 {
   "name": "@hermes/bootstrap-installer",
   "private": true,
+  "engines": {
+    "npm": "npm is refused here: run pnpm install --frozen-lockfile at the repository root"
+  },
   "version": "0.0.0",
   "description": "Hermes Setup — signed installer that drives scripts/install.ps1 with a polished native UI.",
   "type": "module",
@@ -12,14 +15,14 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:build:debug": "tauri build --debug",
-    "typecheck": "tsc -p . --noEmit",
-    "check": "npm run typecheck && npm run lint",
-    "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix",
-    "fix": "npm run lint:fix"
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit",
+    "check": "pnpm run typecheck && pnpm run lint",
+    "lint": "oxlint --deny-warnings src/",
+    "lint:fix": "oxlint --fix src/",
+    "fix": "pnpm run lint:fix"
   },
   "dependencies": {
-    "@nous-research/ui": "0.19.1",
+    "@nanostores/react": "1.1.0",
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.3",
     "@tauri-apps/api": "2.12.2",

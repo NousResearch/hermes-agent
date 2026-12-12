@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const ruBoot = {
   boot: {
     ready: 'Hermes Desktop готов',
+    loadingDesktopHeadline: 'Загрузка десктопного приложения…',
+    loadingSubtitle: 'Оно откроется здесь, как только ваш агент будет готов. Это может занять некоторое время.',
     desktopBootFailedWithMessage: message => `Не удалось запустить приложение: ${message}`,
     steps: {
       connectingGateway: 'Подключение к шлюзу',
@@ -12,6 +14,15 @@ export const ruBoot = {
       retryingRemoteBackend: 'Переподключение к удалённому бэкенду Hermes…',
       startingDesktopConnection: 'Запуск подключения приложения',
       startingHermesDesktop: 'Запуск Hermes Desktop…'
+    },
+    // Тексты запуска Webapp: вкладка браузера не называет десктопное приложение (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes готов',
+      loadingHeadline: 'Загрузка веб-приложения…',
+      steps: {
+        startingConnection: 'Запуск подключения',
+        startingHermes: 'Запускаем Hermes…'
+      }
     },
     errors: {
       backgroundExited: 'Фоновый процесс Hermes завершён.',

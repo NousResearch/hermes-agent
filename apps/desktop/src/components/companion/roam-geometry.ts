@@ -6,7 +6,7 @@
  * helpers (`overlapsX`, `resolveLedge`, `groundTop`) stay unit testable.
  */
 
-import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
+import { titlebarHeightNow } from '@/app/shell/use-touch-titlebar'
 
 /**
  * A horizontal surface the companion can stand and walk on. `y` is the surface line
@@ -87,8 +87,9 @@ function floorY(width: number, height: number, companionH: number): number {
 }
 
 /** Snapshot the walkable surfaces right now: the bottom floor plus any on-screen
- *  perch element with room above it for the companion to stand. */
-export function snapshotLedges(companionW: number, companionH: number): Ledge[] {
+ *  perch element with room above it for the companion to stand — and below the
+ *  window-top native drag chrome (`topInset`), where a companion would be ungrabbable. */
+export function snapshotLedges(companionW: number, companionH: number, topInset = 0): Ledge[] {
   const width = vw()
   const height = vh()
   const ledges: Ledge[] = [{ left: 0, right: Math.max(0, width - companionW), y: floorY(width, height, companionH) }]
@@ -104,9 +105,15 @@ export function snapshotLedges(companionW: number, companionH: number): Ledge[] 
     const left = Math.max(0, rect.left)
     const right = Math.min(width - companionW, rect.right - companionW)
 
-    // Skip surfaces that are too narrow for the companion, have no headroom above, or
-    // sit off-screen / flush with the floor (no daylight between them).
-    if (right <= left + 2 || rect.top - companionH < 0 || rect.top > height - 8 || height - rect.top < 12) {
+    // Skip surfaces that are too narrow for the companion, have no headroom above, sit
+    // in/behind the drag chrome, or are flush with the floor (no daylight between them).
+    if (
+      right <= left + 2 ||
+      rect.top - companionH < 0 ||
+      rect.top - companionH + FEET_DROP_PX < topInset ||
+      rect.top > height - 8 ||
+      height - rect.top < 12
+    ) {
       continue
     }
 
@@ -124,7 +131,7 @@ export function snapshotLedges(companionW: number, companionH: number): Ledge[] 
  */
 export function overlayLedge(companionW: number): Ledge {
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-  const inset = TITLEBAR_HEIGHT + (vw() >= 640 ? 0.875 : 0.625) * rem
+  const inset = titlebarHeightNow() + (vw() >= 640 ? 0.875 : 0.625) * rem
 
   return { left: inset, right: Math.max(0, vw() - inset - companionW), y: vh() - inset }
 }

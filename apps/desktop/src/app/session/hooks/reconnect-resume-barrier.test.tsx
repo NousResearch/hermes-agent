@@ -8,18 +8,24 @@ import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-me
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $awaitingResponse,
+  $busy,
   $messages,
+  $turnStartedAt,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
   setBusy,
   setMessages,
   setSelectedStoredSessionId,
-  setSessions
+  setSessions,
+  setTurnStartedAt
 } from '@/store/session'
-import { clearAllSessionStates } from '@/store/session-states'
+import { $sessionStates, clearAllSessionStates } from '@/store/session-states'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
+import { handleMessageStreamEvent } from './use-message-stream/gateway-event/message-stream'
+import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useSessionActions } from './use-session-actions'
 import { useSessionStateCache } from './use-session-state-cache'
 
@@ -27,6 +33,14 @@ vi.mock('@/hermes', async original => ({
   ...(await original<Record<string, unknown>>()),
   getLatestSessionMessages: vi.fn()
 }))
+// A watch window skips the REST prefetch and takes the resume's own snapshot.
+const windowKind = vi.hoisted(() => ({ watch: false }))
+
+vi.mock('@/store/windows', async original => ({
+  ...(await original<Record<string, unknown>>()),
+  isWatchWindow: () => windowKind.watch
+}))
+vi.mock('@/store/session-control', () => ({ refreshSupportedSessionControlAfterTurn: vi.fn(async () => undefined) }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
   ensureGatewayProfile: vi.fn().mockResolvedValue(undefined)
@@ -79,8 +93,20 @@ const resumedIdle = {
   info: {}
 } as SessionResumeResult
 
-function mount() {
-  const requestGateway = vi.fn(async (method: string) => (method === 'session.resume' ? resumedIdle : {}))
+// `beforeResumeAnswers` runs while `session.resume` is in flight, with the
+// hook's own view binding (null for the whole of a cold resume).
+function mount(beforeResumeAnswers?: (activeSessionIdRef: { current: null | string }) => void) {
+  let viewBinding: { current: null | string } = { current: null }
+
+  const requestGateway = vi.fn(async (method: string) => {
+    if (method !== 'session.resume') {
+      return {}
+    }
+
+    beforeResumeAnswers?.(viewBinding)
+
+    return resumedIdle
+  })
 
   return renderHook(() => {
     const busyRef = useRef(false)
@@ -95,6 +121,8 @@ function mount() {
       setAwaitingResponse
     })
 
+    viewBinding = cache.activeSessionIdRef
+
     return useSessionActions({
       ...cache,
       activeSessionId: null,
@@ -107,6 +135,43 @@ function mount() {
       requestGateway: requestGateway as never,
       routedSessionId: storedId
     })
+  })
+}
+
+// The turn's message.complete as the new socket's event pump hands it over,
+// read against the view binding the hook really has at that moment.
+function completeOnNewSocket(activeSessionIdRef: { current: null | string }): void {
+  handleMessageStreamEvent({
+    deps: {
+      activeGatewayProfile: 'default',
+      activeSessionIdRef,
+      appendAssistantDelta: vi.fn(),
+      appendReasoningDelta: vi.fn(),
+      compactedTurnRef: { current: new Set() },
+      completeAssistantMessage: vi.fn(),
+      failAssistantMessage: vi.fn(),
+      finalizeInterimAssistantMessage: vi.fn(),
+      flushQueuedDeltas: vi.fn(),
+      dropQueuedDeltas: vi.fn(),
+      hydrateFromStoredSession: vi.fn(async () => undefined),
+      lastCwdInfoSessionRef: { current: null },
+      nativeSubagentSessionsRef: { current: new Set() },
+      queryClient: {} as GatewayEventContext['deps']['queryClient'],
+      refreshHermesConfig: vi.fn(async () => undefined),
+      scheduleSessionsRefresh: vi.fn(),
+      sessionInterrupted: vi.fn(() => false),
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      updateSessionState: vi.fn(),
+      upsertToolCall: vi.fn()
+    },
+    event: { type: 'message.complete' },
+    explicitSid: runtimeId,
+    fromActiveSource: () => true,
+    isActiveEvent: false,
+    occurredAt: Date.now() / 1000,
+    payload: { text: 'A2 answer across the drop', status: 'complete' },
+    scheduleConfigRefresh: vi.fn(),
+    sessionId: runtimeId
   })
 }
 
@@ -168,6 +233,48 @@ it('shows the committed reply when the turn finishes between the reconnect page 
   expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
 })
 
+// The complete reaches the NEW socket this time, while the cold resume has the
+// view unbound: it settles the runtime but never paints. The view still holds
+// the first chunk, so the re-read page must win, not that stale view.
+it('shows the whole reply when its message.complete lands while the cold resume has the view unbound', async () => {
+  vi.mocked(getLatestSessionMessages)
+    .mockResolvedValueOnce({ session_id: storedId, messages: beforeCommit })
+    .mockResolvedValue({ session_id: storedId, messages: committed })
+
+  const hook = mount(viewBinding => {
+    expect(viewBinding.current).toBeNull()
+    completeOnNewSocket(viewBinding)
+  })
+
+  await act(async () => {
+    await hook.result.current.resumeSession(storedId, true)
+  })
+
+  expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
+})
+
+it('shows the whole reply in a watch window when its message.complete lands while the view is unbound', async () => {
+  windowKind.watch = true
+  Object.assign(resumedIdle, { messages: committed, messages_omitted: false })
+
+  try {
+    const hook = mount(viewBinding => {
+      expect(viewBinding.current).toBeNull()
+      completeOnNewSocket(viewBinding)
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
+  } finally {
+    windowKind.watch = false
+    Object.assign(resumedIdle, { messages: [], messages_omitted: true })
+  }
+})
+
 it('reads the page once when the resume still reports the turn running', async () => {
   vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: beforeCommit })
   resumedIdle.running = true
@@ -204,3 +311,109 @@ it('paints the resume snapshot over an older prefetch page while the turn still 
     Object.assign(resumedIdle, { running: false, messages: [], messages_omitted: true })
   }
 })
+
+// #159809: mid-turn WS drop (code 1005) while a mounted session view holds stale
+// pre-disconnect busy state; the turn completes server-side while detached,
+// keeping the same parked runtime id. Both cold `session.resume` and warm
+// `session.activate` returning `running: false` must clear busy/timer and show
+// the committed final reply (while still preserving a new turn started mid-RPC).
+it.each(['warm', 'cold'] as const)(
+  'clears stale pre-drop running state and timer on %s reconnect resume when server reports running:false (#159809)',
+  async mode => {
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'session.activate' || method === 'session.resume') {
+        return {
+          ...resumedIdle,
+          info: { running: false },
+          running: false
+        }
+      }
+
+      return {}
+    })
+
+    let cacheRef!: ReturnType<typeof useSessionStateCache>
+
+    const hook = renderHook(() => {
+      const busyRef = useRef(true)
+      useRef(new QueryClient())
+
+      const cache = useSessionStateCache({
+        activeSessionId: mode === 'warm' ? runtimeId : null,
+        selectedStoredSessionId: storedId,
+        busyRef,
+        setMessages,
+        setBusy,
+        setAwaitingResponse
+      })
+
+      cacheRef = cache
+
+      return useSessionActions({
+        ...cache,
+        activeSessionId: mode === 'warm' ? runtimeId : null,
+        selectedStoredSessionId: storedId,
+        busyRef,
+        creatingSessionRef: useRef(false),
+        getRouteToken: () => 'drop',
+        getRoutedStoredSessionId: () => storedId,
+        navigate: vi.fn(),
+        requestGateway: requestGateway as never,
+        routedSessionId: storedId
+      })
+    })
+
+    // Seed the stale pre-disconnect mid-turn state (busy:true, turnStartedAt:10_000, turnLive:true).
+    act(() => {
+      setBusy(true)
+      setAwaitingResponse(true)
+      setTurnStartedAt(10_000)
+
+      if (mode === 'warm') {
+        setActiveSessionId(runtimeId)
+        cacheRef.activeSessionIdRef.current = runtimeId
+        cacheRef.runtimeIdByStoredSessionIdRef.current.set(storedId, runtimeId)
+      }
+
+      cacheRef.updateSessionState(
+        runtimeId,
+        state => ({
+          ...state,
+          awaitingResponse: true,
+          busy: true,
+          messages: streamingView,
+          streamId: 'assistant-stream-d',
+          turnLive: true,
+          turnStartedAt: 10_000
+        }),
+        storedId
+      )
+
+      if (mode === 'cold') {
+        // Mirror invalidateRuntimeBindings() on reconnect while stale runtime state stays cached.
+        cacheRef.runtimeIdByStoredSessionIdRef.current.delete(storedId)
+      }
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect(requestGateway).toHaveBeenCalledWith(
+      mode === 'warm' ? 'session.activate' : 'session.resume',
+      expect.any(Object)
+    )
+    expect($busy.get()).toBe(false)
+    expect($awaitingResponse.get()).toBe(false)
+    expect($turnStartedAt.get()).toBeNull()
+    expect($sessionStates.get()[runtimeId]).toMatchObject({
+      awaitingResponse: false,
+      busy: false,
+      turnLive: false,
+      turnStartedAt: null
+    })
+    expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
+  }
+)

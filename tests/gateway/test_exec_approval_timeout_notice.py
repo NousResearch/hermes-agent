@@ -15,8 +15,8 @@ from typing import Any, List
 import pytest
 
 from gateway.platforms.base import SendResult
-from tools import approval as _approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as _approval
+from approval.gateway_wait import _ApprovalEntry
 
 SESSION = "agent:main:telegram:dm:1"
 APPROVAL = {"command": "rm -rf /tmp/x", "description": "recursive delete", "pattern_key": "k"}
@@ -34,6 +34,12 @@ class _ButtonAdapter:
         self.card_request_ids: list[Any] = []
         self.send_metadata: list[Any] = []
         self._editable = editable
+
+    def max_message_length_for_chat(self, chat_id: str) -> int:
+        return 4096
+
+    def message_len_fn_for_chat(self, chat_id: str):
+        return len
 
     def pause_typing_for_chat(self, chat_id: str) -> None:
         return None

@@ -89,8 +89,8 @@ async def test_exec_approval_view_honors_discord_timeout_with_request_id(monkeyp
 @pytest.mark.asyncio
 async def test_expired_card_cannot_resolve_a_different_pending_request(monkeypatch):
     from plugins.platforms.discord import adapter as discord_adapter
-    from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
 
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     sent = _capture_channel(adapter)
@@ -138,19 +138,6 @@ async def test_unsettled_click_without_an_observer_marks_the_card_expired(monkey
 
 
 @pytest.mark.asyncio
-async def test_expired_approval_removes_discord_components():
-    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
-    message = SimpleNamespace(edit=AsyncMock())
-    channel = SimpleNamespace(get_partial_message=lambda _id: message)
-    adapter._client = SimpleNamespace(get_channel=lambda _id: channel)
-
-    result = await adapter.expire_exec_approval("555", "1234", "Approval timed out")
-
-    assert result.success
-    assert message.edit.await_args.kwargs["view"] is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ends,footer_key", [
     ("after_send", "platform.discord.prompt.expired_footer"),
     ("during_send", "platform.discord.prompt.expired_footer"),
@@ -158,8 +145,8 @@ async def test_expired_approval_removes_discord_components():
 ])
 async def test_card_retires_when_backend_request_ends(monkeypatch, ends, footer_key):
     """The card shows how its request ended, even when that happened while it was being sent."""
-    from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
 
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     session = "agent:other:discord:555"

@@ -2,14 +2,15 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
-import { useOnProfileSwitch } from '@/app/hooks/use-on-profile-switch'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
+import { useWindowTopDragInset } from '@/app/shell/use-touch-titlebar'
 import { CompanionHeartField } from '@/components/chat/vibe-hearts'
 import { CompanionBubble } from '@/components/companion/companion-bubble'
 import { persistString, storedString } from '@/lib/storage'
 import {
   $companionAtRest,
   $companionInfo,
+  $companionProfile,
   $companionRoam,
   $companionRoamDir,
   clearCompanionUnread,
@@ -27,31 +28,11 @@ import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
+import { clampCompanionPoint, loadCompanionPosition, COMPANION_POSITION_KEY, type CompanionPoint } from './companion-bounds'
 import { COMPANION_STARTUP_RETRY_MS, companionInfoPollIntervalMs } from './companion-info-poll'
 import { CompanionSprite, roamWalkRow } from './companion-sprite'
 import { useCompanionRoam } from './use-companion-roam'
 import { type CompanionZoomAnchor, useCompanionZoomGesture } from './use-companion-zoom-gesture'
-
-// v2: positions are now top/left anchored (v1 stored bottom-anchored values,
-// which dragged inverted). Bumping the key discards stale v1 coordinates.
-const POSITION_KEY = 'hermes.desktop.companion-position.v2'
-
-// Stand-in companion size for the pre-load clamp (real size flows in with `info`).
-const NOMINAL_COMPANION_PX = 96
-
-interface Point {
-  x: number
-  y: number
-}
-
-// Keep a w×h box fully inside the viewport. Pre-companion-load callers pass a nominal
-// size; the live size flows in once `info` arrives.
-function clampPoint(x: number, y: number, w: number, h: number): Point {
-  return {
-    x: Math.min(Math.max(0, x), Math.max(0, (window.innerWidth || 800) - w)),
-    y: Math.min(Math.max(0, y), Math.max(0, (window.innerHeight || 600) - h))
-  }
-}
 
 // The sprite art faces left by default, so mirror it when the companion's center sits
 // on the left half of the window — it always faces inward, toward the content.
@@ -59,24 +40,10 @@ function facing(leftX: number, companionW: number): string {
   return leftX + companionW / 2 < (window.innerWidth || 800) / 2 ? 'scaleX(-1)' : 'none'
 }
 
-function loadPosition(): Point {
-  try {
-    const raw = storedString(POSITION_KEY)
-
-    if (raw) {
-      const parsed = JSON.parse(raw) as Point
-
-      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return clampPoint(parsed.x, parsed.y, NOMINAL_COMPANION_PX, NOMINAL_COMPANION_PX)
-      }
-    }
-  } catch {
-    // fall through to default
-  }
-
-  // Default: lower-left corner (top/left anchored).
-  return clampPoint(24, (window.innerHeight || 600) - 220, NOMINAL_COMPANION_PX, NOMINAL_COMPANION_PX)
-}
+// Sprites already fetched for other profiles, so switching between chats of
+// different profiles swaps the mascot at once; the pull below still validates
+// the cached copy against `companion.info.meta` before trusting it.
+const companionInfoByProfile = new Map<string, CompanionInfo>()
 
 /**
  * In-window floating companiondex mascot. Always-on-top within the app, draggable,
@@ -102,6 +69,7 @@ function loadPosition(): Point {
  */
 export function FloatingCompanion() {
   const { requestGateway } = useGatewayRequest()
+  const companionKey = useStore($companionProfile)
   const { resolvedMode } = useTheme()
   const gatewayState = useStore($gatewayState)
   const info = useStore($companionInfo)
@@ -112,8 +80,11 @@ export function FloatingCompanion() {
   const atRest = useStore($companionAtRest)
   const roamDir = useStore($companionRoamDir)
   const routeOverlayOpen = useRouteOverlayActive()
+  // Native drag chrome (classic titlebar band / redesign rail-top strip). Electron hit-tests
+  // app-region through stacking, so the companion must never sit behind it — clamp, don't just z-index.
+  const topInset = useWindowTopDragInset()
 
-  const [position, setPosition] = useState<Point>(loadPosition)
+  const [position, setPosition] = useState<CompanionPoint>(() => loadCompanionPosition(topInset))
   const containerRef = useRef<HTMLDivElement | null>(null)
   // The facing mirror lives on the sprite wrapper, not the container, so the
   // speech bubble (a container child) never renders flipped/backwards.
@@ -130,9 +101,13 @@ export function FloatingCompanion() {
   // state is only committed on release.
   const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
 
-  // Keep the *whole* companion on-screen at its current size, so growing it near an
-  // edge can't leave the window cropping it. Shared by drag + the reclamp effect.
-  const clamp = useCallback(({ x, y }: Point): Point => clampPoint(x, y, companionW, companionH), [companionW, companionH])
+  // Keep the *whole* companion on-screen at its current size and below the native
+  // drag chrome, so growing it near an edge can't leave the window cropping it.
+  // Shared by drag + the reclamp effect.
+  const clamp = useCallback(
+    ({ x, y }: CompanionPoint): CompanionPoint => clampCompanionPoint(x, y, companionW, companionH, topInset),
+    [companionW, companionH, topInset]
+  )
 
   // Fetch companion.info on connect. companion.changed re-runs this effect when the
   // signature moves; a slow backstop covers silent seed + cold-start races.
@@ -145,16 +120,11 @@ export function FloatingCompanion() {
 
     let cancelled = false
 
-    // companion.changed already carries the meta payload — an enabled=false
-    // broadcast clears the mascot with zero round-trips, and an unchanged
-    // revision (scale-only move still changes the sig) short-circuits below
-    // via hasCompanionSpriteForMeta + mergeCompanionInfoMeta.
-    if (changeEventsAvailable && companionChange.tick > 0 && companionChange.meta?.enabled === false) {
-      setCompanionInfo({ enabled: false })
-
-      return
-    }
-
+    // companion.changed is a refresh hint, never a verdict: its payload names no
+    // profile (it describes the backend's own agent), while the companion follows the
+    // open chat's agent, and a saved event outlives window-agent switches. The
+    // pull below asks the shown agent; an unchanged revision still
+    // short-circuits there via hasCompanionSpriteForMeta + mergeCompanionInfoMeta.
     const pull = async () => {
       try {
         if (active) {
@@ -267,15 +237,25 @@ export function FloatingCompanion() {
 
       window.clearInterval(timer)
     }
-  }, [gatewayState, active, changeEventsAvailable, companionChange, requestGateway])
+  }, [gatewayState, active, changeEventsAvailable, companionChange, companionKey, requestGateway])
 
-  // Companions are per-profile. When the active profile changes, drop the previous
-  // profile's mascot + gallery cache so the poll above refetches the new
-  // profile's companion (its config + companions dir resolve per-profile on the backend).
-  useOnProfileSwitch(() => {
-    setCompanionInfo({ enabled: false })
-    resetCompanionGallery()
-  })
+  // Companions are per-profile and follow the focused chat's profile. On a change,
+  // park the previous profile's mascot, show the new one's cached sprite (or
+  // nothing) and let the pull above, which re-runs on `companionKey`, validate it.
+  useEffect(
+    () =>
+      $companionProfile.listen((next, previous) => {
+        const held = $companionInfo.get()
+
+        if (held.enabled && held.spritesheetBase64) {
+          companionInfoByProfile.set(previous, held)
+        }
+
+        setCompanionInfo(companionInfoByProfile.get(next) ?? { enabled: false })
+        resetCompanionGallery()
+      }),
+    []
+  )
 
   // Wire the overlay control channel once, only in the primary window — the
   // pop-out overlay belongs to it (main.ts positions it against the main
@@ -304,7 +284,7 @@ export function FloatingCompanion() {
   // Restore a popped-out companion on boot, once the companion has loaded (so we never spawn
   // an empty overlay window). Primary window only; runs at most once.
   const restoredRef = useRef(false)
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (isSecondaryWindow() || restoredRef.current || !active) {
       return
@@ -326,7 +306,7 @@ export function FloatingCompanion() {
           return prev
         }
 
-        persistString(POSITION_KEY, JSON.stringify(next))
+        persistString(COMPANION_POSITION_KEY, JSON.stringify(next))
 
         return next
       })
@@ -336,6 +316,20 @@ export function FloatingCompanion() {
 
     return () => window.removeEventListener('resize', reclamp)
   }, [clamp])
+
+  // Heal a position persisted before the chrome inset existed (the companion parked on the
+  // titlebar): `loadCompanionPosition` already renders it below the band, so write that
+  // rescued spot back instead of leaving the stale values in storage.
+  useEffect(() => {
+    const stored = storedString(COMPANION_POSITION_KEY)
+    const current = JSON.stringify(position)
+
+    if (stored !== current) {
+      persistString(COMPANION_POSITION_KEY, current)
+    }
+    // Mount-only: moves persist at the point they happen (drag, roam, zoom).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     const el = containerRef.current
@@ -393,7 +387,7 @@ export function FloatingCompanion() {
       dragRef.current = null
       const committed = { x: drag.x, y: drag.y }
       setPosition(committed)
-      persistString(POSITION_KEY, JSON.stringify(committed))
+      persistString(COMPANION_POSITION_KEY, JSON.stringify(committed))
     }
 
     const el = containerRef.current
@@ -412,19 +406,20 @@ export function FloatingCompanion() {
     (next: number, { clientX, clientY, ratio }: CompanionZoomAnchor) => {
       setCompanionScale(requestGateway, next)
       setPosition(prev => {
-        const at = clampPoint(
+        const at = clampCompanionPoint(
           clientX - (clientX - prev.x) * ratio,
           clientY - (clientY - prev.y) * ratio,
           (info.frameW ?? 192) * next,
-          (info.frameH ?? 208) * next
+          (info.frameH ?? 208) * next,
+          topInset
         )
 
-        persistString(POSITION_KEY, JSON.stringify(at))
+        persistString(COMPANION_POSITION_KEY, JSON.stringify(at))
 
         return at
       })
     },
-    [requestGateway, info.frameW, info.frameH]
+    [requestGateway, info.frameW, info.frameH, topInset]
   )
 
   useCompanionZoomGesture(containerRef, onScale, active && !overlayActive)
@@ -433,9 +428,9 @@ export function FloatingCompanion() {
   // loop settles, so the inline style matches the DOM once the loop stops
   // driving it imperatively. Stable identity keeps the roam effect from
   // restarting every render.
-  const commitRoamPosition = useCallback((point: Point) => {
+  const commitRoamPosition = useCallback((point: CompanionPoint) => {
     setPosition(point)
-    persistString(POSITION_KEY, JSON.stringify(point))
+    persistString(COMPANION_POSITION_KEY, JSON.stringify(point))
   }, [])
 
   const isDragging = useCallback(() => dragRef.current !== null, [])
@@ -451,7 +446,8 @@ export function FloatingCompanion() {
     loopMs: info.loopMs ?? 1100,
     overlayOpen: routeOverlayOpen,
     companionH,
-    companionW
+    companionW,
+    topInset
   })
 
   // While roaming, drive the directional run row + mirror from the travel
@@ -466,6 +462,8 @@ export function FloatingCompanion() {
 
   return (
     <div
+      className="[-webkit-app-region:no-drag]"
+      data-slot="floating-companion"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

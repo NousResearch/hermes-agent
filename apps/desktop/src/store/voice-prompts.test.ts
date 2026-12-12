@@ -41,12 +41,24 @@ describe('voice answers to a card', () => {
     }
   )
 
-  it.each(['Yes, but delete the other folder first', 'okay so what does it touch', 'sure wait', 'maybe', 'Okay and', 'yes but'])(
+  it.each(['Yes, but delete the other folder first', 'okay so what does it touch', 'sure wait', 'maybe', 'Okay and', 'yes but', 'You sure?', 'Okay?', 'yes you can'])(
     'anything else stays pending: %j',
     said => {
       expect(spokenApproval(said)).toBeNull()
     }
   )
+
+  it('a yes followed by any other word is never an approval', () => {
+    const yeses = ['yes', 'okay', 'sure', 'go ahead', 'run it', 'yeah go ahead and do it']
+    const extras = ['wait', 'and', 'then', 'you', 'can', 'first', 'what', 'maybe', 'later', 'but', 'it', 'that']
+
+    for (const yes of yeses) {
+      for (const extra of extras) {
+        expect(spokenApproval(`${yes} ${extra}`)).not.toBe('once')
+        expect(spokenApproval(`${extra} ${yes}`)).not.toBe('once')
+      }
+    }
+  })
 
   it('prefers the whole label over a shorter one it contains', () => {
     const cities = ['Paris', 'Paris, Texas']

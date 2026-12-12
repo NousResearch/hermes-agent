@@ -108,15 +108,19 @@ const normalize = (text: string) =>
 const NO_RE =
   /(?:^| )(?:no|nope|nah|not|never|never mind|don't|dont|do not|deny|denied|reject|cancel|stop|abort|refuse|negative)(?= |$)|n't(?= |$)/
 
-// An approval is the whole answer made of yes-phrases and filler, nothing else: a yes with a
-// condition ("yes, but delete the other folder first") or a hesitation ("sure wait") is no answer.
+// An approval is the whole answer made of yes-phrases, optionally joined by "and", with a lead-in
+// ("Hermes", "um") and a polite tail ("please", "thanks"), nothing else. A yes with a condition
+// ("yes, but delete the other folder first"), a hesitation ("sure wait"), a sentence the transcript
+// cut off ("okay and") or a question ("you sure?") is no answer: the card stays pending.
 const YES_WORDS =
-  "yes|yeah|yep|yup|sure|ok|okay|alright|all right|approve|approved|allow|allowed|confirm|confirmed|go ahead|go for it|do it|run it|proceed|please do|fine|absolutely|definitely|of course|sounds good|correct"
+  "yes|yeah|yep|yup|sure|ok|okay|alright|all right|approve|approved|approve it|allow|allowed|allow it|confirm|confirmed|go ahead|go for it|do it|run it|proceed|please do|fine|absolutely|definitely|of course|sounds good|correct"
 
-const FILLER_WORDS = "hermes|um|uh|well|please|and|then|just|it|that|that's|you|can|thanks|thank you"
-const YES_ONLY_RE = new RegExp(`^(?:(?:${FILLER_WORDS}) )*(?:${YES_WORDS})(?: (?:${YES_WORDS}|${FILLER_WORDS}))*$`)
-// "Okay and…" is a sentence the transcript cut off, not a yes.
-const TRAILING_OFF_RE = / (?:and|then|but|so|just|well|um|uh)$/
+const LEAD_WORDS = 'hermes|um|uh|well|oh'
+const TAIL_WORDS = 'please|thanks|thank you|hermes'
+const YES_ONLY_RE = new RegExp(
+  `^(?:(?:${LEAD_WORDS}) )*(?:${YES_WORDS})(?: (?:and )?(?:${YES_WORDS}))*(?: (?:${TAIL_WORDS}))*$`
+)
+const QUESTION_RE = /[?\uff1f\u061f]/
 
 /** A clear yes → once, a refusal anywhere → deny, anything else → null (the card stays pending). */
 export function spokenApproval(transcript: string): 'deny' | 'once' | null {
@@ -126,7 +130,7 @@ export function spokenApproval(transcript: string): 'deny' | 'once' | null {
     return 'deny'
   }
 
-  return YES_ONLY_RE.test(said) && !TRAILING_OFF_RE.test(said) ? 'once' : null
+  return !QUESTION_RE.test(transcript) && YES_ONLY_RE.test(said) ? 'once' : null
 }
 
 const ORDINALS: Readonly<Record<string, number>> = {

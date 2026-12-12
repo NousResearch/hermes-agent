@@ -49,6 +49,7 @@ def test_tui_config_set_refuses_a_managed_key_and_writes_nothing(homes, key, val
 
 _DEFINITE = [
     ("other/model --global", "model.default", None),
+    ("other/model --global", "model", "model: acme/pinned\n"),
     ("other/model --global --reasoning high", "agent.reasoning_effort", "agent:\n  reasoning_effort: low\n"),
     ("other/model --global", "model.api_mode", "model:\n  api_mode: codex_responses\n"),  # always set or cleared
 ]

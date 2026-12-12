@@ -46,6 +46,8 @@ def _refuse_managed_model_pick(reasoning_effort: str = "", result=None) -> None:
     from hermes_constants import parse_reasoning_effort
     if not managed_scope.managed_config_keys():
         return
+    if isinstance(managed_scope.load_managed_config().get("model"), str):
+        _refuse_managed_keys("model")
     plan = ["default", "provider", "base_url", "api_mode"]
     if result is not None:
         from hermes_cli.config import read_user_config_raw

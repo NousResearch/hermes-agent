@@ -86,6 +86,12 @@ Second sentence.`
     expect(sanitizeTextForSpeech(text)).toBe('The files are below. Bye.')
   })
 
+  it('drops emoji outside the pictograph blocks but keeps math and emoji punctuation', () => {
+    expect(sanitizeTextForSpeech('\u23F1\uFE0F Request timed out. \u2B50 Starred.')).toBe('Request timed out. Starred.')
+    expect(sanitizeTextForSpeech('Done\u203C Next\u2049')).toBe('Done! Next?')
+    expect(sanitizeTextForSpeech('Round up: \u2308x\u2309')).toBe('Round up: \u2308x\u2309')
+  })
+
   it('keeps the sentence break after an inline MEDIA token', () => {
     expect(sanitizeTextForSpeech('See MEDIA:/tmp/report-2026-q3.xlsx. Then reply.')).toBe('See. Then reply.')
   })

@@ -10,6 +10,8 @@ requires_hermes: ">=0.22.5"
 docs_url: https://github.com/Joncik91/hermes-tapglass#readme
 version: "0.2.0"
 platforms: [linux, macos, windows]
+screenshots:
+  - https://github.com/Joncik91/hermes-tapglass/releases/download/v0.2.0/screenshot.png
 capabilities:
   provides_tools: [tapglass_page]
   provides_hooks: []

@@ -478,6 +478,57 @@ def test_tables_create_append_list(tmp_path):
     assert inv["sheets"][0]["tables"]["Stock"] == "A1:B4"
 
 
+@pytest.mark.parametrize(("values", "error"), [
+    (["c", 3], "C4"),       # Would overwrite the formula.
+    (["c"], "C4"),          # Would absorb the formula into the table.
+    (["c", 3, 4], "more values than table columns"),
+])
+def test_table_append_preserves_existing_cells(tmp_path, values, error):
+    book = tmp_path / "report.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([None, "Item", "Qty"])
+    ws.append([None, "a", 1])
+    ws.append([None, "b", 2])
+    ws.add_table(Table(displayName="Stock", ref="B1:C3"))
+    if len(values) <= 2:
+        ws["C4"] = "=SUM(C2:C3)"
+    ws["D4"] = "notes outside the table"
+    wb.save(book)
+    original = book.read_bytes()
+
+    result = run("xlsx_edit.py", book, "--table-append",
+                 f"Stock={json.dumps(values)}", expect_ok=False)
+
+    assert result.returncode == 1
+    assert error in json.loads(result.stderr)["error"]
+    assert book.read_bytes() == original
+
+
+def test_table_append_respects_merged_ranges(tmp_path):
+    book = tmp_path / "merged.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([None, "Item", "Qty"])
+    ws.append([None, "a", 1])
+    ws.add_table(Table(displayName="Stock", ref="B1:C2"))
+    ws.merge_cells("D3:E3")  # Adjacent to the first append.
+    ws.merge_cells("C4:D4")  # Overlaps only the unwritten column of the second.
+    wb.save(book)
+
+    run("xlsx_edit.py", book, "--table-append", 'Stock=["b"]')
+    saved = load_workbook(book).active
+    assert saved.tables["Stock"].ref == "B1:C3"
+    assert saved["B3"].value == "b"
+    assert "D3:E3" in saved.merged_cells
+    before = book.read_bytes()
+
+    result = run("xlsx_edit.py", book, "--table-append", 'Stock=["c"]', expect_ok=False)
+    assert result.returncode == 1
+    assert "C4:D4" in json.loads(result.stderr)["error"]
+    assert book.read_bytes() == before
+
+
 def test_names_hyperlinks_notes(tmp_path):
     spec = {
         "defined_names": {"Rate": "'D'!$B$1"},

@@ -34,6 +34,20 @@ def test_shipped_catalog_entries_are_all_valid_and_pinned():
 
 
 
+def test_offline_catalog_uses_bundled_resource(tmp_path, monkeypatch):
+    bundled = tmp_path / "share" / "plugin-catalog"
+    bundled.mkdir(parents=True)
+    (bundled / "bundled-demo.yaml").write_text(json.dumps(_entry("bundled-demo")))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGIN_CATALOG", str(bundled))
+    monkeypatch.setattr(pc, "_live_cache_path", lambda: tmp_path / "cache.json")
+
+    def offline(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(pc, "_download_live_catalog", offline)
+    assert [entry.name for entry in pc.load_catalog_live()] == ["bundled-demo"]
+
+
 def test_verified_tier_survives_load_and_unknown_tier_is_rejected(tmp_path):
     """``tier`` is official/verified/community (Nous-granted badges); anything else skips the entry."""
     (tmp_path / "a.yaml").write_text(yaml.safe_dump(_entry("vendor", tier="verified")))

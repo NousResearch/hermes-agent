@@ -1218,6 +1218,18 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
+        # Verify the plugin catalog ships, so an offline install still lists plugins.
+        bundled-plugin-catalog = pkgs.runCommand "hermes-bundled-plugin-catalog" { } ''
+          set -e
+          test -f ${hermes-agent}/share/hermes-agent/plugin-catalog/honcho.yaml || \
+            (echo "FAIL: plugin-catalog missing"; exit 1)
+          grep -q "HERMES_BUNDLED_PLUGIN_CATALOG" ${hermes-agent}/bin/hermes || \
+            (echo "FAIL: HERMES_BUNDLED_PLUGIN_CATALOG not in wrapper"; exit 1)
+          echo "PASS: plugin catalog shipped and set in wrapper"
+          mkdir -p $out
+          echo "ok" > $out/result
+        '';
+
         # Verify bundled i18n locale catalogs are present and resolvable.
         # Regression for #23943 / #27632 / #35374 — sealed Nix venvs dropped
         # locales/, surfacing raw i18n keys like gateway.reset.header_default.

@@ -453,7 +453,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const steerPrompt = useCallback(
-    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt'): Promise<boolean> => {
+    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt', voiceAside?: VoiceAside): Promise<boolean> => {
       const text = rawText.trim()
       const sessionId = runtimeIdRef.current
 
@@ -469,7 +469,12 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       // Reserve the correction's arrival position without sealing the stream.
       // Deltas arriving during a refused RPC must keep their live bubble.
       mutate(state => {
-        const message = { id: messageId, role: 'user' as const, parts: [textPart(text)] }
+        const message = {
+          id: messageId,
+          role: 'user' as const,
+          parts: [textPart(text)],
+          ...(voiceAside && { voiceAside: true as const })
+        }
 
         return { ...state, messages: [...state.messages, message] }
       })
@@ -496,7 +501,8 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           liveId =>
             requestSessionGateway<{ status?: string }>(mode === 'steer' ? 'session.steer' : 'session.redirect', {
               session_id: liveId,
-              text
+              text,
+              ...(voiceAside && { voice_aside: voiceAside })
             }),
           {
             requestGateway: requestSessionGateway,

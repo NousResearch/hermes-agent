@@ -2,15 +2,18 @@ import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
- * What a live voice call does with the user's corrections to the task Hermes is on: where a steer
- * cuts the answer it redirects (so the abandoned answer is never read out), and whether words the
+ * What a live voice call does with the user's corrections to the task Hermes is on: which answer a
+ * steer leaves to be voiced (so the abandoned answer is never read out), and whether words the
  * voice did not hand off concern the task. State, rules and timers only; the conversation hook
  * (use-voice-live-conversation.ts) wires them to React and the transport.
  */
 
 export interface PendingVoiceResponse {
-  /** The reply's bubbles in order (`text` is them joined on a blank line). */
-  bubbles: readonly { id: string; text: string }[]
+  /** The reply's bubbles in order (`text` is them joined on a blank line). `correction`: how many
+   *  spoken correction rows (a steer's, an aside's: `display_metadata.voice_aside`) come before it. */
+  bubbles: readonly { correction: number; id: string; text: string }[]
+  /** How many such rows the reply's window holds. */
+  corrections: number
   id: string
   pending: boolean
   text: string
@@ -25,11 +28,6 @@ const OVER_RESULT_GRACE_MS = 1_500
 const ASIDE_REPLY_WAIT_MS = 4_000
 const ASIDE_REPLY_QUIET_MS = 700
 const ASIDE_REPLY_POLL_MS = 200
-/** A redirect cancels the model request it lands in, so the old direction writes for at most about
- *  a round trip after the steer; the redirected answer needs a fresh model request. A bubble that
- *  first shows later than this is the redirected answer. */
-const OLD_WORDS_GRACE_MS = 1_000
-
 /** The voice answered with a promise of work it cannot do itself (it has no tools): "Sure, I'll
  *  compare Lisbon, Madrid and Rome", "Okay, checking Rome". Live, GPT-Live says exactly this both
  *  when it hands the change off and when it forgets to. */
@@ -46,20 +44,17 @@ function voiceReplyAfterUser(context: readonly LiveTranscriptFragment[]): string
     .trim()
 }
 
-/** The part of the reply after the bubble a steer cut off. The cut bubble is tracked by id, so the
- *  words it still gains before the redirect seals it are never voiced either; nor is anything above
- *  it (the answer the user steered away from). Null when nothing follows it yet. */
-export function afterSteerCut(
-  response: null | PendingVoiceResponse,
-  cutId: null | string
-): null | PendingVoiceResponse {
-  const cut = cutId && response ? response.bubbles.findIndex(bubble => bubble.id === cutId) : -1
-
-  if (!response || cut < 0) {
+/** What answers the user's last spoken correction: the bubbles after its row. A steer adds that row
+ *  to the transcript as it is sent (the optimistic correction, later the stored row, both flagged
+ *  `voice_aside`), so the answer it redirected (that bubble, whatever words it still gains, and
+ *  everything above it) is never voiced, and the redirected answer is, whenever it shows: before or
+ *  after the gateway acknowledges the steer. Null when nothing follows the row yet. */
+export function afterLastCorrection(response: null | PendingVoiceResponse): null | PendingVoiceResponse {
+  if (!response || response.bubbles.every(bubble => bubble.correction === response.corrections)) {
     return response
   }
 
-  const bubbles = response.bubbles.slice(cut + 1)
+  const bubbles = response.bubbles.filter(bubble => bubble.correction === response.corrections)
   const first = bubbles[0]
 
   return first ? { ...response, bubbles, id: first.id, text: bubbles.map(bubble => bubble.text).join('\n\n') } : null
@@ -78,10 +73,6 @@ export interface AsideView {
 }
 
 export class LiveVoiceCorrections {
-  /** The bubble the last steer cut off; once that reply is consumed it matches nothing. */
-  private cutId: null | string = null
-  /** A redirect not yet accepted: whatever the old turn writes meanwhile is still the abandoned answer. */
-  private steering: null | { at: number; firstSeen: Map<string, number>; known: Set<string> } = null
   /** Hermes' result was handed to the voice and it has not finished saying it yet. */
   private resultAiring = false
   private resultEndedAt = 0
@@ -90,57 +81,9 @@ export class LiveVoiceCorrections {
   /** Bumped by every user transcript fragment: newer speech makes a pending aside judgement stale. */
   private heard = 0
 
-  get steerPending(): boolean {
-    return this.steering !== null
-  }
-
-  /** What of `response` may be voiced: nothing while a redirect is pending, else what follows the cut. */
+  /** What of `response` may be voiced: what answers the last spoken correction (afterLastCorrection). */
   speakable(response: null | PendingVoiceResponse): null | PendingVoiceResponse {
-    return afterSteerCut(response, this.cutId)
-  }
-
-  /** A steer was sent: the reply streaming now (its bubble, whatever it still gains, and everything
-   *  above it) is the interrupted one. */
-  steerSent(response: null | PendingVoiceResponse, now: number): void {
-    const last = response?.bubbles.at(-1)?.id ?? null
-    this.cutId = last ?? this.cutId
-    this.steering = { at: now, firstSeen: new Map(), known: new Set(this.ids(response)) }
-  }
-
-  /** While a redirect is pending: note when each new bubble first shows. */
-  observe(response: null | PendingVoiceResponse, now: number): void {
-    const steering = this.steering
-
-    if (!steering) {
-      return
-    }
-
-    for (const id of this.ids(response)) {
-      if (!steering.known.has(id) && !steering.firstSeen.has(id)) {
-        steering.firstSeen.set(id, now)
-      }
-    }
-  }
-
-  /** The redirect was answered. Accepted, the cut stays on the interrupted reply, extended only over
-   *  bubbles the old direction wrote as the redirect landed: a redirected answer that showed before
-   *  the acknowledgement is voiced. */
-  steerSettled(accepted: boolean, response: null | PendingVoiceResponse, now: number): void {
-    const steering = this.steering
-    this.observe(response, now)
-    this.steering = null
-
-    if (!accepted || !steering) {
-      return
-    }
-
-    const oldWords = [...steering.firstSeen].filter(([, seenAt]) => seenAt - steering.at <= OLD_WORDS_GRACE_MS)
-    this.cutId = oldWords.at(-1)?.[0] ?? this.cutId
-  }
-
-  /** A newer request replaced the redirect: nothing is pending any more. */
-  steerDropped(): void {
-    this.steering = null
+    return afterLastCorrection(response)
   }
 
   /** The user is heard; `continuing` when the fragment extends an utterance already under way. */
@@ -192,9 +135,5 @@ export class LiveVoiceCorrections {
     }
 
     return current() && !view.taskOpen() && PROMISED_WORK.test(reply)
-  }
-
-  private ids(response: null | PendingVoiceResponse): string[] {
-    return response?.bubbles.map(bubble => bubble.id) ?? []
   }
 }

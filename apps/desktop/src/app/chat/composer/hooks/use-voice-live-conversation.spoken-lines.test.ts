@@ -55,7 +55,13 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-type Reply = null | { bubbles: { id: string; text: string }[]; id: string; pending: boolean; text: string }
+type Reply = null | {
+  bubbles: { correction: number; id: string; text: string }[]
+  corrections: number
+  id: string
+  pending: boolean
+  text: string
+}
 
 /** A GPT-Live call driven through its handlers; `beginSpokenLine` is the composer's binding. */
 async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) {
@@ -114,7 +120,7 @@ describe('live voice spoken lines', () => {
     expect(show.mock.calls).toEqual([["On it, I'll compare the forecasts."]])
 
     // Hermes answers; the voice reads that answer out.
-    turn.reply = { bubbles: [{ id: 'a1', text: ANSWER }], id: 'a1', pending: false, text: ANSWER }
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
     hook.rerender({ busy: false })
     await wait(2_500)
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
@@ -174,7 +180,7 @@ describe('live voice spoken lines', () => {
     })
     hook.rerender({ busy: true })
     await wait(1_000)
-    turn.reply = { bubbles: [{ id: 'a1', text: ANSWER }], id: 'a1', pending: false, text: ANSWER }
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
     hook.rerender({ busy: false })
     await wait(250)
     act(() => handlers.onSpeakingChange?.(false))
@@ -205,7 +211,7 @@ describe('live voice spoken lines', () => {
     })
     hook.rerender({ busy: true })
     await wait(2_000)
-    turn.reply = { bubbles: [{ id: 'a1', text: ANSWER }], id: 'a1', pending: false, text: ANSWER }
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
     hook.rerender({ busy: false })
     await wait(4_000)
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)

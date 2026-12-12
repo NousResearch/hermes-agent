@@ -11,20 +11,27 @@ import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
 /** A reply as the chat hands it to the voice: its bubbles in order, joined on a blank line. */
 interface VoiceReply {
-  bubbles: { id: string; text: string }[]
+  bubbles: { correction: number; id: string; text: string }[]
+  corrections: number
   id: string
   pending: boolean
   text: string
 }
 
-function voiceReply(pending: boolean, ...bubbles: [id: string, text: string][]): VoiceReply {
+/** The unspoken reply as the composer's selector reads it. A bubble's third field counts the spoken
+ *  correction rows above it (a steer's row enters the chat as the steer is sent). */
+function voiceReply(pending: boolean, ...bubbles: [id: string, text: string, correction?: number][]): VoiceReply {
   return {
-    bubbles: bubbles.map(([id, text]) => ({ id, text })),
+    bubbles: bubbles.map(([id, text, correction = 0]) => ({ correction, id, text })),
+    corrections: Math.max(0, ...bubbles.map(([, , correction = 0]) => correction)),
     id: bubbles[0][0],
     pending,
     text: bubbles.map(([, text]) => text).join('\n\n')
   }
 }
+
+/** The same reply with a spoken correction row below everything in it (nothing answers it yet). */
+const belowCorrection = (reply: VoiceReply): VoiceReply => ({ ...reply, corrections: reply.corrections + 1 })
 
 // The live-voice toasts must not show machine strings — neither the wire close
 // reasons (`connection_lost`, `closed`) nor the raw `DOMException` text a denied
@@ -944,20 +951,21 @@ describe('Live voice while Hermes works', () => {
     await act(async () => {
       handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
     })
-    reply = voiceReply(false, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris'])
+    // The correction row entered the chat below the partial answer as the steer went out.
+    reply = belowCorrection(voiceReply(false, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris']))
     hook.rerender({ busy: false })
     await wait(400)
     hook.rerender({ busy: true })
     reply = voiceReply(
       true,
       ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris'],
-      ['a2', 'Rome will be 22 degrees. Lisbon is warmest']
+      ['a2', 'Rome will be 22 degrees. Lisbon is warmest', 1]
     )
     await wait(2_000)
     reply = voiceReply(
       false,
       ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris'],
-      ['a2', 'Rome will be 22 degrees. Lisbon is warmest at 24 degrees.']
+      ['a2', 'Rome will be 22 degrees. Lisbon is warmest at 24 degrees.', 1]
     )
     hook.rerender({ busy: false })
     await wait(5_000)
@@ -1008,10 +1016,12 @@ describe('Live voice while Hermes works', () => {
     act(() => {
       handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
     })
-    // The old answer keeps streaming while the redirect is in flight: it finishes its sentence.
-    reply = voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be'])
+    // The old answer keeps streaming above the correction row while the redirect is in flight.
+    reply = belowCorrection(voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be']))
     await wait(400)
-    reply = voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be 15 degrees.'])
+    reply = belowCorrection(
+      voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be 15 degrees.'])
+    )
     await wait(400)
     // Accepted: the seal flushes the old bubble and the corrected answer streams below it.
     await act(async () => {
@@ -1020,7 +1030,7 @@ describe('Live voice while Hermes works', () => {
     reply = voiceReply(
       false,
       ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be 15 degrees. And'],
-      ['a2', 'Rome will be 22 degrees.']
+      ['a2', 'Rome will be 22 degrees.', 1]
     )
     hook.rerender({ busy: false })
     await wait(5_000)
@@ -1032,7 +1042,7 @@ describe('Live voice while Hermes works', () => {
     expect(said.join(' ')).not.toContain('And')
   })
 
-  it('a steer before the answer says anything still cuts the old words that land while the redirect is pending', async () => {
+  it('a steer before the answer says anything still cuts the old words its stream writes above the correction', async () => {
     let accept: (accepted: boolean) => void = () => {}
     let reply: null | VoiceReply = null
     const hook = renderHook(({ busy }) =>
@@ -1068,13 +1078,14 @@ describe('Live voice while Hermes works', () => {
     act(() => {
       handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
     })
-    // The old turn's first words arrive while the redirect is in flight, below the correction.
-    reply = voiceReply(true, ['a1', 'Paris will be 15 degrees.'])
+    // The old turn's first words arrive while the redirect is in flight, in the bubble its stream
+    // had open: above the correction row.
+    reply = belowCorrection(voiceReply(true, ['a1', 'Paris will be 15 degrees.']))
     await wait(2_000)
     await act(async () => {
       accept(true)
     })
-    reply = voiceReply(false, ['a1', 'Paris will be 15 degrees.'], ['a2', 'Rome will be 22 degrees.'])
+    reply = voiceReply(false, ['a1', 'Paris will be 15 degrees.'], ['a2', 'Rome will be 22 degrees.', 1])
     hook.rerender({ busy: false })
     await wait(5_000)
 
@@ -1123,14 +1134,15 @@ describe('Live voice while Hermes works', () => {
     act(() => {
       handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
     })
-    // The redirect took effect and its answer streams in before the acknowledgement arrives.
-    await wait(2_000)
-    reply = voiceReply(true, ...old, ['a2', 'Rome will be 22 degrees.'])
-    await wait(1_000)
+    // The redirect took effect and its answer shows 800 ms later, below the correction row; the
+    // acknowledgement takes 2 s (review repro: elapsed time since the steer silenced this answer).
+    await wait(800)
+    reply = voiceReply(true, ...old, ['a2', 'Rome will be 22 degrees.', 1])
+    await wait(1_200)
     await act(async () => {
       accept(true)
     })
-    reply = voiceReply(false, ...old, ['a2', 'Rome will be 22 degrees.'])
+    reply = voiceReply(false, ...old, ['a2', 'Rome will be 22 degrees.', 1])
     hook.rerender({ busy: false })
     await wait(6_000)
 
@@ -1416,6 +1428,68 @@ describe('Live voice while Hermes works', () => {
 
     expect(answer).toHaveBeenCalledOnce()
     expect(answer).toHaveBeenCalledWith(prompt, 'The second one.')
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['the card settle claims it first', 1_500],
+    ['the aside claims it first', 1_400]
+  ])('"the second one" kept to itself answers the card and is never also sent as a steer (%s)', async (_, asideAt) => {
+    const prompt = {
+      choices: ['Book the 7 pm table', 'Book the 8 pm table'],
+      key: 'clarify:r1:q1',
+      kind: 'clarify' as const,
+      question: 'Which table should I book?',
+      sessionId: 's1'
+    }
+    let pending: null | typeof prompt = null
+    const answer = vi.fn(async () => {
+      pending = null
+
+      return true
+    })
+    const onAside = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => [],
+        voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    act(() => {
+      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'book me a table at Nopa' }], {
+        utterance: 1
+      })
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    pending = prompt
+    await wait(3_000)
+
+    // GPT-Live keeps it to itself: the transport settles it as an aside of utterance 2.
+    const said = { endMs: 2, speaker: 'user' as const, startMs: 1, text: 'The second one.', utterance: 2 }
+    act(() => handlers.onTranscript?.(said))
+    await wait(asideAt)
+    act(() => {
+      void handlers.onDelegation('d1', [said], { action: 'aside', request: 'The second one.', utterance: 2 })
+    })
+    await wait(6_000)
+
+    expect(answer).toHaveBeenCalledOnce()
+    expect(onAside).not.toHaveBeenCalled()
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 })

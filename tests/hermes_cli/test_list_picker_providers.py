@@ -277,7 +277,7 @@ def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
 def test_non_blocking_listing_makes_no_models_dev_network_fetch(monkeypatch, tmp_path):
     """``non_blocking_catalogs=True`` must read models.dev from cache only, never calling
     ``_fetch_models_dev_from_network`` even when the models.dev disk cache is empty."""
-    import agent.models_dev as models_dev
+    from agent import models_dev
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")

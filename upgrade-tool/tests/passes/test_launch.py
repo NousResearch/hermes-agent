@@ -321,8 +321,10 @@ def test_scheduler_needs_execution_ledger(tmp_path, check, target, sql, marker, 
 
     def call(homes):
         home = homes[0]
-        assert scheduler_start_established(home, target, homes=homes) is expected
+        assert scheduler_start_established(home, target, homes=homes) is None
         assert scheduler_launch_home(home, target, homes=homes) is None  # ledger cannot identify the process
+        desktop = LaunchFacts(gateway_ticker=False, desktop_home='root')
+        assert scheduler_start_established(home, target, homes=homes, facts=desktop) is expected
         off = LaunchFacts(gateway_ticker=False, desktop_home=False)
         assert scheduler_start_established(home, target, homes=homes, facts=off) is (
             None if expected is None else False
@@ -340,7 +342,8 @@ def test_incident_only_ledger_has_release_boundary(tmp_path, check, target, tick
     expected = True if ticker and target != '0.20.5' else None
 
     def call(homes):
-        assert scheduler_start_established(homes[0], target, homes=homes) is expected
+        facts = LaunchFacts(gateway_ticker=False, desktop_home='root')
+        assert scheduler_start_established(homes[0], target, homes=homes, facts=facts) is expected
 
     check(call)
 
@@ -358,7 +361,8 @@ def test_scheduler_excludes_non_live_named_home(tmp_path, check, marker, before,
 
     def call(homes):
         home = homes[-1]
-        assert scheduler_start_established(home, before, homes=homes) is True
+        facts = LaunchFacts(gateway_ticker=False, desktop_home='profile:worker')
+        assert scheduler_start_established(home, before, homes=homes, facts=facts) is True
         for target in (after, '1.0.2'):
             assert scheduler_start_established(home, target, homes=homes) is False
             assert scheduler_launch_home(home, target, homes=homes) is None
@@ -561,6 +565,361 @@ def test_only_s6_selector_can_veto_from_desired_stop(tmp_path, check, target):
             assert gateway_start_established(homes[0], target, homes=homes, facts=facts) is expected
 
     check(call)
+
+
+@pytest.mark.parametrize('target', ['0.20.1', '0.22.2', '0.22.1', '1.0.2'])
+@pytest.mark.parametrize('selection', [frozenset(), frozenset({'root'}), frozenset({'profile:worker'})])
+def test_independent_selection_and_named_guard_edge(tmp_path, check, target, selection):
+    named = tmp_path / 'profiles/worker'
+    _sql(named, OBLIGATIONS)
+    _file(named, 'config.yaml', b'multiplex_profiles: true')
+    expected = None
+    if 'profile:worker' in selection:
+        expected = target in ('0.20.1', '0.22.2')
+
+    def call(homes):
+        facts = LaunchFacts(independent_homes=selection)
+        assert gateway_start_established(homes[-1], target, homes=homes, facts=facts) is expected
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', ['0.20.1', '0.21.3', '0.21.4', '1.0.2'])
+@pytest.mark.parametrize('supervised', [None, False, True])
+def test_supervised_selection_at_fold_edge(tmp_path, check, target, supervised):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'stopped'})
+    _file(tmp_path, 'profiles/worker/SOUL.md', b'identity')
+    _status(tmp_path / 'profiles/worker', {'desired_state': 'running'})
+    facts = replace(S6, supervised=supervised)
+    expected = None if supervised is not True else target in ('0.21.4', '1.0.2')
+    check(lambda homes: _check_fact_answers(homes, target, facts, expected))
+
+
+def _check_fact_answers(homes, target, facts, gateway):
+    assert gateway_start_established(homes[0], target, homes=homes, facts=facts) is gateway
+
+
+@pytest.mark.parametrize('target', ['0.23.1', '0.23.2', '1.0.2'])
+@pytest.mark.parametrize('foreground', [None, False, 'root', 'profile:worker'])
+def test_foreground_owner_values_at_cutover(tmp_path, check, target, foreground):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'running'})
+    _file(tmp_path, 'profiles/worker/SOUL.md', b'identity')
+    facts = replace(S6, foreground_home=foreground)
+    expected = True if target == '0.23.1' or foreground in (False, 'root') else (
+        None if foreground is None else False
+    )
+    check(lambda homes: _check_fact_answers(homes, target, facts, expected))
+
+
+@pytest.mark.parametrize('target', ['0.21.3', '0.21.4', '1.0.2'])
+@pytest.mark.parametrize('blocked', [None, False, True])
+def test_implicit_preflight_values_at_cutover(tmp_path, check, target, blocked):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'profiles/worker/SOUL.md', b'identity')
+
+    def call(homes):
+        selected = homes[0] if blocked is False and target != '0.21.3' else None
+        facts = LaunchFacts(implicit_blocked=blocked)
+        assert gateway_launch_home(homes[-1], target, homes=homes, facts=facts) is selected
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', ['0.20.1', '0.20.2', '0.23.6', '1.0.0', '1.0.2'])
+@pytest.mark.parametrize('ticker', [None, False, True])
+def test_gateway_ticker_fact_values_at_ledger_and_sessions_edges(tmp_path, check, target, ticker):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    named = tmp_path / 'profiles/worker'
+    _file(named, 'SOUL.md', b'identity')
+    _sql(named, EXECUTIONS, 'cron/executions.db')
+    _file(named, 'cron/ticker_heartbeat', b'1700000000')
+
+    def call(homes):
+        facts = LaunchFacts(gateway_ticker=ticker, desktop_home=False)
+        selected = homes[0] if ticker is True and target != '0.20.1' else None
+        assert scheduler_launch_home(homes[-1], target, homes=homes, facts=facts) is selected
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', ['0.20.5', '0.20.6', '0.21.2', '0.21.3', '0.21.4', '0.21.5', '1.0.2'])
+@pytest.mark.parametrize('desktop', [None, False, 'root', 'profile:worker'])
+def test_desktop_owner_values_at_fleet_and_ownership_edges(tmp_path, check, target, desktop):
+    named = tmp_path / 'profiles/worker'
+    _file(named, 'SOUL.md', b'identity')
+    _sql(named, EXECUTIONS, 'cron/executions.db')
+    _file(named, 'cron/ticker_heartbeat', b'1700000000')
+
+    def call(homes):
+        facts = LaunchFacts(gateway_ticker=False, desktop_home=desktop)
+        expected = None
+        if desktop == 'profile:worker':
+            expected = homes[-1]
+        if desktop == 'root' and target != '0.20.5':
+            expected = homes[0]
+        assert scheduler_launch_home(homes[-1], target, homes=homes, facts=facts) is expected
+
+    check(call)
+
+
+def _named(tmp_path):
+    named = tmp_path / 'profiles/worker'
+    _file(named, 'SOUL.md', b'identity')
+    return named
+
+
+@pytest.mark.parametrize('layout', ['directory', 'schema', 'traversal', 'origin'])
+def test_mutation_malformed_gateway_evidence(tmp_path, check, layout):
+    if layout == 'directory':
+        (tmp_path / 'state.db').mkdir()
+        _mirror(tmp_path, {'key': ROUTE})
+    elif layout == 'schema':
+        _sql(tmp_path, OBLIGATIONS)
+        _sql(tmp_path, 'PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=\'CREATE TABLE x(\';')
+    elif layout == 'traversal':
+        _mirror(tmp_path, {'key': {**ROUTE, 'session_id': '..'}})
+    else:
+        _mirror(tmp_path, {'key': {**ROUTE, 'origin': {'platform': 'local'}}})
+    _expect_gateway(check, '1.0.2', None, None)
+
+
+def test_mutation_named_slot_without_soul(tmp_path, check):
+    named = tmp_path / 'profiles/worker'
+    _sql(named, OBLIGATIONS)
+    _status(named, {'desired_state': 'running'})
+    _file(named, 'config.yaml', b'gateway: {standalone: true}')
+    check(lambda homes: _check_named_gateway(homes, '1.0.2', S6, False))
+
+
+def _check_named_gateway(homes, target, facts, expected):
+    assert gateway_start_established(homes[-1], target, homes=homes, facts=facts) is expected
+    assert gateway_launch_home(homes[-1], target, homes=homes, facts=facts) is None
+
+
+@pytest.mark.parametrize('port', [b'65536', b'true'])
+def test_mutation_listener_port_bounds(tmp_path, check, port):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'gateway: {api_port: ' + port + b'}')
+    _expect_gateway(check, '1.0.2', False, None)
+
+
+@pytest.mark.parametrize(('setting', 'expected'), [('true', True), ('false', False)])
+def test_mutation_competing_or_unresolved_gateway_owner(tmp_path, check, setting, expected):
+    _sql(tmp_path, OBLIGATIONS)
+    named = _named(tmp_path)
+    (named / 'state.db').symlink_to(tmp_path / 'state.db')
+    _file(tmp_path, 'config.yaml', f'multiplex_profiles: {setting}'.encode())
+    facts = LaunchFacts(independent_homes=frozenset({'profile:worker'}))
+
+    def call(homes):
+        _check_named_gateway(homes, '1.0.2', facts, None)
+        if expected:
+            assert gateway_launch_home(homes[-1], '1.0.2', homes=homes) is homes[0]
+
+    check(call)
+
+
+def test_mutation_scheduler_uncertain_competing_owner(tmp_path, check):
+    _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000')
+    facts = LaunchFacts(desktop_home='root')
+
+    def call(homes):
+        assert scheduler_launch_home(homes[0], '1.0.2', homes=homes, facts=facts) is None
+
+    check(call)
+
+
+@pytest.mark.parametrize(('target', 'mode'), [
+    ('1.0.2', 'off'), ('0.20.1', 'maybe'), ('0.20.1', 'unresolved'), ('0.21.4', 'ghost'),
+])
+def test_mutation_unestablished_mux_roster(tmp_path, check, target, mode):
+    _sql(tmp_path, OBLIGATIONS)
+    if mode == 'ghost':
+        _file(tmp_path, 'profiles/worker/cron/jobs.json', b'{}')
+    else:
+        _named(tmp_path)
+    val = 'true' if mode in ('ghost', 'unresolved') else f'"{mode}"'
+    _file(tmp_path, 'config.yaml', f'multiplex_profiles: {val}'.encode())
+    if mode == 'unresolved':
+        _file(tmp_path, '.env', b'GATEWAY_MULTIPLEX_PROFILES=${NOPE}\n')
+    _expect_gateway(check, target, None, None)
+
+
+def test_mutation_reserved_default_not_a_served_profile(tmp_path, check):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    _file(tmp_path, 'profiles/default/SOUL.md', b'identity')
+    _expect_gateway(check, '1.0.2', False, None)
+
+
+def test_mutation_run_elsewhere_alias(tmp_path, check):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    named = _named(tmp_path)
+    (named.parent / 'alias').symlink_to(named, target_is_directory=True)
+    _file(tmp_path, 'profiles_run_elsewhere/alias.json', b'{}')
+    _expect_gateway(check, '1.0.2', False, None)
+
+
+def test_mutation_string_false_is_not_standalone(tmp_path, check):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    _file(_named(tmp_path), 'config.yaml', b'gateway: {standalone: "false"}')
+    _expect_gateway(check, '1.0.2', False, 0)
+
+
+def test_mutation_desktop_fleet_minimum_is_one_at_0213(tmp_path, check):
+    _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000')
+    _file(tmp_path, 'profiles/BadName/SOUL.md', b'identity')
+    facts = LaunchFacts(gateway_ticker=False, desktop_home='profile:BadName')
+
+    def call(homes):
+        for target, selected in [('0.21.2', None), ('0.21.3', homes[-1])]:
+            assert scheduler_launch_home(homes[0], target, homes=homes, facts=facts) is selected
+
+    check(call)
+
+
+def test_mutation_managed_gateway_mapping_ignores_list(tmp_path, check):
+    _sql(tmp_path, OBLIGATIONS)
+    _named(tmp_path)
+    _file(tmp_path, 'config.yaml', b'gateway: [1]')
+    machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, lambda: '0' * 32,
+                      1000, 'test', lambda _: 'ext4', (3, 53), True, True,
+                      managed_file=lambda name: b'gateway: {a: 1}' if name == 'config.yaml' else None)
+
+    def call(homes):
+        assert gateway_launch_home(homes[-1], '1.0.2', homes=homes, machine=machine) is None
+
+    check(call)
+
+
+@pytest.mark.parametrize('unreadable', ['directory', 'config'])
+def test_mutation_fold_uncertain_running_child_is_not_veto(tmp_path, unreadable):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'stopped'})
+    named = _named(tmp_path)
+    _status(named, {'desired_state': 'running'})
+    _file(named, 'config.yaml', b'gateway: {standalone: false}')
+    with readonly_views(discover(tmp_path)) as homes:
+        path = named if unreadable == 'directory' else named / unreadable.replace('config', 'config.yaml')
+        path.chmod(0)
+        try:
+            assert gateway_start_established(homes[0], '1.0.2', homes=homes, facts=S6) is None
+        finally:
+            path.chmod(0o700 if unreadable == 'directory' else 0o600)
+
+
+def test_mutation_named_raw_and_typed_mux_disagree(tmp_path, check):
+    named = _named(tmp_path)
+    _sql(named, OBLIGATIONS)
+    _file(named, 'config.yaml', b'multiplex_profiles: null\ngateway: {multiplex_profiles: true}')
+    facts = LaunchFacts(independent_homes=frozenset({'profile:worker'}))
+    check(lambda homes: _check_named_gateway(homes, '1.0.2', facts, None))
+
+
+@pytest.mark.parametrize(('marker', 'contents', 'before', 'after'), [
+    ('ticker_heartbeat', b'1700000000 123', None, True),
+    ('ticker_heartbeat', b'1700000000 0', None, None),
+    ('ticker_heartbeat', b'1700000000 x', None, None),
+    ('ticker_heartbeat', b'-1', None, None),
+    ('ticker_heartbeat', b'inf', None, None),
+    ('ticker_last_error', b'1700000000\n', None, None),
+    ('ticker_last_success', b'1700000000 123', None, None),
+])
+def test_mutation_ticker_marker_format(tmp_path, check, marker, contents, before, after):
+    _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
+    _file(tmp_path, 'cron/' + marker, contents)
+
+    def call(homes):
+        facts = LaunchFacts(gateway_ticker=False, desktop_home='root')
+        for target, expected in [('0.21.5', before), ('0.21.6', after)]:
+            assert scheduler_start_established(homes[0], target, homes=homes, facts=facts) is expected
+
+    check(call)
+
+
+def test_resolve_launch_scope_reuses_immutable_answers_without_more_reads(tmp_path, check, monkeypatch):
+    from hermes_upgrade.passes.launch import resolve_launch_scope
+
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    _named(tmp_path)
+
+    def no_reads(*args, **kwargs):
+        pytest.fail('answering from a resolved scope must not read the home')
+
+    def call(homes):
+        root, named = homes
+        scope = resolve_launch_scope(tuple(reversed(homes)), '1.0.2')
+        with monkeypatch.context() as patch:
+            patch.setattr(View, 'info', no_reads)
+            patch.setattr(View, 'store_reader', no_reads)
+            assert scope.gateway_start_established(root) is True
+            assert scope.gateway_start_established(named) is False
+            assert scope.gateway_launch_home(named) is root
+            assert scope.scheduler_start_established(named) is None
+            assert scope.scheduler_launch_home(named) is None
+            assert scope.gateway_launch_home(named) is root
+        with pytest.raises(AttributeError):
+            scope.answers = {}
+        with pytest.raises(ValueError, match='complete installation'):
+            resolve_launch_scope((root,), '1.0.2')
+
+    check(call)
+
+
+@pytest.mark.parametrize(('target', 'expected'), [('0.21.3', False), ('0.21.4', None), ('1.0.2', None)])
+def test_gateway_cron_roster_is_not_adapter_roster_after_cutover(tmp_path, check, target, expected):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'running'})
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: false')
+    named = _named(tmp_path)
+    _sql(named, EXECUTIONS, 'cron/executions.db')
+    _file(named, 'cron/ticker_heartbeat', b'1700000000')
+    _status(named, {'desired_state': 'stopped'})
+    facts = replace(S6, gateway_ticker=True, desktop_home=False, implicit_blocked=True)
+
+    def call(homes):
+        assert gateway_launch_home(homes[-1], target, homes=homes, facts=facts) is None
+        assert scheduler_start_established(homes[-1], target, homes=homes, facts=facts) is expected
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', ['0.23.3', '0.23.4', '1.0.0', '1.0.2'])
+def test_scheduler_history_does_not_establish_next_owner(tmp_path, check, target):
+    _sql(tmp_path, OBLIGATIONS)
+    _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
+    _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000')
+    _file(tmp_path, 'cron/jobs.json', b'{"jobs":[]}')
+    _file(tmp_path, 'config.yaml', b'cron: {enabled: false}\n')  # not a tagged ticker switch
+    _file(tmp_path, '.env', b'HERMES_CRON_TIMEOUT=0\n')
+
+    def call(homes):
+        home = homes[0]
+        for facts, expected in (
+            (LaunchFacts(), None),
+            (LaunchFacts(gateway_ticker=False), None),
+            (LaunchFacts(gateway_ticker=False, desktop_home=False), False),
+            (LaunchFacts(gateway_ticker=True, desktop_home=False), True),
+            (LaunchFacts(gateway_ticker=False, desktop_home='root'), True),
+        ):
+            assert scheduler_start_established(home, target, homes=homes, facts=facts) is expected
+
+    check(call)
+    _file(tmp_path, 'profiles_run_elsewhere/default.json', b'{}')
+
+    def elsewhere(homes):
+        expected = None if target == '0.23.3' else False
+        assert scheduler_start_established(homes[0], target, homes=homes) is expected
+
+    check(elsewhere)
 
 
 @pytest.mark.parametrize('target', TARGETS)

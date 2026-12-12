@@ -174,11 +174,12 @@ Cutover in data order | Before | At
 import json
 import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum, auto
 from math import isfinite
+from types import MappingProxyType
 from typing import Literal
 
 from hermes_upgrade import RELEASES
@@ -188,8 +189,8 @@ from hermes_upgrade.lib.writers import config as yaml_config
 from hermes_upgrade.passes.machine import Machine
 
 __all__ = [
-    'LaunchFacts', 'gateway_launch_home', 'gateway_start_established',
-    'scheduler_launch_home', 'scheduler_start_established',
+    'LaunchFacts', 'LaunchScope', 'gateway_launch_home', 'gateway_start_established',
+    'resolve_launch_scope', 'scheduler_launch_home', 'scheduler_start_established',
 ]
 
 class _Input(Enum):
@@ -556,11 +557,11 @@ def _mux_enabled(settings, target, root, homes, facts):
     return None
 
 
-def _served_by_root(home, target, root, homes, machine, facts):
+def _served_by_root(home, target, root, route):
     member = _roster_member(home, root, target)
     if member is not True:
         return member
-    settings = _mux_settings(root, target, machine)
+    settings, enabled = route
     if not _since(target, '0.21.3') and settings is not _UNKNOWN:
         _, allow = settings
         if isinstance(allow, envfile.EnvUnknown):
@@ -571,7 +572,7 @@ def _served_by_root(home, target, root, homes, machine, facts):
             names = {s.strip().lower() for s in entries if isinstance(s, str)} - _ALLOW_RESERVED
             if home.profile not in names:
                 return False
-    return _mux_enabled(settings, target, root, homes, facts)
+    return enabled
 
 
 def _intent(home: HomeView, target: str):
@@ -747,19 +748,16 @@ def _gateway_local(home, target, homes, root, machine, facts):
     return True if _gateway_surface(home, target) is True else None
 
 
-def _gateway_resolution(home, target, homes, machine, facts) -> tuple[bool | None, HomeView | None]:
-    homes = _installation(home, homes)
-    root = next((h for h in homes if h.is_root), None)
-    local = _gateway_local(home, target, homes, root, machine, facts)
+def _gateway_resolution(home, target, prepared) -> tuple[bool | None, HomeView | None]:
+    root, hidden, locals_, route = prepared
+    local, root_local = locals_[home.id], locals_[root.id]
     if home.is_root:
         return local, home if local is True else None
-    if root is None:
-        return local, home if local is True else None
-    if _profile_roster_hidden(root):
+    if hidden:
         return (False if local is False else None), None
-    if _gateway_local(root, target, homes, root, machine, facts) is not True:
+    if root_local is not True:
         return local, home if local is True else None
-    served = _served_by_root(home, target, root, homes, machine, facts)
+    served = _served_by_root(home, target, root, route)
     if served is True:
         # Conflicting positive selectors require actual reservation/owner evidence.
         return (None, None) if local is True else (False, root)
@@ -777,7 +775,7 @@ def gateway_start_established(
     Do not use a False finding for a named profile as evidence that no gateway serves it.
     Supply the installation's views for topology and supervised slot decisions. None never permits writes.
     """
-    return _gateway_resolution(home, target, homes, machine, facts)[0]
+    return _scope_for(home, target, homes, machine, facts).gateway_start_established(home)
 
 
 def gateway_launch_home(
@@ -785,7 +783,7 @@ def gateway_launch_home(
     facts: LaunchFacts = _DEFAULT,
 ) -> HomeView | None:
     """Return the selected process's view for home (possibly root), or None if none is proved."""
-    return _gateway_resolution(home, target, homes, machine, facts)[1]
+    return _scope_for(home, target, homes, machine, facts).gateway_launch_home(home)
 
 
 def _execution_ledger(home: HomeView, target: str) -> bool:
@@ -820,11 +818,11 @@ def _ticker_marker(home: HomeView, name: str, target: str) -> bool:
     return isfinite(epoch) and epoch > 0
 
 
-def _scheduler_proof(home: HomeView, target: str, homes: Sequence[HomeView]) -> bool | None:
+def _scheduler_proof(home: HomeView, target: str, root: HomeView) -> bool | None:
+    elsewhere = _elsewhere(home, root, target)
+    if elsewhere is not False:
+        return _not(elsewhere)
     if not home.is_root:
-        root = next((h for h in homes if h.is_root), None)
-        if root is None:
-            return None
         live = _named_eligible(home, root, target)
         if live is not True:
             return live
@@ -843,46 +841,37 @@ def scheduler_start_established(
     """True for a represented scheduler-owning boot reaching this home's existing ledger.
 
     Listing and manual runs can create a ledger; require a marker written by a ticker owner.
-    Even the marker does not identify the process home or prove a successful tick.
+    A marker proves a historical run, not the next one; a current owner must also be established.
     """
-    proof = _scheduler_proof(home, target, _installation(home, homes))
-    if proof is not True:
-        return proof
-    if facts.gateway_ticker is None or facts.desktop_home is None:
-        return True
-    candidates, uncertain = _scheduler_candidates(home, target, homes, machine, facts)
-    return True if candidates else None if uncertain else False
+    return _scope_for(home, target, homes, machine, facts).scheduler_start_established(home)
 
 
-def _desktop_serves(home, desktop, root, target, homes):
+def _desktop_serves(home, desktop, target, fleet):
     if not _since(target, '0.20.6'):
         return home.id == desktop.id
-    if root is None or _profile_roster_hidden(root):
+    if fleet is None:
         return None
-    roster = [_roster_member(h, root, target) for h in homes]
-    minimum = 1 if _since(target, '0.21.3') else 2
-    if roster.count(True) >= minimum:
-        return _roster_member(home, root, target)
-    if sum(x is not False for x in roster) < minimum:
-        return home.id == desktop.id
-    return None
+    members, enabled = fleet
+    return members[home.id] if enabled is True else home.id == desktop.id if enabled is False else None
 
 
-def _scheduler_candidates(home, target, homes, machine, facts) -> tuple[dict[str, HomeView], bool]:
-    homes = _installation(home, homes)
-    root = next((h for h in homes if h.is_root), None)
+def _scheduler_candidates(home, target, facts, prepared) -> tuple[dict[str, HomeView], bool]:
+    desktop, gateways, fleet, root, root_members = prepared
     candidates = {}
     uncertain = facts.gateway_ticker is None or facts.desktop_home is None
     if facts.gateway_ticker is True:
-        start, launch = _gateway_resolution(home, target, homes, machine, facts)
+        start, launch = gateways[home.id]
         if launch is not None:
             if _since(target, '0.20.2') or launch.id == home.id:
                 candidates[launch.id] = launch
         elif start is None:
             uncertain = True
+        # The later ticker roster is broader than adapter mux, but reservations are not stored proof.
+        if (launch is None and _since(target, '0.21.4') and not home.is_root
+                and gateways[root.id][0] is not False and root_members.get(home.id) is not False):
+            uncertain = True
     if isinstance(facts.desktop_home, str):
-        desktop = next((h for h in homes if h.id == facts.desktop_home), None)
-        serves = _desktop_serves(home, desktop, root, target, homes) if desktop is not None else None
+        serves = _desktop_serves(home, desktop, target, fleet) if desktop is not None else None
         if serves is True and desktop is not None:
             candidates[desktop.id] = desktop
         elif serves is None:
@@ -900,7 +889,92 @@ def scheduler_launch_home(
     tagged ticker selection facts when known; they are not implied by gateway startup or by jobs.
     If both processes live over the same physical home the placement, not the process, is settled.
     """
-    if _scheduler_proof(home, target, _installation(home, homes)) is not True:
+    return _scope_for(home, target, homes, machine, facts).scheduler_launch_home(home)
+
+
+type _Gateway = tuple[bool | None, HomeView | None]
+type _Answers = tuple[HomeView, _Gateway, _Gateway]
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchScope:
+    """Immutable snapshot of launch answers for one visible installation and target."""
+
+    _answers: Mapping[str, _Answers]
+
+    def _for(self, home: HomeView) -> _Answers:
+        row = self._answers.get(home.id)
+        if row is None or row[0] is not home:
+            raise ValueError('launch scope requires the complete installation, including the requested view')
+        return row
+
+    def gateway_start_established(self, home: HomeView) -> bool | None:
+        return self._for(home)[1][0]
+
+    def gateway_launch_home(self, home: HomeView) -> HomeView | None:
+        return self._for(home)[1][1]
+
+    def scheduler_start_established(self, home: HomeView) -> bool | None:
+        return self._for(home)[2][0]
+
+    def scheduler_launch_home(self, home: HomeView) -> HomeView | None:
+        return self._for(home)[2][1]
+
+
+def _fleet(root, homes, target, desktop, hidden):
+    if desktop is None or not _since(target, '0.20.6'):
         return None
-    candidates, uncertain = _scheduler_candidates(home, target, homes, machine, facts)
-    return next(iter(candidates.values())) if not uncertain and len(candidates) == 1 else None
+    if hidden:
+        return {}, None
+    members = {h.id: _roster_member(h, root, target) for h in homes}
+    minimum = 1 if _since(target, '0.21.3') else 2
+    if sum(v is True for v in members.values()) >= minimum:
+        enabled = True
+    elif sum(v is not False for v in members.values()) < minimum:
+        enabled = False
+    else:
+        enabled = None
+    return members, enabled
+
+
+def _scheduler_pair(home, target, facts, prepared, proof) -> _Gateway:
+    if proof is not True:
+        return proof, None
+    candidates, uncertain = _scheduler_candidates(home, target, facts, prepared)
+    answer = True if candidates else None if uncertain else False
+    return answer, next(iter(candidates.values())) if not uncertain and len(candidates) == 1 else None
+
+
+def resolve_launch_scope(
+    homes: Sequence[HomeView], target: str, *, machine: Machine | None = None, facts: LaunchFacts = _DEFAULT,
+) -> LaunchScope:
+    """Read the complete installation once; reuse the result until the staged data changes."""
+    root = next((h for h in homes if h.is_root), None)
+    if root is None:
+        raise ValueError('launch scope requires the complete installation, including the root view')
+    homes = _installation(root, homes)
+    hidden = _profile_roster_hidden(root)
+    locals_ = {h.id: _gateway_local(h, target, homes, root, machine, facts) for h in homes}
+    route = None
+    if not hidden and locals_[root.id] is True and len(homes) > 1:
+        settings = _mux_settings(root, target, machine)
+        route = settings, _mux_enabled(settings, target, root, homes, facts)
+    gateway_context = root, hidden, locals_, route
+    gateways = {h.id: _gateway_resolution(h, target, gateway_context) for h in homes}
+    proofs = {h.id: _scheduler_proof(h, target, root) for h in homes}
+    desktop = next((h for h in homes if h.id == facts.desktop_home), None)
+    fleet = _fleet(root, homes, target, desktop, hidden) if any(v is True for v in proofs.values()) else None
+    root_members = {}
+    if facts.gateway_ticker is True and not hidden and _since(target, '0.21.4'):
+        root_members = {h.id: _roster_member(h, root, target) for h in homes if not h.is_root}
+    scheduler_context = desktop, gateways, fleet, root, root_members
+    return LaunchScope(MappingProxyType({
+        h.id: (h, gateways[h.id], _scheduler_pair(h, target, facts, scheduler_context, proofs[h.id]))
+        for h in homes
+    }))
+
+
+def _scope_for(home, target, homes, machine, facts) -> LaunchScope:
+    if not any(h is home for h in homes):
+        raise ValueError('launch scope requires the complete installation, including the requested view')
+    return resolve_launch_scope(homes, target, machine=machine, facts=facts)

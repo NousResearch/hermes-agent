@@ -1,0 +1,18 @@
+name: prompt-library
+title: "Prompt Library"
+repo: https://github.com/wren4e/hermes-prompt-library
+sha: 3cbc3fbca6f1cf6ad80ca693b948213ee539f052
+description: "Prompt library for Hermes Desktop: folders, pins, copy or insert into the composer."
+maintainer: wren4e
+tier: community
+category: desktop
+version: "0.1.0"
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/wren4e/hermes-prompt-library/3cbc3fbca6f1cf6ad80ca693b948213ee539f052/docs/screenshot-home.png
+  - https://raw.githubusercontent.com/wren4e/hermes-prompt-library/3cbc3fbca6f1cf6ad80ca693b948213ee539f052/docs/screenshot-folder.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

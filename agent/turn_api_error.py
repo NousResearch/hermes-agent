@@ -20,8 +20,9 @@ from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, cla
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
+from agent.turn_interrupt_exit import end_turn_on_interrupt
 from agent.turn_recovery import (
-    abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
+    compute_error_backoff, free_tier_cooldown_ends_turn,
     interruptible_backoff_sleep, log_api_error_attempt,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
@@ -170,14 +171,13 @@ def handle_api_error(
     if agent._interrupt_requested:
         # Preserve a pending redirect: the user is steering, not stopping — rebuild the
         # turn from the correction instead of aborting.
-        if agent.clear_interrupt(preserve_redirect=True):
-            _retry.restart_with_redirected_messages = True
-            return _verdict("break")
-        return _verdict("return", abort_turn_on_interrupt(
-            agent, messages, conversation_history, api_call_count,
+        stopped = end_turn_on_interrupt(
+            agent, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count,
             abort_message="Interrupt detected during error handling, aborting retries.",
             interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
-        ))
+        )
+        return _verdict("break") if stopped is None else _verdict("return", stopped)
 
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,

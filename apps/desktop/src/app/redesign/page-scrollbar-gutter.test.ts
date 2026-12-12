@@ -76,7 +76,9 @@ describe('the page scrollbar gutter token', () => {
       readFileSync(resolve(SRC, sheet), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .split(';')
-        .filter(decl => /(--page-stage-scrollbar|padding[\w-]*)\s*:/.test(decl) && /--portal-page-scrollbar-size\b/.test(decl))
+        .filter(
+          decl => /(--page-stage-scrollbar|padding[\w-]*)\s*:/.test(decl) && /--portal-page-scrollbar-size\b/.test(decl)
+        )
         .map(decl => `${sheet}: ${decl.replace(/\s+/g, ' ').trim()}`)
     )
 

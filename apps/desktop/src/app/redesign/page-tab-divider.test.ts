@@ -54,7 +54,8 @@ describe('the divider under a page tab bar', () => {
 
   it('is one hairline for both bar shapes that reaches past the bar to the scroller that clips it', () => {
     const hairlines = rules(read('app/redesign/portal-page-header.css')).filter(
-      ({ body, selector }) => /::after/.test(selector) && /--portal-page-bar-divider/.test(declaration(body, 'background') ?? '')
+      ({ body, selector }) =>
+        /::after/.test(selector) && /--portal-page-bar-divider/.test(declaration(body, 'background') ?? '')
     )
 
     expect(hairlines).toHaveLength(1)

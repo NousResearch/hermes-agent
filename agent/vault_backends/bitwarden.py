@@ -29,6 +29,21 @@ _ENV_KEEP = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRo
              "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "BITWARDENCLI_APPDATA_DIR")
 
 
+def _with_assumed_scheme(uri: str) -> str:
+    """Bitwarden stores a login URI exactly as typed, and its own clients accept a bare host
+    (``mail.example.com`` or ``example.com/login``). ``normalize_origin`` requires a scheme, so
+    such an item used to bind no origin and silently vanish from the listing. Read a bare host
+    as ``https://`` — never ``http://``, so this can only bind the secure origin — and leave
+    anything that already has a scheme, or is not host-shaped, for ``normalize_origin`` to judge."""
+    value = uri.strip()
+    if not value or "://" in value:
+        return value
+    host = value.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "." not in host or any(c.isspace() for c in value):
+        return value
+    return f"https://{value}"
+
+
 class BitwardenLoginBackend(LoginBackend):
     name = "bitwarden"
     display_name = "Bitwarden"
@@ -102,7 +117,7 @@ class BitwardenLoginBackend(LoginBackend):
                 if uri.get("match") == 5:  # Bitwarden URI match "Never": not a fill target
                     continue
                 try:
-                    origin = normalize_origin(str(uri.get("uri") or ""))
+                    origin = normalize_origin(_with_assumed_scheme(str(uri.get("uri") or "")))
                 except Exception:
                     continue
                 if origin and origin not in origins:

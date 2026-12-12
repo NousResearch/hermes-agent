@@ -3,12 +3,20 @@
 import json
 from dataclasses import replace
 from itertools import permutations
+from time import perf_counter
+from tracemalloc import get_traced_memory, start, stop
 
 import pytest
 from test_pool_open import execute
 from test_review_repairs import put, view
 
+from hermes_upgrade.detect import detect
+from hermes_upgrade.engine.home import View, discover
+from hermes_upgrade.engine.txn import Context
+from hermes_upgrade.passes import plan
+from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.pool_open import BINDING, VARIANTS, _fork_holds
 
 CODEX = "openai-codex"
 
@@ -112,6 +120,86 @@ def test_raw_adoption_survives_duplicate_priority_stop(tmp_path):
     assert [row["id"] for row in view(profile)["credential_pool"]["anthropic"]] == ["duplicate"] * 2
 
 
+def test_disjoint_grant_proceeds_with_ambiguous_grant_in_same_provider(tmp_path):
+    # F6: v2026.9.21:hermes_cli/auth_oauth_grants.py:272-294,441-466.
+    root, first, second, independent = stage_graph(tmp_path, CODEX, DIVERGING + CHAIN[:1])
+    for index, path in enumerate((root, first, second, independent)):
+        doc = view(path)
+        rows = doc["credential_pool"][CODEX]
+        if index in (0, 3):
+            rows[:] = ([] if index else rows) + [
+                grant("independent", "PLACEHOLDER-G", f"PLACEHOLDER-H-{index}", 10 + index)
+            ]
+        if index in (1, 2):
+            rows[0]["id"] = "row-0"
+            rows[0]["last_refresh"] = 20
+        doc["credential_pool"][CODEX] = rows
+        put(path, doc)
+    before = [path.read_bytes() for path in (first, second)]
+    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    (owed,) = result.owed
+    assert CODEX in owed.message and "PLACEHOLDER" not in owed.message
+    assert [path.read_bytes() for path in (first, second)] == before
+    assert CODEX not in view(independent)["credential_pool"]
+    assert {row["id"]: row["last_refresh"] for row in view(root)["credential_pool"][CODEX]} == {
+        "row-0": 10, "independent": 13,
+    }
+
+
+@pytest.mark.parametrize("count", [1, 5, 20, 60, 200])
+def test_ordinary_clone_round_has_linear_cost(tmp_path, count):
+    # F2: the ordinary cloned grant matches by copied ID and cannot replace
+    # an equally fresh root (v2026.9.21:hermes_cli/auth_oauth_grants.py:272-307,441-466).
+    root, *profiles = stage_graph(tmp_path, CODEX, (("PLACEHOLDER-A", "PLACEHOLDER-B", 10),) * count)
+    for path in profiles:
+        doc = view(path)
+        doc["credential_pool"][CODEX][0]["id"] = "row-0"
+        put(path, doc)
+    before = root.stat()
+    installation = discover(tmp_path)
+    views = tuple(View(home, tmp_path, readonly=True) for home in installation.homes)
+    ctx = Context(views[0], views, "0.21.3", "0.21.4", detect(installation), lambda *_: None, None)
+    slots = plan.PLANS["0.21.4"]["pool-open"]
+    variants = [v for v in VARIANTS if any((v.routine, v.since) == (s.routine, s.since) for s in slots)]
+    registry = Registry({"0.21.4": {"pool-open": slots}}, plan.PASSES, {"pool-open": BINDING}, variants)
+    actions = [registry.resolve("0.21.4", slot) for slot in slots]
+    machine = Machine.current()
+    start()
+    try:
+        clock = perf_counter()
+        assert not _fork_holds(ctx, machine, actions)
+        elapsed = perf_counter() - clock
+        _, peak = get_traced_memory()
+    finally:
+        stop()
+    print(f"clone profiles={count} order analysis={elapsed:.3f}s peak traced bytes={peak}")
+    assert elapsed < 2 and peak < 8 * 1024 ** 2
+    if count > 5:
+        return  # Time the order analyzer, not filesystem-specific transaction fsyncs.
+    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    assert not result.owed
+    assert all(CODEX not in view(path)["credential_pool"] for path in profiles)
+    assert (root.stat().st_ino, root.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_root_typed_seed_can_change_order_outcome(tmp_path):
+    root, *profiles = stage_graph(tmp_path, CODEX, (("PLACEHOLDER-A", "PLACEHOLDER-B", 10),) * 2)
+    doc = view(root)
+    doc["credential_pool"][CODEX][0]["source"] = "device_code"
+    doc["providers"][CODEX] = {
+        "tokens": {"access_token": "PLACEHOLDER-C", "refresh_token": "PLACEHOLDER-D"},
+        "last_refresh": 20,
+    }
+    put(root, doc)
+    # v2026.9.21:agent/credential_pool.py:2719-2744,2985-3057: seeding
+    # root's device row before the profile heal destroys the shared-material match.
+    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    (owed,) = result.owed
+    assert CODEX in owed.message
+    assert all(CODEX in view(path)["credential_pool"] for path in profiles)
+    assert view(root)["credential_pool"][CODEX][0]["last_refresh"] == 20
+
+
 CHAIN = (
     ("PLACEHOLDER-A", "PLACEHOLDER-C", 20),
     ("PLACEHOLDER-D", "PLACEHOLDER-C", 30),
@@ -123,36 +211,23 @@ DIVERGING = (
 )
 
 
-def test_chain_does_not_revisit_an_earlier_profile(tmp_path):
-    root, tail, middle, first = stage_graph(tmp_path, CODEX, CHAIN[::-1])
+# Different tagged once-only orders yield scores 20, 30 and 40, so the
+# offline pass must not pick a visit order (PC-2).
+@pytest.mark.parametrize("order", list(permutations(CHAIN)))
+def test_chain_with_no_stored_visit_order_is_withheld(tmp_path, order):
+    paths = stage_graph(tmp_path, CODEX, order)
+    before = [path.read_bytes() for path in paths]
     result, _ = execute(tmp_path, "0.21.3", "0.21.4")
-    # v2026.9.21:hermes_cli/auth_oauth_grants.py:614-635 visits only the
-    # active profile against the current root; an already-open profile stays put.
-    assert not result.owed
-    assert view(root)["credential_pool"][CODEX][0]["last_refresh"] == 20
-    assert CODEX not in view(first)["credential_pool"]
-    assert all(CODEX in view(path)["credential_pool"] for path in (tail, middle))
-
-
-# With the temporary P3 order guard, exercise each actual once-only visit order.
-@pytest.mark.parametrize(
-    "order,score", tuple(zip(permutations(CHAIN), (40, 30, 20, 20, 30, 20), strict=True))
-)
-def test_chain_visits_current_root_once(tmp_path, order, score):
-    # v2026.9.21:hermes_cli/auth_oauth_grants.py:272-307,441-466,608-635:
-    # only a current match advances the root; visits without a match do not retry.
-    root, *_ = stage_graph(tmp_path, CODEX, order)
-    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
-    assert not result.owed
-    (owner,) = view(root)["credential_pool"][CODEX]
-    assert (owner["id"], owner["last_refresh"]) == ("row-0", score)
+    (owed,) = result.owed
+    assert CODEX in owed.message
+    assert [path.read_bytes() for path in paths] == before
 
 
 @pytest.mark.parametrize("independent", [False, True])
 def test_ambiguous_graph_leaves_only_its_component_unsettled(tmp_path, independent):
     paths = stage_graph(tmp_path, CODEX, DIVERGING)
     if independent:
-        stage_graph(tmp_path, "xai-oauth", CHAIN[:2])
+        stage_graph(tmp_path, "xai-oauth", (CHAIN[0], ("PLACEHOLDER-A", "PLACEHOLDER-C", 30)))
     before = [path.read_bytes() for path in paths]
     result, _ = execute(tmp_path, "0.21.3", "0.21.4")
     (owed,) = result.owed

@@ -28,12 +28,11 @@ def save_auth(home: HomeView, doc: dict, state: PassState) -> None:
         return
     machine = state.machine
     image = jsonfiles.auth(state.target, doc, machine.now().isoformat(), platform=machine.platform)
-    path = home.writable(AUTH) if home.exists(AUTH) else home.create(AUTH)
+    home.write_bytes(AUTH, image.data)
     if image.mode is not None:
         home.chmod(AUTH, image.mode)
         if state.extra.modeled_start is True:
             _secure_auth_parent(home, state)
-    path.write_bytes(image.data)
 
 
 def _secure_auth_parent(home: HomeView, state: PassState) -> None:

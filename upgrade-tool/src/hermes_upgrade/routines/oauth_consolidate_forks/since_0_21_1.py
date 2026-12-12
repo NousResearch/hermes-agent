@@ -160,7 +160,9 @@ def singleton_row(home: HomeView) -> dict | None:
 
 # Match the lock-held scan initiated at v2026.9.7 hermes_cli/auth_oauth_grants.py:461-529.
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:324-440; changes: dry run only.
-def project(work: Work, state: State) -> Fork | None:
+def project(
+    work: Work, state: State, *, withheld: frozenset[int] = frozenset(), withheld_aux: bool = False,
+) -> Fork | None:
     provider, home, root_home = work.provider, state.home, state.ctx.root
     if home.is_root or provider not in SINGLE_USE or root_home.id in state.ctx.held:
         return None
@@ -173,14 +175,20 @@ def project(work: Work, state: State) -> Fork | None:
     local_single = (
         singleton_row(home) if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC) else None
     )
-    return visit(work.doc, root, work.provider, state, single, local_single)
+    return visit(
+        work.doc, root, work.provider, state, single, local_single,
+        withheld=withheld, withheld_aux=withheld_aux,
+    )
 
 
 # Copied from hermes-agent v2026.9.21 hermes_cli/auth_oauth_grants.py:608-635; changes: in-memory visit.
 def visit(
     local: dict, root: dict, provider: str, state: State,
-    single: dict | None, local_single: dict | None,
+    single: dict | None, local_single: dict | None, *, withheld: frozenset[int] = frozenset(),
+    withheld_aux: bool = False,
 ) -> Fork:
+    if withheld_aux:
+        single = local_single = None
     home, root_home = state.home, state.ctx.root
     fork = Fork(deepcopy(local), deepcopy(root))
     root = fork.root
@@ -192,8 +200,8 @@ def visit(
     strict = state.target != "0.21.1"
     lineage = False
     kept = []
-    for row in p_rows:
-        if not oauth(row):
+    for slot, row in enumerate(p_rows):
+        if slot in withheld or not oauth(row):
             kept.append(row)
             continue
         index, weak = counterpart(row, r_rows, strict=strict)
@@ -217,7 +225,8 @@ def visit(
         else:
             del pool[provider]
         fork.local_changed = True
-    heal_block(fork, provider, state, dated, lineage)
+    if not withheld_aux:
+        heal_block(fork, provider, state, dated, lineage)
     if provider == "anthropic" and local_single is not None and (single is not None or initial_root_grant):
         if single is not None:
             single = adopt(single, local_single, state)
@@ -273,9 +282,8 @@ def publish(state: State) -> None:
         image = jsonfiles.anthropic(state.target, fork.singleton, platform=state.machine.platform)
         root = state.ctx.root
         if root.read_bytes(ANTHROPIC) != image.data:
-            stage = root.writable(ANTHROPIC)
+            root.write_bytes(ANTHROPIC, image.data)
             if image.mode is not None:
                 root.chmod(ANTHROPIC, image.mode)
-            stage.write_bytes(image.data)
     if fork.local_changed:
         save_auth(state.home, fork.local, state)

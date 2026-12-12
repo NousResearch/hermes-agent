@@ -79,10 +79,12 @@ Raw readers seeing the eagerly converted form include Anthropic catalogue discov
 provider blocks (v2026.9.21 A:741-765; v1.0.2 hermes_cli/auth_xai.py:44-68).
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from typing import cast
 
 from hermes_upgrade.engine.api import HomeView, Step, StepContext
 from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState, StopMember
@@ -91,7 +93,6 @@ from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
     AUTH,
     SINGLETONS,
-    Fork,
     Memory,
     Work,
     auth_document,
@@ -173,7 +174,7 @@ def _members(ctx: StepContext) -> Iterator[Member]:
         if home.is_file(ANTHROPIC):
             ordered["anthropic"] = None
         for key in ordered:
-            if key and key == key.strip().lower() and key not in _BLOCKED_GRAPHS.get():
+            if key and key == key.strip().lower():
                 yield Member(home, f"{AUTH}#{key}")
 
 
@@ -228,10 +229,14 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     raw = pool.get(provider)
     raw = raw if isinstance(raw, list) else []
 
+    held = (_FORK_HOLDS.get() or {}).get((home.id, provider), _ForkHold())
     root_doc = auth_document(ctx.root, ctx.target) if not home.is_root else {}
     fallback = mapping(mapping(root_doc).get("credential_pool")).get(provider) if not raw else None
     cfg = read_config(home, ctx.target)
-    singleton = read_pkce(home) if provider == "anthropic" else effective_block(doc, root_doc, provider)
+    if held.aux and not home.is_root and provider != "anthropic":
+        singleton = effective_block(doc, None, provider)
+    else:
+        singleton = read_pkce(home) if provider == "anthropic" else effective_block(doc, root_doc, provider)
     work = Work(provider, doc, raw, [])
     memory = Memory(
         cfg,
@@ -245,7 +250,7 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     borrowed_rows = None
     if ctx.target in FORK_TARGETS:
-        fork = fork_0211.project(work, state)
+        fork = fork_0211.project(work, state, withheld=held.rows, withheld_aux=held.aux)
         memory.fork = fork
         if fork is not None and not fork.damaged:
             doc = work.doc = fork.local
@@ -254,11 +259,13 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
             work.raw_rows = [row for row in raw if not any(row is kept for kept in fork.protected_rows)]
             memory.fallback_update_only = not raw
             memory.fallback_rows = not raw and bool(fork_0211.rows(fork.root, provider))
-            if memory.fallback_update_only:
+            if memory.fallback_update_only and not held.aux:
                 borrowed_rows = fork_0211.rows(fork.root, provider)
+            elif held.aux and not raw:
+                memory.fallback_update_only = False
             if fork.drop_local_singleton:
                 memory.singleton = {}
-            elif provider != "anthropic":
+            elif provider != "anthropic" and not held.aux:
                 memory.singleton = effective_block(doc, fork.root, provider)
     # The raw healer commits before from_dict consumes the surviving rows.
     typed_input = work.raw_rows if borrowed_rows is None else borrowed_rows
@@ -331,9 +338,16 @@ def _undated_forks(ctx: StepContext) -> Iterator[str]:
 
 NOTICES = {"credentials-grant-era": NoticePredicate(entries=_undated_forks)}
 
-# A probe and its writes share a migration-local ambiguity decision. The raw
-# search below is read-only and uses the same one-profile transition as _open.
-_BLOCKED_GRAPHS: ContextVar[frozenset[str]] = ContextVar("pool_open_blocked_graphs", default=frozenset())
+# A hold refers to original local row slots, never provider-wide membership.
+@dataclass(frozen=True)
+class _ForkHold:
+    rows: frozenset[int] = frozenset()
+    aux: bool = False
+
+
+_FORK_HOLDS: ContextVar[dict[tuple[str, str], _ForkHold] | None] = ContextVar(
+    "pool_open_fork_holds", default=None,
+)
 _MODELED_START: ContextVar[bool | None] = ContextVar("pool_open_modeled_start", default=None)
 
 
@@ -342,8 +356,18 @@ class _ForkInput:
     home: HomeView
     doc: dict
     single: dict | None
-    cfg: dict | None
-    env: dict
+
+    def slice(self, provider: str, slots: tuple[int, ...], *, auxiliary: bool) -> dict:
+        full = fork_0211.rows(self.doc, provider)
+        return {
+            "credential_pool": {provider: [full[slot] for slot in slots]},
+            "providers": (
+                {provider: mapping(self.doc.get("providers"))[provider]}
+                if auxiliary and provider in mapping(self.doc.get("providers")) else {}
+            ),
+            "suppressed_sources": mapping(self.doc.get("suppressed_sources")),
+            "active_provider": self.doc.get("active_provider"),
+        }
 
 
 def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
@@ -370,64 +394,229 @@ def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
             else None
         )
         if fork_0211.rows(doc, provider) or mapping(doc.get("providers")).get(provider) or single:
-            found.append(_ForkInput(home, doc, single, read_config(home, ctx.target), read_env(home)))
+            found.append(_ForkInput(home, doc, single))
     return found
 
 
-def _single_projection(fork: Fork, current: dict | None) -> dict | None:
-    if fork.singleton is None:
-        return current
-    return {
-        "access_token": fork.singleton.get("accessToken"),
-        "refresh_token": fork.singleton.get("refreshToken"),
-        "expires_at_ms": fork.singleton.get("expiresAt"),
-    }
+type _Node = tuple[int, int]  # home index, row index (-1 denotes a block/singleton)
 
 
-def _fork_ambiguous(ctx: StepContext, provider: str, machine: Machine) -> bool:
-    key = f"{AUTH}#{provider}"
-    if ctx.root.id in ctx.held or any(
-        ctx.evidence.later_than(ctx.root.id, name, ctx.target) for name in (AUTH, key)
-    ):
-        return False
-    inputs = _graph_inputs(ctx, provider)
-    root = auth_document(ctx.root, ctx.target)
-    if root is None or len(inputs) < 2:
-        return False
-    single = fork_0211.singleton_row(ctx.root) if provider == "anthropic" else None
-    frontier = [(root, single, tuple((item.doc, item.single) for item in inputs))]
-    seen: set[str] = set()
-    terminal = None
-    while frontier:
-        root, single, locals_ = frontier.pop()
-        marker = repr((root, single, locals_))
-        if marker in seen:
-            continue
-        seen.add(marker)
-        advanced = False
-        for i, (item, (doc, pkce)) in enumerate(zip(inputs, locals_, strict=True)):
-            state = PassState(ctx.target, item.home, key, Memory(), ctx, machine)
-            fork = fork_0211.visit(doc, root, provider, state, single, pkce)
-            if not fork.pending:
+def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, str]]:
+    for key in ("id", "access_token", "refresh_token"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            yield key, value
+    if broad and (account := fork_0211.identity(row)):
+        yield "account", account
+
+
+def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[list[_Node]]:
+    parent: dict[_Node, _Node] = {}
+    index: dict[tuple[str, str], _Node] = {}
+    shared_aux = []
+    weak = False
+
+    def find(node: _Node) -> _Node:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    def join(left: _Node, right: _Node) -> None:
+        parent[find(left)] = find(right)
+
+    for home, item in enumerate(inputs):
+        local = []
+        for slot, row in enumerate(fork_0211.rows(item.doc, provider)):
+            if not fork_0211.oauth(row):
                 continue
-            advanced = True
-            updated = (fork.local, None if fork.drop_local_singleton else pkce)
-            next_locals = (*locals_[:i], updated, *locals_[i + 1:])
-            frontier.append((fork.root, _single_projection(fork, single), next_locals))
-        if not advanced:
-            image = (root, single, locals_)
-            if terminal is not None and image != terminal:
-                return True
-            terminal = image
-    return False
+            node = home, slot
+            local.append(node)
+            parent[node] = node
+            for signature in _signatures(row, broad):
+                join(node, index.setdefault(signature, node))
+            weak |= broad and not fork_0211.identity(row)
+        block = mapping(item.doc.get("providers")).get(provider)
+        if block or item.single:
+            aux = home, -1
+            parent[aux] = aux
+            shared_aux.append(aux)
+            for node in local:
+                join(aux, node)
+    # Singleton synchronization, block fallback and broad fallback can connect
+    # otherwise unrelated credentials. Include every candidate, not just the
+    # row that matches before the first adoption.
+    if weak or shared_aux:
+        nodes = list(parent) if weak or (0, -1) in parent else shared_aux
+        for node in nodes[1:]:
+            join(node, nodes[0])
+    grouped: dict[_Node, list[_Node]] = {}
+    for node in parent:
+        grouped.setdefault(find(node), []).append(node)
+    return [nodes for nodes in grouped.values() if nodes[0][0] == 0 and nodes[-1][0] != 0]
 
 
-def _blocked_graphs(ctx: StepContext, machine: Machine) -> frozenset[str]:
-    if ctx.target not in FORK_TARGETS:
-        return frozenset()
-    return frozenset(
-        provider for provider in sorted(fork_0211.SINGLE_USE) if _fork_ambiguous(ctx, provider, machine)
+def _clone_witness(ctx, provider, inputs, component, machine, actions) -> bool:
+    owner, *peers = component
+    if owner != (0, 0) or not peers or any(slot != 0 for _, slot in peers):
+        return False
+    owner_rows = fork_0211.rows(inputs[0].doc, provider)
+    if len(owner_rows) != 1 or not owner_rows[0].get("id"):
+        return False
+    for home, _ in component:
+        item = inputs[home]
+        if item.single or mapping(item.doc.get("providers")).get(provider):
+            return False
+        if fork_0211.rows(item.doc, provider) != owner_rows:
+            return False
+        if home and provider == "anthropic" and read_env(item.home):
+            return False
+    # Identity of the raw grant is not enough if root's own typed opener can
+    # change it. Pending predicates are read-only and allocate no IDs.
+    member = Member(ctx.root, f"{AUTH}#{provider}")
+    with _open(ctx, member, False, machine) as (work, memory):
+        state = PassState(ctx.target, ctx.root, member.key, memory, ctx, machine)
+        return not any(action.pending(work, state) for action in actions)
+
+
+class _TrialHome:
+    """Scratch images for order analysis: no engine staging or real writes."""
+
+    def __init__(self, base: HomeView, files: dict[str, bytes | None]):
+        self.base = base
+        self.files = files
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def read_bytes(self, path):
+        if path not in self.files:
+            return self.base.read_bytes(path)
+        data = self.files[path]
+        if data is None:
+            raise FileNotFoundError(path)
+        return data
+
+    def exists(self, path):
+        return self.files[path] is not None if path in self.files else self.base.exists(path)
+
+    def info(self, path="", **kwargs):
+        return self.base.info(path, **kwargs) if self.exists(path) or not path else None
+
+    def write_bytes(self, path, data):
+        self.files[path] = data
+
+    def chmod(self, path, mode):
+        pass
+
+    def remove(self, path):
+        self.files[path] = None
+
+
+@dataclass(frozen=True, repr=False)
+class _TrialContext:
+    base: StepContext
+    root: _TrialHome
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def owe(self, kind, message):
+        pass
+
+
+def _encode_image(doc) -> bytes:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _result_image(home: _TrialHome, provider: str, target: str) -> tuple[bytes, bytes | None]:
+    doc = auth_document(cast(HomeView, home), target) or {}
+    return (
+        _encode_image((fork_0211.rows(doc, provider), mapping(doc.get("providers")).get(provider))),
+        home.files.get(ANTHROPIC),
     )
+
+
+def _order_ambiguous(ctx, provider, inputs, component, machine, actions) -> bool:
+    grouped: dict[int, list[int]] = {}
+    for home, slot in component:
+        grouped.setdefault(home, []).append(slot)
+    if len(grouped) <= 2:
+        return False
+    if len(grouped) > 6:
+        return True
+    slots = {action.name: action.variant.publishes for action in actions}
+    aux = any(slot == -1 for _, slot in component)
+    selected = [inputs[home] for home in grouped]
+    images = []
+    for item, indices in zip(selected, grouped.values(), strict=True):
+        subset = item.slice(provider, tuple(i for i in indices if i >= 0), auxiliary=aux)
+        files: dict[str, bytes | None] = {AUTH: _encode_image(subset)}
+        try:
+            files[ANTHROPIC] = item.home.read_bytes(ANTHROPIC) if aux and item.single else None
+        except FileNotFoundError:
+            files[ANTHROPIC] = None
+        images.append(files)
+    terminal = None
+    seen = set()
+
+    def explore(left: tuple[int, ...], current: list[dict]) -> bool:
+        nonlocal terminal
+        views = [_TrialHome(item.home, files) for item, files in zip(selected, current, strict=True)]
+        image = tuple(_result_image(view, provider, ctx.target) for view in views)
+        marker = left, image
+        if marker in seen:
+            return False
+        seen.add(marker)
+        if not left:
+            if terminal is None:
+                terminal = image
+            return terminal != image
+        for i in left:
+            next_images = [files.copy() for files in current]
+            root = _TrialHome(selected[0].home, next_images[0])
+            view = root if not i else _TrialHome(selected[i].home, next_images[i])
+            trial = _TrialContext(ctx, root)
+            # Give each visit the same incidental ID stream irrespective of
+            # its position, while preserving which row received each ID.
+            issued = iter(f"{i + 1:02x}{j:04x}" for j in range(65536))
+            trial_machine = replace(machine, new_uuid_hex=issued.__next__)
+            member = Member(cast(HomeView, view), f"{AUTH}#{provider}")
+            try:
+                _apply_member(trial, member, trial_machine, actions, slots)
+            except (TypeError, ValueError, OverflowError):
+                return True  # A hostile shape is not a proof of commutation.
+            if explore(tuple(j for j in left if j != i), next_images):
+                return True
+        return False
+
+    return explore(tuple(range(len(selected))), images)
+
+
+def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, str], _ForkHold]:
+    holds = {}
+    if ctx.target not in FORK_TARGETS or ctx.root.id in ctx.held:
+        return holds
+    doc = auth_document(ctx.root, ctx.target)
+    if doc is None or ctx.evidence.later_than(ctx.root.id, AUTH, ctx.target):
+        return holds
+    for provider in sorted(fork_0211.SINGLE_USE):
+        if ctx.evidence.later_than(ctx.root.id, f"{AUTH}#{provider}", ctx.target):
+            continue
+        single = fork_0211.singleton_row(ctx.root) if provider == "anthropic" else None
+        inputs = [_ForkInput(ctx.root, doc, single), *_graph_inputs(ctx, provider)]
+        for component in _components(provider, inputs, ctx.target == "0.21.1"):
+            if _clone_witness(ctx, provider, inputs, component, machine, actions):
+                continue
+            if not _order_ambiguous(ctx, provider, inputs, component, machine, actions):
+                continue
+            aux = any(slot == -1 for _, slot in component)
+            for home, slot in component:
+                if home:
+                    key = inputs[home].home.id, provider
+                    prior = holds.get(key, _ForkHold())
+                    holds[key] = _ForkHold(prior.rows | ({slot} if slot >= 0 else set()), prior.aux or aux)
+    return holds
 
 
 def _admit(work: Work, state: PassState[Memory]) -> bool:
@@ -461,20 +650,26 @@ class _PoolBinding(Binding):
 
         def needed(ctx: StepContext) -> bool:
             machine = self.machine or Machine.current()
-            blocked = _blocked_graphs(ctx, machine)
-            with _BLOCKED_GRAPHS.set(blocked), _MODELED_START.set(self.modeled_start):
-                return bool(blocked) or bound.needed(ctx) or bool(_deferred_creations(ctx, machine))
+            with _MODELED_START.set(self.modeled_start):
+                return bound.needed(ctx) or bool(_deferred_creations(ctx, machine)) or bool(
+                    _fork_holds(ctx, machine, actions)
+                )
 
         def apply(ctx: StepContext) -> None:
             machine = self.machine or Machine.current()
-            blocked = _blocked_graphs(ctx, machine)
-            for provider in sorted(blocked):
-                ctx.owe("pool-open", f"{AUTH}#{provider}: Ambiguous credential fork order; left unchanged.")
-            with _BLOCKED_GRAPHS.set(blocked), _MODELED_START.set(self.modeled_start):
-                _apply_round(ctx, machine, actions)
-                for home_id, providers in _deferred_creations(ctx, machine).items():
-                    names = ", ".join(providers)
-                    ctx.owe("pool-open", f"{home_id}/{AUTH}: Hermes will seed {names} at its next start.")
+            with _MODELED_START.set(self.modeled_start):
+                holds = _fork_holds(ctx, machine, actions)
+                by_provider: dict[str, set[str]] = {}
+                for home, provider in holds:
+                    by_provider.setdefault(provider, {ctx.root.id}).add(home)
+                for provider, homes in sorted(by_provider.items()):
+                    names = ", ".join(sorted(homes))
+                    ctx.owe("pool-open", f"{AUTH}#{provider}: Withheld cross-home grant changes ({names}).")
+                with _FORK_HOLDS.set(holds):
+                    _apply_round(ctx, machine, actions)
+                    for home_id, providers in _deferred_creations(ctx, machine).items():
+                        names = ", ".join(providers)
+                        ctx.owe("pool-open", f"{home_id}/{AUTH}: Hermes will seed {names} at its next start.")
 
         return replace(bound, needed=needed, apply=apply)
 
@@ -484,30 +679,34 @@ def _apply_round(ctx: StepContext, machine: Machine, actions) -> None:
     # visits' staged writes, even when it had nothing to do in the initial image.
     slots = {action.name: action.variant.publishes for action in actions}
     for member in tuple(_members(ctx)):
-        if ctx.evidence.later_than(member.home.id, member.key, ctx.target):
-            continue
-        with _open(ctx, member, True, machine) as (work, memory):
-            state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
-            if not _admit(work, state) or not any(action.pending(work, state) for action in actions):
-                continue
-            if any(
-                out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
-                for out in _writes(ctx, member)
-            ):
-                ctx.owe("pool-open", f"pool-open: dependent data held or newer than {ctx.target}")
-                continue
-            state._slots = slots
-            stopped = False
-            try:
-                for action in actions:
-                    if not state.blocked(action.name):
-                        state._slot = action.name
-                        action.run(work, state)
-            except StopMember:
-                stopped = True
-            finally:
-                state._slot = None
-            _save(work, state, stopped)
+        _apply_member(ctx, member, machine, actions, slots)
+
+
+def _apply_member(ctx, member, machine, actions, slots) -> None:
+    if ctx.evidence.later_than(member.home.id, member.key, ctx.target):
+        return
+    with _open(ctx, member, True, machine) as (work, memory):
+        state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
+        if not _admit(work, state) or not any(action.pending(work, state) for action in actions):
+            return
+        if any(
+            out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
+            for out in _writes(ctx, member)
+        ):
+            ctx.owe("pool-open", f"pool-open: dependent data held or newer than {ctx.target}")
+            return
+        state._slots = slots
+        stopped = False
+        try:
+            for action in actions:
+                if not state.blocked(action.name):
+                    state._slot = action.name
+                    action.run(work, state)
+        except StopMember:
+            stopped = True
+        finally:
+            state._slot = None
+        _save(work, state, stopped)
 
 
 BINDING = _PoolBinding(_open, members=_members, writes=_writes, save=_save, admit=_admit)

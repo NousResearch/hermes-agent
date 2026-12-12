@@ -14,6 +14,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
 from collections import Counter
 from contextvars import copy_context
@@ -406,6 +408,12 @@ CURATOR_REVIEW_PROMPT = (
     "   • archive the entire original skill package unchanged.\n"
     "Never leave archived/demoted instructions pointing at files that were "
     "left behind under the old skill directory.\n"
+    "Registering a reference file is part of CREATING it. If you add or re-home any file under a skill's "
+    "`references/`, add its entry to that skill's `references/INDEX.md` and correct the `N file(s).` count in "
+    "the SAME pass. An unlisted reference is an ORPHAN: it exists, nothing can load it, and it is functionally "
+    "deleted while occupying the directory. Registration is not a follow-up task - it is the last step of the "
+    "write. A repair pass runs after you regardless, so an omission is caught mechanically; doing it here keeps "
+    "the index honest at the moment of the change.\n"
     "4. Also flag skills whose NAME is too narrow (contains a PR number, "
     "a feature codename, a specific error string, an 'audit' / "
     "'diagnosis' / 'salvage' session artifact). These almost always "
@@ -929,6 +937,47 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
     return final_summary, llm_meta
 
 
+
+def _index_repair_script() -> Optional[Path]:
+    """The additive index-repair utility, when this install carries it.
+
+    It lives beside skill-health-check.py in <hermes_home>/scripts (the same root as skills/ and the ledger). Absent is NOT an error: the curator must keep
+    working on an install that predates the utility, so the caller degrades to a named skip.
+    """
+    # Resolve against the hermes HOME, not this package: the utility ships beside skill-health-check.py in
+    # <home>/scripts. Checked FIRST because it is the same root the ledger and the skills tree live under, and
+    # get_hermes_home() is profile-aware - a hardcoded relative walk from __file__ pointed at hermes-agent/scripts,
+    # which does not exist, and the caller then degraded to a skip that LOOKED like a clean no-op.
+    for base in (Path(get_hermes_home()), Path(__file__).resolve().parent.parent.parent):
+        cand = base / "scripts" / "skill-index-repair.py"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _enforce_index_registration() -> str:
+    """Register any reference file this pass created but did not name in that skill's references/INDEX.md.
+
+    MECHANICAL, NOT SELF-REPORTED. The curator creates and re-homes reference files; when one is not registered,
+    the file becomes an ORPHAN - present on disk, named by nothing, functionally deleted while occupying the
+    directory. Measured 2026-11-22: three waves of that violation in one afternoon (12, then 2, then 1), each
+    repaired by hand. A prompt rule alone cannot close it, because a model's claim to have registered a file is a
+    declaration about itself. The repair is additive and idempotent, so this costs ZERO diff on a clean library.
+    """
+    script = _index_repair_script()
+    if script is None:
+        return "index registration: utility absent, skipped"
+    try:
+        proc = subprocess.run([sys.executable, str(script), "--force"], capture_output=True, text=True, timeout=300)
+    except Exception as e:  # the closeout must never take the pass down
+        return "index registration: failed (%s)" % type(e).__name__
+    out = (proc.stdout or "") + (proc.stderr or "")
+    added = sum(1 for line in out.splitlines() if " added entry for " in line)
+    if proc.returncode not in (0, 1):
+        return "index registration: rc=%d (see run report)" % proc.returncode
+    return "index registration: %d added" % added if added else "index registration: clean"
+
+
 def run_curator_review(
     on_summary: Optional[Callable[[str], None]] = None, synchronous: bool = False,
     dry_run: bool = False, consolidate: Optional[bool] = None, trigger: str = "manual",
@@ -984,6 +1033,10 @@ def run_curator_review(
             # Prune-only run: record it and write a report, but never fork.
             final_summary = f"{prefix}{auto_summary}; llm: skipped (consolidation off)"
             llm_meta = _llm_meta("skipped (consolidation off)")
+        # Close the pass by repairing anything the model created but did not register. Runs BEFORE the report so
+        # the report carries the outcome, and is skipped on a dry run because a preview must not mutate.
+        if not dry_run:
+            final_summary = final_summary + "; " + _enforce_index_registration()
         elapsed = (datetime.now(UTC) - start).total_seconds()
         state2 = {**load_state(), "last_run_duration_seconds": elapsed, "last_run_summary": final_summary}
         # Per-run report, best-effort; path recorded for `hermes curator status`.

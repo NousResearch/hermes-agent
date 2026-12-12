@@ -42,6 +42,8 @@ The background gateway the app starts (`gateway ensure`) outlives the app and ru
 - `::notice title=OLD update route::` names the stop path (`cli`, `kill` or `none`) and the route that completed (`appinstaller-install` or `waiter-retry`). `click.json` and `proof/old-gateway-stop.json` record the same.
 - The leftover-process check stays as strict as before: after the swap, no process may run from OLD's package.
 
+The live v1.0.0 → v1.0.2 x64 run (48940779102) completed through `kill` and `appinstaller-install`: the swap, the automatic relaunch, the leftover check, NEW health and data carry-over all passed. The CLI launch never started, because App Installer answered it with a second "Update Hermes Agent?" window. So what that run proved for users is: end the Hermes gateway process (`python.exe`), then click **Update** in the App Installer window. `hermes gateway stop` is not proven at that point.
+
 ## When an arm fails
 
 Both drivers record the OLD app's own stdout and stderr (`old-app-output.log` on macOS, `proof/app-output.log` on Windows). When the macOS update phase fails, `update-evidence/` in its artifact holds what separates OLD crashing on quit, NEW crashing at launch and a swap that never ran: ShipIt's logs and a listing of its cache (from the sandbox and the runner's real home), crash reports written since the phase began, the installed bundle's version, stamp, signature and Gatekeeper verdict, the app's Hermes logs, matching processes and the unified log for ShipIt, the app and ReportCrash. The job log prints a summary of the same.

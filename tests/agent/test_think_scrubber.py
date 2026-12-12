@@ -218,3 +218,38 @@ class TestNamespacedReasoningTags:
 
         out = strip_think_blocks(None, "a <mm:think>hidden</mm:think> b. Report.</mm:think>Fixed.\n<mm:think>open")
         assert out == "a  b. Report.Fixed."
+
+
+class TestAttributedReasoningTags:
+    """An opening tag may carry attributes (``<reasoning lang="en">``); every surface hides the block
+    and keeps the answer after it. Regression for #165838."""
+
+    _REPLY = '<reasoning lang="en">Rayleigh scattering.</reasoning>\nThe sky looks blue.'
+
+    @pytest.mark.parametrize("split", ["whole", "char_by_char", "inside_attributes"])
+    def test_stream_hides_block_and_keeps_answer(self, split: str) -> None:
+        deltas = {
+            "whole": [self._REPLY],
+            "char_by_char": list(self._REPLY),
+            "inside_attributes": ['<reasoning la', 'ng="en">Rayleigh ', "scattering.</reasoning>\nThe sky looks blue."],
+        }[split]
+        s = StreamingThinkScrubber()
+        hidden = []
+        visible = []
+        for delta in deltas:
+            visible.append(s.feed(delta))
+            hidden.append(s.last_hidden)
+        visible.append(s.flush())
+        assert "".join(visible) == "\nThe sky looks blue."
+        assert "".join(hidden) == "Rayleigh scattering."
+
+    def test_unterminated_attributed_open_hides_rest_of_stream(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ['<think effort="high">', "still reasoning"]) == ""
+
+    def test_final_response_and_cli_replay_keep_answer(self) -> None:
+        from agent.agent_runtime_helpers import strip_think_blocks
+        from cli import _strip_reasoning_tags
+
+        assert strip_think_blocks(None, self._REPLY) == "\nThe sky looks blue."
+        assert _strip_reasoning_tags(self._REPLY) == "The sky looks blue."

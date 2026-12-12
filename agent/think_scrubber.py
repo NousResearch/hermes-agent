@@ -5,7 +5,8 @@ opening ``<think>`` that arrives alone, so downstream state machines leak reason
 holds partial tags at delta boundaries until resolved; ``flush()`` releases held-back prose that
 was not a tag; ``reset()`` at the top of each turn. An open tag only starts a block at a block
 boundary (stream start / after a newline / whitespace-only line so far), so prose that *mentions*
-``<think>`` is not suppressed; closed pairs are always suppressed (intentional).
+``<think>`` is not suppressed; closed pairs are always suppressed (intentional). Opening tags may
+carry attributes (``<reasoning lang="en">``); closing tags never do.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ from __future__ import annotations
 import re
 from typing import Tuple
 
-__all__ = ["THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_TAG_NAMES", "StreamingThinkScrubber"]
+__all__ = [
+    "THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_OPEN_TAG_ATTRS", "THINK_TAG_NAMES", "StreamingThinkScrubber",
+]
 
 # The one list of model reasoning tag names. Every surface that hides reasoning (this scrubber,
 # the CLI stream filter, the gateway stream filter, the final-response regex stripper) binds to
@@ -27,6 +30,12 @@ THINK_TAG_NAMES: tuple[str, ...] = (
 )
 THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_TAG_NAMES)
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
+# Regex fragment for the optional attributes an opening tag may carry (``<reasoning lang="en">``).
+# Whitespace must follow the name, so ``<thinking>`` is never read as ``<think>`` plus attributes;
+# bounded so a ``<think`` mentioned in prose cannot hold a stream back indefinitely.
+_MAX_OPEN_TAG_ATTRS_LEN = 256
+THINK_OPEN_TAG_ATTRS = rf"(?:\s[^<>]{{0,{_MAX_OPEN_TAG_ATTRS_LEN}}})?"
+_THINK_NAME_ALT = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
 
 
 class StreamingThinkScrubber:
@@ -42,6 +51,12 @@ class StreamingThinkScrubber:
     _CLOSE_TAGS: tuple[str, ...] = THINK_CLOSE_TAGS
     _ALL_TAGS: tuple[str, ...] = _OPEN_TAGS + _CLOSE_TAGS
     _MAX_TAG_LEN: int = max(len(tag) for tag in _ALL_TAGS)
+    # Opening tag with optional attributes; ``name`` picks the matching close tag.
+    _OPEN_TAG_RE = re.compile(rf"<(?P<name>{_THINK_NAME_ALT}){THINK_OPEN_TAG_ATTRS}>", re.IGNORECASE)
+    # Tail of an attribute-bearing opening tag whose ``>`` has not arrived yet.
+    _PARTIAL_ATTR_OPEN_RE = re.compile(
+        rf"<(?:{_THINK_NAME_ALT})\s[^<>]{{0,{_MAX_OPEN_TAG_ATTRS_LEN}}}\Z", re.IGNORECASE
+    )
     # Orphan close tag plus trailing whitespace (matches _strip_think_blocks case 3).
     _ORPHAN_CLOSE_RE = re.compile(
         "(?:" + "|".join(re.escape(t) for t in _CLOSE_TAGS) + r")[ \t\n\r]*", re.IGNORECASE
@@ -80,7 +95,7 @@ class StreamingThinkScrubber:
                 close_idx, close_len = self._find_first_tag(buf, self._CLOSE_TAGS)
                 if close_idx == -1:
                     # No close yet: hold back a possible partial close-tag prefix; the rest is reasoning.
-                    hidden.append(self._hold_partial(buf, self._CLOSE_TAGS))
+                    hidden.append(self._hold_partial(buf, self._CLOSE_TAGS, open_tags=False))
                     break
                 hidden.append(buf[:close_idx])
                 buf = buf[close_idx + close_len:]
@@ -94,7 +109,7 @@ class StreamingThinkScrubber:
             open_idx, open_len = self._find_open_at_boundary(buf, out)
             if pair is not None and (open_idx == -1 or pair[0] <= open_idx):
                 self._emit(out, buf[:pair[0]])
-                # Pair tags are exact ``<name>``/``</name>``: inner text sits between them.
+                # Attributes never contain ``>`` and close tags carry none: inner text sits between them.
                 hidden.append(buf[buf.index(">", pair[0]) + 1:buf.rindex("<", pair[0], pair[1])])
                 buf = buf[pair[1]:]
                 continue
@@ -106,15 +121,18 @@ class StreamingThinkScrubber:
 
             # No resolvable tag: hold back any partial-tag prefix at the tail
             # so a tag split across deltas isn't missed, then emit the rest.
-            self._emit(out, self._hold_partial(buf, self._ALL_TAGS))
+            self._emit(out, self._hold_partial(buf, self._ALL_TAGS, open_tags=True))
             break
 
         self.last_hidden = "".join(hidden)
         return "".join(out)
 
-    def _hold_partial(self, buf: str, tags: tuple[str, ...]) -> str:
-        """Move a trailing partial-tag prefix of *buf* into ``_buf``; return the remainder."""
+    def _hold_partial(self, buf: str, tags: tuple[str, ...], *, open_tags: bool) -> str:
+        """Move a trailing partial-tag prefix of *buf* into ``_buf``; return the remainder. With
+        *open_tags*, an opening tag cut inside its attributes (``<reasoning lang="e``) is held too."""
         held = self._max_partial_suffix(buf, tags)
+        if open_tags and (partial := self._PARTIAL_ATTR_OPEN_RE.search(buf)):
+            held = max(held, len(buf) - partial.start())
         self._buf = buf[-held:] if held else ""
         return buf[:-held] if held else buf
 
@@ -139,27 +157,22 @@ class StreamingThinkScrubber:
         return min(hits) if hits else (-1, 0)
 
     def _find_earliest_closed_pair(self, buf: str):
-        """(start_idx, end_idx) of the earliest ``<tag>...</tag>`` pair (non-greedy, case-insensitive), else None."""
+        """(start_idx, end_idx) of the earliest ``<tag ...>...</tag>`` pair (non-greedy, case-insensitive),
+        else None."""
         buf_lower = buf.lower()
-        pairs = []
-        for open_tag, close_tag in zip(self._OPEN_TAGS, self._CLOSE_TAGS):
-            open_idx = buf_lower.find(open_tag)
-            close_idx = buf_lower.find(close_tag, open_idx + len(open_tag)) if open_idx != -1 else -1
+        for match in self._OPEN_TAG_RE.finditer(buf):
+            close_tag = f"</{match.group('name').lower()}>"
+            close_idx = buf_lower.find(close_tag, match.end())
             if close_idx != -1:
-                pairs.append((open_idx, close_idx + len(close_tag)))
-        return min(pairs) if pairs else None
+                return match.start(), close_idx + len(close_tag)
+        return None
 
     def _find_open_at_boundary(self, buf: str, already_emitted: list[str]) -> tuple[int, int]:
         """Return the earliest block-boundary open-tag (idx, len), or (-1, 0)."""
-        buf_lower = buf.lower()
-        hits = []
-        for tag in self._OPEN_TAGS:
-            idx = buf_lower.find(tag)
-            while idx != -1 and not self._is_block_boundary(buf, idx, already_emitted):
-                idx = buf_lower.find(tag, idx + 1)
-            if idx != -1:
-                hits.append((idx, len(tag)))
-        return min(hits) if hits else (-1, 0)
+        for match in self._OPEN_TAG_RE.finditer(buf):
+            if self._is_block_boundary(buf, match.start(), already_emitted):
+                return match.start(), match.end() - match.start()
+        return -1, 0
 
     def _is_block_boundary(self, buf: str, idx: int, already_emitted: list[str]) -> bool:
         """True iff *idx* is a block boundary: position 0 after a newline-terminated (or no) prior emission,

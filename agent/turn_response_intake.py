@@ -13,7 +13,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.provider_projection import splice_provider_projection
-from agent.think_scrubber import THINK_TAG_NAMES
+from agent.think_scrubber import THINK_OPEN_TAG_ATTRS, THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
     CODEX_FALLBACK_ACTIVATED, continue_codex_incomplete, normalize_response_for_agent, partial_result,
@@ -24,9 +24,9 @@ logger = logging.getLogger("agent.conversation_loop")
 # One alternation over the shared tag list so this path tracks every tag the scrubber hides
 # (the old 3-of-9 list leaked <thinking>/<思考>/... previews), case-insensitive like the scrubber.
 _THINK_TAG_ALT = "|".join(re.escape(name) for name in THINK_TAG_NAMES)
-_REASONING_TAG_RE = re.compile(rf'</?(?:{_THINK_TAG_ALT})>', re.IGNORECASE)
+_REASONING_TAG_RE = re.compile(rf'</(?:{_THINK_TAG_ALT})>|<(?:{_THINK_TAG_ALT}){THINK_OPEN_TAG_ATTRS}>', re.IGNORECASE)
 _INLINE_REASONING_RE = re.compile(
-    rf'<(?:{_THINK_TAG_ALT})>(.*?)</(?:{_THINK_TAG_ALT})>',
+    rf'<(?:{_THINK_TAG_ALT}){THINK_OPEN_TAG_ATTRS}>(.*?)</(?:{_THINK_TAG_ALT})>',
     re.DOTALL | re.IGNORECASE,
 )
 

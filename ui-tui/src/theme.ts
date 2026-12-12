@@ -381,7 +381,10 @@ export const DARK_SEEDS: ThemeSeeds = {
   ok: '#4caf50',
   primary: '#FFD700',
   prompt: '#FFF8DC',
-  selection: '#3a3a55',
+  // Text-selection highlight: #3a3a55 sat at ~1.7:1 against the dark bg and
+  // was hard to see in (semi-transparent) dark terminals; this keeps ~3.6:1
+  // against the bg and ~5.2:1 for light text on top.
+  selection: '#2f6fb4',
   shellDollar: '#4dabf7',
   statusBad: '#FF8C00',
   statusCritical: '#FF6B6B',
@@ -606,7 +609,8 @@ export interface ThemeTones {
  * white, 4.5) — what xterm's minimumContrastRatio showed on light hosts
  * for years — not hand-picked browns (those read as desaturated mud).
  *
- * The classic dark navy fills (#1a1a2e/#333355/#3a3a55) are IRREDUCIBLE from
+ * The classic dark navy fills (#1a1a2e/#333355, and formerly the #3a3a55
+ * selection) are IRREDUCIBLE from
  * gold seeds — the search bottoms out at gray, err 10–17 — so they remain
  * explicit identity seeds on DARK_SEEDS rather than pretending to be math.
  */

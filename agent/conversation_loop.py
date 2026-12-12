@@ -1842,6 +1842,7 @@ def run_conversation(
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
+    from agent.interrupt_compat import seal_and_attach_leftover_steer, turn_steer_window
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
 
@@ -1851,7 +1852,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message):
+    with native_turn_images(user_message), turn_steer_window(agent):
         try:
             result = _run_conversation_turn(
                 agent,
@@ -1870,6 +1871,7 @@ def run_conversation(
                 title_user_message=title_user_message,
                 prelude=prelude,
             )
+            seal_and_attach_leftover_steer(agent, result)
         finally:
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a

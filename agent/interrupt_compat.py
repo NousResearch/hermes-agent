@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 from typing import Any
 
@@ -66,3 +67,60 @@ def request_hard_interrupt(
     else:
         interrupt(message, **kwargs)
     return True
+
+
+def _static_callable(agent: Any, name: str):
+    """Return a genuinely defined callable on *agent*, ignoring dynamic ``__getattr__`` proxies."""
+    if agent is None:
+        return None
+    try:
+        inspect.getattr_static(agent, name)
+    except AttributeError:
+        return None
+    method = getattr(agent, name, None)
+    return method if callable(method) else None
+
+
+def reopen_steer(agent: Any) -> None:
+    """Re-open steer acceptance on *agent* if it implements turn-end sealing."""
+    method = _static_callable(agent, "_reopen_steer")
+    if method is not None:
+        method()
+
+
+def seal_steer(agent: Any) -> None:
+    """Seal steer acceptance on *agent* if it implements turn-end sealing."""
+    method = _static_callable(agent, "_seal_steer")
+    if method is not None:
+        method()
+
+
+def is_steer_sealed(agent: Any) -> bool:
+    """Whether *agent* has sealed steer acceptance for its finished turn."""
+    if agent is None:
+        return False
+    try:
+        return inspect.getattr_static(agent, "_steer_sealed") is True
+    except AttributeError:
+        return False
+
+
+def seal_and_attach_leftover_steer(agent: Any, result: Any) -> None:
+    """Atomically seal steer acceptance and attach any undrained ticketless steer to *result*."""
+    drain = _static_callable(agent, "_drain_leftover_steer")
+    leftover = drain() if drain is not None else None
+    if drain is None:
+        seal_steer(agent)
+    if leftover and isinstance(result, dict):
+        existing = (result.get("pending_steer") or "").strip()
+        result["pending_steer"] = f"{existing}\n{leftover}" if existing else leftover
+
+
+@contextlib.contextmanager
+def turn_steer_window(agent: Any):
+    """Open steer acceptance for a turn and guarantee sealing on every exit path."""
+    reopen_steer(agent)
+    try:
+        yield
+    finally:
+        seal_steer(agent)

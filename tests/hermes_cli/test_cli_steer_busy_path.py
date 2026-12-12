@@ -104,6 +104,18 @@ class TestSteerBusyPathDispatch:
         # It puts the payload in the queue as a normal next-turn message
         cli._pending_input.put.assert_called_once_with("would-be-next-turn")
 
+    def test_sealed_agent_rejection_queues_as_next_turn(self):
+        cli = _make_cli()
+        cli._agent_running = True
+        cli.agent = MagicMock()
+        cli.agent.steer = MagicMock(return_value=False)
+        cli._pending_input = MagicMock()
+
+        cli.process_command("/steer after turn sealed")
+
+        cli.agent.steer.assert_called_once_with("after turn sealed")
+        cli._pending_input.put.assert_called_once_with("after turn sealed")
+
 
 if __name__ == "__main__":  # pragma: no cover
     import pytest

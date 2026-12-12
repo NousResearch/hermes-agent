@@ -222,7 +222,8 @@ async def correct(connection, ref, params, *, verb):
         # next prompt" (desktop SessionRedirectResponse, tui_gateway's idle-steer reply). Raising here
         # made clients discard the message (#141644). ``delivered: False`` is the confirmation a
         # client may re-admit on: the live-agent 'rejected' below can follow delivery.
-        if agent is None:
+        from agent.interrupt_compat import is_steer_sealed
+        if agent is None or (verb == 'steer' and is_steer_sealed(agent)):
             return {'status': 'rejected', 'text': params['text'], 'execution_generation': generation,
                     'authority_epoch': authority.epoch, 'delivered': False}
         method = getattr(agent, verb, None)
@@ -231,8 +232,11 @@ async def correct(connection, ref, params, *, verb):
         accepted = method(params['text'])
         if accepted:
             person_input_joined(authority, ref)
-        return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
-                'text': params['text'], 'execution_generation': generation,
-                'authority_epoch': authority.epoch}
+        reply = {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
+                 'text': params['text'], 'execution_generation': generation,
+                 'authority_epoch': authority.epoch}
+        if not accepted and verb == 'steer' and is_steer_sealed(agent):
+            reply['delivered'] = False
+        return reply
 
     return await authority.with_running_generation_async(ref.session_id, generation, apply)

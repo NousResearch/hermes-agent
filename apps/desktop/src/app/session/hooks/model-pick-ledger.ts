@@ -1,3 +1,4 @@
+import { contextPickBase } from '@/lib/context-variant'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { type ComposerModelSelection, composerScopeForOwner, getComposerSelectionScope } from '@/store/session'
@@ -109,6 +110,11 @@ export function clearReconciledPickRoute(pickKey: string, token?: number): void 
   reconciledRouteBySession.delete(pickKey)
 }
 
+/** A picker row edits the whole family. Only compare by family here; keep the exact id on the route. */
+export function modelPickFamilyId(model: string): string {
+  return contextPickBase(model) ?? model.replace(/-fast$/, '')
+}
+
 export function readReconciledPickRoute(
   pickKey: string,
   row: { model: string; provider: string }
@@ -118,7 +124,7 @@ export function readReconciledPickRoute(
   if (
     !entry ||
     entry.requested.provider !== row.provider ||
-    entry.requested.model.replace(/-fast$/, '') !== row.model.replace(/-fast$/, '')
+    modelPickFamilyId(entry.requested.model) !== modelPickFamilyId(row.model)
   ) {
     return undefined
   }

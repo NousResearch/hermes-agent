@@ -290,21 +290,23 @@ export function openLink(href: string, options: { native?: boolean; pane?: LinkP
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview }, { appViewForPath }]) => {
-    // The in-app browser is the chat's side pane. From any other page
-    // (Plugins, Connections, Settings) it would load out of sight, so the
-    // click looked dead: hand those links to the OS browser instead.
-    const pane =
-      options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
+  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(
+    ([{ openPreview }, { appViewForPath }]) => {
+      // The in-app browser is the chat's side pane. From any other page
+      // (Plugins, Connections, Settings) it would load out of sight, so the
+      // click looked dead: hand those links to the OS browser instead.
+      const pane =
+        options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
 
-    if (pane !== 'chat') {
-      openExternalLink(target)
+      if (pane !== 'chat') {
+        openExternalLink(target)
 
-      return
+        return
+      }
+
+      openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
     }
-
-    openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
-  })
+  )
 }
 
 /** What a link is rendered in: a chat (whose side pane is the in-app browser) or a page. */

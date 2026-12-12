@@ -32,7 +32,14 @@ export interface PageFrame {
 
 /** The routed pages whose frame differs from the plain one (a header at the stage inset). */
 export type PageFrameKind =
-  'agent' | 'agents' | 'capabilities' | 'library' | 'messaging' | 'page' | 'schedules' | 'settings'
+  | 'agent'
+  | 'agents'
+  | 'capabilities'
+  | 'library'
+  | 'messaging'
+  | 'page'
+  | 'schedules'
+  | 'settings'
 
 export function usePageFrame(kind: PageFrameKind): PageFrame {
   const { t } = useI18n()

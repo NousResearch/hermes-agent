@@ -518,7 +518,9 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
       const userDataDir = deps.app.getPath('userData')
       const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
 
-      await guardLinuxAppImageLaunch(createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true }))
+      await guardLinuxAppImageLaunch(
+        createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true })
+      )
       deps.app.exit(0)
     }
   } catch (error) {
@@ -612,7 +614,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     process.platform === 'darwin'
       ? resolveMacAppBundle(process.execPath, 'darwin')
       : process.platform === 'linux'
-        ? ownAppImage(process.execPath, process.env) ?? process.execPath
+        ? (ownAppImage(process.execPath, process.env) ?? process.execPath)
         : process.execPath
 
   if (inspectPayload) {

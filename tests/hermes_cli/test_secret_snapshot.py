@@ -1,0 +1,122 @@
+"""A profile's secret snapshot walks PROFILE_SECRET_PRECEDENCE: each name takes the highest layer's value,
+and the snapshot says which layer that was."""
+from pathlib import Path
+
+import pytest
+
+from agent import secret_scope
+from hermes_cli import env_loader
+from hermes_cli.secret_snapshot import Layer, ProfileSecretSnapshot, build_profile_secret_snapshot
+from hermes_constants import hermes_home_key
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    managed = tmp_path / "managed"
+    profile.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setattr("gateway.config_loader.bridged_allow_all_users", lambda: None)
+    return profile
+
+
+def _sources(monkeypatch, home: Path, values: dict[str, str]) -> None:
+    monkeypatch.setitem(env_loader._SECRET_SOURCE_VALUES_BY_HOME, hermes_home_key(home), values)
+
+
+def test_each_name_takes_the_highest_layer_and_records_it(home, monkeypatch):
+    (home / ".env").write_text("ONLY_DOTENV=d\nSOURCED=d\nMANAGED=d\n")
+    (home.parent / "managed" / ".env").write_text("MANAGED=m\n")
+    _sources(monkeypatch, home, {"SOURCED": "s", "MANAGED": "s"})
+
+    snap = build_profile_secret_snapshot(home, process_home=False, launch_env={"ONLY_LAUNCH": "l", "SOURCED": "l"})
+
+    assert snap.as_env() == {"ONLY_LAUNCH": "l", "ONLY_DOTENV": "d", "SOURCED": "s", "MANAGED": "m"}
+    assert dict(snap.provenance) == {
+        "ONLY_LAUNCH": Layer.LAUNCH_ENV, "ONLY_DOTENV": Layer.PROFILE_DOTENV,
+        "SOURCED": Layer.SECRET_SOURCES, "MANAGED": Layer.MANAGED_DOTENV,
+    }
+
+
+def test_the_allow_all_grant_is_the_own_profiles_and_fills_only_a_gap(home, monkeypatch):
+    monkeypatch.setattr("gateway.config_loader.bridged_allow_all_users", lambda: "true")
+    launch = {"GATEWAY_ALLOW_ALL_USERS": "launch"}
+
+    own = build_profile_secret_snapshot(home, process_home=True, launch_env=launch)
+    other = build_profile_secret_snapshot(home, process_home=False)
+    (home / ".env").write_text("GATEWAY_ALLOW_ALL_USERS=false\n")
+    set_in_file = build_profile_secret_snapshot(home, process_home=True)
+
+    assert own.values["GATEWAY_ALLOW_ALL_USERS"] == "true"
+    assert own.provenance["GATEWAY_ALLOW_ALL_USERS"] is Layer.ALLOW_ALL_BRIDGE
+    assert "GATEWAY_ALLOW_ALL_USERS" not in other.values
+    assert set_in_file.values["GATEWAY_ALLOW_ALL_USERS"] == "false"
+
+
+def test_launch_only_names_stay_out_and_globals_come_only_from_the_profiles_own_file(home, monkeypatch):
+    (home / ".env").write_text("HERMES_HOME=/elsewhere\nTERMINAL_ENV=docker\nKEEP=v\n")
+    (home.parent / "managed" / ".env").write_text("HERMES_HOME=/managed\nTERMINAL_CWD=/managed\n")
+    _sources(monkeypatch, home, {"HERMES_HOME": "/source", "TERMINAL_TIMEOUT": "9"})
+
+    assert build_profile_secret_snapshot(home, process_home=False).as_env() == {"TERMINAL_ENV": "docker", "KEEP": "v"}
+
+
+def test_templates_resolve_per_owner_and_a_sourced_value_is_not_expanded(home, monkeypatch):
+    monkeypatch.setenv("SHELLVAR", "sv")
+    monkeypatch.setenv("OPENAI_API_KEY", "launch-key")
+    (home / ".env").write_text(
+        "TPL=${SHELLVAR}-x\nCHAIN=${TPL}/y\nDEFAULTED=${OPENAI_API_KEY:-d}\nUNSET=${NOPE_UNSET}\nQUOTED='${SHELLVAR}'\n"
+        "REPLACED=${SHELLVAR}\nSAME=${SHELLVAR}\n")
+    (home.parent / "managed" / ".env").write_text("FROM_MANAGED=${TPL}-m\n")
+    # A source's value is used as given, even when it reads like the file's template.
+    _sources(monkeypatch, home, {"REPLACED": "from-vault", "SAME": "${SHELLVAR}"})
+
+    own_snap = build_profile_secret_snapshot(home, process_home=True)
+    own = own_snap.values
+    other = build_profile_secret_snapshot(home, process_home=False).values
+
+    # Single quotes don't stop the load's expansion either.
+    assert (own["TPL"], own["CHAIN"], own["UNSET"], own["QUOTED"]) == ("sv-x", "sv-x/y", "", "sv")
+    assert own["FROM_MANAGED"] == "sv-x-m"
+    assert (own["REPLACED"], own["SAME"]) == ("from-vault", "${SHELLVAR}")
+    assert own_snap.provenance["SAME"] is Layer.SECRET_SOURCES
+    assert own["DEFAULTED"] == "launch-key"
+    assert other["DEFAULTED"] == "d"
+
+
+def test_a_profile_template_the_managed_layer_also_sets_reads_the_managed_value(home):
+    # PATH is process-global, so the managed layer leaves it out of the scope; the profile's template still
+    # resolves as the load publishes it, managed over the profile's own.
+    (home / ".env").write_text("PATH=${NOPE_UNSET:-/user}\n")
+    (home.parent / "managed" / ".env").write_text("PATH=/managed\n")
+
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    assert snap.values["PATH"] == "/managed"
+    assert snap.provenance["PATH"] is Layer.PROFILE_DOTENV
+
+
+def test_the_snapshot_is_read_only_and_as_env_is_a_copy(home):
+    source = {"K": "v"}
+    built = ProfileSecretSnapshot(home, source, {"K": Layer.PROFILE_DOTENV})
+    source["K"] = "changed"
+    assert built.values["K"] == "v"
+
+    (home / ".env").write_text("K=v\n")
+    snap = build_profile_secret_snapshot(home, process_home=False)
+
+    with pytest.raises(TypeError):
+        snap.values["K"] = "changed"  # type: ignore[index]
+    env = snap.as_env()
+    env["K"] = "changed"
+    assert snap.values["K"] == "v"
+
+
+def test_the_scope_is_the_snapshots_env(home, monkeypatch):
+    (home / ".env").write_text("A=1\nB=${A}2\n")
+    (home.parent / "managed" / ".env").write_text("C=3\n")
+    _sources(monkeypatch, home, {"D": "4"})
+
+    assert secret_scope.build_profile_secret_scope(home, process_home=False) == \
+        build_profile_secret_snapshot(home, process_home=False).as_env() == {"A": "1", "B": "12", "C": "3", "D": "4"}

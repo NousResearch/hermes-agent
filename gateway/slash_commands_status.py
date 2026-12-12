@@ -761,18 +761,20 @@ class GatewayStatusCommandsMixin:
         if provider and await asyncio.to_thread(self._declares_usage_policy, source, provider):
             # A provider that declares account_usage_policy() is read under its owning profile
             # (its plugin and login), bound inside the worker thread.
-            def fetch_plugin_usage():
+            # Rendering reads the same declared policy, so it runs in that scope too.
+            def plugin_usage_lines() -> list[str]:
                 with self._profile_scope_for_source(source):
-                    return fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+                    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+                    return render_account_usage_lines(snapshot, markdown=True) if snapshot else []
 
-            account_snapshot = await _quiet(lambda: asyncio.to_thread(fetch_plugin_usage))
+            account_lines = await _quiet(lambda: asyncio.to_thread(plugin_usage_lines), [])
         else:
             account_snapshot = provider and await _quiet(
                 lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
             )
-        account_lines = (
-            render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
-        )
+            account_lines = (
+                render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
+            )
 
         # The Nous section (shared with CLI/TUI) after the provider's block, whenever Nous is signed in;
         # its top-up lines only on a Nous route. Fail-open: never break /usage.

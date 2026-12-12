@@ -123,7 +123,8 @@ UNAVAILABLE_USAGE_TEXT = "Usage temporarily unavailable"
 
 
 def _policy_percent(value: Any, default: float) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
+    # Range check before any float conversion: an out-of-range int (10**400) would overflow it.
+    if type(value) not in (int, float) or not 0 <= value <= 100 or not math.isfinite(value):
         return default
     return float(value)
 
@@ -170,10 +171,10 @@ def declared_account_usage_policy(provider: Optional[str]) -> Optional[dict[str,
         profile = get_provider_profile(slug)
         hook = getattr(profile, "account_usage_policy", None) if profile is not None else None
         raw = hook() if callable(hook) else None
+        return normalize_account_usage_policy(raw) if isinstance(raw, Mapping) else None
     except Exception:  # health: allow BLE001 -- a plugin's policy hook must never break a usage surface
         logger.debug("account_usage_policy failed for %r", slug, exc_info=True)
         return None
-    return normalize_account_usage_policy(raw) if isinstance(raw, Mapping) else None
 
 
 def account_usage_policy(provider: Optional[str]) -> dict[str, Any]:

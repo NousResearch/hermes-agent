@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from threading import Lock, Thread, current_thread
@@ -348,6 +349,24 @@ def _apply_usage(rows: list[dict]) -> None:
             wanted.append(slug)
             snapshot = cached_account_usage(slug)
             windows = _wire_windows(snapshot)
+            fresh = snapshot is not None and not snapshot_is_stale(snapshot)
+            if policy and policy["display_mode"] == "persistent":
+                # A declared persistent display keeps its config, shares and unavailable state
+                # on the background path too.
+                from hermes_cli.model_picker_usage import usage_display_config
+                usage: dict = {**usage_display_config(policy)}
+                if windows and fresh:
+                    usage["windows"] = windows
+                    usage["model_shares"] = [
+                        {"model_id": str(model), "percent": float(share)}
+                        for model, share in getattr(snapshot, "model_shares", ())
+                        if type(share) in (int, float) and math.isfinite(share)]
+                elif policy.get("show_unavailable") and fresh and not snapshot.available:
+                    usage["unavailable"] = True
+                else:
+                    continue
+                row["usage"] = usage
+                continue
             if windows and not snapshot_is_stale(snapshot):
                 row["usage"] = {"windows": windows}
             continue

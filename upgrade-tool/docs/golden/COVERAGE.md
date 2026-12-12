@@ -187,7 +187,7 @@ Seed provenance: seed.py + seed3.py release writers for config baseline, named p
 |sessions-project-root|0.20.1|NO|no verified Git roots|
 |sessions-reset-child-marker|0.20.1|NO|no reset child|
 |sessions-reset-delegate-heal|0.23.2|YES|0.23.1/0.23.1 : state.db :: sessions.session_key=fixture-reset with both markers|
-|sessions-stranded-lineage|0.20.6|NO|no legacy resume file|
+|sessions-stranded-lineage|0.20.6|NO|requires a live profile-scoped resume miss|
 |setup-adopt-named-profile|0.21.5|NO|no setup profile|
 |setup-latch-returning-user|0.21.6|NO|no onboarding state|
 |skills-clean-bundled-provenance|0.20.1|NO|user skill only, no installed bundled provenance|
@@ -256,7 +256,7 @@ Seed provenance: seed.py + seed3.py release writers for config baseline, named p
 - no running worker workspace: sessions-kanban-worker-source
 - no verified Git roots: sessions-project-root
 - no reset child: sessions-reset-child-marker
-- no legacy resume file: sessions-stranded-lineage
+- requires a live profile-scoped resume miss: sessions-stranded-lineage
 - no setup profile: setup-adopt-named-profile
 - no onboarding state: setup-latch-returning-user
 - user skill only, no installed bundled provenance: skills-clean-bundled-provenance

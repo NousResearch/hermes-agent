@@ -470,7 +470,17 @@ def make_tool_result_message(
 
 
 # Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
-_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+#
+# ``session_search`` is in the set because its results are not authored by the principal: a
+# history read returns whatever was stored in the past, including text an attacker once sent.
+# Left unfenced, a search re-ingests that text as trusted content with the same standing as the
+# user's own message.
+#
+# ``terminal`` and ``memory`` are deliberately NOT here. Their results are mostly the agent's
+# own doing and the user's curated state (see TestUntrustedToolClassification), and fencing
+# every terminal output adds a wrapper to nearly every turn. Whether a shell command that
+# prints a mail body or a web page should be fenced is an open design question, not settled here.
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "session_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 

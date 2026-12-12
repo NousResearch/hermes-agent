@@ -689,6 +689,15 @@ gateway:
     owner_hint_env: "agrega el ID a {env_var} en {home}/.env y reinicia el gateway"
     owner_hint_generic: "agrega el ID a la lista de usuarios permitidos de esta plataforma y reinicia el gateway"
     owner_notice: "Se descartó un mensaje del usuario no reconocido {who} de {platform}. Si eres tú o alguien de confianza, {allowlist}; o configura `unauthorized_dm_behavior: pair` para {platform} en {home}/config.yaml para que los remitentes desconocidos reciban un código de vinculación que puedes aprobar con `hermes pairing approve {platform} <code>`."
+
+  sensitive_confirm:
+    owner_notice: "🔒 Retenido a la espera de tu aprobación: {who} en {platform} me pidió {kind}: {request}"
+    owner_commands: "Responde `release {token}` para ejecutarlo o `deny {token}` para rechazarlo. No se ejecuta nada hasta que respondas, y nunca caduca."
+    requester_held: "🔒 Esa solicitud necesita la aprobación del propietario, así que no la he iniciado. Referencia: `{token}`. No se ejecuta nada hasta que responda."
+    owner_released: "✅ Liberado `{token}`. La solicitud se está ejecutando."
+    owner_denied: "⛔ Rechazado `{token}`. No se ejecutó nada."
+    requester_denied: "⛔ El propietario rechazó esa solicitud (referencia `{token}`). No se ejecutó nada."
+    owner_unknown: "Ninguna solicitud retenida coincide con `{token}`. No se ejecutó nada."
   picker:
     page_info: " ({start}–{end} de {total})"
   clarify:

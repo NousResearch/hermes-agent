@@ -431,10 +431,7 @@ describe('guardLinuxAppImageLaunch', () => {
       appImagePath: string
     }
     expect(marker.appImagePath).toBe('/home/u/Apps/Hermes.AppImage')
-    expect(gatewaySpy).toHaveBeenCalledWith(
-      payloadRoot,
-      '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload'
-    )
+    expect(gatewaySpy).toHaveBeenCalledWith(payloadRoot, '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload')
   })
 
   it('warns on downgrade even when the older AppImage overwrote the same filename in place', async () => {
@@ -520,7 +517,10 @@ describe('guardLinuxAppImageLaunch', () => {
     const currentDir = path.join(bundlesRoot, '0.25.0-current')
     fs.mkdirSync(path.join(oldDir, 'agent-payload'), { recursive: true })
     fs.mkdirSync(path.join(currentDir, 'agent-payload'), { recursive: true })
-    fs.writeFileSync(path.join(oldDir, 'agent-payload', 'install-stamp.json'), JSON.stringify(makeStableStamp('v0.24.0')))
+    fs.writeFileSync(
+      path.join(oldDir, 'agent-payload', 'install-stamp.json'),
+      JSON.stringify(makeStableStamp('v0.24.0'))
+    )
     fs.writeFileSync(
       path.join(currentDir, 'agent-payload', 'install-stamp.json'),
       JSON.stringify(makeStableStamp('v0.25.0'))

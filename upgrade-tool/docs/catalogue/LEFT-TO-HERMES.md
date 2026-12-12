@@ -232,7 +232,7 @@ Explicit restore and failed boot migration use actual images; no generic newest-
 
 Evidence: `v1.0.2:hermes_cli/backup.py:1133` · `v1.0.2:hermes_cli/backup.py:1422` · `v1.0.2:hermes_cli/post_update.py:105`.
 
-**Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
+**Left for Hermes — updater snapshots (decided 2026-12-12).** The tool neither creates nor prunes pre-update quick snapshots or full ZIPs; later explicit readers still accept retained copies. No old-format conversion is lost and no notice is owed. See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-and-exclusion).
 
 **O01:** From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. No new notice or input problem.
 

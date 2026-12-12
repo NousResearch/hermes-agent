@@ -513,8 +513,10 @@ def _activate_public_persistent_kwargs(
     reasoning.pop("effort", None)
     reasoning.pop("context", None)
     experimental = dict(reasoning["experimental"]) if isinstance(reasoning.get("experimental"), dict) else {}
-    if not isinstance(experimental.get("persistent"), dict):
-        experimental["persistent"] = {"deadline": _PERSISTENT_DEADLINE}
+    persistent = dict(experimental["persistent"]) if isinstance(experimental.get("persistent"), dict) else {}
+    if not str(persistent.get("deadline") or "").strip():
+        persistent["deadline"] = _PERSISTENT_DEADLINE
+    experimental["persistent"] = persistent
     reasoning["experimental"] = experimental
     aliases = wire_aliases if wire_aliases is not None else {}
     kwargs["tools"] = _attach_persistent_clock_tool(kwargs.get("tools"), aliases, "responses_api")

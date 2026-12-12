@@ -253,9 +253,9 @@ export interface PanelSection {
 export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
-  /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
-   *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
-  commands?: Record<string, { slash_exec?: boolean | null }>
+  /** Registry and plugin commands (`/name` and aliases): `slash_exec` is false when the shared
+   *  gateway's slash.exec refuses the bare command, and `argument_mode` guides arg completion. */
+  commands?: Record<string, { argument_mode?: 'mixed' | 'options' | 'text' | null; slash_exec?: boolean | null }>
   pairs: [string, string][]
   /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
   retired?: Record<string, string>

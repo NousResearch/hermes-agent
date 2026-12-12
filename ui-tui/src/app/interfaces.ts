@@ -446,6 +446,7 @@ export interface ComposerActions {
   /** Composer text for queue-edit slot `index` (local items first, then server-queued rows). */
   queueDraft: (index: number) => string
   removeQueue: (index: number) => void
+  setCompExplicit?: StateSetter<boolean>
   setCompIdx: StateSetter<number>
   setComposerTokens: StateSetter<ComposerToken[]>
   setHistoryIdx: StateSetter<null | number>
@@ -471,7 +472,10 @@ export interface ComposerRefs {
 }
 
 export interface ComposerState {
+  compExplicit?: boolean
   compIdx: number
+  /** Input string the current `completions` list was fetched for; used to ignore stale rows on Enter. */
+  compInput?: string
   compReplace: number
   completions: CompletionItem[]
   historyIdx: null | number

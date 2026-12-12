@@ -1,3 +1,5 @@
+import { lookupSlashName } from '@hermes/shared/slash'
+
 import { t } from '../i18n/runtime.js'
 import type { SlashCatalog } from '../types.js'
 
@@ -55,3 +57,51 @@ export function tuiOffersSlashCommand(
  *  rename notice, Ink's own folded names too): typed exactly, it is never prefix-expanded into another. */
 export const isRegistrySlashCommand = (command: string, catalog: null | SlashCatalog): boolean =>
   catalog?.commands?.[`/${commandName(command)}`] !== undefined || isRetiredSlashCommand(command, catalog)
+
+/** The command's `argument_mode` from `commands.catalog` (`'options' | 'text' | 'mixed' | null`),
+ *  resolving canonical aliases and `_`/`-` spelling parity. */
+export function slashCommandArgumentMode(
+  command: string,
+  catalog: null | SlashCatalog
+): 'mixed' | 'options' | 'text' | null {
+  const name = commandName(command)
+
+  if (!name || !catalog?.commands) {
+    return null
+  }
+
+  const key = `/${name}`
+  const canon = lookupSlashName(catalog.canon, key)
+  const meta = (canon ? lookupSlashName(catalog.commands, canon) : undefined) ?? lookupSlashName(catalog.commands, key)
+  const mode = meta?.argument_mode
+
+  return mode === 'options' || mode === 'text' || mode === 'mixed' ? mode : null
+}
+
+/** True when `input` is `/cmd <exactSub>` (with no trailing space) and `<exactSub>` is a known
+ *  subcommand in `catalog.sub`. A trailing space (`/cmd sub `) means the user is completing the
+ *  next argument rather than replacing `sub`. */
+export function isCatalogSlashSubcommand(input: string, catalog: null | SlashCatalog): boolean {
+  if (/\s$/.test(input)) {
+    return false
+  }
+
+  const trimmed = input.trimStart()
+
+  if (!trimmed.startsWith('/') || !catalog?.sub) {
+    return false
+  }
+
+  const parts = trimmed.split(/\s+/)
+
+  if (parts.length !== 2) {
+    return false
+  }
+
+  const [cmd = '', arg = ''] = parts
+  const key = `/${commandName(cmd)}`
+  const canon = lookupSlashName(catalog.canon, key)
+  const subs = (canon ? lookupSlashName(catalog.sub, canon) : undefined) ?? lookupSlashName(catalog.sub, key)
+
+  return Array.isArray(subs) && subs.some(entry => entry.toLowerCase() === arg.toLowerCase())
+}

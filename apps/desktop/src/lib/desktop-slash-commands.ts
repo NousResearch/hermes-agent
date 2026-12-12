@@ -33,6 +33,7 @@ export interface CommandsCatalogLike {
   retired?: Record<string, string>
   skill_count?: number
   skills?: SkillCatalogMap
+  sub?: Record<string, string[]>
   warning?: string
 }
 
@@ -545,11 +546,22 @@ function liveCatalog(): CommandsCatalogLike | undefined {
   return rememberedCatalog ?? peekCachedSlashCompletion<CommandsCatalogLike>('catalog')
 }
 
-function catalogMeta(command: string): CommandCatalogMeta | undefined {
-  const commands = liveCatalog()?.commands
+function catalogFor(sessionId?: null | string): CommandsCatalogLike | undefined {
+  if (sessionId && sessionCatalogs.has(sessionId)) {
+    return sessionCatalogs.get(sessionId)
+  }
+
+  return liveCatalog()
+}
+
+function catalogMeta(command: string, sessionId?: null | string): CommandCatalogMeta | undefined {
+  const commands = catalogFor(sessionId)?.commands
   const normalized = normalizeCommand(command)
 
-  return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
+  return (
+    lookupSlashName(commands, canonicalDesktopSlashCommand(normalized, sessionId)) ??
+    lookupSlashName(commands, normalized)
+  )
 }
 
 /** Whether the submitting session's LOADED catalog lists *command* (a name or alias). An unloaded
@@ -596,14 +608,14 @@ function asArgumentMode(value: string | null | undefined): DesktopSlashArgumentM
   return undefined
 }
 
-function specFromCatalog(command: string): DesktopCommandSpec | null {
-  const entry = catalogMeta(command)
+function specFromCatalog(command: string, sessionId?: null | string): DesktopCommandSpec | null {
+  const entry = catalogMeta(command, sessionId)
 
   if (!entry) {
     return null
   }
 
-  const name = canonicalDesktopSlashCommand(command)
+  const name = canonicalDesktopSlashCommand(command, sessionId)
   const reason = asUnavailableReason(entry.desktop)
 
   if (reason) {
@@ -646,15 +658,15 @@ const PICKER_UNAVAILABLE_MESSAGE: Record<DesktopPickerId, (command: string) => s
   session: command => `${command} uses the desktop session picker instead of a slash command.`
 }
 
-export function canonicalDesktopSlashCommand(command: string): string {
-  return canonicalSlashName(normalizeCommand(command), LOCAL_NAMES, liveCatalog()?.canon)
+export function canonicalDesktopSlashCommand(command: string, sessionId?: null | string): string {
+  return canonicalSlashName(normalizeCommand(command), LOCAL_NAMES, catalogFor(sessionId)?.canon)
 }
 
 /** Resolve a command (or alias) to its desktop spec, or null for unknown/extension commands. */
-export function resolveDesktopCommand(command: string): DesktopCommandSpec | null {
-  const canonical = canonicalDesktopSlashCommand(command)
+export function resolveDesktopCommand(command: string, sessionId?: null | string): DesktopCommandSpec | null {
+  const canonical = canonicalDesktopSlashCommand(command, sessionId)
   const local = SPEC_BY_NAME.get(canonical)
-  const catalog = specFromCatalog(command)
+  const catalog = specFromCatalog(command, sessionId)
 
   if (local && catalog?.desktopSubcommands !== undefined) {
     return { ...local, desktopSubcommands: catalog.desktopSubcommands }
@@ -959,8 +971,50 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
   return `${description}${usage}`
 }
 
-export function desktopSlashCommandArgumentMode(command: string): DesktopSlashArgumentMode | null {
-  return resolveDesktopCommand(command)?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
+export function desktopSlashCommandArgumentMode(
+  command: string,
+  sessionId?: null | string
+): DesktopSlashArgumentMode | null {
+  return (
+    resolveDesktopCommand(command, sessionId)?.argumentMode ??
+    asArgumentMode(catalogMeta(command, sessionId)?.argument_mode) ??
+    null
+  )
+}
+
+/** True when *query* (`"cmd arg"` or `"/cmd arg"`, with no trailing space) names an exact subcommand
+ *  in the session's catalog. A trailing space (`"cmd arg "`) means the user is completing the next
+ *  argument, not replacing `arg`. */
+export function desktopCatalogHasExactQuerySubcommand(query: string, sessionId?: null | string): boolean {
+  if (/\s$/.test(query)) {
+    return false
+  }
+
+  const trimmed = query.trimStart().replace(/^\/+/, '')
+  const match = /^(\S+)\s+(\S+)$/.exec(trimmed)
+
+  return match ? desktopCatalogHasSubcommand(`/${match[1]}`, match[2], sessionId) : false
+}
+
+/** True when *arg* is an exact known subcommand of *command* in the session's catalog `sub` map. */
+export function desktopCatalogHasSubcommand(command: string, arg: string, sessionId?: null | string): boolean {
+  const token = arg.trim().toLowerCase()
+
+  if (!token || /\s/.test(token)) {
+    return false
+  }
+
+  const subMap = catalogFor(sessionId)?.sub
+
+  if (!subMap) {
+    return false
+  }
+
+  const normalized = normalizeCommand(command)
+  const list =
+    lookupSlashName(subMap, canonicalDesktopSlashCommand(normalized, sessionId)) ?? lookupSlashName(subMap, normalized)
+
+  return Array.isArray(list) && list.some(entry => entry.toLowerCase() === token)
 }
 
 export function desktopSkinSlashCompletions(

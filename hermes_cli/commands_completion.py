@@ -66,11 +66,28 @@ def _completion(text: str, word: str, display: str, meta) -> Completion:
 
 def _prefix_completions(
     rows: Iterable[tuple[str, Any]], partial: str, *, skip_exact: bool = True):
-    """A Completion per ``(name, meta)`` whose name starts with the case-folded *partial*."""
+    """A Completion per ``(name, meta)`` whose name starts with the case-folded *partial*.
+
+    When *skip_exact* is true, a sole exact match yields nothing (closing the menu once the token
+    is complete). If longer prefix matches also exist (e.g. ``status`` and ``status-all``), the
+    exact match is kept first so clients do not implicitly rewrite a complete valid argument into
+    a longer sibling on Enter/Space.
+    """
     lowered = partial.lower()
+    exact_row: tuple[str, Any] | None = None
+    longer_rows: list[tuple[str, Any]] = []
     for name, meta in rows:
-        if name.startswith(lowered) and not (skip_exact and name == lowered):
-            yield _completion(name, partial, name, meta)
+        if not name.startswith(lowered):
+            continue
+        if name == lowered:
+            if exact_row is None:
+                exact_row = (name, meta)
+        else:
+            longer_rows.append((name, meta))
+    if exact_row is not None and (not skip_exact or longer_rows):
+        yield _completion(exact_row[0], partial, exact_row[0], exact_row[1])
+    for name, meta in longer_rows:
+        yield _completion(name, partial, name, meta)
 
 
 def _split_args(sub_text: str) -> tuple[list[str], str]:

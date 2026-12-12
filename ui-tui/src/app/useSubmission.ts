@@ -19,7 +19,7 @@ import { stagePastes } from './pasteStore.js'
 import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
-import { isRegistrySlashCommand } from './slashOffer.js'
+import { isCatalogSlashSubcommand, isRegistrySlashCommand, slashCommandArgumentMode } from './slashOffer.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
@@ -538,16 +538,26 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   const submit = useCallback(
     (value: string) => {
-      if (composerState.completions.length) {
+      const completionsFresh = composerState.compInput === undefined || composerState.compInput === value
+
+      if (composerState.completions.length && completionsFresh) {
         const row = composerState.completions[composerState.compIdx]
+        const catalog = $slashCatalog.get()
 
         // A command typed in full (Ink's own, or any registry name, messaging-only ones too) runs as
         // typed: Enter must not swap it for the completer's top row (`/platform` -> `/platforms`).
+        // In an argument stage, Enter also respects `argument_mode` (`mixed`/`text` submit free text
+        // unless the user deliberately arrowed) and never replaces an exact subcommand with a longer sibling.
         const next = completionToApplyOnSubmit(
           value,
           row?.text,
           composerState.compReplace,
-          name => Boolean(findSlashCommand(name)) || isRegistrySlashCommand(name, $slashCatalog.get())
+          (name: string) => Boolean(findSlashCommand(name)) || isRegistrySlashCommand(name, catalog),
+          {
+            activeExplicit: Boolean(composerState.compExplicit),
+            argumentMode: slashCommandArgumentMode(value, catalog),
+            isExactSubcommand: isCatalogSlashSubcommand(value, catalog)
+          }
         )
 
         if (next !== null) {

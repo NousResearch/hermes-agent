@@ -67,4 +67,80 @@ describe('completionToApplyOnSubmit', () => {
     expect(completionToApplyOnSubmit('/exit', undefined, 1)).toBeNull()
     expect(completionToApplyOnSubmit('/exit', '', 1)).toBeNull()
   })
+
+  it('submits free-text arguments for mixed and text commands unless explicitly arrowed', () => {
+    expect(
+      completionToApplyOnSubmit('/goal stat', 'status', 6, () => false, {
+        activeExplicit: false,
+        argumentMode: 'mixed'
+      })
+    ).toBeNull()
+    expect(
+      completionToApplyOnSubmit('/goal stat', 'status', 6, () => false, {
+        activeExplicit: true,
+        argumentMode: 'mixed'
+      })
+    ).toBe('/goal status')
+    expect(
+      completionToApplyOnSubmit('/note hel', 'hello', 6, () => false, {
+        activeExplicit: false,
+        argumentMode: 'text'
+      })
+    ).toBeNull()
+  })
+
+  it('does not rewrite an exact subcommand into a longer prefix sibling unless explicitly arrowed', () => {
+    // New backend keeps exact `status` first -> applying it is a no-op -> submits as typed.
+    expect(
+      completionToApplyOnSubmit('/gw status', 'status', 4, () => false, {
+        activeExplicit: false,
+        argumentMode: 'options',
+        isExactSubcommand: true
+      })
+    ).toBeNull()
+    // Older backend dropped `status` and returned only `status-all` -> isExactSubcommand protects it.
+    expect(
+      completionToApplyOnSubmit('/gw status', 'status-all', 4, () => false, {
+        activeExplicit: false,
+        argumentMode: 'options',
+        isExactSubcommand: true
+      })
+    ).toBeNull()
+    // Deliberate arrow pick still accepts the longer sibling.
+    expect(
+      completionToApplyOnSubmit('/gw status', 'status-all', 4, () => false, {
+        activeExplicit: true,
+        argumentMode: 'options',
+        isExactSubcommand: true
+      })
+    ).toBe('/gw status-all')
+  })
+
+  it('still accepts inline /skill completions inside mixed and text slash commands', () => {
+    expect(
+      completionToApplyOnSubmit('/goal refactor with /cle', 'clean', 21, () => false, {
+        activeExplicit: false,
+        argumentMode: 'mixed'
+      })
+    ).toBe('/goal refactor with /clean')
+    expect(
+      completionToApplyOnSubmit('/review check /cle', 'clean', 15, () => false, {
+        activeExplicit: false,
+        argumentMode: 'text'
+      })
+    ).toBe('/review check /clean')
+    // Path arguments like `/a/b` are NOT inline `/skill` triggers, so mixed/text mode keeps them intact.
+    expect(
+      completionToApplyOnSubmit('/goal /a/b', 'bar', 9, () => false, {
+        activeExplicit: false,
+        argumentMode: 'mixed'
+      })
+    ).toBeNull()
+    expect(
+      completionToApplyOnSubmit('/goal /a/b', '/a/bar', 6, () => false, {
+        activeExplicit: false,
+        argumentMode: 'mixed'
+      })
+    ).toBeNull()
+  })
 })

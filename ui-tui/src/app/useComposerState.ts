@@ -243,7 +243,11 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   } = useQueue(gw)
 
   const { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory } = useInputHistory()
-  const { completions, compIdx, setCompIdx, compReplace } = useCompletion(input, isBlocked, gw)
+  const { completions, compIdx, setCompIdx, compExplicit, setCompExplicit, compInput, compReplace } = useCompletion(
+    input,
+    isBlocked,
+    gw
+  )
 
   const clearIn = useCallback(() => {
     draftLife.current++
@@ -961,6 +965,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       pushHistory,
       queueDraft,
       removeQueue: removeQ,
+      setCompExplicit,
       setCompIdx,
       setComposerTokens,
       setHistoryIdx,
@@ -988,6 +993,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       pushHistory,
       queueDraft,
       removeQ,
+      setCompExplicit,
       setCompIdx,
       setComposerTokens,
       setHistoryIdx,
@@ -1015,7 +1021,9 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
   const state = useMemo(
     () => ({
+      compExplicit,
       compIdx,
+      compInput,
       compReplace,
       completions,
       historyIdx,
@@ -1026,7 +1034,20 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       queuedDisplay,
       tokens
     }),
-    [compIdx, compReplace, completions, historyIdx, input, inputBuf, pasteExpanded, queueEditIdx, queuedDisplay, tokens]
+    [
+      compExplicit,
+      compIdx,
+      compInput,
+      compReplace,
+      completions,
+      historyIdx,
+      input,
+      inputBuf,
+      pasteExpanded,
+      queueEditIdx,
+      queuedDisplay,
+      tokens
+    ]
   )
 
   return {

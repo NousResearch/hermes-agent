@@ -20,6 +20,7 @@ import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { desktopCatalogHasExactQuerySubcommand } from '@/lib/desktop-slash-commands'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
 import { $touchPointer } from '@/lib/touch-interaction'
@@ -413,6 +414,28 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
   return replyPaused && !sessionLoading
 }
 
+function resolveSlashTriggerItem<T extends { label: string; metadata?: unknown }>(
+  trigger: { kind: '@' | '/' | ':'; query: string },
+  key: string,
+  items: readonly T[],
+  active: { explicit: boolean; index: number },
+  sessionId?: null | string
+): T | undefined {
+  if (trigger.kind !== '/' || key === 'Tab') {
+    return items[active.index]
+  }
+
+  const itemTexts = items.map(item => {
+    const meta = item.metadata as { command?: string; rawText?: string } | undefined
+
+    return meta?.command || meta?.rawText || item.label
+  })
+  const exactArg = desktopCatalogHasExactQuerySubcommand(trigger.query, sessionId)
+  const idx = implicitSlashAcceptIndex(trigger.query, itemTexts, active.index, active.explicit, exactArg)
+
+  return idx === null ? undefined : items[idx]
+}
+
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
 export function ChatBar({
@@ -754,7 +777,17 @@ export function ChatBar({
     triggerItems,
     triggerKeyConsumedRef,
     triggerLoading
-  } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
+  } = useComposerTrigger({
+    at,
+    draftRef,
+    editorRef,
+    emoji,
+    recordUndoPoint,
+    requestMainFocus,
+    sessionId,
+    setComposerText,
+    slash
+  })
 
   // A completion popover or the "Add URL" dialog belongs to the session it was
   // opened on. ChatBar survives a chat switch (HADESK-620), so close them when
@@ -1144,18 +1177,8 @@ export function ChatBar({
       })
 
       if (accept) {
-        const itemTexts = triggerItems.map(item => {
-          const meta = item.metadata as { command?: string; rawText?: string } | undefined
-
-          return meta?.command || meta?.rawText || item.label
-        })
-
-        const item =
-          trigger.kind === '/' && event.key !== 'Tab'
-            ? triggerItems[
-                implicitSlashAcceptIndex(trigger.query, itemTexts, triggerActive, triggerActiveExplicit) ?? -1
-              ]
-            : triggerItems[triggerActive]
+        const active = { explicit: triggerActiveExplicit, index: triggerActive }
+        const item = resolveSlashTriggerItem(trigger, event.key, triggerItems, active, sessionId)
 
         if (item) {
           event.preventDefault()

@@ -75,6 +75,51 @@ class TestDecideImageInputMode:
             with patch("agent.image_routing._lookup_supports_vision", return_value=True):
                 assert decide_image_input_mode("anthropic", "claude-sonnet-4", cfg) == "native"
 
+    _PIN = {"vision": {"provider": "cliproxy", "model": "llama-swap/vision-auto"}}
+
+    def test_declared_supports_vision_beats_aux_pin(self):
+        """#149506: the pin picks the describer; a per-model ``supports_vision: true``
+        for the ACTIVE main model is just as explicit and more specific, so that
+        model gets the pixels. Catalog verdicts are not consulted for this."""
+        cfg = {"auxiliary": self._PIN,
+               "providers": {"cliproxy": {"models": {"llama-swap/qwen4": {"supports_vision": True}}}}}
+        with patch("agent.image_routing._lookup_supports_vision", side_effect=AssertionError("catalog")):
+            assert decide_image_input_mode("cliproxy", "llama-swap/qwen4", cfg) == "native"
+
+    def test_aux_pin_still_describes_for_other_models(self):
+        """The same config keeps the describer for any model without a declaration."""
+        cfg = {"auxiliary": self._PIN,
+               "providers": {"cliproxy": {"models": {"llama-swap/qwen4": {"supports_vision": True}}}}}
+        assert decide_image_input_mode("cliproxy", "opencode-go/deepseek", cfg) == "text"
+
+    def test_aux_pin_beats_catalog_vision_without_declaration(self):
+        """Only the user's own declaration lifts the pin; a catalog True does not."""
+        cfg = {"auxiliary": self._PIN, "providers": {"cliproxy": {"models": {"m": {"context_length": 8192}}}}}
+        with patch("agent.image_routing._lookup_supports_vision", return_value=True):
+            assert decide_image_input_mode("cliproxy", "m", cfg) == "text"
+
+    def test_declared_false_or_quoted_false_keeps_aux_pin(self):
+        for raw in (False, "false", "no"):
+            cfg = {"auxiliary": self._PIN, "providers": {"cliproxy": {"models": {"m": {"supports_vision": raw}}}}}
+            assert decide_image_input_mode("cliproxy", "m", cfg) == "text"
+
+    def test_top_level_model_declaration_beats_aux_pin(self):
+        cfg = {"auxiliary": self._PIN, "model": {"provider": "cliproxy", "supports_vision": True}}
+        assert decide_image_input_mode("cliproxy", "anything", cfg) == "native"
+
+    def test_declaration_under_named_custom_provider_after_canonicalization(self):
+        """Runtime rewrites a named custom provider to ``custom``; the declaration under
+        the user's name still counts via ``requested_provider``."""
+        cfg = {"auxiliary": self._PIN,
+               "providers": {"cliproxy": {"models": {"llama-swap/qwen4": {"supports_vision": True}}}}}
+        assert decide_image_input_mode("custom", "llama-swap/qwen4", cfg, requested_provider="cliproxy") == "native"
+
+    def test_text_mode_still_beats_declaration(self):
+        """``image_input_mode: text`` stays the escape hatch for routes that reject image parts."""
+        cfg = {"agent": {"image_input_mode": "text"}, "auxiliary": self._PIN,
+               "providers": {"cliproxy": {"models": {"m": {"supports_vision": True}}}}}
+        assert decide_image_input_mode("cliproxy", "m", cfg) == "text"
+
     def test_image_input_mode_native_overrides_aux_backend(self):
         """agent.image_input_mode: native stays the absolute escape hatch —
         forces native attach even with an explicit aux backend."""

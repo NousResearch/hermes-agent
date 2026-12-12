@@ -5,7 +5,8 @@
 non-vision models). :func:`decide_image_input_mode` picks once per turn from
 ``agent.image_input_mode`` (``auto`` | ``native`` | ``text``): in ``auto`` an
 explicit ``auxiliary.vision`` backend forces ``text`` even for vision-capable
-main models (``native`` is the absolute override); else ``supports_vision``
+main models, unless config.yaml declares ``supports_vision: true`` for the active
+main model (``native`` is the absolute override); else ``supports_vision``
 (config override or catalog) decides. ``vision_analyze`` stays a tool regardless.
 """
 
@@ -398,6 +399,36 @@ def _canonical_provider(provider: str) -> str:
     return low
 
 
+def _declared_supports_vision(
+    provider: str,
+    model: str,
+    cfg: Optional[dict[str, Any]],
+    *,
+    requested_provider: str = "",
+) -> Optional[bool]:
+    """The user's own ``supports_vision`` for provider+model from config.yaml (see
+    :func:`_supports_vision_override`), tried under the given and the canonical
+    provider id; None when config says nothing. No catalog, no probes."""
+    # Named custom providers are canonicalized to ``provider="custom"``; the
+    # original name lives in the context-local main runtime. Borrow it only on an
+    # exact provider+model match so background/auxiliary lookups never take
+    # another turn's identity.
+    if (
+        not requested_provider
+        and _runtime_main("provider").lower() == _clean_str(provider).lower()
+        and _runtime_main("model") == _clean_str(model)
+    ):
+        requested_provider = _runtime_main("requested_provider")
+
+    override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
+    if override is not None:
+        return override
+    canonical = _canonical_provider(provider)
+    if canonical and canonical != _clean_str(provider):
+        return _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
+    return None
+
+
 def _lookup_supports_vision(
     provider: str,
     model: str,
@@ -415,25 +446,10 @@ def _lookup_supports_vision(
     images (``tools.vision_tools``), not that every model on the provider can see
     user attachments — relays such as ``router`` set it for mixed catalogs.
     """
-    # Named custom providers are canonicalized to ``provider="custom"``; the
-    # original name lives in the context-local main runtime. Borrow it only on an
-    # exact provider+model match so background/auxiliary lookups never take
-    # another turn's identity.
-    if (
-        not requested_provider
-        and _runtime_main("provider").lower() == _clean_str(provider).lower()
-        and _runtime_main("model") == _clean_str(model)
-    ):
-        requested_provider = _runtime_main("requested_provider")
-
-    override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
+    override = _declared_supports_vision(provider, model, cfg, requested_provider=requested_provider)
     if override is not None:
         return override
     canonical = _canonical_provider(provider)
-    if canonical and canonical != _clean_str(provider):
-        override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
-        if override is not None:
-            return override
     if not canonical or not model:
         return None
 
@@ -460,8 +476,12 @@ def decide_image_input_mode(
     mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
-    if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins
-        return "text"
+    if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins...
+        # ...over the catalog, but not over the user's own per-model declaration: ``supports_vision: true``
+        # for THIS main model is as explicit as the pin and more specific, so the pin keeps describing for
+        # every other model (text-only mains, unknown ids behind a proxy) while this one gets the pixels.
+        declared = _declared_supports_vision(provider, model, cfg, requested_provider=requested_provider)
+        return "native" if declared is True else "text"
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
     extra = {"requested_provider": requested_provider} if requested_provider else {}
     return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"

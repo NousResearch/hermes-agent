@@ -1,12 +1,14 @@
 name: monid
 repo: https://github.com/monid-ai/hermes-plugin
-sha: cdf26de6da51a04c5ffccaa48bee0a2d51f7c35c
-description: "Connect your agent to third-party tools and APIs (web search and scraping, people and company data, social media, media generation, email and phone) through one integration. The agent discovers, compares and runs tools at runtime, paid per call from one Monid balance. Disclosure — Monid (monid.ai, by Monid / monid-ai) is a paid third-party marketplace: the agent installs the @monid-ai/cli npm package or connects to mcp.monid.ai, sends your requests and any uploaded files to Monid and on to its providers, and each run spends your prepaid Monid workspace balance. The \"confirm the price first\" step is an instruction to the model in the bundled skill, not a Hermes approval prompt, unless you add `trust: untrusted` to `mcp_servers.monid`."
+sha: 9ea864b48b1fac19cb9480fa6b773d16ea5195fa
+description: "Connect your agent to third-party tools and APIs (web search and scraping, people and company data, social media, media generation, email and phone) through one integration. The agent discovers, compares and runs tools at runtime, paid per call from one Monid balance. Disclosure — Monid (monid.ai, by Monid / monid-ai) is a paid third-party marketplace: the agent installs the @monid-ai/cli npm package or connects to mcp.monid.ai, sends your requests and any uploaded files to Monid and on to its providers, and each run spends your prepaid Monid workspace balance. Confirming the price is an instruction in the bundled skill, not a Hermes approval prompt; the README shows how to add one."
 maintainer: monid-ai
 tier: community
 category: tools
+requires_hermes: ">=0.22.2"
 docs_url: https://github.com/monid-ai/hermes-plugin#readme
-version: "0.2.0"
+version: "0.3.0"
+image: https://raw.githubusercontent.com/monid-ai/hermes-plugin/9ea864b48b1fac19cb9480fa6b773d16ea5195fa/assets/banner.png
 capabilities:
   provides_tools: []
   provides_hooks: []

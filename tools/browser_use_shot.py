@@ -187,3 +187,21 @@ def harness_command(cmd: list[str], activate: str) -> list[str]:
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
     return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+
+
+_INLINE_LAUNCHER = """\
+import runpy, sys, types
+shot = types.ModuleType('hermes_browser_use_shot'); sys.modules[shot.__name__] = shot
+exec(compile({source!r}, 'hermes_browser_use_shot.py', 'exec'), shot.__dict__)
+import browser_harness.helpers
+shot.install(browser_harness.helpers, activate={activate!r})
+runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
+"""
+
+
+def inline_launcher(activate: str) -> str:
+    """``harness_command``'s launcher with this module's SOURCE inlined instead of loaded by path, for a
+    harness running where no Hermes checkout exists (``browser.harness_placement: sandbox``)."""
+    with open(os.path.abspath(__file__), encoding="utf-8-sig") as fh:
+        source = fh.read()
+    return _INLINE_LAUNCHER.format(source=source, activate=activate)

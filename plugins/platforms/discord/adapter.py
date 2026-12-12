@@ -3007,6 +3007,27 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return b""
         return b"\x00" * (_voice_mixer_module().BYTES_PER_MS * lead_ms)
 
+    async def _speak_on_mixer(self, guild_id: int, mixer: Any, pcm: bytes, playback_timeout: float) -> None:
+        """Speak ``pcm`` over the ambient bed and wait for it to drain, with the receiver paused
+        throughout: the mixer output loops back through the user's speakers as fresh input, so an
+        ack or reply heard by the receiver would start another turn. Pauses nest (ack + reply)."""
+        receiver = self._voice_receivers.get(guild_id)
+        if receiver:
+            receiver.pause()
+        try:
+            mixer.play_speech(self._lead_silence_bytes() + pcm,
+                              gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)))
+            wait_start = time.monotonic()
+            while mixer.speech_active:
+                if time.monotonic() - wait_start > playback_timeout:
+                    logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
+                    mixer.stop_speech()
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            if receiver:
+                receiver.resume()
+
     async def play_ack_in_voice(self, guild_id: int, phrase: Optional[str] = None) -> bool:
         """Speak a short ack over the ambient bed (first tool call of a turn); no-op without mixer/acks."""
         if not self._voice_fx_cfg.get("ack_enabled"):
@@ -3036,10 +3057,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             pcm = await asyncio.to_thread(decode_to_pcm, actual)
             if not pcm:
                 return False
-            mixer.play_speech(
-                self._lead_silence_bytes() + pcm,
-                gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)),
-            )
+            await self._speak_on_mixer(guild_id, mixer, pcm, await self._playback_timeout_for_audio(actual))
             self._reset_voice_timeout(guild_id)
             return True
         except Exception as e:
@@ -3177,27 +3195,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 decode_to_pcm = _voice_mixer_module().decode_to_pcm
                 pcm = await asyncio.to_thread(decode_to_pcm, audio_path)
                 if pcm:
-                    speech_gain = float(self._voice_fx_cfg.get("speech_gain", 1.0))
-                    # Pause receiver while speaking (echo prevention — mirrors the
-                    # legacy path below; the mixer output otherwise loops back
-                    # through the user's speakers as fresh input).
-                    receiver = self._voice_receivers.get(guild_id)
-                    if receiver:
-                        receiver.pause()
-                    try:
-                        mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
-                        # Block until speech drains so callers serialise replies; ambient keeps playing.
-                        wait_start = time.monotonic()
-                        while mixer.speech_active:
-                            if time.monotonic() - wait_start > playback_timeout:
-                                logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
-                                mixer.stop_speech()
-                                break
-                            await asyncio.sleep(0.05)
-                        return True
-                    finally:
-                        if receiver:
-                            receiver.resume()
+                    await self._speak_on_mixer(guild_id, mixer, pcm, playback_timeout)
+                    return True
                 logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
             # Legacy one-shot path: pause receiver while playing (echo prevention).
             receiver = self._voice_receivers.get(guild_id)

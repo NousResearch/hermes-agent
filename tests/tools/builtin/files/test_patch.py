@@ -109,6 +109,47 @@ def test_crlf_backslash_end_to_end_preserves_bytes(tmp_path):
     assert target.read_bytes() == f"path = {replacement}\r\nend = 1\r\n".encode()
 
 
+# An edit writes the whole file back, so the ending of a line it did not touch is the
+# file's own data: a CRLF inside a fixture, a lone CR in a captured progress bar, the
+# LF lines of a file that mixes both. (Cases from #125519 by @jonpol01.)
+_UNTOUCHED_ENDINGS = {
+    "lf_file_one_crlf_line": b"HEADER\nfixture = 'a\r\nb'\nkeep\nx = 1\n",
+    "lf_file_crlf_past_the_sample": b"HEADER\n# " + b"y" * 5000 + b"\nfixture = 'a\r\nb'\nx = 1\n",
+    "lf_file_lone_cr": b"HEADER\nbar 10%\rbar 100%\nx = 1\n",
+    "crlf_file_lf_line": b"HEADER\r\nkeep\nalso\r\nx = 1\r\n",
+    "crlf_file_lone_cr": b"HEADER\r\nbar 10%\rbar 100%\r\nx = 1\r\n",
+}
+
+
+def _edit(mode, target, old, new):
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(target.parent)), cwd=str(target.parent))
+    if mode == "replace":
+        res = fops.patch_replace(str(target), old, new)
+    else:
+        ops_list, err = parse_v4a_patch(_make_v4a_update(str(target), old.split("\n"), new.split("\n")))
+        assert err is None
+        res = apply_v4a_operations(ops_list, fops)
+    assert res.success is True, res.error
+
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+@pytest.mark.parametrize("case", sorted(_UNTOUCHED_ENDINGS))
+def test_one_line_edit_changes_only_that_lines_ending(tmp_path, mode, case):
+    original = _UNTOUCHED_ENDINGS[case]
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    _edit(mode, target, "x = 1", "x = 2")
+    assert target.read_bytes() == original.replace(b"x = 1", b"x = 2")
+
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_new_lines_take_the_ending_of_the_lines_they_replace(tmp_path, mode):
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"keep\nx = 1\r\ny = 2\r\nlast")
+    _edit(mode, target, "x = 1\ny = 2", "x = 9\nnew\ny = 8")
+    assert target.read_bytes() == b"keep\nx = 9\r\nnew\r\ny = 8\r\nlast"
+
+
 @pytest.mark.platforms("posix")
 def test_v4a_overlay_key_respects_symlink_dotdot_resolution(tmp_path):
     """Replays 5b435020bd9: sub/link/../f.txt resolves through symlink, not lexical collapse."""

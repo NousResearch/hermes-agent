@@ -318,7 +318,7 @@
 /* ── Painters ─────────────────────────────────────────────────────────────────────────────── */
 
 /* The canvas: the shell root spans the window and never scrolls. The art is a picture on its own
-   ground, so under Glass the canvas stays that picture; the native material does not show through. A route overlay page covers the chat, so it
+   ground (Window Glass trades it for the material, below). A route overlay page covers the chat, so it
    and its band repaint the canvas; a workspace page's band is the zone's own, transparent onto it. */
 :root[data-shell='portal'] [data-contrib-shell],
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface],
@@ -369,4 +369,83 @@
 /* The stage's own layers leave the panel's paint showing. */
 :root[data-shell='portal'] [data-tree-group] :is([data-chat-surface], [data-slot='composer-bounds']) {
   background-color: transparent;
+}
+
+/* ── Window Glass ─────────────────────────────────────────────────────────────────────────────── */
+
+/* Settings › Appearance › Window Translucency: Glass puts the OS material (macOS vibrancy, the
+   Windows 11 DWM backdrop) under the web contents, and it only shows where nothing above it is
+   opaque. Classic's rule holds here too (styles.css, "ONE PAINTER"): <body> paints the tint, so the
+   canvas painters drop the art and its ground, the one opaque layer that hid the material on every
+   screen (HADESK-698). Unlayered, like the painters. */
+:root[data-shell='portal'][data-hermes-glass]
+  :is([data-contrib-shell], [data-overlay-surface][data-page-surface], [data-slot='page-toolbar']) {
+  background: none;
+}
+
+/* The chat sidebar is field, not a card: its veil goes and the tint shows, as classic's sidebar
+   does. Only the docked one: as a narrow overlay it covers the chat and keeps its fill. */
+:root[data-shell='portal'][data-hermes-glass] [data-tree-group] .portal-sidebar {
+  background: var(--artwork-panel-noise);
+}
+
+/* Scope 'sidebar' (the default): the material left of the sidebar's edge, the content column opaque
+   beside it, as in classic (tokens/color.css paints <body> that way). A window whose backing is
+   transparent has no opaque root layer, and Chromium only draws LCD text (ClearType on Windows) into
+   a layer it knows is opaque, so each panel that carries the column's text paints its own opaque
+   ground (the stage's veil over the plain canvas, no art and no blend) and is its own layer. Without
+   that the column's text loses ClearType the moment the material shows (HADESK-669).
+   backface-visibility composites without the stacking context or fixed-position containing block a
+   transform or will-change would add. */
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  [data-tree-group]:not(
+    [data-pane-host],
+    [data-composer-owner],
+    [data-zone-pane='sessions'],
+    [data-zone-pane='files'],
+    [data-zone-pane='review'],
+    [data-zone-pane^='preview-tile']
+  ) {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), linear-gradient(var(--portal-surface-canvas));
+  backface-visibility: hidden;
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  [data-tree-group]:not([data-pane-host], [data-composer-owner]):is(
+    [data-zone-pane='files'],
+    [data-zone-pane='review'],
+    [data-zone-pane^='preview-tile']
+  ) {
+  background:
+    var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)),
+    linear-gradient(var(--portal-surface-canvas));
+  backface-visibility: hidden;
+}
+
+/* A route overlay page covers the chat sidebar too, so beside the nav rail it is the content column. */
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'] [data-overlay-surface][data-page-surface] {
+  background: linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
+  backface-visibility: hidden;
+}
+
+/* The composer's floor and the sticky prompt edge repaint the art under their veil to match the
+   stage; with no art under Glass they match the stage's plain ground instead. */
+:root[data-shell='portal'][data-hermes-glass] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal'][data-hermes-glass] [data-slot='aui_sticky-prompt-edge'] {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), linear-gradient(var(--portal-surface-canvas));
+}
+
+/* Scope 'window': the whole field is glass, as in classic. The stage, the side panes and the bridge's
+   surface roles paint nothing, so <body>'s tint is the field; raised content ([data-glass-raised],
+   cards, the composer) keeps its own fill. The floor and the edge would be opaque bands across it. */
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar']) {
+  --ui-chat-surface-background: transparent;
+  --ui-editor-surface-background: transparent;
+}
+
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar']) [data-tree-group],
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar']) [data-slot='aui_sticky-prompt-edge'] {
+  background: none;
 }

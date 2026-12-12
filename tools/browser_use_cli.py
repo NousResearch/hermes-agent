@@ -848,6 +848,33 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+def _sandbox_execution_refusal() -> Optional[str]:
+    """Refuse host-side browser Python when this profile selected a non-local terminal backend.
+
+    The browser harness is launched with subprocess.Popen on the gateway host; it does not inherit
+    the terminal backend's Docker/SSH isolation. Running it anyway would silently cross the boundary
+    the operator selected for this profile (and can expose sibling profile files on a shared host).
+    """
+    try:
+        from tools.terminal_tool import _get_env_config
+        backend = str(_get_env_config().get("env_type") or "local").strip().lower()
+    except Exception as exc:
+        logger.warning("Cannot verify terminal backend before browser_exec: %s", exc)
+        return ("browser_exec was refused because Hermes could not verify this profile's terminal backend. "
+                "The browser Python harness runs on the gateway host, so Hermes will not assume that "
+                "host execution is safe.")
+
+    if backend == "local":
+        return None
+    return (
+        f"browser_exec was refused: its Python harness runs on the Hermes gateway host, not inside "
+        f"this profile's terminal.backend ({backend}). Running it here would bypass the configured "
+        "sandbox and may expose other profiles' files or credentials. Sandbox-side browser execution "
+        "is not supported yet. Keep the browser toolset disabled for this profile until that support "
+        "is available; do not switch to terminal.backend: local unless host execution is intentional."
+    )
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -856,6 +883,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
     if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
+        return tool_error(refusal)
+    if refusal := _sandbox_execution_refusal():
         return tool_error(refusal)
 
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second

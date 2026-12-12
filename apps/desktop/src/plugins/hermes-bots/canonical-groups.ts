@@ -39,6 +39,8 @@ export interface CanonicalRoom {
   room_id: string
   name: string
   members: CanonicalRoomMember[]
+  /** Served profile that owns the room, returned by `groups.list_all`. */
+  profile?: string
   authority_gateway_id?: string
   authority_epoch?: number
   disbanded_at?: number | null
@@ -124,13 +126,25 @@ export async function discoverCanonicalGroups(
 }
 
 /** Every live room on `route`, all pages. */
-export async function listCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+export function listCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+  return listCanonicalRoomPages(route, 'groups.list')
+}
+
+/** Every visible room this gateway serves, all pages. */
+export function listAllCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+  return listCanonicalRoomPages(route, 'groups.list_all')
+}
+
+async function listCanonicalRoomPages(
+  route: CanonicalGroupRoute,
+  method: 'groups.list' | 'groups.list_all'
+): Promise<CanonicalRoom[]> {
   const rooms: CanonicalRoom[] = []
   let offset = 0
 
   for (;;) {
     const page = await canonicalGroupRequest<{ rooms: CanonicalRoom[]; next_offset: number | null }>(
-      route, 'groups.list', { limit: 100, offset }
+      route, method, { limit: 100, offset }
     )
 
     rooms.push(...page.rooms)

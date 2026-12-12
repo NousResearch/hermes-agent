@@ -7,11 +7,13 @@ const closeFocusedToolTab = vi.fn(() => false)
 const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
 const closeSessionTile = vi.fn()
 const requestFreshSession = vi.fn()
-const { runtimeSessionOwner, sessionTilesAtom } = await vi.hoisted(async () => {
+const { runtimeSessionOwner, sessionTilesAtom, setStripTabHidden, layoutTreeAtom } = await vi.hoisted(async () => {
   const { atom: createAtom } = await import('nanostores')
 
   return {
     runtimeSessionOwner: vi.fn<(sessionId?: null | string) => unknown>(() => undefined),
+    setStripTabHidden: vi.fn((_paneId: string, _hidden: boolean) => true),
+    layoutTreeAtom: createAtom<unknown>(null),
     sessionTilesAtom: createAtom<
       Array<{
         ownerProfile?: string
@@ -34,11 +36,11 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   $activeTreeGroup: atom(null),
   $collapsedTreeSides: atom(new Set()),
   $hiddenTreePanes: atom(new Set()),
-  $layoutTree: atom(null),
+  $layoutTree: layoutTreeAtom,
   $narrowViewport: atom(false),
   closeFocusedSessionTab: () => closeFocusedSessionTab(),
   closeFocusedToolTab: () => closeFocusedToolTab(),
-  dismissTreePane: () => {},
+  setStripTabHidden: (paneId: string, hidden: boolean) => setStripTabHidden(paneId, hidden),
   isPaneVisible: () => false,
   setTreeSideCollapsed: () => {}
 }))
@@ -94,6 +96,7 @@ beforeEach(() => {
   closeFocusedToolTab.mockReturnValue(false)
   nextSessionTileForWorkspace.mockReturnValue(null)
   sessionTilesAtom.set([])
+  layoutTreeAtom.set(null)
   runtimeSessionOwner.mockReturnValue(undefined)
   vi.clearAllMocks()
 })
@@ -179,6 +182,41 @@ describe('closeWorkspaceTab', () => {
 
   it('is a no-op on a blank draft — that IS the post-close state', () => {
     expect(closeWorkspaceTab(vi.fn())).toBe(false)
+    expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('dismisses a blank main when another chat tab is open instead of promoting it', () => {
+    sessionTilesAtom.set([{ storedSessionId: 'stored-b' }])
+    // A promotion candidate exists; a blank close must not consume it.
+    nextSessionTileForWorkspace.mockReturnValue('stored-b')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(setStripTabHidden).toHaveBeenCalledWith('workspace', true)
+    expect(closeSessionTile).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('dismisses a background workspace tab without consuming the active tile', () => {
+    // The workspace tab sits in grp-main behind the tile the user is reading,
+    // so the global active session is a real chat — this is the case where
+    // keying blankness on the global selection kept the empty tab alive.
+    layoutTreeAtom.set({
+      children: [
+        { active: 'session-tile:stored-b', panes: ['workspace', 'session-tile:stored-b'], type: 'group' }
+      ],
+      type: 'split'
+    })
+    loadedMainOnly()
+    sessionTilesAtom.set([{ storedSessionId: 'stored-b' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-b')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(setStripTabHidden).toHaveBeenCalledWith('workspace', true)
+    expect(closeSessionTile).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
     expect(requestFreshSession).not.toHaveBeenCalled()
   })
 

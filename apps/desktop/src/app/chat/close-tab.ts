@@ -1,7 +1,7 @@
 import { mainChatOccupied } from '@/app/open-session'
 import { closeActiveTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { $workspaceIsPage } from '@/app/routes'
-import { closeFocusedSessionTab, closeFocusedToolTab } from '@/components/pane-shell/tree/store'
+import { $layoutTree, closeFocusedSessionTab, closeFocusedToolTab, setStripTabHidden } from '@/components/pane-shell/tree/store'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -48,7 +48,66 @@ function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | un
  * `loadSessionIntoWorkspace` carries the app's route-based "load this session
  * into main"; omitting it disables the promotion half.
  */
+type LayoutTreeNode =
+  | { active?: string; panes: readonly string[]; type: 'group' }
+  | { children: readonly LayoutTreeNode[]; type: 'split' }
+
+/** Is the workspace tab the displayed tab of its group? A workspace tab that
+ *  is not displayed holds no live chat — the chat lives on the active tile —
+ *  so Close must judge the pane itself, not the global active session. */
+function workspaceTabDisplayed(): boolean {
+  const tree = $layoutTree.get() as LayoutTreeNode | null
+
+  if (!tree) {
+    return true
+  }
+
+  const scan = (node: LayoutTreeNode): boolean | null => {
+    if (node.type === 'group') {
+      return node.panes.includes('workspace') ? node.active === 'workspace' : null
+    }
+
+    for (const child of node.children) {
+      const hit = scan(child)
+
+      if (hit !== null) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  return scan(tree) ?? false
+}
+
 export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession): boolean {
+  const hasOtherChatTabs = $sessionTiles.get().length > 0
+  const displayed = workspaceTabDisplayed()
+
+  // A workspace tab that is not displayed has no chat to promote or reset.
+  // Hiding it (a persisted hide-only record, cleared by revealTreePane) is what
+  // the zone actually supports: the pane itself can never leave the tree.
+  if (!displayed) {
+    if (!hasOtherChatTabs) {
+      return false
+    }
+
+    return setStripTabHidden('workspace', true)
+  }
+
+  const blankMain =
+    !$workspaceIsPage.get() && !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
+
+  // A BLANK displayed main with other chat tabs open: Close removes the empty
+  // pane instead of promoting a tile into it. Dismissal is remembered, so boot
+  // does not re-adopt it; starting a new chat reveals it again
+  // (revealWorkspaceOnFreshDraft). With no other chat tab the last-tab rule
+  // applies and the pane stays.
+  if (blankMain && hasOtherChatTabs) {
+    return setStripTabHidden('workspace', true)
+  }
+
   // Order matters — close the tile FIRST so the selection homes to the
   // workspace instead of re-fronting the tile.
   if (loadSessionIntoWorkspace) {
@@ -68,7 +127,7 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
     }
   }
 
-  if ($workspaceIsPage.get() || !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())) {
+  if ($workspaceIsPage.get() || blankMain) {
     return false
   }
 

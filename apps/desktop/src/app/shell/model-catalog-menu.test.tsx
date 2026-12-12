@@ -11,11 +11,12 @@ vi.mock('@/store/session', async (): Promise<object> => {
 
 import type { QueryClient } from '@tanstack/react-query'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { registry } from '@/contrib/registry'
+import { modelDisplayParts } from '@/lib/model-status-label'
 import { queryClient } from '@/lib/query-client'
 import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
@@ -29,6 +30,7 @@ import {
   setVisibleModels
 } from '@/store/model-visibility'
 import { $defaultReasoningEffort } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from './model-catalog-menu'
@@ -85,6 +87,7 @@ afterEach(() => {
   // disappears so an in-flight app-level poll cannot schedule another tick.
   queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
   $defaultReasoningEffort.set('')
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -161,20 +164,23 @@ describe('usage-window plan rows', () => {
             kind: 'usage_window'
           },
           slug: 'nous',
-          usage_levels: { 'example/model-free:free': 'free', 'example/model-b': 'medium' }
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-b': 3 }
         }
       ]
     })
     renderMenu({ model: 'example/model-free:free', provider: 'nous' })
 
     await screen.findByText('Free')
-    // Only Large / Free carry a tag. A spent all-model allowance shows once under the provider, not on each row.
-    expect(screen.queryByText('Medium')).toBeNull()
+    // The gateway's multiplier in the old tag slot; no basis sent, so no basis line. A spent all-model
+    // allowance shows once under the provider, not on each row.
+    expect(screen.getByText('3×')).toBeTruthy()
+    expect(screen.queryByText(/1× =/)).toBeNull()
     expect(screen.getByText('Daily limit reached', { exact: false })).toBeTruthy()
     expect(screen.queryByText('used up')).toBeNull()
   })
 
-  it('marks only Large rows when the large-model limit is spent; pay as you go is said once, not per row', async () => {
+  it('shows the basis line once and words a top-tier limit once, never per row', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
         {
@@ -190,18 +196,21 @@ describe('usage-window plan rows', () => {
             kind: 'usage_window'
           },
           slug: 'nous',
-          usage_levels: {
-            'example/model-a': 'low',
-            'example/model-free:free': 'free',
-            'example/model-b': 'top_tier'
-          }
+          usage_basis: 'example/model-a',
+          usage_basis_name: 'Model A',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-a': 1, 'example/model-b': 0.5 },
+          // Tier words: ignored.
+          usage_levels: { 'example/model-b': 'top_tier' }
         }
       ]
     })
     renderMenu({ model: 'example/model-free:free', provider: 'nous' })
 
-    await screen.findByText('Large')
-    expect(screen.queryByText('Small')).toBeNull()
+    await screen.findByText('0.5×')
+    expect(screen.getByText('1×')).toBeTruthy()
+    expect(screen.getAllByText('1× = Model A price')).toHaveLength(1)
+    expect(screen.queryByText('Large')).toBeNull()
     expect(screen.queryByText('uses credits')).toBeNull()
     expect(screen.getByText('· Large models now use your credits (pay as you go)', { exact: false })).toBeTruthy()
   })
@@ -251,7 +260,7 @@ describe('the reasoning-effort badge (#51833)', () => {
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
-    const nameSpan = badge.parentElement?.querySelector('.truncate')
+    const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
     expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
@@ -280,6 +289,131 @@ describe('the reasoning-effort badge (#51833)', () => {
       expect(screen.queryByText('High')).toBeNull()
       expect(screen.queryByText('Med')).toBeNull()
     })
+  })
+})
+
+describe('persistent pooled usage (account_usage_policy display_mode: persistent)', () => {
+  const pooled = {
+    models: ['acme-model-a'],
+    name: 'Acme Pooled',
+    slug: 'acme-pooled',
+    usage: { display_mode: 'persistent', on_demand: true, precision: 1, show_unavailable: true }
+  }
+
+  const detail = {
+    model_shares: [
+      { model_id: 'acme-model-a', percent: 60 },
+      { model_id: 'acme-model-b', percent: 40 }
+    ],
+    on_demand: true,
+    unavailable: false,
+    windows: [{ label: 'Pooled allowance', resets_at: '2099-01-01T08:00:00Z', used_percent: 25.4 }]
+  }
+
+  function mockCatalog(rows: unknown[], usage: unknown) {
+    getGlobalModelOptions.mockImplementation((opts: { pickerUsage?: boolean }) =>
+      opts?.pickerUsage ? Promise.resolve(usage) : Promise.resolve({ providers: rows })
+    )
+  }
+
+  function renderWithModal(modal: boolean) {
+    const select = vi.fn()
+    const onOpenChange = vi.fn()
+
+    const controller: ModelMenuController = {
+      applyPreset: vi.fn(),
+      current: { effort: '', fast: false, model: '', provider: '' },
+      presetFor: () => ({}),
+      select,
+      setOptions: vi.fn()
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelMenuCloseContext.Provider value={closeMenu}>
+          <DropdownMenu modal={modal} onOpenChange={onOpenChange} open>
+            <DropdownMenuContent>
+              <ModelCatalogMenu controller={controller} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ModelMenuCloseContext.Provider>
+      </QueryClientProvider>
+    )
+
+    return { onOpenChange, select }
+  }
+
+  const pickerUsageCalls = () =>
+    getGlobalModelOptions.mock.calls.filter(([opts]) => (opts as { pickerUsage?: boolean })?.pickerUsage)
+
+  it('makes no extra request for a Codex-only catalog and keeps its chip path', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['gpt-test'],
+          name: 'OpenAI Codex',
+          slug: 'openai-codex',
+          usage: { windows: [{ label: 'Session', used_percent: 90.6 }] }
+        }
+      ]
+    })
+    renderMenu()
+    expect(await screen.findByText('9% left')).toBeTruthy()
+    expect(getGlobalModelOptions).toHaveBeenCalledTimes(1)
+    expect(pickerUsageCalls()).toHaveLength(0)
+    expect(screen.queryByText(/% remaining/)).toBeNull()
+  })
+
+  it.each([true, false])(
+    'clicking inside the pinned popover and Close never dismisses the menu or selects (modal=%s)',
+    async modal => {
+      mockCatalog([pooled], { providers: [{ ...pooled, usage: { ...pooled.usage, ...detail } }] })
+      const { onOpenChange, select } = renderWithModal(modal)
+      const chip = await screen.findByText('74.6% remaining')
+      fireEvent.click(chip)
+      expect(await screen.findByText('25.4% used')).toBeTruthy()
+      const popover = screen.getByText('25.4% used').closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
+      expect(popover.className).toContain('pointer-events-auto')
+      expect(within(popover).getByText('Share of usage by model')).toBeTruthy()
+      expect(within(popover).getByText('60.0%')).toBeTruthy()
+
+      for (const target of [popover, within(popover).getByText('Share of usage by model')]) {
+        fireEvent.pointerDown(target)
+        fireEvent.mouseDown(target)
+        fireEvent.pointerUp(target)
+        fireEvent.click(target)
+      }
+
+      expect(screen.getByText('25.4% used')).toBeTruthy()
+      const close = within(popover).getByLabelText('Close')
+      fireEvent.pointerDown(close)
+      fireEvent.click(close)
+      await waitFor(() => expect(screen.queryByText('25.4% used')).toBeNull())
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(closeMenu).not.toHaveBeenCalled()
+      expect(select).not.toHaveBeenCalled()
+      expect(screen.getByText('Acme Pooled')).toBeTruthy()
+      expect(pickerUsageCalls()).toHaveLength(1)
+    }
+  )
+
+  it('keeps the chip and micro-bar on a collapsed group', async () => {
+    mockCatalog([pooled], { providers: [{ ...pooled, usage: { ...pooled.usage, ...detail } }] })
+    renderMenu()
+    expect(await screen.findByText('74.6% remaining')).toBeTruthy()
+    const rowsBefore = screen.getAllByRole('menuitem').length
+    fireEvent.click(screen.getByText('Acme Pooled'))
+    await waitFor(() => expect(screen.getAllByRole('menuitem').length).toBeLessThan(rowsBefore))
+    expect(screen.getByText('74.6% remaining')).toBeTruthy()
+  })
+
+  it('says unavailable when the on-demand read fails, never a percentage', async () => {
+    getGlobalModelOptions.mockImplementation((opts: { pickerUsage?: boolean }) =>
+      opts?.pickerUsage ? Promise.reject(new Error('offline')) : Promise.resolve({ providers: [pooled] })
+    )
+    renderMenu()
+    expect(await screen.findByText('Usage temporarily unavailable')).toBeTruthy()
+    expect(screen.queryByText(/% remaining/)).toBeNull()
   })
 })
 
@@ -419,6 +553,26 @@ describe('the catalog owns favorite models', () => {
     expect(label.compareDocumentPosition(googleHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  // The star's promise is visible at a glance: a favorite is a solid glyph, an
+  // unfavorite an outline. The redesign's pixel set ships only the outline, so
+  // the favorite must paint a distinct filled twin (#HADESK-385).
+  it('draws a filled star for a favorite and the outline for the rest under the portal shell', async () => {
+    $shellChoice.set(true)
+    toggleFavoriteModel('google', 'gemini-2.5-flash')
+
+    renderMenu()
+
+    await screen.findByText('Favorites')
+
+    const favorite = screen.getByRole('button', { name: 'Remove from favorites' }).querySelector('svg')!
+    const plain = screen.getAllByRole('button', { name: 'Add to favorites' })[0].querySelector('svg')!
+
+    expect(favorite.dataset.pixelIcon).toBe('star-filled')
+    expect(plain.dataset.pixelIcon).toBe('star')
+    // Different geometry, not merely a different class: the favorite is solid.
+    expect(favorite.querySelector('path')?.getAttribute('d')).not.toBe(plain.querySelector('path')?.getAttribute('d'))
+  })
+
   it('names each provider once over its favorites when the section mixes providers', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
@@ -536,6 +690,19 @@ describe('the catalog owns favorite models', () => {
 })
 
 describe('the current model the catalog omits (#57534)', () => {
+  it.each([false, true])('shows the current Codex model in the menu only when listed (%s)', async listed => {
+    const model = 'gpt-6.2-sol'
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ models: listed ? ['gpt-6-sol', model] : ['gpt-6-sol'], name: 'OpenAI Codex', slug: 'openai-codex' }]
+    })
+
+    renderMenu({ model, provider: 'openai-codex' })
+
+    await screen.findByText(modelDisplayParts('gpt-6-sol').name)
+    expect(Boolean(screen.queryByText(modelDisplayParts(model).name)?.closest('[role="menuitem"]'))).toBe(listed)
+  })
+
   it('renders the current model as a selectable row when the provider catalog lacks it', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [{ models: ['openai/gpt-4o-mini'], name: 'OpenRouter', slug: 'openrouter' }]
@@ -548,6 +715,29 @@ describe('the current model the catalog omits (#57534)', () => {
     const row = (await screen.findByText('Qwen 2.5 72B Instruct')).closest('[role="menuitem"]')!
 
     expect(row.textContent).toContain('Qwen 2.5 72B Instruct')
+  })
+
+  it.each(['openai-codex', 'review-proxy'])('keeps the current model for a custom endpoint named %s', async slug => {
+    const model = 'gpt-6.2-sol'
+    const provider = `custom:${slug}`
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          aliases: [provider],
+          api_url: 'https://proxy.example/v1',
+          is_user_defined: true,
+          models: ['gpt-6-sol'],
+          name: 'Proxy',
+          slug
+        }
+      ]
+    })
+
+    renderMenu({ model, provider })
+
+    await screen.findByText(modelDisplayParts('gpt-6-sol').name)
+    expect(screen.getByText(modelDisplayParts(model).name).closest('[role="menuitem"]')).not.toBeNull()
   })
 
   it('does not inject the current model into a provider that is not the current one', async () => {
@@ -871,5 +1061,200 @@ describe('the catalog renders per-model pricing', () => {
     await screen.findByText('Sonnet 5')
     expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
+  })
+})
+
+describe('model rows give the name the free space', () => {
+  beforeEach(() => setShowModelPricing(true))
+  afterEach(() => setShowModelPricing(false))
+
+  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['anthropic/claude-sonnet-5'],
+          name: 'Nous Portal',
+          slug: 'nous',
+          pricing: {
+            'anthropic/claude-sonnet-5': {
+              input: '$1.60',
+              output: '$8.00',
+              cache: '$0.16',
+              free: false,
+              discount_percent: 20
+            }
+          }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const nameGroup = name?.parentElement
+    const price = row.querySelector('[data-slot="model-price"]')
+
+    // One row, two independent columns: the name grows inside its floor while
+    // the price/sale/effort column wraps as a unit rather than stealing width.
+    expect(name?.className).toContain('min-w-0')
+    // The name sizes to its text so the variant tag and row badge stay snug
+    // against it; only a genuinely narrow row shrinks it.
+    expect(name?.className).not.toContain('flex-1')
+    expect(nameGroup?.className).toContain('min-w-28')
+    expect(nameGroup?.className).toContain('flex-1')
+    expect(price?.parentElement?.className).toContain('flex-wrap')
+    expect(price?.parentElement?.contains(name)).toBe(false)
+  })
+
+  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const tag = name?.nextElementSibling as HTMLElement | null
+
+    expect(tag?.textContent).toBe('Flash')
+    expect(name?.className).not.toContain('flex-1')
+  })
+
+  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+
+    expect(row.querySelector('.flex-wrap')).toBeNull()
+  })
+})
+
+describe('row speed chip gating', () => {
+  it('never labels a fast-only or -fast variant row as Ultrafast when serviceTier is ultrafast', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: {
+            'claude-opus-4.8': { fast: true, reasoning: true },
+            'claude-sonnet-5': { fast: false, reasoning: true },
+            'claude-sonnet-5-fast': { fast: false, reasoning: true }
+          },
+          models: ['claude-opus-4.8', 'claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+
+    renderMenu({ fast: true, model: 'claude-sonnet-5-fast', provider: 'anthropic', serviceTier: 'ultrafast' })
+
+    const variantRow = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    expect(variantRow.textContent).toContain('Fast')
+    expect(variantRow.textContent).not.toContain('Ultrafast')
+    cleanup()
+
+    renderMenu({ fast: true, model: 'claude-opus-4.8', provider: 'anthropic', serviceTier: 'ultrafast' })
+
+    const paramRow = (await screen.findByText('Opus 4.8')).closest('[role="menuitem"]')!
+    expect(paramRow.textContent).not.toContain('Ultrafast')
+    expect(paramRow.textContent).not.toContain('Fast')
+  })
+})
+
+// Codex's `<model>-900k` sibling is the same model with the account's larger
+// window, not a second model: one row, and a context toggle in its Options that
+// swaps the session between the two ids the way a `-fast` variant does.
+describe('large-context (-900k) siblings', () => {
+  const codex = {
+    capabilities: {
+      'gpt-6-sol': { fast: true, reasoning: true },
+      'gpt-6-sol-900k': { context_window: 872_000, fast: true, reasoning: true }
+    },
+    models: ['gpt-6-sol', 'gpt-6-sol-900k', 'gpt-6-luna-900k'],
+    name: 'OpenAI Codex',
+    slug: 'openai-codex'
+  }
+
+  const openOptions = async () => {
+    const input = await screen.findByRole('textbox', { name: 'Search models' })
+
+    await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+
+    return screen.findByRole('switch', { name: '872K context' })
+  }
+
+  const rowNames = () =>
+    screen
+      .queryAllByRole('menuitem')
+      .filter(row => row.dataset.slot === 'dropdown-menu-sub-trigger')
+      .map(row => row.textContent ?? '')
+
+  it('collapses X-900k into X and toggles the session onto the large-context id', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    const select = renderMenu({ model: 'gpt-6-sol', provider: 'openai-codex' })
+
+    const toggle = await openOptions()
+
+    // X-900k is folded into X; a lone -900k without its base stays a normal row.
+    expect(rowNames().filter(name => /6-sol/i.test(name))).toHaveLength(1)
+    expect(rowNames().some(name => /6-luna/i.test(name))).toBe(true)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(toggle)
+
+    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex')
+  })
+
+  it('shows X selected with the toggle on while the session runs X-900k, and toggles back', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    const select = renderMenu({ model: 'gpt-6-sol-900k', provider: 'openai-codex' })
+
+    const toggle = await openOptions()
+    const row = rowNames().find(name => /6-sol/i.test(name))
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(row).toContain('872K')
+
+    fireEvent.click(toggle)
+
+    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
+  })
+
+  it("offers the active sibling's own declared effort levels, not the base model's", async () => {
+    const declared = {
+      ...codex,
+      capabilities: {
+        'gpt-6-sol': { ...codex.capabilities['gpt-6-sol'], reasoning_efforts: ['none', 'low', 'high'] },
+        'gpt-6-sol-900k': { ...codex.capabilities['gpt-6-sol-900k'], reasoning_efforts: ['none', 'high'] }
+      }
+    }
+
+    getGlobalModelOptions.mockResolvedValue({ providers: [declared] })
+    renderMenu({ model: 'gpt-6-sol-900k', provider: 'openai-codex' })
+    await openOptions()
+
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['High'])
+  })
+
+  it('keeps a family shown when only its -900k row was kept visible before the fold', async () => {
+    setVisibleModels(new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')]))
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
+  })
+
+  it('folds a favourite saved on the -900k row onto its base row, where its star clears it', async () => {
+    $favoriteModels.set([favoriteModelKey('openai-codex', 'gpt-6-sol-900k')])
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await screen.findByText('Favorites')
+    const star = await screen.findByRole('button', { name: 'Remove from favorites' })
+
+    expect(star.closest('[data-slot="dropdown-menu-sub-trigger"]')?.textContent).toMatch(/6-sol/i)
+
+    fireEvent.click(star)
+
+    expect($favoriteModels.get()).toEqual([])
   })
 })

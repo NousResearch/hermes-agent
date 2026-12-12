@@ -46,7 +46,7 @@ export function useComposerUndo({ editorRef, syncDraftFromEditor }: UseComposerU
   const recordUndoPoint = useCallback(
     (options?: { coalesce?: boolean }) => {
       if (editorRef.current) {
-        history.record(snapshot(), options)
+        history.record(snapshot, options)
       }
     },
     [editorRef, history, snapshot]

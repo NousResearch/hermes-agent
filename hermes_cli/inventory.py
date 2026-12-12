@@ -24,7 +24,7 @@ class ConfigContext:
     current_base_url: str
     user_providers: dict
     custom_providers: list
-    excluded_providers: list = None
+    excluded_providers: Optional[list] = None
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -102,23 +102,7 @@ def build_models_payload(
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
     )
 
-    # Managed local runtime: staged GGUFs are selectable like any provider's models, but
-    # list_authenticated_providers can't know about them (no credential — reachability is the
-    # credential), so inject the row here where every picker surface inherits it.
-    local_row = _local_runtime_row(ctx)
-    if local_row is not None:
-        rows = _without_slug(rows, "llamacpp") + [local_row]
-        # A live session on the managed server reports provider "custom" (raw base_url label), which
-        # would materialize a duplicate "Custom endpoint" row with the same staged models stealing the
-        # checkmark. The Local row owns the managed server's identity — drop such custom rows.
-        if local_row.get("is_current"):
-            staged = set(local_row["models"])
-
-            def _is_managed_custom(row: dict) -> bool:
-                models = {str(m) for m in (row.get("models") or [])}
-                return _slug(row) == "custom" and bool(models) and models <= staged
-
-            rows = [r for r in rows if not _is_managed_custom(r)]
+    rows, local_row = inject_local_runtime_row(rows, ctx)
 
     moa_row = _moa_provider_row(ctx.current_provider)
     if moa_row is not None:
@@ -162,7 +146,7 @@ def build_models_payload(
         _apply_capabilities(rows, metadata_config=metadata_config)
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
-    _apply_custom_aliases(rows)
+    _apply_row_aliases(rows)
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
@@ -226,7 +210,7 @@ def _strip_aggregator_overlaps(rows: list[dict]) -> None:
 
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
-    refresh: bool = False,
+    refresh: bool = False, picker_usage: bool = False,
 ) -> dict:
     """Shared API-server/dashboard/TUI payload. Normal open probes only the current custom provider so
     offline saved endpoints don't block the picker; explicit refresh probes all and busts the cache.
@@ -239,7 +223,13 @@ def build_model_options_payload(
     these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
+    keeps the live probe of the current custom endpoint on its full 5s discovery budget.
+
+    ``picker_usage=True`` is the open picker's separate usage read for ``fetch_mode: on_demand``
+    providers only; it builds no catalog."""
+    if picker_usage:
+        from hermes_cli.model_picker_usage import on_demand_usage_payload
+        return on_demand_usage_payload()
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -299,20 +289,20 @@ def _apply_usage(rows: list[dict]) -> None:
     its own windows/state/resets_at — because one account's quota says nothing about its siblings;
     a provider-wide percentage there would be a fabricated average. A snapshot older than the
     staleness bound renders ``unknown``/``unavailable``, never a confident stale gauge. Nothing here
-    mutates the pool or disables routing: telemetry never benches a credential."""
+    mutates the pool or disables routing: telemetry never benches a credential.
+
+    A provider whose ``account_usage_policy()`` says ``fetch_mode: on_demand`` is never fetched or
+    refreshed here: its single-account row gets ``usage.on_demand`` plus its display config, and the
+    open picker reads it separately (``picker_usage``)."""
+    from agent.account_usage import declared_account_usage_policy
     from agent.account_usage_cache import (
-        cached_account_usage, has_account_usage, refresh_account_usage_async,
-        refresh_account_usage_entries_async, snapshot_is_stale,
+        account_usage_refresh_failed, cached_account_usage, has_account_usage,
+        refresh_account_usage_async, refresh_account_usage_entries_async, snapshot_is_stale,
     )
     from hermes_cli.auth import read_credential_pool
-
-    def _wire_windows(snapshot) -> list[dict]:
-        return [
-            {"label": w.label, "used_percent": float(w.used_percent),
-             "resets_at": w.reset_at.isoformat() if w.reset_at else None,
-             "scope": w.scope}
-            for w in (snapshot.windows if snapshot else ()) if w.used_percent is not None
-        ]
+    from hermes_cli.model_picker_usage import (
+        persistent_background_usage, usage_display_config, wire_usage_windows as _wire_windows,
+    )
 
     def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
         """A quota-exhausted account recovers at the LATEST of its exhausted account-scoped
@@ -337,6 +327,12 @@ def _apply_usage(rows: list[dict]) -> None:
         if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
             continue
         supports_usage = has_account_usage(slug)
+        policy = declared_account_usage_policy(slug) if supports_usage else None
+        if policy and policy["fetch_mode"] == "on_demand":
+            if pooled_sizes.get(slug, 0) < 2:
+                row["usage"] = {"on_demand": True, **usage_display_config(policy)}
+                continue
+            supports_usage = False  # automatic catalog reads never poll an on-demand provider
         # A single-entry pool (or no pool) is the single-account case: the legacy gauge stays
         # (chip contract unchanged). Only a genuinely multi-entry pool gets per-account rows —
         # there, a provider-wide percentage would be a fabricated average across logins.
@@ -345,6 +341,15 @@ def _apply_usage(rows: list[dict]) -> None:
                 continue
             wanted.append(slug)
             snapshot = cached_account_usage(slug)
+            if policy and policy["display_mode"] == "persistent":
+                # A declared persistent display keeps its config, shares and unavailable state
+                # on the background path too.
+                usage = persistent_background_usage(
+                    policy, snapshot, fresh=snapshot is not None and not snapshot_is_stale(snapshot),
+                    refresh_failed=account_usage_refresh_failed(slug))
+                if usage is not None:
+                    row["usage"] = usage
+                continue
             windows = _wire_windows(snapshot)
             if windows and not snapshot_is_stale(snapshot):
                 row["usage"] = {"windows": windows}
@@ -366,6 +371,11 @@ def _iso_from_epoch(epoch: float) -> str:
     from datetime import datetime, timezone
 
     return datetime.fromtimestamp(float(epoch), UTC).isoformat()
+
+
+def _usage_fetch_mode(slug: str) -> str:
+    from agent.account_usage import account_usage_policy
+    return account_usage_policy(slug)["fetch_mode"]
 
 
 def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
@@ -395,7 +405,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         return None
     live = [e for e in entries if e.last_status != STATUS_DEAD]
     sole = len(live) <= 1
-    supports_usage = has_account_usage(slug)
+    supports_usage = has_account_usage(slug) and _usage_fetch_mode(slug) != "on_demand"
     now = time.time()
     accounts: list[dict] = []
     seen: dict[tuple[str, str, str], dict] = {}
@@ -543,9 +553,18 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
-    is deliberately NOT forwarded — it under-reports levels that work."""
-    from agent.codex_service_tiers import daybreak_offered, ultrafast_offered
+    is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
+    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
+    from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+
+    def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
+        try:
+            return explicit_route_efforts(slug, model, base_url, metadata_config)
+        except Exception:  # the picker must never break on a catalog read
+            logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
+            return ()
 
     try:
         from agent.models_dev import get_model_capabilities
@@ -579,6 +598,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["ultrafast"] = True
             if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True
+            if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+                entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
+                # The model's own declared levels (#164122): the same answer the entry clamp uses.
+                entry["reasoning_efforts"] = list(levels)
 
             if reasoning and read_reasoning_catalog is not None:
                 try:
@@ -656,24 +680,27 @@ def _apply_featured(rows: list[dict], *, metadata_config: dict | None = None) ->
         row["featured_models"] = sorted(featured, key=lambda m: order[m])
 
 
-def _apply_custom_aliases(rows: list[dict]) -> None:
-    """Attach the accepted identity set to each user-defined row: ``model.options`` reports the canonical
-    ``custom:<key>`` while rows carry the bare key as ``slug``, so GUI exact-match never finds the row.
+def _apply_row_aliases(rows: list[dict]) -> None:
+    """Attach the accepted identity set to each row so GUI pickers match a saved provider by membership.
 
-    GUI pickers compare the two to decide which row is active; exact equality never matches for custom
-    providers (#87035). Exposing ``aliases`` — every current and legacy spelling from
-    :func:`hermes_cli.providers.custom_provider_aliases` — lets the frontend do a membership check instead.
+    User-defined rows: ``model.options`` reports the canonical ``custom:<key>`` while rows carry the bare
+    key as ``slug``, so exact-match never finds the row (#87035); expose every current and legacy spelling
+    from :func:`hermes_cli.providers.custom_provider_aliases`. Built-in and plugin rows: the profile's
+    declared ``aliases`` that still resolve to it, so a config saying ``github-copilot`` finds the
+    ``copilot`` row instead of a "set up provider" prompt.
     """
     from hermes_cli.providers import custom_provider_aliases
+    from providers import get_provider_profile
 
     for row in rows:
-        if not row.get("is_user_defined"):
-            continue
-        try:
-            row["aliases"] = sorted(
-                custom_provider_aliases(str(row.get("name", "")), str(row.get("slug", ""))))
-        except Exception:
-            continue
+        slug = str(row.get("slug", ""))
+        if row.get("is_user_defined"):
+            row["aliases"] = sorted(custom_provider_aliases(str(row.get("name", "")), slug))
+        elif (profile := get_provider_profile(slug)) is not None and profile.name == slug:
+            # Registration is last-writer-wins on an alias: advertise only the ones this row owns.
+            owned = sorted(a for a in profile.aliases if getattr(get_provider_profile(a), "name", "") == slug)
+            if owned:
+                row["aliases"] = owned
 
 
 # ─── Internal: row post-processing ──────────────────────────────────────
@@ -937,7 +964,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             # it would lock the only row a free-tier install can select.
             continue
         try:
-            pricing_kwargs = {"cached_only": True} if cached_only else {}
+            pricing_kwargs: dict[str, Any] = {"cached_only": True} if cached_only else {}
             if slug.startswith("custom:"):
                 pricing_kwargs["base_url"] = str(row.get("api_url") or "")
             raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}
@@ -1005,13 +1032,65 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                 row["free_tier"] = False
                 row["unavailable_models"] = []
             if plan_usage is not None:
-                from hermes_cli.model_picker_usage import usage_levels
-                # The gateway's per-plan word per model (free / low / medium / top_tier).
-                row["usage_levels"] = usage_levels(list(models), raw_pricing)
-                # Top-tier marks from the gateway (it decides, not the client).
+                from hermes_cli.model_picker_usage import usage_basis, usage_free_models, usage_multiplier
+                # Window plans: the gateway's cost multiplier per priced model (as sent, already rounded) and
+                # the base model they are against, with its name; the client never derives either from prices.
+                row["usage_multipliers"] = {m: v for m in models if (v := usage_multiplier(raw_pricing.get(m))) is not None}
+                basis = usage_basis() if row["usage_multipliers"] else None
+                row["usage_basis"] = basis["model_id"] if basis else None
+                row["usage_basis_name"] = basis["name"] if basis else None
+                # Rows that draw nothing from the window (never dimmed; "Free" unless subscription-billed).
+                row["usage_free_models"] = usage_free_models(list(models), raw_pricing)
                 row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
-                # Window plans: the picker shows the usage word, not per-token prices.
+                # Window plans: the picker shows the multiplier, not per-token prices.
                 row.pop("pricing", None)
+
+
+def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list[dict], dict | None]:
+    """Add the managed local runtime's ``llamacpp`` row to authenticated-provider ``rows`` — every
+    picker (desktop/CLI payload and the chat-platform ``/model`` picker) goes through here.
+    ``list_authenticated_providers`` can't know about staged GGUFs (no credential — reachability is
+    the credential). Returns ``(rows, local_row)``; ``local_row`` is ``None`` when nothing is staged."""
+    if _local_runtime_excluded(ctx):
+        return rows, None  # ``model_catalog.excluded_providers`` hides it like any provider row
+    local_row = _local_runtime_row(ctx)
+    if local_row is None:
+        return rows, None
+    rows = _without_slug(rows, "llamacpp") + [local_row]
+    # A live session on the managed server reports provider "custom" (raw base_url label), which
+    # would materialize a duplicate "Custom endpoint" row with the same staged models stealing the
+    # checkmark. The Local row owns the managed server's identity — drop such custom rows, but only
+    # one pointing AT the managed server: a saved endpoint elsewhere that shares model names is a
+    # different provider the user must still be able to switch back to.
+    managed_url = _managed_runtime_url() if local_row.get("is_current") else ""
+    if managed_url:
+        staged = set(local_row["models"])
+
+        def _is_managed_custom(row: dict) -> bool:
+            models = {str(m) for m in (row.get("models") or [])}
+            return (_slug(row) == "custom" and bool(models) and models <= staged
+                    and str(row.get("api_url") or "").strip().rstrip("/") == managed_url)
+
+        rows = [r for r in rows if not _is_managed_custom(r)]
+    return rows, local_row
+
+
+def _local_runtime_excluded(ctx: ConfigContext) -> bool:
+    from hermes_cli.providers import LLAMACPP_ALIASES
+
+    excluded = {str(p).strip().lower() for p in (ctx.excluded_providers or []) if p}
+    return bool(excluded & set(LLAMACPP_ALIASES))
+
+
+def _managed_runtime_url() -> str:
+    """The running managed server's base URL (normalized), ``""`` when none is recorded."""
+    try:
+        from hermes_cli.local_runtime.endpoint import _state_endpoint
+
+        managed = _state_endpoint()
+    except Exception:  # health: allow BLE001 -- a torn/legacy runtime state file must degrade to "no managed server" (as _local_runtime_row does), never break the picker
+        return ""
+    return str((managed or {}).get("base_url") or "").strip().rstrip("/")
 
 
 def _local_runtime_row(ctx: ConfigContext) -> dict | None:

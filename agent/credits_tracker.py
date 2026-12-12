@@ -6,6 +6,7 @@ strings are preserved verbatim (never re-parsed to float)."""
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping, Optional
 
+from hermes_constants import get_hermes_home
 from utils import is_truthy_value
 
 from agent.usage_gauges import (
@@ -183,9 +185,9 @@ CREDITS_DEPLETED_KEY = "credits.depleted"
 CREDITS_WINDOW_LIMIT_KEY = "credits.window_limit"
 CREDITS_RESTORED_KEY = "credits.restored"
 CREDITS_GRANT_SPENT_KEY = "credits.grant_spent"
-_DEPLETED_TEXT = "✕ Credit access paused · run /topup to top up"
-_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in /topup to keep going"
-_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in /topup to keep going"
+_DEPLETED_TEXT = "✕ Credit access paused · run /billing topup to top up"
+_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in /billing topup to keep going"
+_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in /billing topup to keep going"
 _TOP_TIER_LIMIT = "You've hit your monthly large-model limit"
 _AUTO_TOP_UP_SUFFIX = " · auto top-up is on"
 
@@ -243,25 +245,22 @@ def _window_approach_text(g: WindowGauge) -> str:
     return f"⚠ {pct}% of your {gauge_limit_name(g)} limit used{_resets(g.resets_at_ms)}"
 
 
-def _stop_gauge(state: CreditsState, *, model_is_top_tier: Optional[bool]) -> Optional[WindowGauge]:
+def _stop_gauge(state: CreditsState) -> Optional[WindowGauge]:
     """The full allowance behind the limit line, by :func:`agent.plan_limits.blocking_gauge` (the rule
-    ``limit_hit`` reads, so the line, the retry time and the card agree). A full top-tier allowance counts only on
-    a refusal: the API stamps ``spend-source`` on every admitted request and never on a 402, so header-sourced
-    + no source = this model was refused; an ``included`` source means the model is not top-tier and a seed
-    cannot know the model. A refusal no all-scope allowance explains is the top-tier one (a cold catalog).
-    ``model_is_top_tier=None`` (tier unknown) counts the top-tier allowance as one that may stop the model, so
-    of several full ones the later reset wins and no retry is promised before the model can run."""
+    ``limit_hit`` reads, so the line, the retry time and the card agree). A full all-scope allowance is the
+    stop. A full top-tier allowance counts only on a refusal no all-scope one explains: the API stamps ``spend-source``
+    on every admitted request and never on a 402, so header-sourced + no source = this model was refused."""
     if not state.is_usage_window:
         return None
     from agent.plan_limits import blocking_gauge
     refused = state.from_header and state.spend_source is None
-    g = blocking_gauge("", state.gauges, free=False, top_tier=refused and model_is_top_tier is not False)
+    g = blocking_gauge("", state.gauges, free=False, top_tier=False)
     if g is None and refused and state.top_tier_exhausted:
         return state.top_tier_gauge
     return g
 
 
-def _window_hard_stop(state: CreditsState, *, model_is_free: bool, model_is_top_tier: Optional[bool] = False) -> Optional[str]:
+def _window_hard_stop(state: CreditsState, *, model_is_free: bool) -> Optional[str]:
     """Blocking copy for a usage-window account, or None. ``paid_access`` is the portal's word (dunning);
     then: payment paused with no credits (credits keep a paused plan going whatever the setting says; a
     card update restores included usage), the large-model allowance used with no pay path, the window used with no
@@ -278,7 +277,7 @@ def _window_hard_stop(state: CreditsState, *, model_is_free: bool, model_is_top_
         return None
     from agent.plan_limits import credits_action
     action = _CREDITS_STEP[credits_action(state.keep_going_on_credits, purchased)]
-    g = _stop_gauge(state, model_is_top_tier=model_is_top_tier)
+    g = _stop_gauge(state)
     if g is None:
         return None
     if g.scope == SCOPE_TOP_TIER:
@@ -287,20 +286,20 @@ def _window_hard_stop(state: CreditsState, *, model_is_free: bool, model_is_top_
     return f"✕ You've hit your {gauge_limit_name(g)} limit{_resets(g.resets_at_ms)} · {action}"
 
 
-def window_stop_resets_at_ms(state: CreditsState, *, model_is_top_tier: Optional[bool] = False) -> Optional[int]:
+def window_stop_resets_at_ms(state: CreditsState) -> Optional[int]:
     """When the allowance behind :func:`_window_hard_stop`'s limit line frees up (the same gauge)."""
     if state.unmetered:
         return None
-    g = _stop_gauge(state, model_is_top_tier=model_is_top_tier)
+    g = _stop_gauge(state)
     return g.resets_at_ms if g is not None else None
 
 
-# "Keep going on credits": the account setting (/topup or Portal billing), off by default on a window plan.
-_ADD_CREDITS_ACTION = "/topup to add credits"
+# "Keep going on credits": the account setting (/billing topup or Portal billing), off by default on a window plan.
+_ADD_CREDITS_ACTION = "/billing topup to add credits"
 _CREDITS_STEP = {  # keyed by agent.plan_limits.credits_action
-    "use_credits": "turn on Keep going in /topup",
+    "use_credits": "turn on Keep going in /billing topup",
     "add_credits": _ADD_CREDITS_ACTION,
-    "add_credits_and_keep_going": "add credits and turn on Keep going in /topup",
+    "add_credits_and_keep_going": "add credits and turn on Keep going in /billing topup",
 }
 
 
@@ -333,13 +332,12 @@ def _reconcile_sticky(key: str, text: Optional[str], level: str, latch: dict, to
         texts.pop(key, None)
 
 
-def _evaluate_window_notices(state: CreditsState, latch: dict, *, model_is_free: bool,
-                             model_is_top_tier: bool = False) -> tuple[list, list]:
+def _evaluate_window_notices(state: CreditsState, latch: dict, *, model_is_free: bool) -> tuple[list, list]:
     """Notice policy for a usage-window account (see :func:`evaluate_credits_notices` for the contract).
 
     Approach: each allowance warns once at 90% per reset (``credits.window.<id>``, a TTL heads-up; the
-    limit line takes over when it runs out). The top-tier allowance warns only while the session is on a
-    top-tier model (no other model moves it); a free model warns about nothing. grant_spent never fires (no
+    limit line takes over when it runs out). A top-tier allowance never warns; a free model warns about
+    nothing. grant_spent never fires (no
     grant); a payment pause / depleted account reuses ``credits.depleted`` and its ``credits.restored``."""
     to_show: list = []
     to_clear: list = []
@@ -349,7 +347,7 @@ def _evaluate_window_notices(state: CreditsState, latch: dict, *, model_is_free:
         _reconcile_sticky(CREDITS_USAGE_KEY, None, "info", latch, to_show, to_clear)
         latch["usage_band"] = None
     for g in state.gauges:
-        relevant = not model_is_free and (g.scope != SCOPE_TOP_TIER or model_is_top_tier)
+        relevant = not model_is_free and g.scope != SCOPE_TOP_TIER
         if relevant and not g.full and g.used_fraction >= WINDOW_APPROACH_FRACTION \
                 and warned.get(g.id) != g.resets_at_ms:
             # A heads-up, not a state: shown once (TTL) and never re-shown for the same reset.
@@ -361,7 +359,7 @@ def _evaluate_window_notices(state: CreditsState, latch: dict, *, model_is_free:
         to_clear.append(CREDITS_GRANT_SPENT_KEY)
         active.discard(CREDITS_GRANT_SPENT_KEY)
 
-    stop = _window_hard_stop(state, model_is_free=model_is_free, model_is_top_tier=model_is_top_tier)
+    stop = _window_hard_stop(state, model_is_free=model_is_free)
     limit = stop is not None and stop not in (_PAUSED_TEXT, _PAUSED_OTHER_TEXT, _DEPLETED_TEXT)
     was_stopped = CREDITS_DEPLETED_KEY in active or CREDITS_WINDOW_LIMIT_KEY in active
     _reconcile_sticky(CREDITS_WINDOW_LIMIT_KEY, stop if limit else None, "error", latch, to_show, to_clear)
@@ -391,6 +389,16 @@ def _sticky_notice(text: str, level: str, key: str) -> AgentNotice:
     return AgentNotice(text=text, level=level, kind=CREDITS_NOTICE_KIND, key=key, id=key)
 
 
+def is_nous_route(agent) -> bool:
+    """True for the Nous provider (or a route to a nousresearch.com host): the route whose account the credits
+    lines describe."""
+    if (getattr(agent, "provider", "") or "").strip().lower() == "nous":
+        return True
+    from utils import base_url_host_matches
+    base_url = str(getattr(agent, "base_url", "") or "")
+    return bool(base_url) and base_url_host_matches(base_url, "nousresearch.com")
+
+
 def _is_nous_welcome_route(base_url: str) -> bool:
     """True when *base_url* is the Nous welcome host, which serves only the free tier. Local data only;
     False wherever the free tier is not built in. The host is the evidence, not the model name: the paid
@@ -416,7 +424,7 @@ def is_free_tier_model(model: str, base_url: str = "") -> bool:
         return False
     # (4) the Nous free tier: the welcome host serves only the free tier. A free-tier identity carries $0
     # by design, so the portal seed reports paid_access=False for it; that is not a depleted account, and
-    # "run /topup" means nothing to it. Local data only, same as the rules above.
+    # "run /billing topup" means nothing to it. Local data only, same as the rules above.
     if _is_nous_welcome_route(base_url):
         return True
     try:
@@ -430,15 +438,14 @@ def is_free_tier_model(model: str, base_url: str = "") -> bool:
 
 
 def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free: bool = False,
-                             model_is_top_tier: bool = False) -> tuple[list[AgentNotice], list[str]]:
+                             ) -> tuple[list[AgentNotice], list[str]]:
     """Reconcile credits notices against the latch (see :func:`new_credits_latch`); mutates ``latch`` IN
     PLACE. Pure — no I/O, no agent/run_agent imports. ``model_is_free`` suppresses ``credits.depleted`` (a
     depleted account on a free model keeps inferencing) WITHOUT emitting "restored" — that fires only on a
     genuine ``paid_access`` flip back to True. Returns ``(to_show, to_clear)``; caller emits to_clear FIRST.
     A usage-window state (day/week percents, no grant) takes the window policy; everything else is unchanged."""
     if state.is_usage_window:
-        return _evaluate_window_notices(state, latch, model_is_free=model_is_free,
-                                        model_is_top_tier=model_is_top_tier)
+        return _evaluate_window_notices(state, latch, model_is_free=model_is_free)
     to_show: list[AgentNotice] = []
     to_clear: list[str] = []
     uf, active = state.used_fraction, latch["active"]
@@ -474,10 +481,10 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
         if CREDITS_USAGE_KEY in active:
             to_clear.append(CREDITS_USAGE_KEY)
             active.discard(CREDITS_USAGE_KEY)
-        if target_band is not None:
+        if target_band is not None and current_band is not None:
             # Absolute dollars used (a bare "N%" is only meaningful against a Nous cap): cap − remaining,
             # clamped [0, cap]; "$?" if a producer set the limit without its *_usd. Re-emits on band change only.
-            level = current_band[1]  # type: ignore[index]  (current_band set when target_band set)
+            level = current_band[1]
             lim = state.subscription_limit_micros or 0
             used_usd = f"{max(0, min(lim, lim - state.subscription_micros)) / 1_000_000:.2f}" if lim else "?"
             text = f"{'⚠' if level == 'warn' else '•'} You've used ${used_usd} of your ${state.subscription_limit_usd or '?'} cap"
@@ -504,7 +511,7 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
     depleted_cond = not state.paid_access
     show_depleted = depleted_cond and not model_is_free
     if show_depleted and "credits.depleted" not in active:
-        to_show.append(_sticky_notice("✕ Credit access paused · run /topup to top up", "error", "credits.depleted"))
+        to_show.append(_sticky_notice(_DEPLETED_TEXT, "error", "credits.depleted"))
         active.add("credits.depleted")
     elif "credits.depleted" in active and not show_depleted:
         to_clear.append("credits.depleted")
@@ -515,6 +522,18 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
                 ttl_ms=CREDITS_RESTORED_TTL_MS, key="credits.restored", id="credits.restored",
             ))
     return (to_show, to_clear)
+
+
+def notice_clear_scopes(state: CreditsState, latch_before: dict, to_clear) -> dict:
+    """What each of ``evaluate_credits_notices``' clears ended (``NotificationClearPayload.scope``): ``session``
+    when a session on a paid top-tier model would still need the line (only this session's model suppresses
+    it, e.g. a free model hiding ``credits.depleted``), else ``account`` (the account itself moved). Pure: it
+    re-runs the policy on a copy of the latch as it was before the evaluation."""
+    if not to_clear:
+        return {}
+    probe = copy.deepcopy(latch_before)
+    evaluate_credits_notices(state, probe, model_is_free=False)
+    return {key: "session" if key in probe["active"] else "account" for key in to_clear}
 
 
 # Header contract: (field, kind[, default-when-absent]); a field is REQUIRED unless it has a default.
@@ -770,6 +789,8 @@ def _remember_shown_band(session_id, band) -> None:
 # Window plans: the same per-session memory for the window notices (limit / now-using-credits / paused lines
 # and the 90% heads-ups), so a rebuilt agent does not re-show a line this session already showed.
 _WINDOW_NOTICE_KEYS = (CREDITS_WINDOW_PAYG_KEY, CREDITS_WINDOW_LIMIT_KEY, CREDITS_DEPLETED_KEY)
+# Every sticky line that describes the Nous account (the TTL heads-ups expire on their own).
+_ROUTE_BOUND_KEYS = (*_WINDOW_NOTICE_KEYS, CREDITS_USAGE_KEY, CREDITS_GRANT_SPENT_KEY)
 _seen_window_notices: dict = {}
 
 
@@ -813,6 +834,39 @@ def apply_keep_going_change(agent, enabled: bool) -> None:
 def forget_window_notices(session_id) -> None:
     """The session is no longer on a window plan: drop its saved lines. Never raises."""
     _seen_window_notices.pop(session_id, None)
+
+
+# The sticky Nous lines each session's viewer was last sent (process lifetime, bounded MRU): what a later agent
+# of the session must clear once the session leaves Nous (see clear_off_route_notices).
+_shown_route_notices: dict = {}
+
+
+def _route_notice_slot(session_id) -> tuple:
+    """One process serves many profiles and a session id is unique only within its home: the shown-lines memory
+    is keyed by (the turn's bound profile home, session id)."""
+    return (str(get_hermes_home()), session_id)
+
+
+def remember_shown_notices(session_id, shown_keys, cleared_keys) -> None:
+    """Add the Nous lines just sent to this session's viewer, drop the ones just cleared. A rebuilt agent's latch
+    may not know a line an earlier agent showed, so only an explicit clear forgets a key. Never raises."""
+    if not session_id:
+        return
+    slot = _route_notice_slot(session_id)
+    shown = (_shown_route_notices.pop(slot, set()) - set(cleared_keys)) \
+        | {k for k in shown_keys if k in _ROUTE_BOUND_KEYS}  # the viewer gets the clears first, then the shows
+    if shown:
+        _shown_route_notices[slot] = shown
+        if len(_shown_route_notices) > _SEEN_USAGE_BANDS_MAX:
+            _shown_route_notices.pop(next(iter(_shown_route_notices)))
+
+
+def forget_session_notices(session_id) -> set:
+    """The session left the Nous route: drop every line it remembers showing, so a rebuilt agent restores none.
+    Returns the keys its viewer was last sent."""
+    _seen_window_notices.pop(session_id, None)
+    _seen_usage_bands.pop(session_id, None)
+    return _shown_route_notices.pop(_route_notice_slot(session_id), set())
 
 
 def remember_window_notices(session_id, latch: dict) -> None:
@@ -898,12 +952,29 @@ def rewarm_pricing_before_depleted_notice(agent) -> bool:
     return True
 
 
+def clear_off_route_notices(agent, shown: Optional[set] = None) -> None:
+    """A turn off the Nous route: clear, once per agent, the Nous lines this session's viewer was last sent. An
+    earlier agent of the session may have raised them (a ``/model`` switch can retire the agent, and its latch
+    goes with it); nothing on this route would ever clear them. ``shown`` adds the caller's own latch."""
+    if getattr(agent, "_credits_off_route_cleared", False) or getattr(agent, "notice_clear_callback", None) is None:
+        return  # no viewer bound yet (a session-open seed): the first turn's call clears
+    agent._credits_off_route_cleared = True
+    # Session-scoped: another session of the same viewer may still be on Nous and still need the line.
+    for key in sorted(forget_session_notices(getattr(agent, "session_id", None)) | (shown or set())):
+        agent._emit_notice_clear(key, scope="session")
+
+
 def seed_credits_at_session_start(agent) -> bool:
     """Hydrate agent._credits_state from the portal account (or a dev fixture) and fire the notice policy so
     warnings show at session OPEN (TUI/desktop "ready" and plain-CLI first-turn setup). Idempotent once a seed
     or real header populated _credits_state. Returns True iff it seeded this call. Never raises."""
     try:
-        if getattr(agent, "provider", "") != "nous" or getattr(agent, "_credits_state", None) is not None:
+        if not is_nous_route(agent):
+            clear_off_route_notices(agent)
+            return False
+        if getattr(agent, "provider", "") != "nous":
+            return False
+        if getattr(agent, "_credits_state", None) is not None:
             return False
         try:
             fixture = dev_fixture_credits_state()
@@ -913,6 +984,8 @@ def seed_credits_at_session_start(agent) -> bool:
             _hydrate_seed_state(agent, fixture)
             return True
 
+        latch_at_start = getattr(agent, "_credits_latch", None)
+
         def _bg_seed() -> None:  # FIRE-AND-FORGET: a slow portal must never delay "ready"
             try:
                 from hermes_cli.nous_account import get_nous_portal_account_info
@@ -921,6 +994,8 @@ def seed_credits_at_session_start(agent) -> bool:
                 # afford to fill it.
                 _warm_nous_pricing_cache()
                 info = get_nous_portal_account_info(force_fresh=True)
+                if getattr(agent, "_credits_latch", None) is not latch_at_start or not is_nous_route(agent):
+                    return  # a /model switch reset the credits while the fetch ran: its account is not this route's
                 if getattr(agent, "_credits_state", None) is not None:
                     # A live inference header beat us — don't clobber it, but DO re-run the policy:
                     # it evaluated against the cold cache and may be showing a banner the warm

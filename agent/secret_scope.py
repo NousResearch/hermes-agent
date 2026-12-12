@@ -7,18 +7,22 @@ context-local secret scope: ``set_secret_scope(mapping)`` installs the active
 profile's secrets for the current task (a contextvar, so it propagates into the
 agent's worker thread via ``copy_context()``); ``get_secret(name)`` reads from
 it and, when multiplexing is active with no scope set, RAISES rather than
-falling back to ``os.environ``. Design: ``website/docs/developer-guide/multiplexing-gateway.md``.
+falling back to ``os.environ``. Design: ``apps/docs/content/en/developer-guide/multiplexing-gateway.md``.
 """
 from __future__ import annotations
 
-import codecs
 import os
-import re
-import threading
-from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
-from typing import Callable, Dict, Mapping, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Mapping, Optional, Tuple
+
+from hermes_cli import profile_env
+# Kept importable from here: old updaters load load_env_file and _is_global_env after the checkout swap
+# (tests/compat/old_updater_surface.json), and catalog plugins import all three
+# (scripts/ci/catalog_core_imports/).
+from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+from hermes_cli.profile_env import is_global_env as _is_global_env
 
 
 # Process-global (describes the deployment mode, not a per-task value): set once
@@ -78,16 +82,6 @@ def is_multiplex_active() -> bool:
     return _MULTIPLEX_ACTIVE or _MULTIPLEX_CONTEXT.get()
 
 
-class _BoundScope(NamedTuple):
-    """An installed secret scope plus the home it was built for, when the binder
-    declared one — the provenance ``serves_routed_profile`` needs when the binding
-    deliberately skips the HERMES_HOME override (kanban spawn-env builds, MCP
-    owner scopes)."""
-
-    mapping: Mapping[str, str]
-    profile_home: Optional[str]
-
-
 def serves_routed_profile() -> bool:
     """True when the current task runs for a profile other than the process's own: always under
     multiplexing, else when a HERMES_HOME override names another home (dashboard/desktop backend,
@@ -98,16 +92,62 @@ def serves_routed_profile() -> bool:
     mirror cannot flip this predicate."""
     if is_multiplex_active():
         return True
-    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
-    own = hermes_home_key(get_routing_process_hermes_home())
-    bound = _SECRET_SCOPE.get()
-    if bound is not None and bound.profile_home and hermes_home_key(bound.profile_home) != own:
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    bound = _bound_secrets()
+    if bound is not None and bound.profile_home and (
+            hermes_home_key(bound.profile_home) != hermes_home_key(get_routing_process_hermes_home())):
         return True
+    return override_names_routed_home()
+
+
+def override_names_routed_home() -> bool:
+    """True when a HERMES_HOME override names a home other than the process's launch home."""
+    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
     override = get_hermes_home_override()
-    return override is not None and hermes_home_key(override) != own
+    return override is not None and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())
 
 
-_SECRET_SCOPE: ContextVar[Optional[_BoundScope]] = ContextVar("_SECRET_SCOPE", default=None)
+def override_home_secret(name: str) -> Optional[str]:
+    """*name* as the HERMES_HOME override's own scope would hold it (its ``.env``, secret sources,
+    managed ``.env`` last), for a read that runs under that override with no scope bound; None when
+    that profile does not hold it, never the launch profile's ``os.environ`` value."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    override = get_hermes_home_override()
+    if not override:
+        return None
+    memo = _OVERRIDE_SCOPE_MEMO.get()
+    if memo is None:
+        return build_profile_secret_scope(Path(override)).get(name)
+    key = hermes_home_key(override)
+    if key not in memo:
+        memo[key] = build_profile_secret_scope(Path(override))
+    return memo[key].get(name)
+
+
+# One config read (expansion, its env snapshot, a cache-hit check) resolves many refs; building the
+# override home's scope per ref re-read its .env and secret sources once per reference.
+_OVERRIDE_SCOPE_MEMO: ContextVar[Optional[dict[str, dict[str, str]]]] = ContextVar(
+    "_OVERRIDE_SCOPE_MEMO", default=None)
+
+
+@contextmanager
+def override_scope_read():
+    """Within this block (also usable as a decorator) ``override_home_secret`` builds each override
+    home's scope at most once; nested blocks share the outermost memo."""
+    token = _OVERRIDE_SCOPE_MEMO.set({}) if _OVERRIDE_SCOPE_MEMO.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _OVERRIDE_SCOPE_MEMO.reset(token)
+
+
+def _bound_secrets():
+    """The installed secret scope: the ``secrets`` field of the runtime scope state."""
+    from hermes_scope import current_state
+    return current_state().secrets
+
+
 # A launch-profile body that entered before this process started multiplexing (no scope bound,
 # single-profile semantics): the launch profile's own mapping to read once fail-closed is armed
 # mid-body. Set only by ``tui_gateway.launch_profile_policy.launch_body``; never ``os.environ``.
@@ -151,75 +191,50 @@ class UnscopedSecretError(RuntimeError):
             self.add_note(developer_detail)
 
 
-def set_secret_scope(secrets: Optional[Mapping[str, str]], *, profile_home: Optional[str] = None) -> Token:
-    """Install the active profile's secret mapping; ``None`` clears. Returns a reset token.
+def set_secret_scope(secrets: Optional[Mapping[str, str]], *, profile_home: Optional[str] = None):
+    """Install the active profile's secret mapping; ``None`` clears. Returns a token for
+    :func:`reset_secret_scope`.
 
     ``profile_home`` stamps the home the mapping was built for so
     ``serves_routed_profile`` detects a foreign-home scope even when the binder
-    deliberately skips the HERMES_HOME override."""
-    if secrets is None:
-        return _SECRET_SCOPE.set(None)
-    return _SECRET_SCOPE.set(_BoundScope(secrets, str(profile_home) if profile_home else None))
+    deliberately skips the HERMES_HOME override.
+
+    Legacy setter: new code binds a scope (``agent.runtime_scope.bind_profile_scope``). With a
+    scope bound, a mapping for another profile (``profile_home``; unstamped means the process
+    home) moves the whole scope to that profile with *secrets* as its secret scope (local) or
+    raises ``ScopeSwitchRefused`` (hosted); clearing raises ``ScopeSwitchRefused`` too, since the
+    scope's home and terminal policy would stay behind."""
+    from hermes_scope import BoundSecrets, ScopeSwitchRefused, current_scope, push_state
+    scope = current_scope()
+    if scope is not None:
+        if secrets is None:
+            raise ScopeSwitchRefused(
+                "set_secret_scope(None) inside a bound scope would leave its home and terminal "
+                "policy without their secrets; bind a scope at the activity's entry point")
+        from agent.runtime_scope import legacy_switch
+        from hermes_constants import get_routing_process_hermes_home
+        # Unstamped marks the launch profile, by the same identity serves_routed_profile uses.
+        switched = legacy_switch(profile_home or get_routing_process_hermes_home(), secrets=secrets)
+        if switched is not None:
+            return switched
+    bound = None if secrets is None else BoundSecrets(secrets, str(profile_home) if profile_home else None)
+    return push_state(secrets=bound)
 
 
-def reset_secret_scope(token: Token) -> None:
-    _SECRET_SCOPE.reset(token)
+def reset_secret_scope(token) -> None:
+    token.reset()
 
 
 def current_secret_scope() -> Optional[Mapping[str, str]]:
     """The active secret mapping, or None when no scope is installed."""
-    bound = _SECRET_SCOPE.get()
+    bound = _bound_secrets()
     return bound.mapping if bound is not None else None
 
 
 def current_secret_scope_home() -> Optional[str]:
     """The home the active scope was stamped with, or None when unstamped/unbound."""
-    bound = _SECRET_SCOPE.get()
+    bound = _bound_secrets()
     return bound.profile_home if bound is not None else None
-
-
-# Genuinely-global env vars: process/deployment settings, NOT profile secrets.
-# They keep reading os.environ even in multiplex mode (routing them through the
-# fail-closed path would wrongly crash). Keep this tight — when in doubt a
-# value is a profile secret. Membership is exact name OR prefix.
-_GLOBAL_ENV_EXACT = frozenset({
-    # Hermes runtime / deployment
-    "HERMES_HOME", "HERMES_PROFILE", "HERMES_GATEWAY_LOCK_DIR",
-    "HERMES_MAX_ITERATIONS", "HERMES_API_TIMEOUT",
-    "HERMES_REDACT_SECRETS", "HERMES_NOUS_TIMEOUT_SECONDS",
-    "_HERMES_GATEWAY",
-    # OS / interpreter
-    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "PWD", "SHELL", "TMPDIR",
-    "VIRTUAL_ENV", "PYTHONPATH", "SSL_CERT_FILE",
-    # Kanban paths (per-board, not per-profile-secret)
-    "HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_BOARD",
-    # API-server LISTENER settings — deployment config (compose/systemd env),
-    # which the scoped runner reload must keep seeing or containers silently
-    # lose the api_server platform. API_SERVER_KEY is a credential: NOT here.
-    # See #64674, #69379.
-    "API_SERVER_ENABLED", "API_SERVER_HOST", "API_SERVER_PORT",
-    "API_SERVER_CORS_ORIGINS",
-    # Relay-connector ROUTING stamps injected by managed deploys. Every reader
-    # (gateway.config, relay_url()/registration/self-provision) must resolve
-    # the SAME value or the adapter registers while the platform is absent
-    # from config. GATEWAY_RELAY_SECRET/_ID/_DELIVERY_KEY and IDP_* are auth
-    # material and deliberately stay profile-scoped.
-    "GATEWAY_RELAY_URL", "GATEWAY_RELAY_ENDPOINT",
-    "GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS",
-    "GATEWAY_RELAY_PLATFORMS", "GATEWAY_RELAY_BOT_IDS",
-    "GATEWAY_RELAY_ROUTE_KEYS", "GATEWAY_RELAY_INSTANCE_ID",
-    "GATEWAY_RELAY_WAKE_URL", "GATEWAY_RELAY_DISPLAY_NAME",
-})
-_GLOBAL_ENV_PREFIXES = (
-    "HERMES_KANBAN_",
-    "HERMES_TELEGRAM_",   # tuning knobs (batch delays, fallback toggles) — NOT the token
-    "TERMINAL_",          # terminal/sandbox backend settings
-)
-
-
-def _is_global_env(name: str) -> bool:
-    """True for genuinely process-global (non-profile-secret) env vars."""
-    return name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES)
 
 
 def _environ_or(name: str, default: Optional[str]) -> Optional[str]:
@@ -237,9 +252,9 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
     must stay a ``.env`` overlay, not a blindfold (otherwise cron 401s). With no
     scope: multiplex INACTIVE reads ``os.environ``; ACTIVE raises (fail closed).
     """
-    if _is_global_env(name):
+    if profile_env.is_global_env(name):
         return _environ_or(name, default)
-    bound = _SECRET_SCOPE.get()
+    bound = _bound_secrets()
     if bound is not None:
         val = bound.mapping.get(name)
         if val is not None:
@@ -255,7 +270,7 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
             f"while multiplexing is on. This credential read must run inside a "
             f"set_secret_scope(...) block (the per-turn / per-adapter profile "
             f"scope). Reading os.environ here would risk leaking another "
-            f"profile's value. See website/docs/developer-guide/multiplexing-gateway.md "
+            f"profile's value. See apps/docs/content/en/developer-guide/multiplexing-gateway.md "
             f"(Workstream A).",
         )
     return _environ_or(name, default)
@@ -276,29 +291,6 @@ def get_secret_str(name: str, default: str = "") -> str:
     return default if val is None else val
 
 
-def _strip_inline_comment(value: str) -> str:
-    """Strip a dotenv-style inline comment (python-dotenv semantics): quoted values
-    scan to the matching close quote (backslash-aware for double quotes) and drop a
-    trailing ``# ...``, else stay untouched; unquoted values truncate only at a
-    ``#`` PRECEDED BY WHITESPACE (``foo#bar`` survives, ``value # c`` → ``value``)."""
-    value = value.strip()
-    if not value:
-        return value
-    quote = value[0]
-    if quote in ("'", '"'):
-        i = 1
-        while i < len(value):
-            ch = value[i]
-            if quote == '"' and ch == "\\":
-                i += 2  # skip the escaped character
-                continue
-            if ch == quote:
-                return value[: i + 1] if value[i + 1:].lstrip().startswith("#") else value
-            i += 1
-        return value  # unterminated quote: leave as-is
-    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
-
-
 def _parse_env_value(raw_value: str) -> str:
     """Parse the small .env value subset Hermes writes itself (bare, 'single', or "double" with
     ``\\"`` / ``\\\\`` escapes)."""
@@ -317,110 +309,39 @@ def _parse_env_value(raw_value: str) -> str:
     return value
 
 
-# Per-path memo of parsed ``.env`` files. ``build_profile_secret_scope()`` runs on every gateway
-# turn, cron fire, MCP/browser adoption and housekeeping drain, and each call used to re-read and
-# re-parse the whole file.
-#
-# FRESHNESS: every call still OPENS and READS the file (a few hundred bytes) and keys on its exact
-# bytes; only the decode + parse is skipped. A stat identity is not enough: a kernel that stamps
-# mtime/ctime from the coarse (jiffy) clock leaves (mtime, size, inode, ctime) unchanged across an
-# in-place same-size rewrite inside one tick, and ``/reload`` then served the old value (CI run
-# 39146191939). The open keeps close-to-open revalidation on NFS, and a vanished/unreadable file
-# fails the open and is never cached (a transient EACCES must not become "this profile has no
-# secrets"). ``invalidate_env_file_cache()`` is the explicit knob; ``hermes_cli.config.
-# invalidate_env_cache()`` calls it for Hermes's own .env writers.
-_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
-_ENV_FILE_CACHE_LOCK = threading.Lock()
-_ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
-
-
-def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
-    """Drop one path from the ``load_env_file()`` memo, or all of them."""
-    with _ENV_FILE_CACHE_LOCK:
-        if env_path is None:
-            _ENV_FILE_CACHE.clear()
-        else:
-            _ENV_FILE_CACHE.pop(str(env_path), None)
-
-
-def _decode_env_bytes(raw: bytes) -> str:
-    """BOM stripped; invalid UTF-8 falls back to latin-1 exactly as
-    ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``."""
-    raw = raw.removeprefix(codecs.BOM_UTF8)
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("latin-1")
-
-
-def _parse_env_text(text: str) -> dict[str, str]:
-    """Tokenize already-read ``.env`` text. See :func:`load_env_file`."""
-    secrets: dict[str, str] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export "):].lstrip()
-        key, sep, value = line.partition("=")
-        key = key.strip()
-        if sep and key:
-            secrets[key] = _parse_env_value(_strip_inline_comment(value))
-    return secrets
-
-
-def load_env_file(env_path: Path) -> dict[str, str]:
-    """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
-    scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
-    disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. ``export``
-    prefix, ``#`` comments, quote escapes reversed; a BOM is stripped so it doesn't prefix the first key.
-    Invalid UTF-8 decodes as latin-1, exactly like ``env_loader._load_dotenv_with_fallback`` installs it
-    into ``os.environ``. Absent/unreadable → ``{}``.
-
-    Memoised per path on the file's exact bytes (see the cache comment above). Always
-    returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
-    external secrets over it).
-    """
-    key = str(env_path)
-    try:
-        with open(env_path, "rb") as handle:
-            raw = handle.read()
-    except OSError:
-        # Gone or unreadable: drop any entry so a stale map cannot outlive the file.
-        invalidate_env_file_cache(env_path)
-        return {}
-
-    with _ENV_FILE_CACHE_LOCK:
-        cached = _ENV_FILE_CACHE.get(key)
-        if cached is not None and cached[0] == raw:
-            _ENV_FILE_CACHE.move_to_end(key)
-            return dict(cached[1])
-    secrets = _parse_env_text(_decode_env_bytes(raw))
-    with _ENV_FILE_CACHE_LOCK:
-        _ENV_FILE_CACHE[key] = (raw, dict(secrets))
-        _ENV_FILE_CACHE.move_to_end(key)
-        while len(_ENV_FILE_CACHE) > _ENV_FILE_CACHE_MAX:
-            _ENV_FILE_CACHE.popitem(last=False)
-    return secrets
-
-
-def build_profile_secret_scope(hermes_home: Path) -> dict[str, str]:
+def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
+                               template_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Build a profile's secret mapping from ``<home>/.env`` plus its external
     secret sources. Global vars are NOT copied in — ``get_secret`` reads those
-    from ``os.environ`` — so the scope holds only profile secrets."""
-    secrets = load_env_file(Path(hermes_home) / ".env")
+    from ``os.environ`` — so the scope holds only profile secrets.
+
+    *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided
+    it by another rule (the plugin host's launcher, by the key remembered for the process's own path);
+    by default it is ``is_process_home``, where that path leads now. *template_env* is what the process's
+    own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
+    already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
+    as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
+    secrets = profile_env.load_env_file(Path(hermes_home) / ".env")
+    # Launch-only keys are never profile secrets (#135200): get_secret consults
+    # is_global_env first, but direct scope.get readers (e.g. platform_gate_env
+    # under multiplexing) do not — a planted .env entry would otherwise survive
+    # into the mapping as a readable value. The external/managed paths below
+    # already drop them via is_global_env; this is the one entry that doesn't.
+    from hermes_constants import is_launch_only_env_key
+    secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
+    dotenv = dict(secrets)
     try:
         from hermes_cli.env_loader import get_secret_source_values
         external_secrets = get_secret_source_values(Path(hermes_home))
     except Exception:
         external_secrets = {}
-    secrets.update((k, v) for k, v in external_secrets.items() if not _is_global_env(k))
+    secrets.update((k, v) for k, v in external_secrets.items() if not profile_env.is_global_env(k))
     # The DEFAULT profile's config.yaml allow_all_users grant lives only in os.environ (bridged by
     # gateway.config_loader); scoped gate readers under multiplex never fall to os.environ, so seed it
     # into that profile's own mapping. A secondary never inherits it (#80099 class).
     from gateway.config_loader import bridged_allow_all_users
     bridged = bridged_allow_all_users()
-    if bridged is not None and _is_process_home(hermes_home):
+    if bridged is not None and _owns(hermes_home, process_home):
         secrets.setdefault("GATEWAY_ALLOW_ALL_USERS", bridged)
     # Administrator-managed ``.env`` LAST, with override: the launch process applies it that way
     # (``env_loader._apply_managed_env``) so policy beats a user's own value. Under multiplex
@@ -431,19 +352,41 @@ def build_profile_secret_scope(hermes_home: Path) -> dict[str, str]:
     # once, not restored by each consumer.
     from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
 
-    secrets.update((k, v) for k, v in load_managed_env().items() if not _is_global_env(k))
+    managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
+    secrets.update(managed)
+    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, process_home=process_home,
+                             template_env=template_env)
     return secrets
 
 
-def _is_process_home(hermes_home: Path) -> bool:
-    """Is *hermes_home* the profile this process serves as its own? Same launch-home identity as
-    ``serves_routed_profile()``: a host that mirrors a served profile into ``HERMES_HOME`` would
-    otherwise seed the launch profile's bridged allow-all grant into that profile's scope."""
-    from hermes_constants import get_routing_process_hermes_home
-    try:
-        return Path(hermes_home).resolve() == get_routing_process_hermes_home().resolve()
-    except OSError:
-        return False
+def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
+    """*process_home* when a caller decided it, else whether *hermes_home* is where the process's own path leads
+    now. Asked only where an answer is needed: it resolves both paths."""
+    return profile_env.is_process_home(hermes_home) if process_home is None else process_home
+
+
+def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
+                             process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
+    """Resolve ``${VAR}`` / ``${VAR:-default}`` in values that came from the dotenv layers, with
+    ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
+    ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal
+    template (#137080). A value another source replaced (an external secret) is left alone.
+
+    Another profile's references resolve against process-global vars only: the launch process's
+    shell exports and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}``
+    in a satellite must take its default, never the gateway's key."""
+    templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
+    if not templated:
+        return
+    from hermes_cli.env_loader import resolve_home_dotenv
+    owned = _owns(hermes_home, process_home)
+    # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
+    # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
+    # it still differs, as on main).
+    pinned = profile_env.is_global_env if owned and template_env is not None else None
+    resolved = resolve_home_dotenv(Path(hermes_home), process_home=owned, lookup_env=template_env if owned else None,
+                                   live_names=pinned)
+    secrets.update((k, resolved[k]) for k in templated if k in resolved)
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:
@@ -452,16 +395,24 @@ def refresh_installed_secret_scope(hermes_home: Path) -> bool:
     A scope is frozen when installed, but a fire can learn of new values afterwards: a routed cron
     fire's first agent build discovers plugin secret sources, and under multiplex semantics the
     reload that follows is hydrate-only (never ``os.environ``), so nothing else would carry those
-    values into the scope this fire already holds. The caller names the home the installed scope
-    was built for. True when a scope was updated; False when none is installed."""
-    bound = _SECRET_SCOPE.get()
+    values into the scope this fire already holds. True when a scope was updated; False when none
+    is installed, or when the installed scope belongs to another home than *hermes_home* (its stamp;
+    unstamped means the process home): another home's secrets never replace it."""
+    bound = _bound_secrets()
     scope = bound.mapping if bound is not None else None
     if not isinstance(scope, dict):
         return False
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    owner = bound.profile_home or get_routing_process_hermes_home()
+    if hermes_home_key(owner) != hermes_home_key(hermes_home):
+        return False
     # REPLACE, don't merge: the rebuild is the profile's current truth, so a name a source has
     # stopped supplying (rotated, revoked, source removed) must disappear from the fire's scope
-    # rather than survive as the stale value dict.update() would keep.
-    rebuilt = build_profile_secret_scope(hermes_home)
+    # rather than survive as the stale value dict.update() would keep. Rebuilt through
+    # ``owner_secret_scope``: the process home's scope also carries the env frozen at activation
+    # (systemd / ``op run`` / docker ``-e`` keys, YAML-bridged allowlists) that no file can rebuild.
+    from tui_gateway.launch_profile_policy import owner_secret_scope
+    rebuilt = owner_secret_scope(hermes_home)
     # Update first, then drop what is gone: a concurrent reader never sees an emptied scope.
     scope.update(rebuilt)
     for name in [n for n in scope if n not in rebuilt]:

@@ -919,7 +919,7 @@ def finalize_turn(
         review_skills=_should_review_skills, vetoed=vetoed,
     )
 
-    # Opt-in (compression.prepare_ahead): near the trigger, write the next compaction summary
+    # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
     # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
     # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.

@@ -157,13 +157,13 @@ export const $reviewScopeTarget = atom('main')
 /** The stored id of the chat the open pane belongs to when that chat is NOT the focused one, else
  *  null. A pane opened for a tile stays pinned to it, and a main-chat pane stays on the main chat,
  *  when focus moves elsewhere (2e3e9c17654); the header names that chat so the diff on screen is
- *  never mistaken for the focused chat's. */
+ *  never mistaken for the focused chat's. A focused draft (no stored id yet) is another chat too. */
 export const $reviewPinnedChatId = computed(
   [$reviewOpen, $reviewScopeTarget, $selectedStoredSessionId, $focusedStoredSessionId],
   (open, target, selected, focused) => {
     const owner = target === 'main' ? selected : target.startsWith('tile:') ? target.slice('tile:'.length) : null
 
-    return open && owner && focused && owner !== focused ? owner : null
+    return open && owner && owner !== focused ? owner : null
   }
 )
 

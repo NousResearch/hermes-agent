@@ -439,6 +439,8 @@ def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
         return {"X-Hub-Signature-256": "sha256=" + body_mac, "X-GitHub-Event": "test"}
     if scheme == "linear":
         return {"Linear-Signature": body_mac}
+    if scheme == "sentry":
+        return {"Sentry-Hook-Signature": body_mac, "Sentry-Hook-Resource": "test"}
     if scheme == "gitlab":
         return {"X-Gitlab-Token": secret, "X-Gitlab-Event": "test"}
     timestamp = str(int(time.time()))

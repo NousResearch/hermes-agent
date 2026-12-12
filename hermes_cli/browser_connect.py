@@ -338,7 +338,18 @@ def _detect_default_linux() -> str | None:
     out = (_run_stdout(["xdg-settings", "get", "default-web-browser"]) or "").strip().lower()
     # Substring match; channels first because ``google-chrome-beta.desktop`` contains
     # the stable ``google-chrome`` fragment.
-    return _classify_default(out, _LINUX_CHANNEL_FRAGMENTS, _LINUX_DESKTOP_MAP, str.__contains__)
+    hit = _classify_default(out, _LINUX_CHANNEL_FRAGMENTS, _LINUX_DESKTOP_MAP, str.__contains__)
+    if hit is not None:
+        return hit
+    # A distro may route every link through a wrapper entry whose Exec resolves the real browser at
+    # launch time: Omarchy installs ``omarchy-browser.desktop`` with ``Exec=omarchy-launch-browser``,
+    # so the xdg answer names no browser at all and detection fails closed on a machine whose default
+    # really is Chromium. Omarchy publishes the entry it will actually launch, so ask that resolver
+    # and classify its answer. Absent the helper (any other distro) this stays None, as before.
+    resolved = (_run_stdout(["omarchy-cmd-default-browser"]) or "").strip().lower()
+    if not resolved:
+        return None
+    return _classify_default(resolved, _LINUX_CHANNEL_FRAGMENTS, _LINUX_DESKTOP_MAP, str.__contains__)
 
 
 def detect_default_chromium(system: str | None = None) -> str | None:

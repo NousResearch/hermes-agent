@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from threading import Lock, Thread, current_thread
@@ -297,18 +296,13 @@ def _apply_usage(rows: list[dict]) -> None:
     open picker reads it separately (``picker_usage``)."""
     from agent.account_usage import declared_account_usage_policy
     from agent.account_usage_cache import (
-        cached_account_usage, has_account_usage, refresh_account_usage_async,
-        refresh_account_usage_entries_async, snapshot_is_stale,
+        account_usage_refresh_failed, cached_account_usage, has_account_usage,
+        refresh_account_usage_async, refresh_account_usage_entries_async, snapshot_is_stale,
     )
     from hermes_cli.auth import read_credential_pool
-
-    def _wire_windows(snapshot) -> list[dict]:
-        return [
-            {"label": w.label, "used_percent": float(w.used_percent),
-             "resets_at": w.reset_at.isoformat() if w.reset_at else None,
-             "scope": w.scope}
-            for w in (snapshot.windows if snapshot else ()) if w.used_percent is not None
-        ]
+    from hermes_cli.model_picker_usage import (
+        persistent_background_usage, usage_display_config, wire_usage_windows as _wire_windows,
+    )
 
     def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
         """A quota-exhausted account recovers at the LATEST of its exhausted account-scoped
@@ -336,7 +330,6 @@ def _apply_usage(rows: list[dict]) -> None:
         policy = declared_account_usage_policy(slug) if supports_usage else None
         if policy and policy["fetch_mode"] == "on_demand":
             if pooled_sizes.get(slug, 0) < 2:
-                from hermes_cli.model_picker_usage import usage_display_config
                 row["usage"] = {"on_demand": True, **usage_display_config(policy)}
                 continue
             supports_usage = False  # automatic catalog reads never poll an on-demand provider
@@ -348,25 +341,16 @@ def _apply_usage(rows: list[dict]) -> None:
                 continue
             wanted.append(slug)
             snapshot = cached_account_usage(slug)
-            windows = _wire_windows(snapshot)
-            fresh = snapshot is not None and not snapshot_is_stale(snapshot)
             if policy and policy["display_mode"] == "persistent":
                 # A declared persistent display keeps its config, shares and unavailable state
                 # on the background path too.
-                from hermes_cli.model_picker_usage import usage_display_config
-                usage: dict = {**usage_display_config(policy)}
-                if windows and fresh:
-                    usage["windows"] = windows
-                    usage["model_shares"] = [
-                        {"model_id": str(model), "percent": float(share)}
-                        for model, share in getattr(snapshot, "model_shares", ())
-                        if type(share) in (int, float) and math.isfinite(share)]
-                elif policy.get("show_unavailable") and fresh and not snapshot.available:
-                    usage["unavailable"] = True
-                else:
-                    continue
-                row["usage"] = usage
+                usage = persistent_background_usage(
+                    policy, snapshot, fresh=snapshot is not None and not snapshot_is_stale(snapshot),
+                    refresh_failed=account_usage_refresh_failed(slug))
+                if usage is not None:
+                    row["usage"] = usage
                 continue
+            windows = _wire_windows(snapshot)
             if windows and not snapshot_is_stale(snapshot):
                 row["usage"] = {"windows": windows}
             continue

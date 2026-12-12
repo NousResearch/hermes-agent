@@ -27,8 +27,55 @@ USAGE_DISPLAY_KEYS = ("display_mode", "precision", "warn_used_percent", "danger_
 
 
 def usage_display_config(policy: dict[str, Any]) -> dict[str, Any]:
-    """The display subset of a normalized policy, as additive ``usage`` wire fields."""
+    """The display subset of a normalized policy, as additive ``usage`` wire fields. Persistent
+    displays only: a ``low_only`` chip ignores these, so its rows never carry them."""
+    if policy.get("display_mode") != "persistent":
+        return {}
     return {key: policy[key] for key in USAGE_DISPLAY_KEYS if policy.get(key) is not None}
+
+
+def _finite_float(value: Any) -> Optional[float]:
+    if not isinstance(value, (int, float)):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
+    """Every window of *snapshot* with a finite percent, in order, as ``usage.windows`` wire rows
+    (catalog and explicit reads alike). Only a persistent heading picks the primary (``[0]``)."""
+    rows: list[dict[str, Any]] = []
+    for w in (snapshot.windows if snapshot else ()):
+        used = _finite_float(w.used_percent)
+        if used is not None:
+            rows.append({
+                "label": w.label, "used_percent": used,
+                "resets_at": w.reset_at.isoformat() if w.reset_at else None, "scope": w.scope,
+            })
+    return rows
+
+
+def wire_model_shares(snapshot: Any) -> list[dict[str, Any]]:
+    from agent.account_usage import valid_model_shares
+
+    return [{"model_id": model, "percent": share} for model, share in valid_model_shares(snapshot)]
+
+
+def persistent_background_usage(policy: dict[str, Any], snapshot: Any, *, fresh: bool,
+                                refresh_failed: bool) -> Optional[dict[str, Any]]:
+    """A ``display_mode: persistent`` row's ``usage`` on the background path, or None to omit it.
+    A fresh failed refresh says unavailable (when allowed) instead of showing older numbers."""
+    usage: dict[str, Any] = usage_display_config(policy)
+    available = bool(snapshot and getattr(snapshot, "available", True))
+    windows = wire_usage_windows(snapshot) if available else []
+    if policy.get("show_unavailable") and (refresh_failed or (fresh and not windows)):
+        return {**usage, "unavailable": True}
+    if not (windows and fresh):
+        return None
+    return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot)}
 
 
 def on_demand_usage_providers() -> dict[str, str]:
@@ -88,17 +135,9 @@ def on_demand_usage_payload() -> dict:
         policy = account_usage_policy(slug)
         snapshot = fetch_account_usage(slug)
         usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}
-        window = snapshot.windows[0] if snapshot and snapshot.available and snapshot.windows else None
-        used = window.used_percent if window else None
-        if window is not None and isinstance(used, (int, float)) and math.isfinite(used):
-            usage["unavailable"] = False
-            usage["windows"] = [{"label": window.label, "used_percent": min(100.0, max(0.0, float(used))),
-                                 "resets_at": window.reset_at.isoformat() if window.reset_at else None,
-                                 "scope": window.scope}]
-            usage["model_shares"] = [
-                {"model_id": str(model), "percent": float(share)}
-                for model, share in getattr(snapshot, "model_shares", ())
-                if type(share) in (int, float) and math.isfinite(share)]
+        windows = wire_usage_windows(snapshot) if snapshot and snapshot.available else []
+        if windows:
+            usage.update(unavailable=False, windows=windows, model_shares=wire_model_shares(snapshot))
         providers.append({"slug": slug, "name": name, "models": [], "usage": usage})
     return {"providers": providers}
 

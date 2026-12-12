@@ -794,7 +794,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const roomWorking = working || !!sending.current || stopping
   const canStopRoom = !!driver && offersGroupSafetyMethod(methods, 'groups.stop')
   const roomSurface = useRef<HTMLElement>(null)
-  useRoomEscapeStop(roomSurface, {
+  useRoomEscapeStop(roomSurface, composerInput, {
     canStop: visible && canStopRoom && roomWorking && !stopping,
     needsYou: !!driver?.pending_actions?.length,
     onStop: () => void stop()

@@ -217,6 +217,7 @@ def test_migrate_all_homes_migrates_only_the_profile_that_used_it(tmp_path, monk
     a = _home(tmp_path, "a", env="HASS_TOKEN=abc\n")
     b = _home(tmp_path, "b", env="OPENAI_API_KEY=sk\n")
     monkeypatch.setattr(ps, "dependency_homes", lambda: [a, b])
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
     installed_into = []
 
     def install_into(home, **_kw):
@@ -511,3 +512,159 @@ def test_a_start_reports_a_row_once_when_its_pass_repeats(tmp_path, monkeypatch,
     told = said if watched else lcm_notices._claim_notices(home)
     assert len(told) == 1 and "cannot find in the plugin catalog" in told[0]
     assert len([r for r in caplog.records if "cannot find in the plugin catalog" in r.getMessage()]) == 1
+
+
+def test_unattended_update_fetches_no_left_core_plugin_where_lazy_installs_are_off(tmp_path, monkeypatch):
+    """Without a terminal, ``migrate_all_homes`` must honour each home's ``security.allow_lazy_installs``:
+    dependency consent alone does not gate plugins with no extra deps, so a lazy-off profile gets its
+    install command instead of fetched plugin code."""
+    import io
+
+    root = tmp_path / ".hermes"
+    work = root / "profiles" / "work"
+    work.mkdir(parents=True)
+    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (work / "config.yaml").write_text(
+        "platforms:\n  homeassistant:\n    enabled: true\nsecurity:\n  allow_lazy_installs: false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [work])
+
+    class _NonTty(io.StringIO):
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr("sys.stdin", _NonTty())
+    monkeypatch.setattr("sys.stdout", _NonTty())
+    installs: list[str] = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda home, **_kw: lambda n: installs.append(n) or {"ok": True})
+    said: list[str] = []
+    assert lcm.migrate_all_homes(say=said.append) == []
+    assert installs == [] and not (work / "plugins").exists()
+    assert any("allow_lazy_installs is off" in line and "`hermes -p work plugins install homeassistant`" in line
+               for line in said), said
+
+
+@pytest.mark.parametrize("path", ["startup", "platform", "update"])
+def test_lazy_installs_turned_off_while_waiting_for_the_installer_lock_installs_nothing(tmp_path, monkeypatch, path):
+    """Turning ``security.allow_lazy_installs`` off while a left-core migration waits on ``installer_lock``
+    must be caught under the lock so no plugin code is fetched, no failure backoff is stamped, and the
+    user gets the profile's install command instead."""
+    import io
+    import threading
+    from contextlib import contextmanager
+    from hermes_cli import default_plugins
+    import hermes_cli.memory_provider_migration as mpm
+
+    root = tmp_path / ".hermes"
+    work = root / "profiles" / "work"
+    work.mkdir(parents=True)
+    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    allowed = "platforms:\n  homeassistant:\n    enabled: true\nsecurity:\n  allow_lazy_installs: true\n"
+    (work / "config.yaml").write_text(allowed, encoding="utf-8")
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(work if path != "update" else root))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [work])
+
+    class _NonTty(io.StringIO):
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr("sys.stdin", _NonTty())
+    monkeypatch.setattr("sys.stdout", _NonTty())
+    installs: list[str] = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda home, **_kw: lambda n: installs.append(n) or {"ok": True})
+
+    held = threading.Event()
+    reached = threading.Event()
+    real_lock = default_plugins.installer_lock
+
+    @contextmanager
+    def spy_lock(wait):
+        reached.set()
+        with real_lock(wait):
+            yield
+
+    monkeypatch.setattr(default_plugins, "installer_lock", spy_lock)
+
+    def other_installer():
+        with real_lock(5):
+            held.set()
+            reached.wait(10)
+            (work / "config.yaml").write_text(allowed.replace("true", "false"), encoding="utf-8")
+
+    holder = threading.Thread(target=other_installer)
+    holder.start()
+    assert held.wait(10)
+    said: list[str] = []
+    try:
+        if path == "startup":
+            assert lcm.recover_at_startup(say=said.append) == []
+        elif path == "platform":
+            lcm_migrate._recover_platform_plugin(work, lcm_migrate._platform_feature("homeassistant"), say=said.append)
+        else:
+            assert lcm.migrate_all_homes(say=said.append) == []
+    finally:
+        reached.set()
+        holder.join(10)
+
+    assert installs == [] and not (work / "plugins").exists()
+    assert any("allow_lazy_installs is off" in line and "`hermes -p work plugins install homeassistant`" in line
+               for line in said), said
+    assert not mpm._failure_stamp(work, "homeassistant").exists()
+
+
+def test_unattended_update_under_lock_refusal_does_not_abort_sibling_profile(tmp_path, monkeypatch):
+    """When one profile turns ``security.allow_lazy_installs`` off while waiting on ``installer_lock``,
+    its refusal only skips that profile and sibling profiles in the same plugin group still migrate."""
+    import io
+    from hermes_cli import default_plugins
+
+    root = tmp_path / ".hermes"
+    first = root / "profiles" / "first"
+    second = root / "profiles" / "second"
+    for home in (first, second):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(
+            "platforms:\n  homeassistant:\n    enabled: true\nsecurity:\n  allow_lazy_installs: true\n",
+            encoding="utf-8",
+        )
+    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [first, second])
+
+    class _NonTty(io.StringIO):
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr("sys.stdin", _NonTty())
+    monkeypatch.setattr("sys.stdout", _NonTty())
+
+    real_lock = default_plugins.installer_lock
+    entered: list[int] = []
+
+    def flipping_lock(wait):
+        if not entered:
+            (first / "config.yaml").write_text(
+                "platforms:\n  homeassistant:\n    enabled: true\nsecurity:\n  allow_lazy_installs: false\n",
+                encoding="utf-8",
+            )
+        entered.append(1)
+        return real_lock(wait)
+
+    monkeypatch.setattr(default_plugins, "installer_lock", flipping_lock)
+    installed: list[Path] = []
+    monkeypatch.setattr(
+        lcm_migrate, "_install_into",
+        lambda home, **_kw: lambda name: installed.append(home) or {"ok": True},
+    )
+    said: list[str] = []
+    assert lcm.migrate_all_homes(say=said.append) == ["homeassistant"]
+    assert installed == [second]
+    assert not any("was not installed for" in line for line in said), said

@@ -1160,6 +1160,56 @@ describe('Live voice while Hermes works', () => {
     expect(session.speak.mock.calls).toEqual([['d1', 'Saturday is the better day.']])
   })
 
+  it('a status question said right after a change mid-task reaches Hermes without the status question', async () => {
+    // Live (GPT-Live, lvf-gpt-02 / lvf-s3-01): "Actually, swap Paris for Rome." then "How's it going?"
+    // 1.4 s later settle as ONE aside; the whole of it went to Hermes, which answered "I'm doing well".
+    const onAside = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+    const said = "Actually swap Paris for Rome. How's it going?"
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    act(() => handlers.onTranscript?.(fragment('user', said)))
+    transport.context = [fragment('user', said), fragment('assistant', 'Still on it, checking Rome now.')]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600)
+      void handlers.onDelegation('d1', transport.context, { action: 'aside', request: said })
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onAside.mock.calls).toEqual([['Actually swap Paris for Rome.']])
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // Grok Voice delegates the same breath (lvf-s3-02): the change is the request, not the question.
+    act(() => {
+      void handlers.onDelegation('d2', [fragment('user', "Actually, swap Paris for Madrid. How's it going?")])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(onSubmit).toHaveBeenLastCalledWith('Actually, swap Paris for Madrid.', expect.any(String))
+  })
+
   it('a running turn\'s partial answer is not carried into the request that supersedes it', async () => {
     const onSubmit = vi.fn()
     const reply = voiceReply(true, ['a1', 'Lisbon will be'])

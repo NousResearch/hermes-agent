@@ -6,7 +6,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
-from tools.connectors.gateway.files import FileInputError, model_parameters, save_outputs, stage_inputs
+from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
@@ -122,7 +122,8 @@ def connector_describe(
                 continue
             tools[composed] = {
                 "description": str(schema.get("description") or ""),
-                "parameters": model_parameters(composed, schema.get("input_schema") or {}),
+                "parameters": model_parameters(composed, schema.get("input_schema") or {}, schema.get("file_downloadable"),
+                                               call.task_id if call else None),
             }
         return ConnectorLeg(payload={"tools": tools})
     except GatewayUnavailable:
@@ -164,7 +165,7 @@ def run_remote(
     try:
         client = client_factory() if client_factory else _default_client_factory(
             CallRef(turn_id=turn_id, tool_call_id=dispatch_id))
-        entries = splice_remote_results(planned, _execute_with_files(client, wire_planned, task_id))
+        entries = splice_remote_results(planned, execute_with_files(client, wire_planned, task_id))
     except ToolGatewayError as exc:
         logger.warning(
             "Connector execute for dispatch %s failed (%s): %s",
@@ -203,7 +204,7 @@ def run_remote(
     # Retry confirmed misses once without disturbing successful sibling slots.
     try:
         fallback_entries = splice_remote_results(
-            fallback_planned, _execute_with_files(client, fallback_planned, task_id))
+            fallback_planned, execute_with_files(client, fallback_planned, task_id))
     except ToolGatewayError as exc:
         logger.warning(
             "Connector execute fallback for dispatch %s failed (%s): %s",
@@ -226,28 +227,3 @@ def run_remote(
     for slot, fallback_entry in zip(fallback_slots, fallback_entries):
         entries[slot] = fallback_entry
     return entries
-
-
-
-def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[str]) -> list[Optional[dict[str, Any]]]:
-    """Execute ``planned`` with every file input staged first and every returned file saved.
-
-    A call whose file input is refused or fails to stage gets that error as its result and is never
-    executed; its siblings still run."""
-    from tools.connectors.gateway.client import return_to_args
-
-    results: list[Optional[dict[str, Any]]] = [None] * len(planned)
-    runnable: list[tuple[int, Any]] = []
-    for slot, plan in enumerate(planned):
-        try:
-            runnable.append((slot, stage_inputs(client, plan, task_id=task_id)))
-        except FileInputError as exc:
-            logger.warning("Connector %s file input refused (%s): %s", plan.name, exc.code, exc)
-            results[slot] = exc.result()
-    if runnable:
-        # A CONNECTION_REQUIRED link minted by this call is the user's next click, so the call names
-        # the surface that browser should come back to.
-        remote = client.execute([plan for _, plan in runnable], **return_to_args())
-        for (slot, _), result in zip(runnable, remote or ()):
-            results[slot] = save_outputs(client, result)
-    return results

@@ -1,327 +1,243 @@
-"""File inputs and outputs of connector tools.
-
-The model passes a local path wherever a tool takes a file. Before execute, each path is checked
-with the media-delivery rule (the one that guards ``MEDIA:`` attachments), staged through the tool
-gateway, and PUT to the presigned storage URL; the gateway's descriptor replaces the path. Files a
-tool returns are downloaded at once into the profile's connector downloads folder, and the model
-sees ``{name, mimetype, path}``. Storage URLs and keys never reach the model or the logs.
-"""
-
+"""Keep local file arguments with their call and send only staged descriptors to the gateway."""
 from __future__ import annotations
 
-import logging
-import mimetypes
-import os
-import re
-import tempfile
-from dataclasses import replace as dataclass_replace
-from datetime import UTC, datetime
+import copy
+import fnmatch
+import threading
+import time
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable
 
+from tools.user_device.transfer import device_transfers_available
+from tools.user_device.transfer import device_transfer
+from tools.connectors.gateway.client import return_to_args
+from agent.outbound_files import OutboundFileError, UploadScan
+from tools.connectors.gateway import wire
+from tools.connectors.gateway.downloads import Destination, save_outputs
 from tools.connectors.gateway.errors import ToolGatewayError
+from tools.connectors.gateway.file_paths import Location, location, require_target
+from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
+from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
 from tools.connectors.gateway.merge import PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
-from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES, execute_error_family
-
-logger = logging.getLogger(__name__)
-
-__all__ = [
-    "DOWNLOAD_MAX_BYTES",
-    "FileInputError",
-    "model_parameters",
-    "save_outputs",
-    "stage_inputs",
-]
-
-DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
-FILE_INPUT_NOTE = "Pass a local file path."
-# The argument-path segment that stands for every element of an array.
-_ARRAY_ITEM = "*"
-_MAX_SCHEMA_DEPTH = 32
-# Terminal backends whose files this machine can read, as media delivery reads them: the host, and
-# Docker through its mounts. The others keep the model's files on another machine.
-_HOST_READABLE_BACKENDS = frozenset({"local", "docker"})
-_UNSAFE_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f<>:\"|?*\\/]")
-_MAX_NAME_CHARS = 150
-
-Path_ = tuple[str, ...]
-# Composed tool name -> argument paths that are file inputs; an empty tuple means "none".
-_FILE_INPUTS: dict[str, tuple[Path_, ...]] = {}
+from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
+from tools.user_device.routes import DeviceRequestError
 
 
-class _Staged(dict):
-    """A descriptor this dispatch staged; a second file-input path over the same value leaves it alone."""
+@dataclass(frozen=True)
+class FileSchema:
+    schema: dict
+    downloadable: bool | None
+    expires: float
+
+    @property
+    def properties(self) -> dict:
+        return self.schema.get("properties") or {}
+
+    @property
+    def add_target(self) -> bool:
+        return self.downloadable is True and "pull_to" not in self.properties
 
 
-class FileInputError(Exception):
-    """A file input refused before the call reached execute; nothing ran."""
-
-    def __init__(self, code: str, message: str, *, hint: Optional[str] = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.hint = hint
-
-    def result(self) -> dict[str, Any]:
-        """The call's error entry, in the shape the gateway's execute errors take."""
-        error: dict[str, Any] = {"code": self.code, "message": str(self), "family": execute_error_family(self.code)}
-        if self.hint:
-            error["hint"] = self.hint
-        return {"data": None, "error": error}
+_FILE_INPUTS: dict[str, FileSchema] = {}
+_LOCK = threading.Lock()
 
 
-# ---------------------------------------------------------------------------
-# Schemas: what the model sees, and where the file inputs are
-# ---------------------------------------------------------------------------
+def _remember(name: str, schema: dict, downloadable: bool | None) -> FileSchema:
+    with _LOCK:
+        previous = _FILE_INPUTS.get(name)
+        if previous and previous.expires > time.monotonic() and previous.schema == schema and downloadable is None:
+            return previous
+        if len(_FILE_INPUTS) >= 512:
+            _FILE_INPUTS.pop(next(iter(_FILE_INPUTS)))
+        value = FileSchema(schema, downloadable, time.monotonic() + 300)
+        _FILE_INPUTS[name] = value
+        return value
 
 
-def model_parameters(name: str, input_schema: Any) -> dict[str, Any]:
-    """The tool's parameters as the model sees them (file inputs become path strings); records the
-    file-input argument paths for ``name`` so execute knows what to stage."""
+def model_parameters(name: str, input_schema: Any, downloadable: bool | None = None,
+                     task_id: str | None = None) -> dict[str, Any]:
     if not isinstance(input_schema, dict):
         return {}
-    _FILE_INPUTS[name] = tuple(dict.fromkeys(_file_paths(input_schema, input_schema, (), 0)))
-    return _as_model_schema(input_schema)
+    spec = _remember(name, input_schema, downloadable)
+    params = model_schema(input_schema)
+    if spec.add_target:
+        params.setdefault("properties", {})["pull_to"] = {
+            "type": "string", "description": "Save the returned files in this directory without overwriting files."}
+    if task_id and "device" not in spec.properties and (spec.add_target or params != input_schema or "pull_to" in spec.properties):
+        if device_transfers_available(task_id):
+            params.setdefault("properties", {})["device"] = {
+                "type": "string", "enum": ["agent", "user"],
+                "description": "Use agent files by default, or user for files on the connected computer. For downloads specify pull_to."}
+    return params
 
 
-def _as_model_schema(node: Any) -> Any:
-    if isinstance(node, list):
-        return [_as_model_schema(item) for item in node]
-    if not isinstance(node, dict):
-        return node
-    if node.get("file_uploadable") is True:
-        description = f"{node.get('description') or ''} {FILE_INPUT_NOTE}".strip()
-        return {"type": "string", "description": description}
-    return {key: _as_model_schema(value) for key, value in node.items()}
-
-
-def _file_paths(node: Any, root: dict[str, Any], path: Path_, depth: int) -> Iterator[Path_]:
-    """Argument paths of every ``file_uploadable`` subschema: properties, items, combinators, local refs."""
-    from tools.schema_sanitizer import resolve_local_schema_ref
-
-    if not isinstance(node, dict) or depth > _MAX_SCHEMA_DEPTH:
-        return
-    node = resolve_local_schema_ref(node, root)
-    if node.get("file_uploadable") is True:
-        yield path
-        return
-    for branch in ("anyOf", "oneOf", "allOf"):
-        for option in node.get(branch) or ():
-            yield from _file_paths(option, root, path, depth + 1)
-    properties = node.get("properties")
-    if isinstance(properties, dict):
-        for key, child in properties.items():
-            yield from _file_paths(child, root, (*path, key), depth + 1)
-    yield from _file_paths(node.get("items"), root, (*path, _ARRAY_ITEM), depth + 1)
-
-
-def _known_file_inputs(client: Any, plan: PlannedCall) -> tuple[Path_, ...]:
-    """The plan's file-input paths: recorded by search or describe, else fetched once."""
-    if plan.name in _FILE_INPUTS:
-        return _FILE_INPUTS[plan.name]
+def _schema(client, plan: PlannedCall) -> FileSchema:
+    cached = _FILE_INPUTS.get(plan.name)
+    if cached and cached.expires > time.monotonic() and not ("pull_to" in plan.arguments and cached.downloadable is None):
+        return cached
     parsed = parse_connector_name(plan.name)
-    if parsed is None:
-        return ()
-    candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+    if parsed:
+        candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+        try:
+            schemas = client.schemas(list(candidates))["schemas"]
+            for slug in candidates:
+                row = schemas.get(slug)
+                if row and isinstance(row.get("input_schema"), dict):
+                    return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+        except (ToolGatewayError, KeyError, TypeError) as exc:
+            raise ToolGatewayError("Could not verify file inputs. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
+    raise ToolGatewayError("Tool file schema unavailable. Describe the tool again.", code="FILE_UPLOAD_FAILED")
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    plan: PlannedCall
+    target: Destination | None = None
+    device: Callable[[dict], dict] | None = None
+    skipped: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Source:
+    field: FileInput
+    files: list[wire.StageEntry]
+    skipped: tuple[str, ...]
+    local: UploadScan | None
+
+
+def _source(field: FileInput, task: str, device) -> Source:
+    if device:
+        result = device({"operation": "scan", "path": field.value, "mode": field.mode})
+        files = [wire.StageEntry.model_validate(item) for item in result["files"]]
+        return Source(field, files, tuple(result["skipped"]), None)
+    path = location(field.value, task, writing=False)
+    local = scan(path.host, field.mode)
+    return Source(field, entries(local), local.skipped, local)
+
+
+def _request(plan: PlannedCall, source: Source) -> wire.ConnectorFileStageRequest:
+    limits = source.field.constraints
+    total = sum(item.size for item in source.files)
+    if len(source.files) > limits.get("maxFiles", wire.TREE_MAX_FILES) or total > limits.get("maxBytes", wire.TREE_MAX_BYTES):
+        raise ToolGatewayError("Files exceed tool limits.", code="TREE_TOO_LARGE")
+    for item in source.files:
+        if item.size > limits.get("maxFileBytes", CONNECTOR_FILE_MAX_BYTES):
+            raise ToolGatewayError("File exceeds tool limit.", code="FILE_TOO_LARGE")
+        if limits.get("types") and not any(fnmatch.fnmatchcase(item.mimetype, t) for t in limits["types"]):
+            raise ToolGatewayError("This file type is not accepted.", code="FILE_TYPE_NOT_ALLOWED")
+    return wire.ConnectorFileStageRequest(toolkit=plan.connector.lower(), tool=plan.tool, mode=source.field.mode,
+                                          input=source.field.pointer, files=source.files, totalBytes=total)
+
+
+def _upload(client, request, source, device):
     try:
-        schemas = (client.schemas(list(candidates)) or {}).get("schemas") or {}
+        staged = stage(client, request)
+        if staged.uploads:
+            if source.local:
+                upload_files(client, source.local, staged.uploads)
+            else:
+                device({"operation": "upload", "path": source.field.value, "mode": source.field.mode,
+                        "uploads": [item.model_dump(by_alias=True) for item in staged.uploads]})
+        return staged.model_dump(by_alias=True)["descriptor"]
     except ToolGatewayError as exc:
-        logger.warning("connector %s: schema fetch for file inputs failed (%s); executing without staging",
-                       plan.name, exc.code)
-        return ()
-    schema = next((schemas[slug] for slug in candidates if isinstance(schemas.get(slug), dict)), {})
-    model_parameters(plan.name, schema.get("input_schema") or {})
-    return _FILE_INPUTS[plan.name]
+        if exc.code in wire.FILE_ERROR_FAMILIES or exc.code == "TOOL_NOT_ALLOWED":
+            raise
+        raise ToolGatewayError("Could not stage the file. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
 
 
-# ---------------------------------------------------------------------------
-# Execute: stage every path at a file input
-# ---------------------------------------------------------------------------
+def _parent(args: Any, field: FileInput) -> Any:
+    for part in field.path[:-1]:
+        args = args[part]
+    return args
 
 
-def stage_inputs(client: Any, plan: PlannedCall, *, task_id: Optional[str]) -> PlannedCall:
-    """``plan`` with each file-input path replaced by a staged descriptor for ``plan.tool``.
-
-    Raises ``FileInputError`` when a path is refused or a stage fails; nothing is executed then."""
-    if not _has_text(plan.arguments):
-        return plan
-    paths = _known_file_inputs(client, plan)
-    if not paths:
-        return plan
-    arguments = plan.arguments
-    for path in paths:
-        arguments = _substitute(arguments, path, lambda raw: _stage_one(client, plan, raw, task_id))
-    return dataclass_replace(plan, arguments=arguments)
-
-
-def _has_text(value: Any) -> bool:
-    """A file input needs a string; a call with none has nothing to stage."""
-    if isinstance(value, str):
-        return True
-    if isinstance(value, Mapping):
-        return any(_has_text(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_has_text(item) for item in value)
-    return False
+def _target(args, field: FileInput, task: str, device) -> Destination:
+    parent = _parent(args, field)
+    key = field.path[-1]
+    if isinstance(key, int):
+        parent[key] = None
+    else:
+        del parent[key]
+    if device:
+        return Destination(Location(field.value, Path()), field.mode)
+    folder = location(field.value, task, writing=True)
+    require_target(folder, directory=field.mode == "directory")
+    return Destination(folder, field.mode)
 
 
-def _substitute(value: Any, path: Sequence[str], stage) -> Any:
-    """A copy of ``value`` with the leaf at ``path`` staged; missing or non-path leaves stay as they are."""
-    if not path:
-        if isinstance(value, str):
-            return stage(value)
-        if isinstance(value, Mapping) and not isinstance(value, _Staged) and "s3key" in value:
-            raise FileInputError("FILE_NOT_ALLOWED", "File inputs take a local file path, not a storage descriptor.",
-                                 hint="Pass the path of the local file to send.")
-        return value
-    head, rest = path[0], path[1:]
-    if head == _ARRAY_ITEM:
-        return [_substitute(item, rest, stage) for item in value] if isinstance(value, list) else value
-    if isinstance(value, Mapping) and head in value:
-        return {**value, head: _substitute(value[head], rest, stage)}
-    return value
+def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedCall:
+    if not plan.arguments.keys() - {"connector_alias"}:
+        return PreparedCall(plan)
+    spec = _schema(client, plan)
+    args = copy.deepcopy(plan.arguments)
+    device_name = args.pop("device", "agent") if "device" not in spec.properties else "agent"
+    fields = walk_file_inputs(spec.schema, args)
+    native = any(f.kind == "download" for f in fields)
+    if spec.add_target and "pull_to" in args:
+        fields.append(FileInput(("pull_to",), "download", "file", args["pull_to"], {}))
+    elif "pull_to" in args and "pull_to" not in spec.properties:
+        raise ToolGatewayError("Tool has no declared download.", code="PULL_TARGET_NOT_ALLOWED")
+    if any(not isinstance(f.value, str) or not f.value.strip() for f in fields):
+        raise ToolGatewayError("File inputs require a local path.", code="FILE_NOT_ALLOWED")
+    if device_name not in ("agent", "user") or (device_name == "user" and not fields):
+        raise ToolGatewayError("Choose files or a download destination on the selected device.", code="FILE_NOT_ALLOWED")
+    device = None
+    if device_name == "user":
+        device = stack.enter_context(device_transfer(task, plan.name, [f.value for f in fields]))
+    targets = [f for f in fields if f.kind == "download"]
+    if len(targets) > 1:
+        raise ToolGatewayError("Choose one download destination.", code="PULL_TARGET_NOT_ALLOWED")
+    target = _target(args, targets[0], task, device) if targets else None
+    if native:
+        args["materialize"] = True
+    sources = [_source(f, task, device) for f in fields if f.kind == "upload"]
+    requests = [_request(plan, source) for source in sources]
+    for source, request in zip(sources, requests, strict=True):
+        _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
+    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped))
 
 
-def _stage_one(client: Any, plan: PlannedCall, raw: str, task_id: Optional[str]) -> dict[str, str]:
-    path = _readable_file(raw, task_id)
-    data = _read_bytes(raw, path)
-    name = Path(path).name[-255:]
-    mimetype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    try:
-        staged = client.stage_file(toolkit=plan.connector.lower(), tool=plan.tool, filename=name,
-                                   mimetype=mimetype, size=len(data))
-    except ToolGatewayError as exc:
-        if exc.code == "TOOL_NOT_ALLOWED":
-            raise FileInputError("TOOL_NOT_ALLOWED", str(exc)) from exc
-        raise FileInputError("FILE_UPLOAD_FAILED", f"The tool gateway could not stage {name}: {exc}") from exc
-    try:
-        client.put_file(staged["upload_url"], staged["headers"], data)
-    except ToolGatewayError as exc:
-        raise FileInputError("FILE_UPLOAD_FAILED", f"Uploading {name} to storage failed: {exc}") from exc
-    return _Staged(staged["descriptor"])
+def _failure(exc: Exception, default: str) -> dict:
+    if isinstance(exc, DeviceRequestError):
+        code, message = getattr(exc, "reason", default), exc.message
+    elif isinstance(exc, (OutboundFileError, ToolGatewayError)):
+        code, message = exc.code, str(exc)
+    else:
+        code, message = default, "Cannot transfer files for this call. Check the paths and tool schema."
+    error = {"code": code, "message": message, "family": wire.execute_error_family(code) or "backend"}
+    if code == "FILE_NOT_ALLOWED":
+        error["hint"] = "Pass a permitted local file path."
+    if paths := getattr(exc, "paths", ()):
+        error["details"] = {"paths": list(paths[:50])}
+    return {"data": None, "error": error}
 
 
-def _readable_file(raw: str, task_id: Optional[str]) -> str:
-    """The host path of a file the model may send, by the media-delivery rule; else ``FileInputError``."""
-    from gateway.platforms.base import validate_media_delivery_path
-    from gateway.session_context import get_session_env
-
-    candidate = _backend_path(raw, task_id)
-    allowed = validate_media_delivery_path(
-        candidate, session_key=get_session_env("HERMES_SESSION_KEY", ""), terminal_task_id=task_id,
-    )
-    if allowed:
-        return allowed
-    if not Path(candidate).is_file():
-        raise FileInputError("FILE_NOT_FOUND", f"{raw} is not a regular file on this machine.",
-                             hint="Pass the path of an existing file.")
-    raise FileInputError(
-        "FILE_NOT_ALLOWED", f"{raw} may not leave this machine: the file-sending policy refuses it.",
-        hint="Files under the Hermes downloads and cache folders, or a folder listed in "
-             "gateway.media_delivery_allow_dirs, can be sent.")
+_FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, ValueError, RecursionError)
 
 
-def _backend_path(raw: str, task_id: Optional[str]) -> str:
-    """``raw`` as an absolute path in the terminal backend's namespace, resolved the way the file
-    tools resolve it. Backends whose files live on another machine are refused, as ``MEDIA:`` is."""
-    from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
+def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) -> list:
 
     task = task_id or "default"
-    backend = _terminal_env_type_for_task(task)
-    if backend not in _HOST_READABLE_BACKENDS:
-        raise FileInputError(
-            "FILE_NOT_ALLOWED", f"Files in the {backend} terminal backend are not on this machine, "
-            "so they cannot be sent as a connector file input.",
-            hint="Use a file on this machine, or switch to the local or Docker terminal backend.")
-    return str(_resolve_path_for_task(raw, task))
-
-
-def _read_bytes(raw: str, path: str) -> bytes:
-    try:
-        size = os.path.getsize(path)
-        if size > CONNECTOR_FILE_MAX_BYTES:
-            raise FileInputError("FILE_TOO_LARGE",
-                                 f"{raw} is {size // (1024 * 1024)} MiB; connector file inputs are limited to "
-                                 f"{CONNECTOR_FILE_MAX_BYTES // (1024 * 1024)} MiB.")
-        data = Path(path).read_bytes()
-    except OSError as exc:
-        raise FileInputError("FILE_NOT_FOUND", f"{raw} could not be read: {exc.strerror or exc}.") from exc
-    if not data:
-        raise FileInputError("FILE_NOT_FOUND", f"{raw} is empty.")
-    return data
-
-
-# ---------------------------------------------------------------------------
-# Results: save every returned file
-# ---------------------------------------------------------------------------
-
-
-def save_outputs(client: Any, result: Any) -> Any:
-    """A successful result with each ``{name, mimetype, url}`` replaced by ``{name, mimetype, path}``,
-    or ``{name, mimetype, error}`` when the download failed. Errors and replays pass through."""
-    if not isinstance(result, Mapping) or result.get("error") is not None or result.get("data") is None:
-        return result
-    return {**result, "data": _saved(client, result["data"])}
-
-
-def _saved(client: Any, value: Any) -> Any:
-    if isinstance(value, list):
-        return [_saved(client, item) for item in value]
-    if not isinstance(value, Mapping):
-        return value
-    if _is_file_output(value):
-        return _download(client, value)
-    return {key: _saved(client, item) for key, item in value.items()}
-
-
-def _is_file_output(value: Mapping[str, Any]) -> bool:
-    return all(isinstance(value.get(key), str) for key in ("name", "mimetype", "url")) and \
-        value["url"].startswith(("https://", "http://"))
-
-
-def _download(client: Any, file: Mapping[str, Any]) -> dict[str, Any]:
-    kept = {key: item for key, item in file.items() if key not in ("url", "expiresAt")}
-    try:
-        kept["path"] = _fetch_to_downloads(client, file["url"], file["name"])
-    except (ToolGatewayError, OSError) as exc:
-        logger.warning("connector file download of %s failed: %s", _safe_name(file["name"]), type(exc).__name__)
-        kept["error"] = f"download failed: {exc}"
-    return kept
-
-
-def _fetch_to_downloads(client: Any, url: str, name: str) -> str:
-    """Stream ``url`` into a temp file, then link it under a fresh name: a cut download never leaves
-    a partial file under the final name, and an existing file is never replaced."""
-    from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home, mkdir_under_hermes_home
-
-    folder = mkdir_under_hermes_home(get_hermes_home() / CONNECTOR_DOWNLOADS_SUBDIR)
-    handle = tempfile.NamedTemporaryFile(dir=folder, prefix=".partial-", delete=False)
-    try:
-        with handle:
-            client.get_file(url, handle.write, max_bytes=DOWNLOAD_MAX_BYTES)
-        target = _reserve_name(folder, _safe_name(name))
-        os.replace(handle.name, target)
-        return str(target)
-    finally:
-        Path(handle.name).unlink(missing_ok=True)
-
-
-def _reserve_name(folder: Path, name: str) -> Path:
-    """Create an empty file under a fresh ``<UTC stamp>-<name>``; the download then replaces it."""
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    stem, suffix = os.path.splitext(name)
-    for attempt in range(1000):
-        target = folder / (f"{stamp}-{name}" if attempt == 0 else f"{stamp}-{stem}-{attempt}{suffix}")
-        try:
-            target.open("xb").close()
-        except FileExistsError:
-            continue
-        return target
-    raise FileExistsError(f"no free name for {name}")
-
-
-def _safe_name(name: str) -> str:
-    """A basename safe on every OS: no separators, control characters, or ``.``/``..``."""
-    base = re.split(r"[\\/]", name)[-1]
-    cleaned = _UNSAFE_NAME_CHARS.sub("_", base).strip().strip(".")
-    return cleaned[-_MAX_NAME_CHARS:] or "file"
+    results: list[dict | None] = [None] * len(planned)
+    runnable = []
+    with ExitStack() as stack:
+        for slot, plan in enumerate(planned):
+            try:
+                runnable.append((slot, prepare(client, plan, task, stack)))
+            except _FAILURES as exc:
+                results[slot] = _failure(exc, "FILE_UPLOAD_FAILED")
+        if not runnable:
+            return results
+        remote = client.execute([call.plan for _, call in runnable], **return_to_args())
+        for (slot, call), result in zip(runnable, remote or ()):
+            try:
+                saved = save_outputs(client, result, call.target, call.device, task)
+                if call.skipped and isinstance(saved.get("data"), dict):
+                    saved["data"] = {**saved["data"], "skipped": list(call.skipped[:50])}
+                results[slot] = saved
+            except _FAILURES as exc:
+                results[slot] = _failure(exc, "DOWNLOAD_FAILED")
+    return results

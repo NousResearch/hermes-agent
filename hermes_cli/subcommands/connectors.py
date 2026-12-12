@@ -37,3 +37,10 @@ def build_connectors_parser(subparsers) -> None:
     disconnect.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation prompt")
 
     parser.set_defaults(func=cmd_connectors)
+    transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
+    transfer.set_defaults(func=_transfer)
+
+
+def _transfer(args) -> None:
+    from tools.connectors.gateway.device_transfer import main
+    main(args)

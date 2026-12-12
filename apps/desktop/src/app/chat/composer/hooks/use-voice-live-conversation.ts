@@ -67,9 +67,10 @@ interface VoiceLiveConversationOptions {
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
   onSubmit: (text: string, voiceContext: string) => Promise<void> | void
-  /** A whole line the voice said in its own words (not Hermes' answer it was handed): shown in
-   *  the chat only (store/voice-spoken-lines.ts), never submitted or given to any model. */
-  onSpokenLine?: (text: string) => void
+  /** The voice starts a line in its own words: where to show it once it is over (bound now, to
+   *  the chat on screen), or null. Shown in the chat only (store/voice-spoken-lines.ts), never
+   *  submitted or given to any model. */
+  beginSpokenLine?: () => null | ((text: string) => void)
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
@@ -177,7 +178,7 @@ export function useVoiceLiveConversation({
   onSteer,
   onStopWord,
   onSubmit,
-  onSpokenLine,
+  beginSpokenLine,
   pendingResponse,
   consumePendingResponse,
   seedHistory,
@@ -263,23 +264,30 @@ export function useVoiceLiveConversation({
   const shownRef = useRef<string[]>([])
   const [spokenLines] = useState(() =>
     createLiveSpokenLineBuffer({
+      begin: () => latest.current.beginSpokenLine?.() ?? null,
       isSpeaking: () => speakingRef.current,
-      onLine: line => {
+      onLine: (line, show) => {
         const reply = latest.current.pendingResponse()?.text
         const shown = reply ? [...shownRef.current, reply] : shownRef.current
 
-        if (!echoesShownText(line, shown)) {
-          latest.current.onSpokenLine?.(line)
+        if (show && !echoesShownText(line, shown)) {
+          show(line)
         }
       }
     })
   )
 
   /** Hand the voice text the chat already shows, to say for Hermes. */
-  const sayShown = useCallback((session: VoiceLiveTransport, delegationId: null | string, text: string) => {
-    shownRef.current = [...shownRef.current, text].slice(-SHOWN_TEXTS_KEPT)
-    session.speak(delegationId, text)
-  }, [])
+  // What the voice said before it is handed this text is its own line (an "On it."), never one
+  // run-on line with the answer it reads next, which the echo check would drop whole.
+  const sayShown = useCallback(
+    (session: VoiceLiveTransport, delegationId: null | string, text: string) => {
+      spokenLines.flush()
+      shownRef.current = [...shownRef.current, text].slice(-SHOWN_TEXTS_KEPT)
+      session.speak(delegationId, text)
+    },
+    [spokenLines]
+  )
 
   const cancelFinishedNote = useCallback(() => {
     finishedNoteRef.current = null
@@ -335,7 +343,7 @@ export function useVoiceLiveConversation({
     onSteer,
     onStopWord,
     onSubmit,
-    onSpokenLine,
+    beginSpokenLine,
     pendingResponse,
     consumePendingResponse,
     seedHistory
@@ -350,7 +358,7 @@ export function useVoiceLiveConversation({
     onSteer,
     onStopWord,
     onSubmit,
-    onSpokenLine,
+    beginSpokenLine,
     pendingResponse,
     consumePendingResponse,
     seedHistory
@@ -808,6 +816,7 @@ export function useVoiceLiveConversation({
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
         sayShown(session, delegationId, cutReplyClosing(capped, pointer))
       } else if (capped.cut) {
+        spokenLines.flush()
         shownRef.current = [...shownRef.current, response.text].slice(-SHOWN_TEXTS_KEPT)
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }
@@ -862,7 +871,17 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, ledger, refreshStatus, sayShown, scheduleFinishedNote, setDelegation, status])
+  }, [
+    activeDelegation,
+    busy,
+    ledger,
+    refreshStatus,
+    sayShown,
+    scheduleFinishedNote,
+    setDelegation,
+    spokenLines,
+    status
+  ])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

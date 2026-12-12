@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -28,7 +29,7 @@ import {
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
-import { recordVoiceSpokenLine, voiceSpokenLineAnchor } from '@/store/voice-spoken-lines'
+import { voiceSpokenLineRecorder } from '@/store/voice-spoken-lines'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -100,6 +101,7 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
+  const view = useSessionView()
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -222,23 +224,9 @@ export function useComposerVoice({
     await onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
-  /** A line the voice said that is not the reply: a caption in the turn it was said in. Display
-   *  only (store/voice-spoken-lines.ts): it never becomes a message, a submit or model input. */
-  const recordSpokenLine = (text: string) => {
-    const messages = $messages.get().map(message => ({
-      hidden: message.hidden,
-      id: message.id,
-      role: message.role,
-      submissionId: message.submissionId,
-      text: chatMessageText(message)
-    }))
-
-    const anchor = voiceSpokenLineAnchor(messages, message => !isVoiceAsideNote(message.text))
-
-    if (anchor) {
-      recordVoiceSpokenLine(anchor.turnId, text, anchor.placement)
-    }
-  }
+  // A line the voice starts saying is bound to the chat on screen now (store/voice-spoken-lines.ts):
+  // display only, it never becomes a message, a submit or model input.
+  const beginSpokenLine = () => voiceSpokenLineRecorder(view.$transcriptStoredId.get())
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
@@ -315,7 +303,7 @@ export function useComposerVoice({
     // switch — the enabled=false prop + effect below drive conversation.end()
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
-    onSpokenLine: recordSpokenLine,
+    beginSpokenLine,
     onSubmit: submitVoiceTurn,
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
@@ -336,7 +324,7 @@ export function useComposerVoice({
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
     onSteer: onSteer ? text => onSteer(text, 'interrupt') : undefined,
-    onSpokenLine: recordSpokenLine,
+    beginSpokenLine,
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory

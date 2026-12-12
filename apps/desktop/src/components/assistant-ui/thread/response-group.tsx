@@ -5,7 +5,7 @@ import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use
 import { useSessionView } from '@/app/chat/session-view'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
-import { voiceTurnId } from '@/store/voice-spoken-lines'
+import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
 import { ReviewNoteGroup } from './review-note-group'
@@ -106,6 +106,8 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
+    // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
+    const chatId = useStore(useSessionView().$transcriptStoredId)
     const signature = useAuiState(s => {
       const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
 
@@ -176,7 +178,10 @@ export const ResponseMessages = memo(
 
     // Voice Chat's spoken lines (not its answer) sit under the prompt they followed, and the ones
     // said after the answer close the turn.
-    const voiceTurns = sections.flatMap(section => (section.voiceTurn ? [section.voiceTurn] : []))
+    const voiceTurnOf = (section: ResponseSection) =>
+      section.voiceTurn && chatId ? voiceTurnKey(chatId, section.voiceTurn) : null
+
+    const voiceTurns = sections.flatMap(section => voiceTurnOf(section) ?? [])
 
     return [
       ...sections.map(section =>
@@ -193,7 +198,7 @@ export const ResponseMessages = memo(
         ) : (
           <Fragment key={section.key}>
             <ThreadPrimitive.Unstable_MessageById components={components} messageId={section.ids[0]!} />
-            {section.voiceTurn && <VoiceSpokenLines placement="work" turnId={section.voiceTurn} />}
+            {voiceTurnOf(section) && <VoiceSpokenLines placement="work" turnId={voiceTurnOf(section)!} />}
           </Fragment>
         )
       ),

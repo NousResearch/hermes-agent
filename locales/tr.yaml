@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "arka plan süreci"
     last_output: "son: {detail}"
     starting: "başlatılıyor"
+    running: "çalışıyor"
     exit_code: "çıkış {code}"
     verdict_killed: "sonlandırıldı"
     verdict_lost: "kayboldu"

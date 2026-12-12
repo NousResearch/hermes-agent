@@ -2565,6 +2565,7 @@ cli:
     process_goal_label: "processus en arrière-plan"
     last_output: "dernier : {detail}"
     starting: "démarrage"
+    running: "en cours"
     exit_code: "sortie {code}"
     verdict_killed: "tué"
     verdict_lost: "perdu"

@@ -33,6 +33,11 @@ export interface ProcessRow {
  * leaves; the completion notification in the transcript is the durable record. */
 export const PROCESS_RETAIN_SECONDS = 60
 
+/** 'starting' only means "just spawned, nothing printed yet": a daemon whose output goes
+ * to a file never prints, so past this window a silent live process reads as running,
+ * matching what `process_manage(action='list')` reports. */
+export const PROCESS_STARTING_GRACE_SECONDS = 10
+
 export const $processSnapshot = atom<{ sid: string | null; processes: ProcessEntry[] }>({ sid: null, processes: [] })
 
 export function applyProcessSnapshot(sid: string | null, processes: ProcessEntry[] = []) {
@@ -67,7 +72,11 @@ const lastOutputLine = (preview: string | undefined): string => {
 
 export const processVerdict = (row: ProcessRow, exitCode: number | null | undefined): string => {
   if (row.status === 'running') {
-    return row.detail ? `last: ${row.detail}` : 'starting'
+    if (row.detail) {
+      return `last: ${row.detail}`
+    }
+
+    return row.elapsedSeconds < PROCESS_STARTING_GRACE_SECONDS ? 'starting' : 'running'
   }
 
   const verdict = row.status === 'killed' || row.status === 'lost' ? row.status : `exit ${exitCode ?? '?'}`

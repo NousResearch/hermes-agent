@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "백그라운드 프로세스"
     last_output: "최근: {detail}"
     starting: "시작 중"
+    running: "실행 중"
     exit_code: "종료 코드 {code}"
     verdict_killed: "강제 종료됨"
     verdict_lost: "유실됨"

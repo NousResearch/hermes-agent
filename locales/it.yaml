@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "processo in background"
     last_output: "ultimo: {detail}"
     starting: "avvio"
+    running: "in esecuzione"
     exit_code: "uscita {code}"
     verdict_killed: "terminato"
     verdict_lost: "perso"

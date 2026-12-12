@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -385,7 +386,7 @@ function shippedLauncher(root: string, { runModule = true }: { runModule?: boole
 
 function stableStampAt(root: string): void {
   fs.mkdirSync(root, { recursive: true })
-  fs.writeFileSync(path.join(root, 'install-stamp.json'), JSON.stringify(makeStableStamp()))
+  fs.writeFileSync(path.join(path.dirname(root), 'install-stamp.json'), JSON.stringify(makeStableStamp()))
 }
 
 describe('refreshLinuxBundledGatewayService private launcher (install-time generated)', () => {
@@ -491,6 +492,28 @@ describe('refreshLinuxBundledGatewayService private launcher (install-time gener
     expect(fs.readFileSync(unit, 'utf8')).toBe(privateLauncherUnit(oldRoot))
   })
 
+  it('accepts the generated POSIX launcher with bare or quoted --run-module', async () => {
+    const generated = execFileSync(process.env.HERMES_TEST_PYTHON || 'python3', [
+      '-B', '-c',
+      "from launchers import posix_launcher; print(posix_launcher('hermes', 'hermes_cli.main:main', python='python', repo='repo', site='site', target='linux'))"
+    ], { cwd: path.resolve(__dirname, '../../../scripts/build'), encoding: 'utf8' })
+
+    for (const token of ['--run-module', '"--run-module"', "'--run-module'"]) {
+      const { homeDir, oldRoot, newRoot, unit } = setup()
+      fs.writeFileSync(shippedLauncher(newRoot), generated.replace('--run-module', token))
+      fs.writeFileSync(unit, privateLauncherUnit(oldRoot))
+      const ok = await refreshLinuxBundledGatewayService(newRoot, {
+        homeDir,
+        env: {},
+        previousPayloadDir: oldRoot,
+        reloadDaemon: async () => undefined,
+        log: () => undefined
+      })
+
+      expect(ok, token).toBe(true)
+    }
+  })
+
   it('reports failure when the shipped launcher cannot run the unit --run-module stop hooks', async () => {
     const { homeDir, oldRoot, newRoot, unit } = setup()
     shippedLauncher(newRoot, { runModule: false })
@@ -531,7 +554,7 @@ describe('refreshLinuxBundledGatewayService private launcher (install-time gener
 })
 
 describe('repairLinuxBundledGatewayService (already-broken upgraded install)', () => {
-  it('repairs a unit an earlier upgrade pointed at the active payload missing private launcher', async () => {
+  it('repairs a unit an earlier upgrade broke without moving another Stable payload', async () => {
     const homeDir = makeTempDir()
     const unitDir = path.join(homeDir, '.config', 'systemd', 'user')
     fs.mkdirSync(unitDir, { recursive: true })
@@ -681,38 +704,72 @@ describe('refreshLinuxBundledGatewayService failed daemon-reload stays retryable
     )
   })
 
-  it('does not clobber a unit the user changed while the reload was failing', async () => {
-    const { homeDir, oldRoot, newRoot, units, before } = setup()
-    const userEdit = '[Service]\nExecStart=/usr/local/bin/hermes gateway run\n'
+  it.each(['replacement', 'trailing directive deletion'])(
+    'preserves a %s during failed reload while restoring the untouched unit',
+    async edit => {
+      const { homeDir, oldRoot, newRoot, units, before, fixed } = setup()
+      const userEdit = edit === 'replacement'
+        ? '[Service]\nExecStart=/usr/local/bin/hermes gateway run\n'
+        : fixed(before[1]).replace('TimeoutStopSec=70\n', '')
 
-    const ok = await refreshLinuxBundledGatewayService(newRoot, {
-      homeDir,
-      env: {},
-      previousPayloadDir: oldRoot,
-      reloadDaemon: async () => {
-        fs.writeFileSync(units[1], userEdit, 'utf8')
-        throw new Error('Failed to connect to bus')
-      },
-      log: () => undefined
-    })
+      const ok = await refreshLinuxBundledGatewayService(newRoot, {
+        homeDir,
+        env: {},
+        previousPayloadDir: oldRoot,
+        reloadDaemon: async () => {
+          fs.writeFileSync(units[1], userEdit, 'utf8')
+          throw new Error('Failed to connect to bus')
+        },
+        log: () => undefined
+      })
 
-    expect(ok).toBe(false)
-    expect(fs.readFileSync(units[0], 'utf8')).toBe(before[0])
-    expect(fs.readFileSync(units[1], 'utf8')).toBe(userEdit)
-  })
+      expect(ok).toBe(false)
+      expect(fs.readFileSync(units[0], 'utf8')).toBe(before[0])
+      expect(fs.readFileSync(units[1], 'utf8')).toBe(userEdit)
+    }
+  )
 
-  it('leaves a unit whose write failed byte-identical and retries it next launch', async () => {
-    const { homeDir, unitDir, oldRoot, newRoot, units, before, fixed } = setup()
+  function failMidWrite(unit: string, text: string) {
     const realWriteFile = fs.promises.writeFile.bind(fs.promises)
+    const observed: string[] = []
     vi.spyOn(fs.promises, 'writeFile').mockImplementation((async (file, data, options) => {
-      if (String(file) === units[1] && data === fixed(before[1])) {
-        // Disk full mid-write: half of our rewrite lands, then the write fails.
-        await realWriteFile(file, String(data).slice(0, 40), options)
+      if (data === text) {
+        await realWriteFile(file, text.slice(0, 40), options)
+        observed.push(fs.readFileSync(unit, 'utf8'))
         throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
       }
 
       return realWriteFile(file, data, options)
     }) as typeof fs.promises.writeFile)
+
+    return observed
+  }
+
+  it('keeps the complete rewrite when rollback hits ENOSPC', async () => {
+    const { homeDir, unitDir, oldRoot, newRoot, units, before, fixed } = setup()
+    const observed = failMidWrite(units[1], before[1])
+    const log = vi.fn()
+    const ok = await refreshLinuxBundledGatewayService(newRoot, {
+      homeDir,
+      env: {},
+      previousPayloadDir: oldRoot,
+      reloadDaemon: async () => {
+        throw new Error('bus unavailable')
+      },
+      log
+    })
+
+    expect(ok).toBe(false)
+    expect(fs.readFileSync(units[0], 'utf8')).toBe(before[0])
+    expect(fs.readFileSync(units[1], 'utf8')).toBe(fixed(before[1]))
+    expect(observed).toEqual([fixed(before[1])])
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/could not restore systemd unit hermes-gateway-work.service: .*ENOSPC/))
+    expect(fs.readdirSync(unitDir).sort()).toEqual(units.map(unit => path.basename(unit)).sort())
+  })
+
+  it('keeps the original unit intact during ENOSPC and retries the rewrite next launch', async () => {
+    const { homeDir, unitDir, oldRoot, newRoot, units, before, fixed } = setup()
+    const observed = failMidWrite(units[1], fixed(before[1]))
     let reloads = 0
     const run = () =>
       refreshLinuxBundledGatewayService(newRoot, {
@@ -728,6 +785,7 @@ describe('refreshLinuxBundledGatewayService failed daemon-reload stays retryable
     expect(await run()).toBe(false)
     expect(reloads).toBe(1)
     expect(fs.readFileSync(units[0], 'utf8')).toBe(fixed(before[0]))
+    expect(observed).toEqual([before[1]])
     expect(fs.readFileSync(units[1], 'utf8')).toBe(before[1])
     expect(fs.readdirSync(unitDir).sort()).toEqual(units.map(unit => path.basename(unit)).sort())
 

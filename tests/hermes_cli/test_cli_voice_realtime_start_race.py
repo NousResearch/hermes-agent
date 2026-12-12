@@ -15,8 +15,9 @@ from hermes_cli.cli_voice_realtime_mixin import CLIVoiceRealtimeMixin
 class _Session:
     started: list = []
 
-    def __init__(self, *_args, **_kwargs):
+    def __init__(self, *_args, **kwargs):
         self.alive = False
+        self.callbacks = kwargs
 
     def start(self):
         self.alive = True
@@ -83,3 +84,22 @@ def test_voice_on_after_an_off_still_connects(scheduled):
         target(*args)
     assert len(_Session.started) == 1
     assert host._voice_rt_session is _Session.started[0]
+
+
+def test_an_old_calls_late_failure_never_ends_the_call_that_replaced_it(scheduled, monkeypatch):
+    monkeypatch.setattr(mixin, "_ui", lambda: (lambda *_a, **_k: None, "", "", ""))
+    host = _Host()
+    host._voice_realtime_schedule_start("voice-rt-start")
+    for target, args in scheduled:
+        target(*args)
+    old = host._voice_rt_session
+    host._voice_realtime_stop()  # /voice off: the old session winds down on its own threads
+    host._voice_realtime_schedule_start("voice-rt-start")  # /voice on: a new call
+    for target, args in scheduled[1:]:
+        target(*args)
+    new = host._voice_rt_session
+    assert new is not old and new.alive
+
+    old.callbacks["on_state"]("dead", "connection closed repeatedly after connect")  # its delayed report
+    assert host._voice_rt_session is new and new.alive
+    assert not host._voice_rt_failed

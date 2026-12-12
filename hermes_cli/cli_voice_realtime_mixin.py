@@ -12,6 +12,7 @@ Import discipline mirrors ``hermes_cli.cli_billing_mixin``:
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 import time
@@ -161,16 +162,20 @@ class CLIVoiceRealtimeMixin:
                 self._voice_rt_barge_grace_s = 0.5
             self._voice_rt_full_duplex = rt_cfg.full_duplex
             self._voice_rt_output_ended_at = None
+            # Callbacks that change the call (its state, pause, hand-offs) are bound to this call:
+            # an old session's late failure must never stop or pause the one that replaced it.
+            generation = getattr(self, "_voice_rt_generation", 0)
+            own = self._voice_realtime_for_call(generation)
             sess = GrokVoiceSession(
                 rt_cfg,
-                on_transcript=self._voice_realtime_on_transcript,
-                on_reply_text=self._voice_realtime_on_reply_text,
-                on_speech_stopped=self._voice_realtime_on_speech_stopped,
-                on_state=self._voice_realtime_on_state,
-                on_idle_pause=self._voice_realtime_on_idle_pause,
+                on_transcript=own(self._voice_realtime_on_transcript),
+                on_reply_text=own(self._voice_realtime_on_reply_text),
+                on_speech_stopped=own(self._voice_realtime_on_speech_stopped),
+                on_state=own(functools.partial(self._voice_realtime_on_state, generation=generation)),
+                on_idle_pause=own(self._voice_realtime_on_idle_pause),
                 input_gate=self._voice_realtime_gate,
                 activity_hold=self._voice_realtime_activity_hold,
-                on_function_call=self._voice_realtime_on_function_call,
+                on_function_call=own(self._voice_realtime_on_function_call),
                 history=self._voice_realtime_history,
             )
             self._voice_rt_ctrl = LiveDelegationController(
@@ -192,6 +197,16 @@ class CLIVoiceRealtimeMixin:
         if hasattr(self, '_app') and self._app:
             self._app.invalidate()
         return True
+
+    def _voice_realtime_for_call(self, generation: int) -> Callable[[Callable[..., None]], Callable[..., None]]:
+        """Wrap a session callback so it acts only while *generation* is the current call (a stop
+        bumps it): a stopped session's callbacks still fire from its threads as they wind down."""
+        def bind(callback: Callable[..., None]) -> Callable[..., None]:
+            def bound(*args: Any) -> None:
+                if generation == getattr(self, "_voice_rt_generation", 0):
+                    callback(*args)
+            return bound
+        return bind
 
     def _voice_realtime_start_or_fallback(self, generation: Optional[int] = None) -> None:
         """Thread target for /voice on and key-resume: realtime, else classic."""
@@ -312,7 +327,7 @@ class CLIVoiceRealtimeMixin:
         from speech.voice.mode import is_audio_output_active
         return is_audio_output_active()
 
-    def _voice_realtime_on_transcript(self, transcript: str) -> None:
+    def _voice_realtime_on_transcript(self, transcript: str, _utterance_id: str = "") -> None:
         """The user's finished utterance: shown, and checked for the stop phrase. The voice
         heard the audio itself and answers or hands off; nothing is submitted here."""
         _cprint, _DIM, _ACCENT, _RST = _ui()
@@ -336,7 +351,7 @@ class CLIVoiceRealtimeMixin:
         if hasattr(self, '_app') and self._app:
             self._app.invalidate()
 
-    def _voice_realtime_on_speech_stopped(self) -> None:
+    def _voice_realtime_on_speech_stopped(self, _utterance_id: str = "") -> None:
         """Utterance endpointed — audible capture cue while idle-listening."""
         if getattr(self, "_agent_running", False) or not self._voice_tts_done.is_set():
             return
@@ -357,8 +372,9 @@ class CLIVoiceRealtimeMixin:
         if hasattr(self, '_app') and self._app:
             self._app.invalidate()
 
-    def _voice_realtime_on_state(self, state: str, detail: str) -> None:
-        """Connection lifecycle notifications from the session threads."""
+    def _voice_realtime_on_state(self, state: str, detail: str, generation: Optional[int] = None) -> None:
+        """Connection lifecycle notifications from the session threads; *generation* is the call
+        the reporting session belongs to (re-checked under the lock before it is torn down)."""
         _cprint, _DIM, _ACCENT, _RST = _ui()
         if state == "connected":
             self._voice_rt_reconnect_notified = False
@@ -375,10 +391,12 @@ class CLIVoiceRealtimeMixin:
                 self._voice_rt_reconnect_notified = True
                 _cprint(f"\n{_DIM}{t('cli.voice.realtime.reconnecting')}{_RST}")
         elif state == "dead":
-            _cprint(f"\n{_DIM}{t('cli.voice.realtime.unavailable', detail=detail)}{_RST}")
             with self._voice_rt_lock:
+                if generation is not None and generation != getattr(self, "_voice_rt_generation", 0):
+                    return  # a call stopped meanwhile: its replacement is not the one that died
                 sess, self._voice_rt_session = self._voice_rt_session, None
                 self._voice_rt_failed = True
+            _cprint(f"\n{_DIM}{t('cli.voice.realtime.unavailable', detail=detail)}{_RST}")
             with self._voice_lock:
                 self._voice_recording = False
             if sess is not None:

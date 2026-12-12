@@ -16,12 +16,12 @@ import json
 import logging
 import os
 import re
-import shutil
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from agent.external_tools import find_external_tool
 from agent.secret_sources._cache import (
     CachedFetch as _CachedFetch, SecretCache, atomic_write_json, entry_from_payload,
     current_cache_path, fingerprint as _token_fingerprint, remove_cache_file, resolve_cache_home,
@@ -235,21 +235,7 @@ def _bws_error_kind(exc: BaseException) -> ErrorKind:
 
 
 def find_bws(*, install_if_missing: bool = False) -> Optional[Path]:
-    """External tools do not require PM platform support; acquire only on a miss."""
-    if system := shutil.which("bws"):
-        return Path(system)
-    import pm
-
-    selected = pm.installed_package("bws")
-    if selected is not None:
-        return selected.binary
-    if install_if_missing:
-        try:
-            pm.ensure("bws")
-            return pm.installed_package("bws").binary
-        except Exception as exc:
-            logger.warning("bws auto-install failed: %s", exc)
-    return None
+    return find_external_tool("bws", install_if_missing=install_if_missing)
 
 
 def install_bws(*, force: bool = False) -> Path:

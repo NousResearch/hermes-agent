@@ -16,6 +16,7 @@ import os
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Optional
 
+from agent.account_usage_nous import nous_logged_in
 from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
@@ -36,16 +37,6 @@ def _finite(value: Any) -> Optional[float]:
 def _fmt_usd(value: Optional[float]) -> str:
     """``$X,XXX.YY`` for display. ``None`` -> ``$0.00`` (callers gate on presence)."""
     return f"${(value or 0.0):,.2f}"
-
-
-def nous_logged_in() -> bool:
-    """Cheap local auth-state check: a Nous access token is present. Fail-closed."""
-    try:
-        from hermes_cli.auth import get_provider_auth_state
-        tok = (get_provider_auth_state("nous") or {}).get("access_token")
-        return isinstance(tok, str) and bool(tok.strip())
-    except Exception:
-        return False
 
 
 def fetch_nous_account(timeout: float):

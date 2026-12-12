@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from agent.external_tools import find_external_tool
 from utils import atomic_json_write, atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -160,21 +161,7 @@ def _proxy_state_dir() -> Path:
 
 
 def find_iron_proxy(*, install_if_missing: bool = False) -> Optional[Path]:
-    """External tools do not require PM platform support; acquire only on a miss."""
-    if system := shutil.which("iron-proxy"):
-        return Path(system)
-    import pm
-
-    selected = pm.installed_package("iron-proxy")
-    if selected is not None:
-        return selected.binary
-    if install_if_missing:
-        try:
-            pm.ensure("iron-proxy")
-            return pm.installed_package("iron-proxy").binary
-        except Exception as exc:
-            logger.warning("iron-proxy auto-install failed: %s", exc)
-    return None
+    return find_external_tool("iron-proxy", install_if_missing=install_if_missing)
 
 
 def install_iron_proxy(*, force: bool = False) -> Path:

@@ -158,6 +158,8 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # Adapter backfill: an older arrival gets its own turn behind any active one.
+    recovered: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)

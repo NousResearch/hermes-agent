@@ -85,7 +85,7 @@ def _enable(db: Connection) -> None:
 # Copied from hermes-agent v0.23.1 hermes_state_wal.py:450-485; changes: omit warnings and transient settings.
 def run(db: Connection, state: State) -> None:
     policy = state.extra.journal_policy
-    if not pending(db, state) and policy == "wal":
+    if policy == "unknown" or (not pending(db, state) and policy == "wal"):
         return
     current = _probe(db)
     if current == "wal":

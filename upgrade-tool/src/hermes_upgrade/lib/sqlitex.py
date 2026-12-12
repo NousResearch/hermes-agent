@@ -27,6 +27,15 @@ class SchemaObject:
     sql: str
 
 
+# Copied from hermes-agent v0.23.1 hermes_state_errors.py:37-56; changes: typed SQLite exception.
+def is_lock_error(error: sqlite3.Error) -> bool:
+    code = getattr(error, 'sqlite_errorcode', None)
+    if isinstance(code, int):
+        return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    text = str(error).lower()
+    return 'locked' in text or 'busy' in text
+
+
 def q(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
@@ -136,6 +145,17 @@ def statements(script: str) -> Iterator[str]:
 def primary_key(conn: Connection, table: str) -> tuple[str, ...]:
     """Column names in key order, not declaration order."""
     return tuple(c.name for c in sorted(columns(conn, table).values(), key=lambda c: c.pk) if c.pk)
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:765-775; changes: return immutable keys.
+def state_primary_key(conn: Connection, table: str) -> tuple[str, ...] | None:
+    try:
+        rows = list(conn.execute(f'PRAGMA main.table_info({q(table)})'))
+    except sqlite3.OperationalError:
+        return None
+    if not rows:
+        return None
+    return tuple(row[1] for row in sorted((row for row in rows if row[5]), key=lambda row: row[5]))
 
 
 def rebuild_renaming_old(conn: Connection, table: str, legacy: str, ddl: str, copy: str,

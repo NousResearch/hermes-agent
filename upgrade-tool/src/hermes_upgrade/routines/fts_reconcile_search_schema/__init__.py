@@ -3,6 +3,9 @@
 from hermes_upgrade.passes.api import Deviation, Variant
 
 from . import since_0_21_4
+from .since_0_21_4 import prepare
+
+__all__ = ("VARIANTS", "prepare")
 
 VARIANTS = (
     Variant(

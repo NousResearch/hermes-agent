@@ -18,7 +18,8 @@ TABLE = "session_model_usage"
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:842-895; changes: FK and transaction in binding.
 def pending(db: Connection, state: State) -> bool:
-    return sqlitex.table_exists(db, TABLE) and "task" not in sqlitex.primary_key(db, TABLE)
+    key = sqlitex.state_primary_key(db, TABLE)
+    return key is not None and "task" not in key
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:842-895; changes: FK and transaction in binding.

@@ -8,16 +8,19 @@ from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.state_open_memory import State
 from hermes_upgrade.routines.fts_reconcile_search_schema import layout as f
 from hermes_upgrade.routines.fts_reconcile_search_schema import since_0_21_4 as reconcile
-from hermes_upgrade.routines.state_declared_schema.ddl import SCHEMA_SQL
 
 
 @pytest.mark.parametrize("legacy", [True, False])
-def test_trigger_gap(db: Connection, state: State, legacy: bool) -> None:
-    db.executescript(SCHEMA_SQL)
+def test_trigger_gap(db: Connection, state: State, legacy: bool, seed_search) -> None:
+    db.executescript("""
+        CREATE TABLE sessions(id TEXT PRIMARY KEY, source TEXT, started_at REAL, model_config TEXT);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id TEXT,role TEXT,content TEXT,timestamp REAL,
+            tool_name TEXT,tool_calls TEXT);
+        CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT);
+        """)
     db.execute("insert into sessions(id,source,started_at) values('s','cli',0)")
     db.execute("insert into messages(session_id,role,content,timestamp) values('s','tool','example',0)")
-    for table in (f.WORD, f.TRI):
-        f.ensure(db, table, legacy)
+    seed_search(legacy=legacy)
     db.execute("drop trigger messages_fts_trigram_insert")
     reconcile.run_ensure(db, state)
     for table in (f.WORD, f.TRI):
@@ -40,9 +43,14 @@ def test_no_fts(db: Connection, state: State, search) -> None:
 
 
 def test_orphan(db: Connection, state: State, search) -> None:
-    db.executescript(
-        "drop table messages_fts;create table messages_fts_data(id integer primary key,block blob);"
-    )
+    db.executescript("""
+        INSERT INTO messages(session_id,role,content,timestamp) VALUES('s','user','needle',0);
+        DROP TABLE messages_fts;
+        CREATE TABLE messages_fts_data(id INTEGER PRIMARY KEY,block BLOB);
+        CREATE TABLE messages_fts_data_unrelated(x TEXT);
+        INSERT INTO messages_fts_data_unrelated VALUES('preserve');
+        """)
     reconcile.run_ensure(db, state)
-    assert f.known(db, f.WORD)
+    assert db.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'needle'").fetchall() == [(1,)]
+    assert db.execute("SELECT x FROM messages_fts_data_unrelated").fetchall() == [("preserve",)]
     assert not reconcile.pending(db, state)

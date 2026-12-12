@@ -73,7 +73,9 @@ necessary unit (e.g. DDL, predicate, constant). Immediately above each copy use:
 Give complete ranges, including indirect predicates. List every semantic change: removed
 lock deletion, changed guards or exception boundaries, not just formatting. Every routine
 function needs the comment directly above it or its decorators, or `# Original: <reason>`
-for original code. The structural test checks presence, not the truth of attribution.
+for original code. Keep one canonical `Copied from` line (one contiguous range) immediately
+above the definition or its decorators so the structural test can find it. Put supplemental
+sources and ranges in adjacent comment lines above it. The test checks presence, not attribution.
 
 Literal released behaviour is the default. Do not repair earlier than the release, add
 conservative checks of your own, or substitute a different opener. Only a catalogue damage
@@ -98,10 +100,11 @@ it. Use it for the original version, a collision flag or a single scan instant, 
 - `pending` is cheap and read-only. Missing structures are inputs, not exceptions. Answer for
   the data before any slot runs. Never rely on another predicate executing first.
 - Supply exactly one `run` or `phases={"base": run_base, ...}`. For phases give one predicate
-  covering every phase or a mapping with exactly the same keys. `needed` short-circuits on
-  **any** pending slot. On apply the framework calls the whole sequence in plan order, not
-  just the slots whose probes returned true. Each action checks current work again. An earlier
-  slot may have supplied a missing column or removed the need for work.
+  covering every phase or a mapping with exactly the same keys. `needed` checks for **any**
+  pending member; a member probe evaluates all its slot predicates. On apply the framework calls
+  the whole sequence in plan order, not just the slots whose probes returned true. Each action
+  checks current work again. An earlier slot may have supplied a missing column or removed the
+  need for work.
 - `convergence="standalone"` (default): alone, including all its phases, the variant settles;
   the next probe is false and rerunning changes nothing. For `convergence="coordinated"`,
   give `requires=("state-version-advance",)` or other exact later slot names. The registry
@@ -192,7 +195,10 @@ Read each `Damaged input (ID)` line. Choose the documented scope:
 - **Repair/recreate** without reporting on success. Q01: move a headerless main and its sidecars
   to a collision-free backup in the overlay before creating fresh. Never discard an inaccessible
   original or restore an unverified replacement. Unresolved unreadable schemas are held; the
-  tracer does not implement the release's full malformed-schema salvage machinery.
+  tracer does not implement the release's full malformed-schema salvage machinery. A `Hold`
+  callback cannot stage a repair. In particular `store()` can fail recovering the malformed WAL
+  family before returning a connection and the API cannot detach an engine-owned store and reopen
+  a verified replacement. Report that boundary explicitly rather than working around the overlay.
 - **Continue after damage**: `state.hold("F04", "Unknown search object retained.")`
   calls `ctx.owe("damaged", ...)` once per ID per member and sets `state.held`. Remaining
   publishers are skipped automatically; safe independent work continues. Preserve unknown FTS
@@ -224,10 +230,13 @@ rows equal **FROM**, not just that they are excluded from **TO**. Where both cal
 column, prove the exact intermediate value from tagged code: the refused head's display identity
 is cleared by a trigger before a later display read restores it. Check all other columns too.
 
-Harness additions **arriving**: `pass_pairs`, `Owned`, `assert_owned_matches`,
-`assert_rest_untouched`, typed differences, persistent PRAGMAs and generated-value validators.
-Use the actual interfaces in `tests/golden/harness.py`. Until available use `pairs`, `stage`,
-`compare` and explicit canonical snapshot assertions. Never add a local volatility mask.
+Use `pass_pairs(pass_id, target)`, `Owned`, `assert_owned_matches` and `assert_rest_untouched`
+from `tests/golden/harness.py`; use `differences` for typed diagnostics, not rendered `compare`
+strings. For creation use `created=True, run=(start, end)` and the harness's `generated(...)`
+validators, then assert release-specific relationships such as the generation-derived application ID.
+Do not add a local volatility mask. If a freshly built empty FTS5 index's structure bytes differ
+across SQLite builds, retain exact schema comparison and check both the index's `integrity-check`
+and absence of indexed rows. Gate file-mode expectations with `harness.compare_modes()`.
 
 - Variant: minimal source → exact result; repeat probe and action; later shapes; absent datum,
   table or key; unsettled, damaged and capability branches. Exercise coordinated groups together.

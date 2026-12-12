@@ -1,50 +1,42 @@
 """Detach stale writers before the ladder and restore the chosen layout after it."""
 
-from sqlite3 import Connection, DatabaseError
+from sqlite3 import Connection, DatabaseError, Error
 
 from hermes_upgrade.engine.api import UpgradeError
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.passes.state_open_memory import (
-    State,
-    clear,
-    cursor_value,
-    present,
-)
-from hermes_upgrade.routines.fts_reconcile_search_schema import layout as f
+from hermes_upgrade.passes.state_open_memory import State, clear, cursor_value, present
+
+from . import layout as f
 
 ROUTINE = "fts-reconcile-search-schema"
 SINCE = "0.21.4"
-
-
 FAMILIES = (f.WORD, f.TRI)
 
 
-# Original: read-only eligibility probe for this slot.
+# Original: read-only eligibility probe for this slot, including orphan cleanup without trigram.
 def pending(db: Connection, state: State) -> bool:
     if not state.extra.fts5:
-        return any(sqlitex.trigger_exists(db, name) for t in FAMILIES for name in f.triggers(t))
+        return any(f.stored(db, name, "trigger") for t in FAMILIES for name in f.triggers(t))
     if not sqlitex.table_exists(db, "messages"):
         return False
     return present(db, "fts_stale") or any(
-        not sqlitex.table_exists(db, t)
-        or f.gap(db, t)
-        or (not f.inline(db) and not sqlitex.view_exists(db, t + "_src"))
+        _shadow_rows(db, t)
+        or (not f.inline(db) and not f.stored(db, t + "_src", "view"))
+        or ((t == f.WORD or state.extra.trigram) and (f.probe(db, t, state) is False or f.gap(db, t)))
         for t in FAMILIES
-        if t == f.WORD or state.extra.trigram
     )
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:962-971; changes: validate F04/F06 before ladder.
 def run_detach(db: Connection, state: State) -> None:
-    # Validate before the ladder can publish a stamp, or a repair can discard a partial frontier.
     if state.extra.fts5:
         try:
             for table in FAMILIES:
-                if f.stored(db, table) and not f.known(db, table):
-                    raise UpgradeError("Unknown search table")
-                _orphans(db, table, check_only=True)
-            if present(db, f.HIGH) and cursor_value(db, f.HIGH) > 0:
-                cursor_value(db, f.PROGRESS)
+                _validate(db, table)
+            if present(db, f.HIGH):
+                high = cursor_value(db, f.HIGH)
+                if high > 0 or present(db, f.PROGRESS):
+                    cursor_value(db, f.PROGRESS)
         except UpgradeError:
             state.extra.search_blocked = True
             state.hold("F04", "Unexpected search object; retained the existing index family.")
@@ -54,78 +46,133 @@ def run_detach(db: Connection, state: State) -> None:
             state.hold("F06", "Invalid search frontier; retained the recorded progress.")
             return
     if not state.extra.fts5 or present(db, "fts_stale"):
-        for t in FAMILIES:
-            f.detach(db, t)
+        for table in FAMILIES:
+            f.detach(db, table, best_effort=True)
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_fts.py:131-161; changes: validate shadow names.
-def _orphans(db: Connection, table: str, *, check_only: bool = False) -> bool:
-    if sqlitex.table_exists(db, table):
-        return False
-    repaired = False
-    for suffix in f.SHADOWS:
-        name = table + "_" + suffix
-        if sqlitex.table_exists(db, name):
-            cols = sqlitex.columns(db, name)
-            if (
-                not {
-                    "data": {"id", "block"},
-                    "docsize": {"id", "sz"},
-                    "idx": {"segid", "term", "pgno"},
-                    "content": {"id", "c0"},
-                    "config": {"k", "v"},
-                }[suffix]
-                <= cols.keys()
-            ):
-                raise UpgradeError(f"state.db: unexpected {name} collision")
-            if not check_only:
-                db.execute(f"DROP TABLE {name}")
-            repaired = True
-    return repaired
+# Copied from hermes-agent v0.23.1 hermes_state_fts.py:131-152; changes: return selected names only.
+def _shadow_rows(db: Connection, table: str) -> tuple[str, ...]:
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+        (table,),
+    ).fetchone():
+        return ()
+    names = tuple(f"{table}_{suffix}" for suffix in f.SHADOWS)
+    marks = ",".join("?" for _ in names)
+    return tuple(
+        row[0]
+        for row in db.execute(
+            f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({marks})", names
+        )
+    )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:616-665; changes: savepoint; clear before rebuild.
-def _stale(db: Connection, legacy: bool, trigram: bool) -> None:
-    for t in FAMILIES:
-        if sqlitex.table_exists(db, t) and not f.known(db, t):
-            raise UpgradeError(f"state.db: unknown stale {t}")
-        f.detach(db, t)
-    if trigram:
-        db.execute("DROP TABLE IF EXISTS messages_fts_trigram")
-    db.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-    db.execute("DROP TABLE IF EXISTS messages_fts")
-    if not legacy:
-        f.reset(db)
-    clear(db, "fts_stale", "fts_rebuild_deferral")
+# Original: F04 safety gate before destructive cleanup or a case-insensitive CREATE collision.
+def _validate(db: Connection, table: str) -> None:
+    if f.stored(db, table) and not f.known(db, table):
+        raise UpgradeError("Unknown search table")
+    names = (table, *(f"{table}_{suffix}" for suffix in f.SHADOWS))
+    marks = ",".join("?" for _ in names)
+    if any(
+        name not in names or kind != "table"
+        for name, kind in db.execute(
+            f"SELECT name,type FROM sqlite_master WHERE name COLLATE NOCASE IN ({marks})", names
+        )
+    ):
+        raise UpgradeError("Ambiguous search-table name")
+    for name in _shadow_rows(db, table):
+        if not f.recognizable_shadow(db, table, name.rsplit("_", 1)[1]):
+            raise UpgradeError("Unknown orphan shadow definition")
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1236-1293; changes: cached probes; later cleanup.
+# Copied from hermes-agent v0.23.1 hermes_state_fts.py:131-161 and
+# hermes_state_schema.py:1241-1249; changes: only validated F04 families; store the pre-cleanup layout.
+# Copied from hermes-agent v0.23.1 hermes_state_fts.py:131-161; changes: F04 guards; record repaired families.
+def prepare(db: Connection, state: State) -> None:
+    if state.extra.search_blocked or not state.extra.fts5 or state.extra.orphan_families is not None:
+        return
+    try:
+        for table in FAMILIES:
+            _validate(db, table)
+    except UpgradeError:
+        state.extra.search_blocked = True
+        state.hold("F04", "Unexpected search object; retained the existing index family.")
+        return
+    state.extra.legacy_fts = f.inline(db)
+    repaired = []
+    try:
+        for table in FAMILIES:
+            names = _shadow_rows(db, table)
+            for name in names:
+                db.execute(f"DROP TABLE {sqlitex.q(name)}")
+            if names:
+                repaired.append(table)
+    except Error:
+        state.stop("F04", "Orphan search-table cleanup failed; open stopped.")
+    state.extra.orphan_families = tuple(repaired)
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:616-665; changes: savepoint,
+# stopped-process admission, injected capability, scope failures as unsettled F04 work.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:616-665; changes: savepoint; no live admission.
+def _stale(db: Connection, state: State, legacy: bool) -> None:
+    try:
+        trigram = f.probe(db, f.TRI, state) is True
+    except DatabaseError, UnicodeDecodeError:
+        trigram = True
+    else:
+        trigram = trigram or (not legacy and state.extra.trigram)
+    try:
+        with sqlitex.savepoint(db):
+            for table in FAMILIES:
+                f.detach(db, table)
+            if trigram:
+                db.execute("DROP TABLE IF EXISTS messages_fts_trigram")
+            db.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
+            db.execute("DROP TABLE IF EXISTS messages_fts")
+            tables = FAMILIES if trigram else (f.WORD,)
+            for table in tables:
+                f.ensure(db, table, legacy)
+            for table in tables:
+                f.rebuild(db, table, legacy, delete_first=not legacy or table == f.TRI)
+            if not legacy:
+                f.reset(db)
+            clear(db, "fts_stale", "fts_rebuild_deferral")
+    except DatabaseError:
+        for table in FAMILIES:
+            f.detach(db, table, best_effort=True)
+        state.hold("F04", "Stale index recovery failed; search triggers remain detached.")
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1241-1290,1295-1317; changes:
+# pre-alignment preparation is shared with the earlier slot; staged database needs no admission lock.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1241-1290; changes: staged adaptation (see above).
 def run_ensure(db: Connection, state: State) -> None:
-    if state.extra.search_blocked or not state.extra.fts5 or not pending(db, state):
+    prepare(db, state)
+    if state.extra.search_blocked or not state.extra.fts5 or not sqlitex.table_exists(db, "messages"):
         return
-    legacy = f.inline(db)
-    stale = present(db, "fts_stale")
-    trigram = state.extra.trigram and (not stale or not legacy or sqlitex.table_exists(db, f.TRI))
-    tables = FAMILIES if trigram else (f.WORD,)
-    repaired = [t for t in tables if _orphans(db, t)]
-    if stale:
-        # A failed recovery must leave canonical writes detached and the stale marker intact.
-        try:
-            with sqlitex.savepoint(db):
-                _stale(db, legacy, trigram)
-                _populate(db, tables, legacy, True)
-        except DatabaseError:
-            state.hold("F04", "Stale index recovery failed; search triggers remain detached.")
-        return
-    _populate(db, tables, legacy, bool(repaired) or any(f.gap(db, t) for t in tables))
+    try:
+        _init(db, state)
+    except Error:
+        state.stop("F04", "Search schema initialization failed; open stopped.")
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1241-1293; changes: use probed capabilities.
-def _populate(db: Connection, tables: tuple[str, ...], legacy: bool, rebuild: bool) -> None:
-    for t in tables:
-        f.ensure(db, t, legacy)
-    if rebuild:
-        for t in tables:
-            f.rebuild(db, t, legacy)
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1250-1290; changes: dispatch
+# after orphan preparation, with no cross-process admission on a stopped staged store.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:1250-1290; changes: staged adaptation (see above).
+def _init(db: Connection, state: State) -> None:
+    legacy = bool(state.extra.legacy_fts)
+    if present(db, "fts_stale"):
+        _stale(db, state, legacy)
+        return
+    repaired = state.extra.orphan_families or ()
+    word_gap = f.gap(db, f.WORD) or f.WORD in repaired
+    tri_gap = f.gap(db, f.TRI) or f.TRI in repaired
+    if not f.ensure(db, f.WORD, legacy, state):
+        return
+    trigram = f.ensure(db, f.TRI, legacy, state)
+    if word_gap or (trigram and tri_gap):
+        for table in FAMILIES if trigram else (f.WORD,):
+            f.rebuild(db, table, legacy)
         if not legacy:
             clear(db, f.HIGH, f.PROGRESS)

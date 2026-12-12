@@ -6,7 +6,6 @@ from hermes_upgrade.passes.state_open_memory import (
     State,
     has_meta,
     meta,
-    present,
 )
 
 ROUTINE = "state-file-generation"
@@ -18,7 +17,7 @@ KEY = "db_file_generation"
 
 # Original: read-only eligibility probe for this slot.
 def pending(db: Connection, state: State) -> bool:
-    return has_meta(db) and (not present(db, KEY) or db.execute("PRAGMA application_id").fetchone()[0] == 0)
+    return has_meta(db) and (not meta(db, KEY) or db.execute("PRAGMA application_id").fetchone()[0] == 0)
 
 
 # Copied from hermes-agent v0.23.1 hermes_state.py:1191-1224; changes: no lock; engine checkpoints.
@@ -27,7 +26,9 @@ def run(db: Connection, state: State) -> None:
         _stamp(db, state)
 
 
-# Copied from hermes-agent v0.23.1 hermes_state.py:1191-1217; changes: stop member on invalid hex.
+# Copied from hermes-agent v0.23.1 hermes_state.py:1191-1217; changes: stop on invalid hex;
+# engine handles checkpoint.
+# Copied from hermes-agent v0.23.1 hermes_state.py:1191-1217; changes: stop on invalid hex; engine checkpoint.
 def _stamp(db: Connection, state: State) -> None:
     if not pending(db, state):
         return

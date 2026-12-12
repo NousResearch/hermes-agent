@@ -1,13 +1,17 @@
 """One writable-open's memory and state_meta access shared by the state routines."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from sqlite3 import Connection
+from typing import Literal
 
 from hermes_upgrade.engine.api import UpgradeError
 from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.lib.writers import Image
 from hermes_upgrade.passes.api import PassState
 
 CACHE = "cache/schema_columns.json"
+type JournalPolicy = Literal["wal", "delete", "cross-vm", "vulnerable", "unknown"]
 
 
 @dataclass(slots=True)
@@ -18,14 +22,20 @@ class Memory:
     trigram: bool = True
     title_collision: bool = False
     enable_wal: bool = False
-    journal_policy: str = "wal"
+    journal_policy: JournalPolicy = "wal"
     needs_mode: bool = False
     search_blocked: bool = False
+    orphan_families: tuple[str, ...] | None = None
+    legacy_fts: bool | None = None
+    schema_cache: dict[str, dict[str, str]] | None = None
+    save_schema_cache: Callable[[Image], None] | None = None
 
 
 type State = PassState[Memory]
 
 
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:973-985; changes: missing-column
+# probe and typed admission; conflicting rows are not consolidated.
 def version(db: Connection) -> int | None:
     if not sqlitex.has_column(db, "schema_version", "version"):
         return None

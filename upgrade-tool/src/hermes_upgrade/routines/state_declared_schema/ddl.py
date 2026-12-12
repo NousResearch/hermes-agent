@@ -1,6 +1,7 @@
 """Release SQL. Whitespace is part of the stored schema and cache key."""
 
 # Copied from hermes-agent v0.23.1 hermes_state_common.py:457-776; changes: folded literals.
+# Copied from hermes-agent v0.23.1 hermes_state_keys.py:15-15; changes: inline cron-owner.
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL

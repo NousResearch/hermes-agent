@@ -15,8 +15,8 @@ def test_invalid_queue(db: sqlite3.Connection, state: State, search, bad_queue: 
     repair.run(db, state)
     state.ctx.owe.assert_called_once()
     assert dict(db.execute("select * from state_meta")) == {
-        repair.QUEUE: bad_queue,
-        repair.CURSOR: "previous",
+        "legacy_refusal_repair_pending": bad_queue,
+        "legacy_refusal_repair_session_cursor": "previous",
     }
 
 
@@ -42,7 +42,10 @@ def test_queued_tail(db: sqlite3.Connection, state: State, search, head: str, vi
         (0, 0),
         (1, 0),
     ]
-    assert db.execute(
-        "select json_extract(display_metadata,'$.foo') from messages where id=1"
-    ).fetchone() == (1,)
-    assert dict(db.execute("select * from state_meta")) == {repair.DONE: "1"}
+    assert db.execute("select display_metadata from messages where id=1").fetchone() == (
+        '{"foo": 1, "content_refused": {"notice": "This message was refused by the model\'s '
+        'safety filter \\u2014 try a different query."}}'
+        if visible
+        else '{"foo":1}',
+    )
+    assert dict(db.execute("select * from state_meta")) == {"legacy_refusal_repair": "1"}

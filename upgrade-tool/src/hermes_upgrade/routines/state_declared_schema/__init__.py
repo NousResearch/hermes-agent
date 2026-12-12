@@ -3,9 +3,9 @@
 from hermes_upgrade.passes.api import Variant
 
 from . import since_0_23_1
-from .since_0_23_1 import cache_miss, reference
+from .since_0_23_1 import cache_miss, cached_tables, reference
 
-__all__ = ("VARIANTS", "cache_miss", "reference")
+__all__ = ("VARIANTS", "cache_miss", "cached_tables", "reference")
 
 VARIANTS = (
     Variant(

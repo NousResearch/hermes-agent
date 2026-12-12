@@ -35,7 +35,7 @@ def test_unstamped_and_base_failure(tmp_path: Path) -> None:
     root.mkdir()
     with closing(sqlite3.connect(root / "state.db")) as db:
         db.execute("create table other(x)")
-    assert not apply(root).owed
+    assert all(o.message.startswith("Q04:") for o in apply(root).owed)
     with closing(sqlite3.connect(root / "state.db")) as db:
         assert db.execute("select version from schema_version").fetchone() == (33,)
         assert db.execute("select * from other").fetchall() == []
@@ -43,7 +43,7 @@ def test_unstamped_and_base_failure(tmp_path: Path) -> None:
     other.mkdir()
     with closing(sqlite3.connect(other / "state.db")) as db:
         db.execute("create table sessions(id primary key,source,started_at,title)")
-    assert [o.kind for o in apply(other).owed] == ["damaged"]
+    assert [o.kind for o in apply(other).owed if not o.message.startswith("Q04:")] == ["damaged"]
     with closing(sqlite3.connect(other / "state.db")) as db:
         assert "parent_session_id" not in {r[1] for r in db.execute("pragma table_info(sessions)")}
 

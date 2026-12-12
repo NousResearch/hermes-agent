@@ -1,7 +1,7 @@
 """One-shot refusal repair. Discovery is a hint; prove the tail again under the write lock."""
 
 import json
-from sqlite3 import Connection, DatabaseError, Row
+from sqlite3 import Connection, Row
 
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.state_open_memory import State, clear, has_meta, meta, put
@@ -28,12 +28,15 @@ CHAT = f"""(s.parent_session_id IS NULL OR {marker("s.model_config", "_branched_
  p.end_reason='compression' OR (p.end_reason='branched' AND s.started_at>=p.ended_at)
  OR (p.end_reason IN ('session_reset','session_switch','idle','daily','suspended','resume_pending_expired')
  AND s.session_key!='' AND s.session_key=p.session_key))))"""
+# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:103-109 and
+# hermes_state_common.py:228-236; changes: inline the marker predicates.
 PARENT = """SELECT p.id FROM sessions c JOIN sessions p ON p.id=c.parent_session_id
  WHERE c.id=? AND p.end_reason='compression' AND coalesce(c.source,'')!='tool'""" + "".join(
     f" AND coalesce({marker('c.model_config', k)},'')!=p.id"
     for k in ("_branched_from", "_delegate_from", "_reset_from")
 )
-# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:61-76; changes: inline sources.
+# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:53-76; changes: inline
+# source list, limit and equivalent chat condition; NULL boundary metadata is skipped.
 DISCOVER = f"""SELECT s.id,(SELECT CASE WHEN m.display_kind='failed_turn' THEN m.display_metadata END
  FROM messages m INDEXED BY idx_messages_session_id
  WHERE m.session_id=s.id AND m.active=1 AND m.role='assistant'
@@ -121,7 +124,8 @@ def _blank(part: object) -> bool:
 # Copied from hermes-agent v0.23.1 agent/context_compressor.py:4206-4219; changes: boolean summary.
 # Copied from hermes-agent v0.23.1 agent/context_compressor.py:4235-4257; changes: markers only.
 # Copied from hermes-agent v0.23.1 agent/context_compressor.py:1351-1365; changes: inline checks.
-# Copied from hermes-agent v0.23.1 agent/context_compressor.py:5644-5670; changes: classify only.
+# Copied from hermes-agent v0.23.1 agent/context_compressor.py:4274-4313,4590-4598,5572-5577,
+# 5619-5670; changes: collapse non-summary projection to a boolean classification.
 # Copied from hermes-agent v0.23.1 agent/prompt_builder.py:583-583; changes: inline steer kind.
 def _head(row: Row) -> bool | None:
     """None vetoes the entire repair; False hides just the synthetic head."""
@@ -178,7 +182,53 @@ def _calls(raw: object) -> int:
     return len(parsed) if isinstance(parsed, list) else int(bool(parsed))
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:181-216; changes: no lease/lock deletion.
+# Copied from hermes-agent v0.23.1 hermes_state_compression.py:685-709 and
+# hermes_state_messages.py:1909-1928; changes: Row access, include_reset always true.
+# Copied from hermes-agent v0.23.1 hermes_state_compression.py:685-709; changes: inline fork guard.
+def _lease_key(db: Connection, sid: str) -> str:
+    if not sid:
+        return sid
+    sql = "SELECT id,parent_session_id,source,model_config,end_reason FROM sessions WHERE id=?"
+    current = db.execute(sql, (sid,)).fetchone()
+    seen = {sid}
+    while current:
+        parent_id = current["parent_session_id"]
+        if not parent_id or parent_id in seen or current["source"] == "tool":
+            break
+        cfg = _json(current["model_config"])
+        if isinstance(cfg, dict) and any(
+            cfg.get(key) == parent_id for key in ("_branched_from", "_delegate_from", "_reset_from")
+        ):
+            break
+        parent = db.execute(sql, (parent_id,)).fetchone()
+        if parent is None or parent["end_reason"] != "compression":
+            break
+        seen.add(parent_id)
+        current = parent
+    return str(current["id"] or sid) if current else sid
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_messages.py:56-57,118-121,239-269 and
+# hermes_state_common.py:355-360; changes: stopped holders always stale; no renewal or live contention.
+# Copied from hermes-agent v0.23.1 hermes_state_messages.py:239-269; changes: staged adaptation (see above).
+def _reclaim_guards(db: Connection, sid: str) -> None:
+    lock = db.execute("SELECT holder FROM compression_locks WHERE session_id=?", (sid,)).fetchone()
+    if lock is not None:
+        db.execute("DELETE FROM compression_locks WHERE session_id=? AND holder=?", (sid, lock[0]))
+    key = _lease_key(db, sid)
+    lease = db.execute("SELECT holder FROM session_turn_leases WHERE conversation_id=?", (key,)).fetchone()
+    if lease is not None:
+        db.execute("DELETE FROM session_turn_leases WHERE conversation_id=? AND holder=?", (key, lease[0]))
+    # The release rechecks the compression boundary after guard deletion.
+    ended = db.execute("SELECT ended_at,end_reason FROM sessions WHERE id=?", (sid,)).fetchone()
+    if ended is not None and ended[0] is not None and ended[1] == "compression":
+        raise ValueError("session closed by compression during guard reclamation")
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:181-216 and
+# hermes_state_messages.py:173-205,1830-1834; changes: stopped-holder guard, prevalidate integer
+# IDs and verify deactivation via RETURNING; inline metadata codec and counters.
+# Copied from hermes-agent v0.23.1 hermes_state_legacy_refusal.py:181-216; changes: staged guard.
 def _repair(db: Connection, sid: str) -> None:
     session = db.execute("SELECT end_reason FROM sessions WHERE id=?", (sid,)).fetchone()
     if not session or session[0] == "compression" or _compacted(db, sid):
@@ -192,6 +242,7 @@ def _repair(db: Connection, sid: str) -> None:
     turns = _tail(rows)
     if not turns:
         return
+    _reclaim_guards(db, sid)
     for shown, turn in turns:
         ids = [int(r["id"]) for r in turn]
         if any(str(i) != str(r["id"]) for i, r in zip(ids, turn, strict=True)):
@@ -203,7 +254,8 @@ def _repair(db: Connection, sid: str) -> None:
         if len(set(ids)) != len(ids) or sorted(int(r[0]) for r in updated) != sorted(ids):
             raise ValueError("ambiguous message id")
         if shown:
-            data = _metadata(turn[0]["display_metadata"])
+            head = db.execute("SELECT display_metadata FROM messages WHERE id=?", (ids[0],)).fetchone()
+            data = _metadata(head[0])
             data["content_refused"] = {"notice": NOTICE}
             db.execute(
                 "UPDATE messages SET compacted=1,display_kind='content_refused',"
@@ -260,7 +312,7 @@ def run(db: Connection, state: State) -> None:
     db.row_factory = Row
     try:
         _drain(db, state)
-    except (ValueError, TypeError, OverflowError, RecursionError, DatabaseError) as error:
+    except Exception as error:
         state.hold(
             "S09", f"Legacy refusal scan incomplete: invalid queue or message ({type(error).__name__})."
         )

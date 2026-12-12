@@ -27,7 +27,7 @@ def apply(root: Path, migration: api.Migration = MIGRATION):
     return run(discover(root), [migration], reporter=Mock(spec=api.Reporter), evidence=evidence)
 
 
-def fixed() -> api.Migration:
+def fixed(*, trigram: bool = True) -> api.Migration:
     ids = iter(["0" * 12 + "4000" + "8" + "1" * 15, "0123456789ab4def8123456789abcdef"])
     machine = Machine(
         "win32",
@@ -40,7 +40,7 @@ def fixed() -> api.Migration:
         lambda path: "",
         (3, 51, 3),
         True,
-        True,
+        trigram,
         77,
     )
     only = Registry(
@@ -130,8 +130,8 @@ def test_datum_hold(tmp_path: Path, damage: str, sql: str) -> None:
             + sql
         )
     result = apply(root)
-    assert [o.kind for o in result.owed] == ["damaged"]
-    assert damage in result.owed[0].message
+    damaged = [o for o in result.owed if o.kind == "damaged"]
+    assert len(damaged) == 1 and damage in damaged[0].message
     with closing(sqlite3.connect(root / "state.db")) as db:
         assert db.execute("select version from schema_version").fetchone() == (32,)
         keys = dict(db.execute("select * from state_meta"))
@@ -147,3 +147,27 @@ def test_datum_hold(tmp_path: Path, damage: str, sql: str) -> None:
             ).fetchone() == (2,)
         else:
             assert keys["fts_rebuild_high_water"] == "8"
+
+def test_q01_malformed_catalog_keeps_original_family(tmp_path: Path) -> None:
+    profile = tmp_path / "profiles" / "broken"
+    profile.mkdir(parents=True)
+    store = profile / "state.db"
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.executescript("""
+            CREATE TABLE canonical(id INTEGER PRIMARY KEY, payload TEXT);
+            INSERT INTO canonical VALUES (1,'keep');
+            PRAGMA writable_schema=ON;
+            INSERT INTO sqlite_master(type,name,tbl_name,rootpage,sql)
+                SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master WHERE name='canonical';
+            PRAGMA writable_schema=OFF;
+            """)
+    before = store.read_bytes()
+    with (
+        closing(sqlite3.connect(store)) as db,
+        pytest.raises(sqlite3.DatabaseError, match="malformed database schema"),
+    ):
+        db.execute("SELECT payload FROM canonical")
+    result = apply(tmp_path)
+    assert len(result.owed) == 1
+    assert "snapshot repair unavailable" in result.owed[0].message
+    assert store.read_bytes() == before

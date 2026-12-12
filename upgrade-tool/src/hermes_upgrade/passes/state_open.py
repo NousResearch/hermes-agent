@@ -2,16 +2,16 @@
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 
 from ruamel.yaml.error import YAMLError
 
 from hermes_upgrade.engine.api import Hold, HomeView, StepContext, UpgradeError
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.lib.writers import config
+from hermes_upgrade.lib.writers import Image, config
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.state_open_memory import CACHE, Memory, version
+from hermes_upgrade.passes.state_open_memory import CACHE, JournalPolicy, Memory, version
 from hermes_upgrade.routines import (
     fts_align_word_source,
     fts_finish_rebuild,
@@ -120,20 +120,22 @@ GROUPS = {
 }
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_wal.py:157-184; changes: overlay config and machine facts.
-def _wal(ctx: StepContext, member: Member, machine: Machine) -> str:
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:157-184,193-235,303-340; changes:
+# overlay config and machine facts; Q04 preserves an existing rollback DB when policy is unknown.
+def _wal(ctx: StepContext, member: Member, machine: Machine, *, existing: bool) -> JournalPolicy:
     home = member.home
     try:
         data = config.load(ctx.target, home.read_bytes("config.yaml")) if home.is_file("config.yaml") else {}
     except ValueError, YAMLError, OSError:
-        data = {}
+        return "unknown"
     database = data.get("database")
     raw = database.get("journal_mode") if isinstance(database, dict) else None
     if isinstance(raw, str) and raw.strip().lower() == "delete":
         return "delete"
     if not safe(machine.sqlite_version):
         return "vulnerable"
-    if machine.mount_type(home.location(member.key)) in {
+    mount = machine.mount_type(home.location(member.key))
+    if mount in {
         "virtiofs",
         "fuse.virtiofs",
         "9p",
@@ -142,10 +144,14 @@ def _wal(ctx: StepContext, member: Member, machine: Machine) -> str:
         "9p2000.u",
     }:
         return "cross-vm"
+    if (existing and (not isinstance(raw, str) or raw.strip().lower() != "wal")) or (
+        machine.family == "linux" and not mount
+    ):
+        return "unknown"
     return "wal"
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:648-652; changes: bounded overlay read.
+# Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:648-652; changes: bounded signature-only read.
 def _invalid(home: HomeView) -> bool:
     return home.store_exists("state.db") and not home.read_prefix("state.db", 20).startswith(
         b"SQLite format 3"
@@ -165,7 +171,14 @@ def _unrecoverable(home: HomeView) -> str | None:
         db = home.store_reader("state.db")
         db.execute("SELECT count(*) FROM sqlite_master").fetchone()
         version(db)
-    except OSError, sqlite3.DatabaseError, UpgradeError:
+    except sqlite3.DatabaseError as error:
+        # v0.23.1:hermes_state.py:710-722 closes its writer and reopens after promoting a
+        # checked repair snapshot. HomeView cannot detach/reopen a tracked staged family,
+        # in particular when copying/checkpointing its WAL fails during the initial open.
+        if "malformed database schema" in str(error).lower():
+            return "Malformed state.db schema; snapshot repair unavailable, original family retained."
+        return "Cannot establish a readable state.db schema; original family retained."
+    except (OSError, UpgradeError):
         return "Cannot establish a readable state.db schema; original family retained."
     return None
 
@@ -175,7 +188,7 @@ HOLDS: tuple[Hold, ...] = (Hold("Q01", _unrecoverable),)
 
 # Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:696-730; changes: reserve the whole family.
 def _quarantine(home: HomeView, machine: Machine) -> None:
-    kind = "notadb" if any(home.read_prefix("state.db", 20)) else "zeroed"
+    kind = "notadb" if any(home.read_prefix("state.db", 100)) else "zeroed"
     stamp = machine.now().astimezone(machine.local_zone).strftime("%Y%m%d-%H%M%S")
     stem = f"state.db.{kind}-{stamp}-{machine.pid}"
     suffixes = ("", "-wal", "-shm")
@@ -189,13 +202,24 @@ def _quarantine(home: HomeView, machine: Machine) -> None:
             home.move("state.db" + suffix, dest + suffix)
 
 
-def _miss(member: Member) -> bool:
-    home = member.home
-    return state_declared_schema.cache_miss(home.read_bytes(CACHE) if home.is_file(CACHE) else None)
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-699; changes: use overlay reads.
+def _cached_tables(home: HomeView) -> dict[str, dict[str, str]] | None:
+    with suppress(Exception):  # Derived cache I/O and decoding are best-effort.
+        if home.is_file(CACHE):
+            return state_declared_schema.cached_tables(home.read_bytes(CACHE))
+    return None
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:722-728; changes: stage overlay image.
+def _save_cache(home: HomeView, image: Image) -> None:
+    with suppress(Exception):  # A cache write failure must not fail the state.db open.
+        home.write_bytes(CACHE, image.data)
+        if image.mode is not None:
+            home.chmod(CACHE, image.mode)
 
 
 def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    if _miss(member):
+    if _cached_tables(member.home) is None:
         yield Member(member.home, CACHE)
     for suffix in ("-wal", "-shm"):
         if member.home.exists(member.key + suffix):
@@ -242,8 +266,9 @@ def open_work(
     private = machine.platform.posix_modes and (
         not family[0] or any(info and info.kind == "file" and info.mode != 0o600 for info in family)
     )
-    policy = _wal(ctx, member, machine)
-    wal = policy == "wal" and (not exists or header[18:20] != b"\x02\x02")
+    policy = _wal(ctx, member, machine, existing=exists)
+    inherited_wal = header[18:20] == b"\x02\x02"
+    wal = policy == "wal" and not inherited_wal
     # Stage a mode-only replacement before SQLite consumes the family. If the main
     # is byte-identical the engine elides its sidecar tombstones, not these mode edits.
     if write and private:
@@ -251,21 +276,21 @@ def open_work(
             if info and info.kind == "file" and info.mode != 0o600:
                 home.writable(key + suffix).chmod(0o600)
     db = home.store(key) if write else home.store_reader(key)
+    tables = _cached_tables(home)
+    if write and policy == "unknown" and not inherited_wal:
+        ctx.owe("state-journal-mode", "Q04: Journal policy unknown; retained the persistent mode.")
     memory = Memory(
         version(db),
-        cache_miss=_miss(member),
+        cache_miss=tables is None,
         fts5=machine.fts5,
         trigram=machine.trigram,
         enable_wal=wal,
         journal_policy=policy,
         needs_mode=private,
+        schema_cache=tables,
+        save_schema_cache=(lambda image: _save_cache(home, image)) if write else None,
     )
     yield db, memory
-    if write and memory.cache_miss:
-        image = state_declared_schema.reference(machine.platform)[2]
-        home.write_bytes(CACHE, image.data)
-        if image.mode is not None:
-            home.chmod(CACHE, image.mode)
 
 
 BINDING = Binding(

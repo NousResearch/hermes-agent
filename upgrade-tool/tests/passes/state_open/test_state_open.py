@@ -8,7 +8,6 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
-from uuid import UUID
 
 import harness
 import pytest
@@ -53,58 +52,58 @@ def _pragmas(path: Path) -> dict:
         }
 
 
-def _compare(root: Path, lineage: str, tmp_path: Path) -> None:
-    # DRIVER.md:1652-1657 runs room-open and room-policy independently on this same file.
-    other = {
-        "hosted_room_owed_revokes",
-        "hosted_room_policy_events",
-        "hosted_room_policy_threads",
-        "hosted_room_policy_transcript_state",
-    }
-    differences = harness.compare(root, lineage, TARGET, data=["state.db"])
-    if lineage.startswith("fresh-"):
-        assert not differences
-    else:
-        # DRIVER.md:1670 calls _ensure_display_order. Compare the intermediate identities instead:
-        # the display_kind trigger invalidates the refused head, and only display-read rekeys tools.
-        original = harness.expected(lineage, SOURCE)
-        wanted = harness.expected(lineage, TARGET)
-        actual = harness.snapshot(root)
-        for path in ("state.db", "profiles/fixture/state.db"):
-            assert [r for r in actual[path]["sqlite_master"] if r["tbl_name"] in other] == [
-                r for r in original[path]["sqlite_master"] if r["tbl_name"] in other
-            ]
-            for table in other:
-                assert actual[path]["tables"].get(table) == original[path]["tables"].get(table)
-            before = {r["id"]: r for r in original[path]["tables"]["messages"]["rows"]}
-            rows = []
-            for row in wanted[path]["tables"]["messages"]["rows"]:
-                if row["display_kind"] == "content_refused":
-                    assert row["display_identity"] == before[row["id"]]["display_identity"]
-                    row = {**row, "display_identity": None}
-                elif row["role"] == "assistant" and row["tool_calls"]:
-                    row = {**row, "display_identity": before[row["id"]]["display_identity"]}
-                rows.append(row)
-            assert sorted(actual[path]["tables"]["messages"]["rows"], key=lambda r: r["id"]) == sorted(
-                rows, key=lambda r: r["id"]
+# DRIVER.md:1630 opens SessionDB; 1651-1657 are delivery/room passes. The rich
+# fixture's refusal scan edits just these message cells (v0.23.1:hermes_state_legacy_refusal.py:201-215).
+OWNED = [
+    harness.Owned(CACHE),
+    harness.Owned(
+        "state.db",
+        objects=["messages_display_revision_update"],
+        tables=["schema_version", "sessions", "state_meta"],
+        columns={"messages": ["active", "compacted", "display_kind", "display_metadata"]},
+        pragmas=["*"],
+        metadata=True,
+    ),
+]
+ENGINE = [harness.Owned(".upgrade"), harness.Owned(".upgrade/**")]
+
+
+def _compare(root: Path, lineage: str, before: str = SOURCE, after: str = TARGET) -> None:
+    source = harness.expected(lineage, before)
+    target = harness.expected(lineage, after)
+    actual = harness.snapshot(root)
+    transients = set()
+    for path in ("state.db", "profiles/fixture/state.db"):
+        if path not in target:
+            continue
+        old = {r["id"]: r for r in source[path]["tables"]["messages"]["rows"]}
+        live = {r["id"]: r for r in actual[path]["tables"]["messages"]["rows"]}
+        for row in target[path]["tables"]["messages"]["rows"]:
+            key = row["id"]
+            refused = (
+                old[key]["display_kind"] != "content_refused" and row["display_kind"] == "content_refused"
             )
-    unexpected = [
-        d
-        for d in differences
-        if not ("::" in d and (d.split("::", 1)[1].split()[0] in other or "::messages only " in d))
-    ]
-    assert not unexpected, "\n".join(unexpected)
-    assert not harness.compare(root, lineage, TARGET, data=[CACHE])
-    reference = harness.stage(lineage, TARGET, tmp_path / "reference")
-    for path in reference.rglob("state.db"):
-        assert _pragmas(root / path.relative_to(reference)) == _pragmas(path)
+            if refused:
+                # The open trigger clears identity. The later display-read (DRIVER.md:1670)
+                # restores it; neither settled golden stage shows the intermediate NULL.
+                assert live[key]["display_identity"] is None
+                transients.add(key)
+            else:
+                assert live[key]["display_identity"] == old[key]["display_identity"]
+    transient = harness.Owned(
+        "state.db",
+        columns={"messages": ["display_identity"]},
+        rows={"messages": lambda row: row["id"] in transients},
+    )
+    harness.assert_owned_matches(root, lineage, after, owned=OWNED)
+    harness.assert_rest_untouched(root, lineage, before, owned=[*OWNED, transient, *ENGINE])
 
 
-@pytest.mark.parametrize("lineage,before,after", harness.pairs(TARGET))
+@pytest.mark.parametrize("lineage,before,after", harness.pass_pairs("state-open", TARGET))
 def test_golden(lineage: str, before: str, after: str, tmp_path: Path) -> None:
     root = harness.stage(lineage, before, tmp_path / "input")
     assert execute(root) == [False] * len(discover(root).homes)
-    _compare(root, lineage, tmp_path)
+    _compare(root, lineage, before, after)
     assert execute(root) == [True] * len(discover(root).homes)
 
 
@@ -118,53 +117,40 @@ def test_create(tmp_path: Path) -> None:
     end = datetime.now(UTC)
     expected = harness.expected(lineage, TARGET)["state.db"]
     actual = harness.snapshot(root)["state.db"]
-    assert not harness.compare(root, lineage, TARGET, data=[CACHE])
-
-    # The seed also calls delivery-ledger (DRIVER.md:1651); seed identities have no masks.
-    differences = harness.compare(root, lineage, TARGET, data=["state.db"])
-    # The bytes of an EMPTY FTS5 index (its structure record) depend on the SQLite library that
-    # created it; a host whose library differs from the reference builder's is checked below by
-    # the index's own integrity check instead of byte equality.
-    shadow = ("messages_fts_data", "messages_fts_trigram_data")
-    assert all(
-        d.startswith(("state.db::delivery_obligations DDL/", "state.db::state_meta only "))
-        or d.startswith(tuple(f"state.db::{name} only " for name in shadow))
-        for d in differences
-    ), differences
-
-    def owned(name: str) -> bool:
-        return name != "delivery_obligations"
-
-    assert actual["sqlite_master"] == [row for row in expected["sqlite_master"] if owned(row["tbl_name"])]
-    if harness.compare_modes():
-        assert actual.get("mode") == expected.get("mode")
-    assert set(actual["tables"]) == {t for t in expected["tables"] if owned(t)}
-    for table, data in actual["tables"].items():
-        if table in shadow and data != expected["tables"][table]:
+    # The seed also calls delivery-ledger (DRIVER.md:1651). Everything else is created by this pass.
+    objects = [r["name"] for r in expected["sqlite_master"] if r["tbl_name"] != "delivery_obligations"]
+    owned = set(expected["tables"]) - {"delivery_obligations"}
+    # Empty FTS5 structure records depend on the builder's SQLite version. Keep their schema
+    # under exact comparison, but use SQLite's integrity check for a differing empty payload.
+    for index in ("messages_fts", "messages_fts_trigram"):
+        shadow = index + "_data"
+        if actual["tables"].get(shadow) != expected["tables"][shadow]:
             with closing(sqlite3.connect(root / "state.db")) as db:
-                index = table.removesuffix("_data")
                 db.execute(f"insert into {index}({index}) values('integrity-check')")
                 assert db.execute(f"select count(*) from {index}_docsize").fetchone() == (0,)
-        elif table != "state_meta":
-            assert data == expected["tables"][table], table
-
-    def keys(entry: dict) -> dict:
-        return {r["key"]: r["value"] for r in entry["tables"]["state_meta"]["rows"]}
-
-    result = keys(actual)
-    assert result.keys() == keys(expected).keys()
-    for key in ("fts_storage_version", "legacy_refusal_repair", "message_uid_backfill"):
-        assert result[key] == keys(expected)[key]
-    assert UUID(result["store_instance_id"]).version == 4
-    assert start <= datetime.fromisoformat(result["store_created_at_utc"]) <= end
-    token = result["db_file_generation"]
-    assert UUID(hex=token).version == 4
-    pragmas = _pragmas(root / "state.db")
-    reference = harness.stage(lineage, TARGET, tmp_path / "reference")
-    assert pragmas == {
-        **_pragmas(reference / "state.db"),
-        "application_id": (int(token[:8], 16) & 0x7FFFFFFF) or 1,
+            owned.remove(shadow)
+    created = [
+        harness.Owned(CACHE),
+        harness.Owned("state.db", objects=objects, tables=owned, pragmas=["*"], metadata=True),
+    ]
+    assert {
+        field.key for field in harness.generated(lineage, TARGET) if field.path == "state.db" and field.table
+    } == {
+        "store_instance_id",
+        "store_created_at_utc",
+        "db_file_generation",
     }
+    harness.assert_owned_matches(root, lineage, TARGET, owned=created, created=True, run=(start, end))
+    assert set(actual["tables"]) == set(expected["tables"]) - {"delivery_obligations"}
+    assert {r["name"] for r in actual["sqlite_master"]} == set(objects)
+    harness.assert_rest_untouched(
+        root, "fresh-" + SOURCE, SOURCE, owned=[harness.Owned("state.db"), harness.Owned(CACHE), *ENGINE]
+    )
+    # The harness validates a positive ID; v0.23.1:hermes_state.py:1193-1224 derives the exact value.
+    token = next(
+        r["value"] for r in actual["tables"]["state_meta"]["rows"] if r["key"] == "db_file_generation"
+    )
+    assert _pragmas(root / "state.db")["application_id"] == ((int(token[:8], 16) & 0x7FFFFFFF) or 1)
     assert execute(root) == [True]
 
 
@@ -200,7 +186,7 @@ def test_recovery(tmp_path: Path) -> None:
     assert child.returncode == 70, child.stderr
     recovered = recover(discover(root), reporter=Mock(spec=api.Reporter))
     assert recovered and recovered.outcome == "completed"
-    _compare(root, lineage, tmp_path)
+    _compare(root, lineage)
 
 
 def test_registration() -> None:
@@ -241,6 +227,7 @@ def test_configured_delete_and_cache_repair(tmp_path: Path) -> None:
 def test_legacy_columns_and_rebuild(tmp_path: Path) -> None:
     root = tmp_path / "home"
     root.mkdir()
+    (root / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
     path = root / "state.db"
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""

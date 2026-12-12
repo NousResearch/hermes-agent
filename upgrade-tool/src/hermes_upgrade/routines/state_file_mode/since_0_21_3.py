@@ -15,7 +15,9 @@ def pending(db: Connection, state: State) -> bool:
     return state.extra.needs_mode
 
 
-# Copied from hermes-agent v0.23.1 hermes_state.py:245-304; changes: overlay owns private sidecars.
+# Copied from hermes-agent v0.23.1 hermes_state.py:245-304,814-828; changes: stat all regular
+# family members on probe; overlay stages sidecar mode changes and SQLite recovery before this slot.
+# Copied from hermes-agent v0.23.1 hermes_state.py:245-304; changes: stage sidecars at the binding boundary.
 def run_before(db: Connection, state: State) -> None:
     if state.extra.needs_mode:
         state.home.chmod(state.key, 0o600)

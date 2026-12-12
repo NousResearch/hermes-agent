@@ -12,7 +12,7 @@ def test_non_object(db: Connection, state: State) -> None:
     create table sessions(id,source,parent_session_id,model_config,end_reason);
     insert into sessions values('a','subagent','p','[]',null),('b','subagent','q','{}',null);""")
     rung.run(db, state)
-    assert state.held
+    assert not state.held
     assert dict(db.execute("select id,model_config from sessions")) == {
         "a": "[]",
         "b": '{"_delegate_from":"q"}',

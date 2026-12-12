@@ -27,7 +27,9 @@ PLATFORM = (
 )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729; changes: recompute tables even on hit.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729; changes: writer supplies bytes;
+# memoize the miss recipe.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729; changes: memoize writer-based recipe.
 @cache
 def reference(platform: Platform) -> tuple[dict[str, dict[str, str]], dict[str, str], Image]:
     image = build_schema_columns(SINCE, SCHEMA_SQL, platform=platform)
@@ -45,31 +47,43 @@ def reference(platform: Platform) -> tuple[dict[str, dict[str, str]], dict[str, 
     return json.loads(image.data)["tables"], objects, image
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729; changes: recompute tables even on hit.
-def cache_miss(data: bytes | None) -> bool:
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-699; changes: parse overlay bytes.
+def cached_tables(data: bytes | None) -> dict[str, dict[str, str]] | None:
     if data is None:
-        return True
+        return None
     try:
-        blob = json.loads(data.decode())
+        blob = json.loads(data.decode("utf-8"))
     except ValueError, RecursionError:
-        return True
-    return not (
-        isinstance(blob, dict)
-        and blob.get("schema_hash") == hashlib.sha256(SCHEMA_SQL.encode()).hexdigest()
-        and isinstance(blob.get("tables"), dict)
-        and all(
-            isinstance(cols, dict) and all(isinstance(v, str) for v in cols.values())
-            for cols in blob["tables"].values()
-        )
-    )
+        return None
+    digest = hashlib.sha256(SCHEMA_SQL.encode()).hexdigest()
+    if not isinstance(blob, dict) or blob.get("schema_hash") != digest:
+        return None
+    tables = blob.get("tables")
+    if isinstance(tables, dict) and all(
+        isinstance(cols, dict) and all(isinstance(v, str) for v in cols.values()) for cols in tables.values()
+    ):
+        return tables
+    return None
+
+
+# Original: eligibility for the regenerable cache write.
+def cache_miss(data: bytes | None) -> bool:
+    return cached_tables(data) is None
 
 
 # Original: read-only eligibility probe for this slot.
 def pending(db: Connection, state: State) -> bool:
     if state.extra.cache_miss:
         return True
-    tables, objects, _ = reference(state.machine.platform)
-    if any(not cols.keys() <= sqlitex.columns(db, name).keys() for name, cols in tables.items()):
+    tables = state.extra.schema_cache
+    base, objects, _ = reference(state.machine.platform)
+    if any(not sqlitex.table_exists(db, name) for name in base):
+        return True
+    if tables is not None and any(
+        (live := sqlitex.columns(db, table))
+        and any(col.casefold() not in {n.casefold() for n in live} for col in cols)
+        for table, cols in tables.items()
+    ):
         return True
     live = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('trigger','index')"))
     return any(
@@ -78,41 +92,68 @@ def pending(db: Connection, state: State) -> bool:
     )
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:915-915; changes: stop on missing index column.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:915-915; changes: scoped stop
+# on fatal DDL, preserving previous autocommitted statements.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:915-915; changes: stop on fatal DDL.
 def run_base(db: Connection, state: State) -> None:
     for stmt in sqlitex.statements(SCHEMA_SQL):
         try:
             db.execute(stmt)
-        except sqlite3.OperationalError as exc:
-            if "no such column" not in str(exc):
-                raise
-            state.stop("Q01", "Missing base index column; schema open stopped.")
+        except sqlite3.Error:
+            state.stop("Q01", "Base schema statement failed; schema open stopped.")
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:734-762; changes: use trusted definitions.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:688-729,734-762; changes: quoted
+# identifiers, engine cache writer and diagnostics; each ADD is still one SQLite statement.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:734-762; changes: staged cache writer, quoted names.
 def run_columns(db: Connection, state: State) -> None:
-    # Never execute data from the recomputable JSON cache as SQL.
-    for table, cols in reference(state.machine.platform)[0].items():
-        if live := sqlitex.columns(db, table):
-            for name, definition in cols.items():
-                if name not in live:
-                    try:
-                        db.execute(
-                            f"ALTER TABLE {sqlitex.q(table)} ADD COLUMN {sqlitex.q(name)} {definition}"
-                        )
-                    except sqlite3.OperationalError as error:
-                        if "locked" in str(error).lower() or "busy" in str(error).lower():
-                            raise
+    tables = state.extra.schema_cache
+    if tables is None:
+        tables, _, image = reference(state.machine.platform)
+        if state.extra.save_schema_cache is not None:
+            state.extra.save_schema_cache(image)
+    for table, cols in tables.items():
+        try:
+            live = {row[1] for row in db.execute(f"PRAGMA table_info({sqlitex.q(table)})")}
+        except sqlite3.OperationalError:
+            continue
+        if not live:
+            continue
+        for name, definition in cols.items():
+            if name in live:
+                continue
+            try:
+                db.execute(f"ALTER TABLE {sqlitex.q(table)} ADD COLUMN {sqlitex.q(name)} {definition}")
+            except sqlite3.OperationalError as error:
+                if "duplicate column" not in str(error).lower() and sqlitex.is_lock_error(error):
+                    state.stop("Q01", "Column reconciliation encountered a SQLite lock; open stopped.")
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_schema.py:942-949; changes: split script into statements.
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:942-949; changes: scoped stop for fatal DDL only.
 def run_deferred(db: Connection, state: State) -> None:
     with state.suppressed(sqlite3.OperationalError, source="v0.23.1:hermes_state_schema.py:942-949"):
         db.execute(PLATFORM)
+    try:
+        _deferred(db)
+    except sqlite3.Error:
+        state.stop("Q01", "Deferred schema statement failed; schema open stopped.")
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_schema.py:281-313; changes: use statement iterator.
+def _deferred(db: Connection) -> None:
     live = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
-    for stmt in sqlitex.statements(DEFERRED_INDEX_SQL):
-        if stmt.startswith("DROP TRIGGER IF EXISTS "):
-            name = stmt.split()[-1].rstrip(";")
-            if live.get(name) == reference(state.machine.platform)[1][name]:
+    drop = None
+    for statement in sqlitex.statements(DEFERRED_INDEX_SQL):
+        upper = statement.upper()
+        if upper.startswith("DROP TRIGGER IF EXISTS "):
+            drop = statement
+            continue
+        if upper.startswith("CREATE TRIGGER IF NOT EXISTS "):
+            desired = statement.replace("IF NOT EXISTS ", "", 1).rstrip(";")
+            if live.get(desired.split(None, 3)[2]) == desired:
+                drop = None
                 continue
-        db.execute(stmt)
+        if drop:
+            db.execute(drop)
+            drop = None
+        db.execute(statement)

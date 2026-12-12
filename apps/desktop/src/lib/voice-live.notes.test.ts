@@ -245,6 +245,31 @@ describe('GPT-Live delegating at a pause mid-request', () => {
     vi.useRealTimers()
   })
 
+  it("the voice's acknowledgement before the delegation does not split the request (review repro)", async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays, voiceSays } = await connected({ onDelegation })
+
+    voiceSays('Hi, what can I do for you?')
+    await vi.advanceTimersByTimeAsync(2_000)
+    userSays('Find three trails,')
+    await vi.advanceTimersByTimeAsync(400)
+    voiceSays("I'll check the forecast and trails.")
+    await vi.advanceTimersByTimeAsync(300)
+    delegates('d1')
+    await vi.advanceTimersByTimeAsync(500)
+    userSays(' and save them to hikeplan.md.')
+    await vi.advanceTimersByTimeAsync(4_000)
+
+    expect(onDelegation).toHaveBeenCalledOnce()
+    const context = onDelegation.mock.calls[0][1] as { speaker: string; text: string }[]
+    // Earlier conversation stays; inside the held utterance only the user's words are the request.
+    expect(context.map(fragment => fragment.text).join('')).toBe(
+      'Hi, what can I do for you?Find three trails, and save them to hikeplan.md.'
+    )
+    vi.useRealTimers()
+  })
+
   it('a delegation after the user has gone quiet is handed over at once', async () => {
     vi.useFakeTimers()
     const onDelegation = vi.fn()

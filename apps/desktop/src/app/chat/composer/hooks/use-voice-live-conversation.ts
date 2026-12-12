@@ -956,11 +956,16 @@ export function useVoiceLiveConversation({
       }
 
       trackBusy()
-      sendProgressNote()
 
       const now = Date.now()
 
       const response = corrections.speakable(latest.current.pendingResponse())
+
+      // A complete answer has its finished note (driveReply): a running note sent now would replace it.
+      if (!response || response.pending || busyRef.current) {
+        sendProgressNote()
+      }
+
       speakWhileWaiting(now, Boolean(response))
 
       // Idle must hold for a moment before the turn counts as over: the first submit in a new chat

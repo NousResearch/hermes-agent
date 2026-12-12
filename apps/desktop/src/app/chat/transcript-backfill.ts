@@ -477,6 +477,10 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
  * front of it. A row with no stored id travels with the next stored row after
  * it, so a page-local fold stays in front of the row it preceded. Rows with no
  * stored id after the last stored row stay at the end (page first, then live).
+ * A stored window row newer than every row both sides share and older than the
+ * page's newest row is no longer stored, so it is not kept: an in-place
+ * compaction archives its head under the same ids but re-inserts the carried
+ * tail under fresh ids (the page holds those copies), and a rewind drops rows.
  */
 function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessage[]): ChatMessage[] {
   // A folded reply can be the only shared row. Restore its own address before
@@ -495,6 +499,18 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     for (const rowId of transcriptRowIds(message)) {
       refreshedBySource.set(rowId, message)
     }
+  }
+
+  const pageNewest = Math.max(...refreshedBySource.keys())
+
+  const newestShared = Math.max(
+    ...previous.flatMap(message => transcriptRowIds(message).filter(rowId => refreshedBySource.has(rowId)))
+  )
+
+  const noLongerStored = (message: ChatMessage): boolean => {
+    const rowIds = transcriptRowIds(message)
+
+    return rowIds.length > 0 && rowIds.every(rowId => rowId > newestShared && rowId < pageNewest)
   }
 
   const byRowId = new Map<number, StoredRowSlot>()
@@ -565,7 +581,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const rawPreviousTrailing = place(
-    cut.window.filter(message => !anchorNotice(message)),
+    cut.window.filter(message => !anchorNotice(message) && !noLongerStored(message)),
     false
   )
 

@@ -347,6 +347,42 @@ def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):
         narrow.launch(SubagentLaunchRequest(goal="use the plugin", allowed_toolsets=("plugin-tools",)))
 
 
+def test_child_tool_completion_is_reported_when_parent_registry_hook_is_suppressed(lifecycle, monkeypatch):
+    from agent.inline_tool_executors import emit_terminal_post_tool_call
+    from tools.calls import suppress_post_tool_call_hook
+
+    completed = []
+
+    def observe(event, **payload):
+        if event == "post_tool_call":
+            completed.append((payload["tool_call_id"], payload["status"]))
+        return []
+
+    def report(agent, name, call_id):
+        emit_terminal_post_tool_call(
+            agent, function_name=name, function_args={}, result='{"success": true}',
+            effective_task_id="fixture-turn", tool_call_id=call_id,
+        )
+
+    def run_child(_index, _goal, child, _parent):
+        report(child, "tool_describe", "child-tool")
+        return {"status": "completed", "summary": "child has a result"}
+
+    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: name == "post_tool_call")
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", observe)
+    monkeypatch.setattr("agent.subagents.spawn._run_single_child", run_child)
+    parent = SimpleNamespace(session_id="parent-1")
+
+    with suppress_post_tool_call_hook():
+        handle = lifecycle.launch(SubagentLaunchRequest(goal="describe a tool"))
+        assert lifecycle.wait(handle, timeout_seconds=5).state is SubagentState.SUCCEEDED
+        report(parent, "launch_child", "parent-tool")
+    report(parent, "launch_child", "parent-tool")
+
+    assert lifecycle.result(handle).summary == "child has a result"
+    assert completed == [("child-tool", "ok"), ("parent-tool", "ok")]
+
+
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""
     import dataclasses

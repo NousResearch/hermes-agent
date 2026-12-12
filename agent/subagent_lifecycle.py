@@ -418,7 +418,12 @@ class SubagentLifecycleService:
             record.started_at = record.updated_at = time.time()
         try:
             from agent.subagents.spawn import _run_child_lifecycle
-            raw = _run_child_lifecycle(0, goal, record.agent, parent)
+            from tools.calls import suppress_post_tool_call_hook
+
+            # The parent registry call can suppress its own inner observer; a child turn
+            # owns its tool completion events even when launched from that call's context.
+            with suppress_post_tool_call_hook(False):
+                raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
             status = str(raw.get("status", "error"))

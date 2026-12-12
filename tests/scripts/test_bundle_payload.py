@@ -130,6 +130,32 @@ def test_both_launchers_keep_active_home_and_call_declared_function(tmp_path, ta
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("override", [None, "", "custom"])
+@pytest.mark.parametrize("run_module", [False, True])
+def test_launcher_preserves_site_path_with_spaces(tmp_path, override, run_module):
+    root = tmp_path / "payload with spaces"
+    (root / "bin").mkdir(parents=True)
+    (root / "app").mkdir()
+    (root / "python").symlink_to(sys.executable)
+    for folder, value in ((root / "deps with spaces", "bundled"), (tmp_path / "custom site", "custom")):
+        folder.mkdir()
+        (folder / "site_probe.py").write_text(f"VALUE = {value!r}\n", encoding="utf-8")
+    (root / "app/entry.py").write_text("import site_probe\ndef run():\n print(site_probe.VALUE)\n", encoding="utf-8")
+    (root / "app/probe.py").write_text("import site_probe\nprint(site_probe.VALUE)\n", encoding="utf-8")
+    launcher = root / "bin/custom"
+    launcher.write_text(posix_launcher("custom", "entry:run", python="python", repo="app",
+                                       site="deps with spaces", target="linux-x64"), encoding="utf-8")
+    env = {**os.environ}
+    env.pop("HERMES_SITE", None)
+    if override is not None:
+        env["HERMES_SITE"] = str(tmp_path / "custom site") if override else ""
+    result = subprocess.run(["sh", str(launcher), *(["--run-module", "probe"] if run_module else [])],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("custom" if override else "bundled")
+
+
+@pytest.mark.platforms("posix")
 def test_launcher_runs_a_named_module_like_the_store_launcher(tmp_path):
     """A macOS bundle's gateway service runs the launchd stderr wrapper through the app's own launcher."""
     root = tmp_path / "payload with spaces"

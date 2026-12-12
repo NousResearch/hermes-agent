@@ -532,11 +532,18 @@ interface SessionRowProps extends Omit<
   onMove?: (step: -1 | 1) => void
   /** Set when rendered as an indented branch row beneath its parent chat. */
   branchParent?: SessionInfo | null
+  /** How deep a branch row sits: 1 under the top-level chat, 2 under one of its branches, … */
+  branchDepth?: number
   /** True when this parent row was pulled in solely as context for a search-matched branch. */
   searchContextParent?: boolean
 }
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
+
+/** Deeper branches stop indenting here so their titles stay readable (portal-sidebar.css). */
+const MAX_BRANCH_INDENT_DEPTH = 4
+
+const branchDepthAttr = (depth?: number) => (depth ? Math.min(depth, MAX_BRANCH_INDENT_DEPTH) : undefined)
 
 /** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
  *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
@@ -631,6 +638,7 @@ function StoredSessionRow({
   sortable,
   onMove,
   branchParent,
+  branchDepth,
   searchContextParent,
   ...props
 }: SessionRowProps) {
@@ -855,6 +863,7 @@ function StoredSessionRow({
     <div
       className="portal-session-item"
       data-actions={ambiguous ? undefined : ''}
+      data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
@@ -1267,7 +1276,8 @@ export function SimplifiedSessionList({
             {visible.map(branch => (
               <SessionRow
                 {...props}
-                branchParent={cluster.parent}
+                branchDepth={cluster.nesting.get(branch.id)?.depth}
+                branchParent={cluster.nesting.get(branch.id)?.parent ?? cluster.parent}
                 key={sessionRowKey(branch)}
                 now={now}
                 row={branch}

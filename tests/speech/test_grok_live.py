@@ -19,6 +19,7 @@ from speech.voice import grok_live
 
 OAUTH = "supergrok-oauth-bearer"
 API_KEY = "xai-paid-api-key"
+REFRESHED = "supergrok-refreshed-bearer"
 
 
 class _Resp:
@@ -46,7 +47,8 @@ def xai(tmp_path, monkeypatch):
     monkeypatch.setenv("XAI_API_KEY", API_KEY)
     invalidate_env_cache()
     row = SimpleNamespace(access_token=OAUTH, runtime_api_key=None, runtime_base_url=None, base_url="")
-    pool = SimpleNamespace(select=lambda: row)
+    fresh = SimpleNamespace(access_token=REFRESHED, runtime_api_key=None, runtime_base_url=None, base_url="")
+    pool = SimpleNamespace(select=lambda: row, try_refresh_matching=lambda hint: fresh if hint == OAUTH else None)
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda pid: pool if pid == "xai-oauth" else None)
     state = SimpleNamespace(sent=[], refuse={})
 
@@ -83,12 +85,13 @@ def test_auth_preference_picks_the_credential_status_and_mint_use(xai, grok, sou
     assert session["token"] == f"secret-for-{minted}" and "auth_fallback" not in session
 
 
-@pytest.mark.parametrize("status, reason", [(400, "refused"), (403, "refused"), (429, "quota")])
-def test_auto_moves_a_refused_or_spent_sign_in_to_the_api_key(xai, caplog, status, reason):
-    xai.refuse = {OAUTH: status}
+@pytest.mark.parametrize("status, reason, tried", [
+    (400, "refused", [OAUTH]), (403, "refused", [OAUTH, REFRESHED]), (429, "quota", [OAUTH])])
+def test_auto_moves_a_refused_or_spent_sign_in_to_the_api_key(xai, caplog, status, reason, tried):
+    xai.refuse = {OAUTH: status, REFRESHED: status}
     with caplog.at_level(logging.WARNING):
         session = grok_live.create_grok_session({})
-    assert xai.sent == [OAUTH, API_KEY]
+    assert xai.sent == [*tried, API_KEY]
     assert session["token"] == f"secret-for-{API_KEY}"
     assert session["auth_fallback"]["reason"] == reason
     assert f"SuperGrok sign-in answered {status}; this call uses the xAI API key" in caplog.text
@@ -110,3 +113,17 @@ def test_a_pinned_or_keyless_sign_in_refusal_names_the_way_out(xai, monkeypatch)
     with pytest.raises(RuntimeError, match=r"xAI refused your SuperGrok / X Premium\+ sign-in .*Add an xAI API key"):
         grok_live.create_grok_session({})
     assert xai.sent == [OAUTH]
+
+
+def test_a_sign_in_xai_rejects_as_stale_is_refreshed_once_before_the_api_key(xai):
+    """A 401/403 on the sign-in forces one token refresh and retries on the subscription, so a
+    token xAI revoked early is not billed to the API key; a 400 (bad bearer) is not retried."""
+    xai.refuse = {OAUTH: 401}
+    session = grok_live.create_grok_session({})
+    assert xai.sent == [OAUTH, REFRESHED]
+    assert session["token"] == f"secret-for-{REFRESHED}" and "auth_fallback" not in session
+
+    xai.sent.clear()
+    xai.refuse = {OAUTH: 400}
+    grok_live.create_grok_session({})
+    assert xai.sent == [OAUTH, API_KEY]

@@ -454,6 +454,7 @@ export interface MessagingCatalogPlatform {
   blocked: string
   blocked_reason: string
   disclosure: string
+  disclosure_more?: string
   /** The one command that installs it into this profile from a terminal. */
   install_command: string
   name: string

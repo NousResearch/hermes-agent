@@ -1669,15 +1669,15 @@ button.portal-section-title:hover {
   height: 0.875rem;
 }
 
-/* A search holds the card open: the disabled arrow sits in a wrapper that takes the hover and focus
-   its tip needs (a disabled button gets neither), in the arrow's own slot. */
+/* The arrow's slot. While a search holds the card open the arrow is disabled and this wrapper takes
+   the hover and focus its tip needs (a disabled button gets neither). */
 .portal-sidebar .portal-agent-collapse-hold {
   display: inline-flex;
   flex-shrink: 0;
   border-radius: var(--portal-radius-control);
 }
 
-.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse {
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse:disabled {
   pointer-events: none;
 }
 

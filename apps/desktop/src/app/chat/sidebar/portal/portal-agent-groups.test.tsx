@@ -244,6 +244,21 @@ it('HADESK-625: folds an agent card while a status filter is active', () => {
   expect(screen.queryByText('default chat')).toBeNull()
 })
 
+it('starting a search keeps the open card’s arrow (and its flip) instead of remounting it (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  const sessions = new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]])
+  const view = mount([studio], {}, () => {}, '', sessions)
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const flip = arrow.querySelector<HTMLElement>('.portal-caret-flip')!
+
+  expect(flip.style.transform).toBe('scaleY(-1)')
+  view.rerender(groupsTree([studio], {}, () => {}, 'deploy', sessions))
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` })).toBe(arrow)
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(flip.style.transform).toBe('scaleY(-1)')
+})
+
 it('a search-held agent arrow stays disabled but says why: a tip on its focusable wrapper and its description (#168313)', async () => {
   const onToggle = vi.fn()
   const studio = agent('studio', 'default', 'Studio')

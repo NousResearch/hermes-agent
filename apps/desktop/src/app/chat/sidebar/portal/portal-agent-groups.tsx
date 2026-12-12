@@ -7,7 +7,6 @@ import {
   type RefObject,
   type SetStateAction,
   useEffect,
-  useId,
   useRef,
   useState
 } from 'react'
@@ -79,6 +78,7 @@ import {
 
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
+import { SearchHeldTip } from './portal-agent-collapse-tip'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -190,35 +190,6 @@ function useCondensedChatCount(chats: AgentChatCount): string | undefined {
   }
 
   return chats.more ? `${chats.value}+` : chats.value ? String(chats.value) : ''
-}
-
-interface SearchHeldTipProps {
-  children: (reasonId: string | undefined) => ReactNode
-  held: boolean
-  label: string
-  reason: string
-}
-
-/** The disclosure's tip. While a search holds the card open the arrow stays disabled, and a disabled
- *  button fires no pointer or focus events, so the reason ("Clear search to collapse chats") is the
- *  tip of a focusable wrapper around it and the arrow's description for screen readers (#168313). */
-function SearchHeldTip({ children, held, label, reason }: SearchHeldTipProps) {
-  const reasonId = useId()
-
-  if (!held) {
-    return <Tip label={label}>{children(undefined)}</Tip>
-  }
-
-  return (
-    <Tip label={reason}>
-      <span className="portal-agent-collapse-hold" tabIndex={0}>
-        {children(reasonId)}
-        <span className="sr-only" id={reasonId}>
-          {reason}
-        </span>
-      </span>
-    </Tip>
-  )
 }
 
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the

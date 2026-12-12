@@ -1373,13 +1373,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
             # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
-            # twice), but a TTS result's [[audio_as_voice]] still applies: without it the reply's
-            # audio arrives as a file card instead of a voice bubble.
+            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
+            # still applies; an unrelated restated file stays a file card.
             if "[[audio_as_voice]]" in final_response:
                 return final_response
-            _tags, has_voice_directive = _collect_auto_append_media_tags(
-                result.get("messages", []), history_offset=len(agent_history), history_media_paths=set())
-            return "[[audio_as_voice]]\n" + final_response if has_voice_directive else final_response
+            tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []), history_offset=len(agent_history),
+                history_media_paths=history_media_paths)
+            restated_tts = has_voice_directive and any(tag in final_response for tag in tags)
+            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that

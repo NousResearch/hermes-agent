@@ -7,6 +7,7 @@ integration (install on join, play routing, ack) is tested with the standard
 ``object.__new__(DiscordAdapter)`` helper used elsewhere in the voice suite.
 """
 
+import json
 import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -215,4 +216,44 @@ class TestPlayAckInVoice:
         adapter._voice_mixers[111] = MagicMock()
         assert await adapter.play_ack_in_voice(111) is False
 
+
+
+    @pytest.mark.asyncio
+    async def test_ack_pauses_receiver_until_its_speech_drains(self, tmp_path):
+        """An ack is bot speech too: the receiver must not hear it and start another turn."""
+        adapter = _make_adapter()
+        adapter._reset_voice_timeout = MagicMock()
+        adapter._playback_timeout_for_audio = AsyncMock(return_value=5.0)
+        receiver = MagicMock()
+        adapter._voice_receivers[111] = receiver
+        order = []
+
+        class _Mixer:
+            def __init__(self):
+                self._polls = 0
+
+            def play_speech(self, *a, **k):
+                order.append("play_speech")
+
+            @property
+            def speech_active(self):
+                self._polls += 1
+                order.append("poll")
+                return self._polls <= 1
+
+        adapter._voice_mixers[111] = _Mixer()
+        receiver.pause.side_effect = lambda: order.append("pause")
+        receiver.resume.side_effect = lambda: order.append("resume")
+
+        def _fake_tts(text, output_path):
+            with open(output_path, "wb") as fh:
+                fh.write(b"mp3")
+            return json.dumps({"success": True, "file_path": output_path})
+
+        with patch("tools.tts_tool.text_to_speech_tool", _fake_tts), \
+                patch.object(vm, "decode_to_pcm", return_value=b"\x00" * vm.FRAME_SIZE), \
+                patch("tempfile.gettempdir", return_value=str(tmp_path)):
+            assert await adapter.play_ack_in_voice(111) is True
+
+        assert order == ["pause", "play_speech", "poll", "poll", "resume"]
 

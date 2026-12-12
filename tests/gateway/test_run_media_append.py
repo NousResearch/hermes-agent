@@ -88,3 +88,34 @@ def test_restated_tts_media_tag_keeps_the_voice_bubble_directive():
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Here you go.\nMEDIA:{voice}", {"messages": turn}, [], set())
     assert BasePlatformAdapter.extract_media(reply)[0] == [(voice, True)]
+
+
+def _tts_turn(call_id, path):
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": "text_to_speech", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": json.dumps(
+            {"success": True, "file_path": path, "media_tag": f"[[audio_as_voice]]\nMEDIA:{path}"})},
+    ]
+
+
+def test_restated_unrelated_audio_stays_a_file_when_the_turn_also_ran_tts():
+    """The voice directive belongs to the TTS file: a different restated audio file is not a voice note."""
+    from gateway.platforms.base import BasePlatformAdapter
+
+    voice, song = "/home/u/.hermes/audio_cache/reply.ogg", "/home/u/music/song.mp3"
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        f"Here is the song.\nMEDIA:{song}", {"messages": _tts_turn("t1", voice)}, [], set())
+    assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_note():
+    """After compression shrinks the list, an earlier turn's delivered TTS cannot lend its directive."""
+    from gateway.platforms.base import BasePlatformAdapter
+
+    voice, song = "/home/u/.hermes/audio_cache/reply.ogg", "/home/u/music/song.mp3"
+    history = [{"role": "user", "content": f"x{i}"} for i in range(10)]
+    compressed = _tts_turn("t0", voice) + [{"role": "assistant", "content": "ok"}]
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
+    assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]

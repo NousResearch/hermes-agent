@@ -230,6 +230,17 @@ def test_grok_mint_is_short_lived_and_the_socket_url_carries_the_model(keys, ven
     assert result["session_update"]["session"]["voice"] == "rex"
 
 
+def test_grok_waits_out_a_comma_pause_before_answering(keys, vendor, monkeypatch):
+    # Rig: "Go to the Hermes Agent repo on GitHub, find ..." has a 0.53-0.68 s comma pause, and
+    # xAI's 200 ms server-VAD default answered into it ("I'll head to the."). A turn may not end in
+    # under 650 ms of silence, nor wait past 1 s (every reply's latency pays it).
+    keys.available = {"grok-live"}
+    _use_config(monkeypatch, {})
+    vad = create_live_session(LiveSessionRequest(engine="grok-live"))["session_update"]["session"]["turn_detection"]
+    assert vad["type"] == "server_vad"
+    assert 650 <= vad["silence_duration_ms"] <= 1_000
+
+
 @pytest.mark.parametrize("configured, expected", [(None, DEFAULT_GREETING), (True, DEFAULT_GREETING),
                                                    (False, ""), ("false", "")])
 @pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])

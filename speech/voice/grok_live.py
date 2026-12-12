@@ -41,6 +41,10 @@ OUTPUT_SAMPLE_RATE = 24_000
 # The client secret only has to outlive the handshake; a prewarmed one waits a few minutes at most.
 CLIENT_SECRET_SECONDS = 300
 HTTP_TIMEOUT = 15
+# xAI's server VAD ends a turn after 200 ms of silence by default, which answered into the comma
+# pauses of a spoken request (0.53-0.68 s measured on the rig: "on GitHub, find ..." got "I'll head
+# to the."). 700 ms clears them and adds 0.5 s to the reply, still under chained Voice Chat's hold.
+END_OF_TURN_SILENCE_MS = 700
 
 NO_CREDENTIAL_REASON = "no xAI credential (set XAI_API_KEY, `hermes auth add xai`, or voice.grok_live.api_key)"
 
@@ -98,7 +102,7 @@ def build_session_update(section: dict[str, Any], history: Optional[list[Any]] =
         "session": {
             "voice": str(section.get("voice") or DEFAULT_GROK_LIVE_VOICE),
             "instructions": grok_instructions(section, history),
-            "turn_detection": {"type": "server_vad"},
+            "turn_detection": {"type": "server_vad", "silence_duration_ms": END_OF_TURN_SILENCE_MS},
             "audio": {
                 "input": {
                     "format": {"type": "audio/pcm", "rate": INPUT_SAMPLE_RATE},

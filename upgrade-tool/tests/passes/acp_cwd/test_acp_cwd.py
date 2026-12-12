@@ -145,6 +145,26 @@ def test_later_evidence_vetoes_even_unsettled_row(tmp_path: Path) -> None:
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+@pytest.mark.parametrize("trigger_present", [True, False])
+def test_list_revision_is_owned_by_the_release_trigger(tmp_path: Path, trigger_present: bool) -> None:
+    target = "1.0.2"
+    root = harness.stage(f"fresh-{target}", target, tmp_path)
+    _prepare(root, target)
+    path = root / "state.db"
+    lookup = "SELECT value FROM state_meta WHERE key='sessions_list_revision'"
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute("INSERT INTO sessions(id,source,started_at,model_config) VALUES ('second','acp',0,?)",
+                   ('{"cwd":"second/path"}',))
+        if not trigger_present:
+            db.execute("DROP TRIGGER sessions_list_revision_update")
+        before = int(db.execute(lookup).fetchone()[0])
+    assert execute(root, target) == [False]
+    with closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True)) as db:
+        assert int(db.execute(lookup).fetchone()[0]) == before + (2 if trigger_present else 0)
+        assert db.execute("SELECT cwd FROM sessions WHERE id='second'").fetchone() == ("second/path",)
+    assert execute(root, target) == [True]
+
+
 def test_refused_update_reports_one_ended_slot_and_can_be_retried(tmp_path: Path) -> None:
     target = "1.0.2"
     root = harness.stage(f"fresh-{target}", target, tmp_path)

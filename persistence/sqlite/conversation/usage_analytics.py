@@ -168,6 +168,29 @@ class SQLiteUsageAnalytics:
             GROUP BY day ORDER BY day
         """, (started_after,)).fetchall()]
 
+    def auxiliary_usage_by_day(self, *, started_after: float) -> list[dict[str, JsonValue]]:
+        holder = self._store.holder()
+        with refusals(holder), holder._read_ctx() as conn:
+            try:
+                cur = conn.execute("""
+            SELECT date(s.started_at, 'unixepoch', 'localtime') as day,
+                   SUM(u.input_tokens) as input_tokens,
+                   SUM(u.output_tokens) as output_tokens,
+                   SUM(u.cache_read_tokens) as cache_read_tokens,
+                   SUM(u.reasoning_tokens) as reasoning_tokens,
+                   COALESCE(SUM(u.estimated_cost_usd), 0) as estimated_cost,
+                   SUM(COALESCE(u.api_call_count, 0)) as api_calls
+            FROM session_model_usage u
+            JOIN sessions s ON s.id = u.session_id
+            WHERE s.started_at > ? AND u.task != ''
+            GROUP BY day ORDER BY day
+        """, (started_after,))
+                return [dict(r) for r in cur.fetchall()]
+            except sqlite3.OperationalError as exc:
+                if not schema_not_built(exc):
+                    raise
+                return []  # a store from before the task dimension
+
     def session_usage_by_model(self, *, started_after: float) -> list[dict[str, JsonValue]]:
         holder = self._store.holder()
         with refusals(holder), holder._read_ctx() as conn:

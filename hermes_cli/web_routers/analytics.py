@@ -15,7 +15,8 @@ from hermes_cli.config import get_config_path, read_raw_config
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import corrupt_store_as_status, http_failure
 from hermes_cli.web_server_profiles import (
-    _approval_mode_of, _aux_task_summary, _aux_usage_rows, _broadcast_gateway_session_info, _is_other_profile, _merge_aux_into_by_model,
+    _approval_mode_of, _aux_task_summary, _aux_usage_daily, _aux_usage_rows, _broadcast_gateway_session_info,
+    _is_other_profile, _merge_aux_into_by_model,
 )
 from hermes_cli.web_models import RawConfigUpdate
 
@@ -95,8 +96,16 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
         # burning tokens (issue #23270).
         aux_rows = _aux_usage_rows(persistence, cutoff)
         by_model = _merge_aux_into_by_model(by_model, aux_rows)
+        # The daily series and the totals header read the sessions table too, so they take the
+        # same share: a header sitting below the rows it heads is the same defect (#23270).
+        daily = _merge_aux_into_daily(daily, _aux_usage_daily(persistence, cutoff))
 
         totals = analytics.session_usage_totals(started_after=cutoff)
+        # Re-derived from the reconciled daily rows, so the header and the chart cannot
+        # disagree; total_sessions keeps its sessions meaning (an aux call creates none).
+        if daily:
+            for key, column in _TOTALS_FROM_DAILY.items():
+                totals[column] = sum((row.get(key) or 0) for row in daily)
         usage = InsightsEngine(None, persistence=persistence).get_usage_breakdown(days=days)
 
         return {
@@ -193,6 +202,56 @@ def _model_capabilities(provider: str, model_name: str) -> dict:
 _AUX_SUMMED_KEYS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "estimated_cost", "api_calls",
 )
+
+# Auxiliary counters carried by a daily row. ``totals`` reports the same figures under
+# different column names, hence the mapping (the table #109396 introduced).
+_AUX_DAILY_KEYS = (
+    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "estimated_cost", "api_calls",
+)
+_TOTALS_FROM_DAILY = {
+    "input_tokens": "total_input",
+    "output_tokens": "total_output",
+    "cache_read_tokens": "total_cache_read",
+    "reasoning_tokens": "total_reasoning",
+    "estimated_cost": "total_estimated_cost",
+    "actual_cost": "total_actual_cost",
+    "api_calls": "total_api_calls",
+}
+# Auxiliary rows carry no billed figure (``record_auxiliary_usage`` takes none), so the
+# header's total_actual_cost has nothing to add from them.
+_TOTALS_FROM_AUX = {key: column for key, column in _TOTALS_FROM_DAILY.items() if key != "actual_cost"}
+
+
+def _merge_aux_into_daily(
+    daily: list[dict[str, Any]], aux_daily: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Fold aux usage into the sessions-derived daily rows, keyed by day.
+
+    Add-only: the aux rows are exactly the ``task != ''`` slice the ``sessions`` counters
+    never carry, so a day present in both sources cannot be double-counted. ``sessions``
+    stays a sessions-row count — an auxiliary call does not create a session (#23270).
+    """
+    by_day: dict[Any, dict[str, Any]] = {row.get("day"): row for row in daily}
+    for aux in aux_daily:
+        day = aux.get("day")
+        target = by_day.setdefault(day, {"day": day, "sessions": 0, **{key: 0 for key in _AUX_DAILY_KEYS}})
+        for key in _AUX_DAILY_KEYS:
+            target[key] = (target.get(key) or 0) + (aux.get(key) or 0)
+    return sorted(by_day.values(), key=lambda row: row.get("day") or "")
+
+
+def _merge_aux_into_totals(totals: dict[str, Any], aux_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add the auxiliary figures onto a sessions-derived totals block, in place.
+
+    The scan behind ``totals`` counts the main loop only, so a response whose model rows
+    carry the aux share would report a header sitting below the sum of the rows it heads
+    (#23270). ``total_sessions`` and ``total_actual_cost`` are left alone: an auxiliary call
+    creates no session and records no billed cost.
+    """
+    for aux in aux_rows:
+        for key, column in _TOTALS_FROM_AUX.items():
+            totals[column] = (totals.get(column) or 0) + (aux.get(key) or 0)
+    return totals
 
 
 def _merge_aux_into_rows(raw_rows: list[dict[str, Any]], aux_rows: list[dict[str, Any]]) -> None:
@@ -300,7 +359,8 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
         # the main card, and their session counts summed past
         # totals.total_sessions (#89631). Only a pair with no sessions-derived
         # row becomes a new row, carrying its own session count.
-        _merge_aux_into_rows(raw_rows, _aux_usage_rows(persistence, cutoff))
+        aux_rows = _aux_usage_rows(persistence, cutoff)
+        _merge_aux_into_rows(raw_rows, aux_rows)
 
         rows = _fold_session_only_rows(raw_rows)
         rows.sort(
@@ -319,6 +379,11 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
         ]
 
         totals = analytics.session_usage_totals(started_after=cutoff, model_rows_only=True)
+        # The header sums take the auxiliary share as well (the cards come from the per-call
+        # rows, the header from the sessions counters, so the share is added rather than the
+        # header re-derived): a model reached only through aux usage is in its tokens and cost
+        # too, not just in its count (#23270).
+        _merge_aux_into_totals(totals, aux_rows)
         # Counted over the same merged row set the cards come from, so a model
         # reached only through auxiliary usage is in the header as well as on
         # the page (#89631).

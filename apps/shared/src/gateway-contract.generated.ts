@@ -350,6 +350,7 @@ export interface HandoffRequestParams {
   session_id: string
   profile?: string | null
   platform: string
+  summarize?: boolean
 }
 export interface HandoffRequestResult {
   queued: boolean

@@ -1505,8 +1505,13 @@ describe('createSlashHandler', () => {
       title?: string
     }[]
 
-    // /clear is Ink's own; /handoff is the classic CLI's and the owner refuses it.
-    expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual(['/status', '/clear', '/my-skill'])
+    // /clear and /handoff are Ink's own; /status is owner-run.
+    expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual([
+      '/handoff',
+      '/status',
+      '/clear',
+      '/my-skill'
+    ])
   })
 })
 

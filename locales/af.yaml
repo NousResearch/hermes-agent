@@ -895,6 +895,7 @@ gateway:
     notice_restart: "⚠️ Hermes herbegin — jou huidige taak sal onderbreek word. Stuur enige boodskap na die herbegin en ek sal probeer voortgaan waar jy opgehou het."
   startup:
     handoff_thread_title: "Hermes — {title}"
+    handoff_attached: "Sessie \"{title}\" is nou hier gekoppel ({count} boodskappe gelaai). Antwoord hier om voort te gaan."
     restarted: "♻ Gateway suksesvol herbegin. Jou sessie gaan voort."
     online: "♻️ Gateway aanlyn — Hermes is terug en gereed."
     db_corrupt: "⚠️ Sessie-databasis-korrupsie opgespoor. Boodskappe word moontlik nie bewaar nie. Herstelopsies:\n1. Voer `hermes {profile_arg}doctor --fix` uit\n2. Stop die gateway en herstel dan met:\n   hermes {profile_arg}sessions recover --source {db_path} --inspect-only\n   (as dit herstelbaar rapporteer) hermes {profile_arg}sessions recover --source {db_path} --output recovered-state.db\n   — herstel neem eers 'n momentopname van die beskadigde lêer; voer NIE `sqlite3 ... \".recover\"` teen die lewendige state.db uit nie, 'n kwesbare sqlite3 CLI kan dit verder korrupteer\n3. Herstel vanaf 'n rugsteun in {backups_dir}/\nVoer `hermes {profile_arg}doctor` uit vir gesuiwerde diagnostiek."

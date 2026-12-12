@@ -1932,19 +1932,14 @@ class GatewayStartupMixin:
         cli_session_id = await self._handoff_source_session_id(row, profile_name)  # before any topic opens
         dest = await self._handoff_resolve_destination(row, profile_name)
         session_key = self._handoff_session_key(dest, profile_name)
-        await self._handoff_repoint_with_topic_binding(dest, session_key, cli_session_id)
+        switched = await self._handoff_repoint_with_topic_binding(dest, session_key, cli_session_id)
+        target_session_id = getattr(switched, "session_id", None) or cli_session_id
         # Evict the cached AIAgent (rebuild against the CLI session_id, like /resume) and clear stale
         # running-agent state so the synthetic turn isn't queued behind it.
         self._evict_cached_agent(session_key)
         self._release_running_agent_state(session_key)
         cli_title = row.get("title") or cli_session_id[:8]
-        summarize_ids = getattr(self, "_handoff_summarize_ids", None)
-        wants_summary = bool(row.get("summarize")) or (
-            isinstance(summarize_ids, set) and cli_session_id in summarize_ids
-        )
-        if isinstance(summarize_ids, set):
-            summarize_ids.discard(cli_session_id)
-        if wants_summary:
+        if bool(row.get("summarize")):
             synthetic_event = MessageEvent(
                 text=(
                     f"[Session was just handed off from CLI (\"{cli_title}\") to this "
@@ -1958,7 +1953,7 @@ class GatewayStartupMixin:
             logger.info(
                 "Handoff: dispatching synthetic recap turn for session %s → %s "
                 "(home=%s, thread=%s, session_key=%s)",
-                cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
+                target_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key,
             )
             # Inline _handle_message keeps success/failure observable (handle_message would detach it).
             response_text = await self._handle_message(synthetic_event)
@@ -1968,15 +1963,18 @@ class GatewayStartupMixin:
         else:
             count = 0
             try:
-                async_store = getattr(self, "async_session_store", None)
-                history = await async_store.load_transcript(cli_session_id) if async_store is not None else ()
-                count = len([m for m in (history or ()) if m.get("role") in {"user", "assistant", "tool"}])
+                store = getattr(self, "persistence", None)
+                if store is not None:
+                    from persistence.core.identity import SessionId
+                    sess = await store.aio.sessions.get(SessionId(target_session_id))
+                    if sess is not None:
+                        count = int(getattr(sess, "message_count", 0) or 0)
             except Exception:
-                logger.debug("Handoff: could not count transcript messages for %s", cli_session_id, exc_info=True)
+                logger.debug("Handoff: could not read message count for %s", target_session_id, exc_info=True)
             response_text = t("gateway.startup.handoff_attached", title=cli_title, count=count)
             logger.info(
                 "Handoff: fast-bound session %s → %s (home=%s, thread=%s, session_key=%s, messages=%d)",
-                cli_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key, count,
+                target_session_id, dest.platform_name, dest.home.chat_id, dest.effective_thread_id, session_key, count,
             )
         # Reply into the new thread (else the home channel) via the resolved transport, so a relay-fronted
         # logical platform is stamped on the outbound frame.

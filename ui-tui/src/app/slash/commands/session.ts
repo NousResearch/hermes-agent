@@ -870,8 +870,20 @@ export const sessionCommands: SlashCommand[] = [
                   session_id: ctx.sid
                 })
                 .then(
-                  ctx.guarded(st => {
-                    const state = st?.state ?? ''
+                  st => {
+                    if (ctx.stale() || !ctx.sid) {
+                      return
+                    }
+                    const elapsed = Date.now() - startedAt
+                    if (!st) {
+                      if (elapsed >= 60_000) {
+                        ctx.transcript.sys('Handoff status check failed repeatedly; check the destination channel.')
+                        return
+                      }
+                      setTimeout(poll, 400)
+                      return
+                    }
+                    const state = st.state ?? ''
                     if (state === 'completed') {
                       ctx.transcript.sys(
                         `Handed off to ${res.platform}${homeLabel}. You can keep steering here or from ${res.platform}.`
@@ -879,16 +891,38 @@ export const sessionCommands: SlashCommand[] = [
                       return
                     }
                     if (state === 'failed') {
-                      ctx.transcript.sys(`Handoff failed: ${st?.error || 'unknown error'}`)
+                      ctx.transcript.sys(`Handoff failed: ${st.error || 'unknown error'}`)
                       return
                     }
-                    const elapsed = Date.now() - startedAt
                     if (state === 'pending' && elapsed >= 60_000) {
-                      void ctx.gateway.rpc('handoff.fail', {
-                        error: 'gateway did not claim handoff within 60s',
-                        session_id: ctx.sid
-                      })
-                      ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+                      ctx.gateway
+                        .rpc<{ failed: boolean; state: string }>('handoff.fail', {
+                          error: 'gateway did not claim handoff within 60s',
+                          session_id: ctx.sid
+                        })
+                        .then(
+                          failRes => {
+                            if (ctx.stale()) {
+                              return
+                            }
+                            if (failRes?.state === 'completed') {
+                              ctx.transcript.sys(
+                                `Handed off to ${res.platform}${homeLabel}. You can keep steering here or from ${res.platform}.`
+                              )
+                              return
+                            }
+                            if (failRes?.state === 'running') {
+                              setTimeout(poll, 400)
+                              return
+                            }
+                            ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+                          },
+                          () => {
+                            if (!ctx.stale()) {
+                              ctx.transcript.sys('Handoff timed out waiting for gateway to claim it.')
+                            }
+                          }
+                        )
                       return
                     }
                     if (elapsed >= 900_000) {
@@ -896,8 +930,17 @@ export const sessionCommands: SlashCommand[] = [
                       return
                     }
                     setTimeout(poll, state === 'running' ? 400 : 150)
-                  }),
-                  ctx.guardedErr
+                  },
+                  () => {
+                    if (ctx.stale() || !ctx.sid) {
+                      return
+                    }
+                    if (Date.now() - startedAt >= 60_000) {
+                      ctx.transcript.sys('Handoff status check failed repeatedly; check the destination channel.')
+                      return
+                    }
+                    setTimeout(poll, 400)
+                  }
                 )
             }
             setTimeout(poll, 100)

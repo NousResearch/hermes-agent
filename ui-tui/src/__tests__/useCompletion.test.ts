@@ -54,6 +54,7 @@ describe('offeredSlashCompletions', () => {
 
     try {
       expect(offeredSlashCompletions('/', BACKEND, true).map(i => i.display)).toEqual([
+        '/handoff',
         '/tools',
         '/clear',
         '/status',

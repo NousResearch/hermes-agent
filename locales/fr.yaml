@@ -1048,6 +1048,7 @@ gateway:
     notice_restart: "⚠️ Hermes redémarre — votre tâche en cours va être interrompue. Envoyez n'importe quel message après le redémarrage et j'essaierai de reprendre là où vous en étiez."
   startup:
     handoff_thread_title: "Hermes — {title}"
+    handoff_attached: "La session \"{title}\" est maintenant attachée ici ({count} messages chargés). Répondez ici pour continuer."
     restarted: "♻ Gateway redémarré avec succès. Votre session continue."
     online: "♻️ Gateway en ligne — Hermes est de retour et prêt."
     db_corrupt: |-

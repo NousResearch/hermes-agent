@@ -895,6 +895,7 @@ gateway:
     notice_restart: "⚠️ Hermes перезапускається — ваше поточне завдання буде перервано. Після перезапуску надішліть будь-яке повідомлення, і я спробую продовжити з того місця, де ви зупинилися."
   startup:
     handoff_thread_title: "Hermes — {title}"
+    handoff_attached: "Сесію «{title}» тепер підключено тут (завантажено повідомлень: {count}). Відповідайте тут, щоб продовжити."
     restarted: "♻ Шлюз успішно перезапущено. Ваш сеанс продовжується."
     online: "♻️ Шлюз онлайн — Hermes повернувся й готовий до роботи."
     db_corrupt: "⚠️ Виявлено пошкодження бази даних сеансів. Повідомлення можуть не зберігатися. Варіанти відновлення:\n1. Виконайте `hermes {profile_arg}doctor --fix`\n2. Зупиніть шлюз, потім відновіть командами:\n   hermes {profile_arg}sessions recover --source {db_path} --inspect-only\n   (якщо повідомляє, що відновлення можливе) hermes {profile_arg}sessions recover --source {db_path} --output recovered-state.db\n   — відновлення спочатку робить знімок пошкодженого файлу; НЕ запускайте `sqlite3 ... \".recover\"` на робочому state.db — вразливий CLI sqlite3 може пошкодити його ще більше\n3. Відновіть із резервної копії в {backups_dir}/\nВиконайте `hermes {profile_arg}doctor` для очищеної діагностики."

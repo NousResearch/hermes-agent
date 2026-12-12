@@ -600,7 +600,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     # Another tick or another gateway already claimed it.
                     continue
                 # The session-row fields ``_process_handoff`` reads.
-                row = {"id": session_id, "handoff_platform": handoff.platform, "title": handoff.title}
+                row = {"id": session_id, "handoff_platform": handoff.platform, "title": handoff.title,
+                       "summarize": bool(getattr(handoff, "summarize", False))}
                 # INVARIANT (do not weaken): created inside _profile_runtime_scope but RUNS after it
                 # exits; it sees the profile scope only because ensure_future copies the Context.
                 # Positional, not keyword: the watcher's existing unit tests bind a stand-in

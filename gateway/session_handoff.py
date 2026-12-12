@@ -96,7 +96,8 @@ async def request(connection, ref, params):
     def write():
         home = _destination(platform_name)
         try:
-            queued = coordination.request_handoff(session_id=ref.session_id, platform=platform_name, require_settled=True)
+            queued = coordination.request_handoff(
+                session_id=ref.session_id, platform=platform_name, require_settled=True, summarize=summarize)
         except HandoffUnsettled as exc:
             raise _unsettled(exc) from None
         if not queued:
@@ -106,10 +107,6 @@ async def request(connection, ref, params):
     home = await asyncio.to_thread(write)
     runner = getattr(connection.authority, 'runner', None)
     if runner is not None:
-        if summarize:
-            runner.__dict__.setdefault('_handoff_summarize_ids', set()).add(ref.session_id)
-        else:
-            getattr(runner, '_handoff_summarize_ids', set()).discard(ref.session_id)
         wake = getattr(runner, '_wake_handoff_watcher', None)
         if callable(wake):
             wake()

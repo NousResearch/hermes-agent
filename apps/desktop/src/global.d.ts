@@ -707,6 +707,9 @@ declare global {
         onData: (id: string, callback: (payload: string, options?: { replay: boolean }) => void) => () => void
         onExit: (id: string, callback: (payload: HermesTerminalExit) => void) => () => void
         resize: (id: string, size: { cols: number; rows: number }) => Promise<boolean>
+        /** Whether the shell itself is in the foreground (no job running); null
+         *  when unknowable (Windows, SSH, remote gateways). */
+        shellForeground?: (id: string) => Promise<boolean | null>
         start: (options?: {
           cols?: number
           connectionId?: null | string

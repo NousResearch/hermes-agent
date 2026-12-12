@@ -590,6 +590,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cwd: id => ipcRenderer.invoke('hermes:terminal:cwd', id),
     dispose: id => ipcRenderer.invoke('hermes:terminal:dispose', id),
     resize: (id, size) => ipcRenderer.invoke('hermes:terminal:resize', id, size),
+    shellForeground: id => ipcRenderer.invoke('hermes:terminal:shellForeground', id),
     start: options => ipcRenderer.invoke('hermes:terminal:start', options),
     write: (id, data) => ipcRenderer.invoke('hermes:terminal:write', id, data),
     onData: (id, callback) => {

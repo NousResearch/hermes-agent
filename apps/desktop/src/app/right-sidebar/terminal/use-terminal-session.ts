@@ -365,7 +365,18 @@ export function useTerminalSession({
     cleanup.push(cwdTracker.dispose)
     // Replies go through session.input, which drops writes while history replays,
     // so a stale `?` query in the replayed scrollback is never answered into the shell.
-    cleanup.push(trackTerminalProgramStatus(id, term, data => session.input(data)))
+    cleanup.push(
+      trackTerminalProgramStatus(
+        id,
+        term,
+        data => session.input(data),
+        () => {
+          const sessionId = sessionIdRef.current
+
+          return sessionId && terminalApi.shellForeground ? terminalApi.shellForeground(sessionId) : Promise.resolve(null)
+        }
+      )
+    )
 
     const snapshots = createSnapshotPersister(id, {
       hasSessionActivity: () => hasSessionActivityRef.current,

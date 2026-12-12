@@ -655,8 +655,10 @@ export function useVoiceLiveConversation({
 
           const unheard = unheardFinishedAnswer()
           const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext
+          const superseded = latest.current.pendingResponse()
 
           setDelegation(delegationId)
+          corrections.requestSuperseded(superseded)
           taskInCallRef.current = true
           ledger.clear()
           progressNoteRef.current = null

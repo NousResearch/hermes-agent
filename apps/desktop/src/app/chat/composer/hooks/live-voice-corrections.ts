@@ -119,6 +119,18 @@ export class LiveVoiceCorrections {
     this.overtakenSuperseded = false
   }
 
+  /** A newer request superseded the turn that wrote `response`: that answer is never voiced for it
+   *  (live, the earlier turn's final answer was delivered again below the new request's row, and
+   *  read out ahead of the new answer). It rides the new request as context instead
+   *  (`unheardAnswerContext`); only if the new turn says nothing is it voiced after all. */
+  requestSuperseded(response: null | PendingVoiceResponse): void {
+    this.requestChanged()
+
+    if (response?.bubbles.length) {
+      this.overtaken = new Set(response.bubbles.map(bubble => normalizeWs(bubble.text)))
+    }
+  }
+
   /** Hermes reads a note at its next step. An answer it finished without taking one was written
    *  before it could read the aside, so the gateway runs the aside as a follow-up turn that answers
    *  again ("swap Paris for Rome" gets the Rome answer): the earlier answer is never voiced, and

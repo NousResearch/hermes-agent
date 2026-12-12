@@ -270,6 +270,21 @@ class TestArgvConsistencyCheck:
         assert conflict("python -m x -p sam run", root) is True
         assert conflict("python -m x run", root) is False
 
+    def test_default_home_accepts_profile_default_flag(self):
+        """An unmanaged launch of the root home pins ``--profile default``
+        (#167657). That names this home, not another profile."""
+        from gateway.run import (
+            _looks_like_profile_conflict_from_cmdline as conflict,
+        )
+
+        root = Path("/home/x/.hermes")
+        assert conflict("python -m x --profile default gateway run", root) is False
+        assert conflict("python -m x -p default gateway run", root) is False
+        assert conflict("python -m x --profile=Default gateway run", root) is False
+        # A named-profile home still refuses a target pinned to the root home.
+        tim_home = Path("/home/x/.hermes/profiles/tim")
+        assert conflict("python -m x --profile default gateway run", tim_home) is True
+
     def test_consistency_contradiction_refuses_even_with_agreeing_record(
         self, profile_env
     ):
@@ -300,6 +315,38 @@ class TestArgvConsistencyCheck:
             ),
         ):
             assert _replace_target_belongs_to_other_profile(424242) is True
+
+    def test_auto_started_root_gateway_is_replaceable(self, profile_env):
+        """The dashboard's auto-started root gateway runs with ``--profile
+        default`` (#167657): ``--replace`` from the root home may take it over."""
+        from gateway.run import _replace_target_belongs_to_other_profile
+
+        with (
+            patch(
+                "gateway.status._read_pid_record",
+                return_value=_record(home=str(profile_env / ".hermes")),
+            ),
+            patch(
+                "gateway.status._get_pid_path",
+                return_value=profile_env / ".hermes" / "gateway.pid",
+            ),
+            patch(
+                "gateway.status._get_process_start_time",
+                return_value=111222333,
+            ),
+            patch(
+                "gateway.status._read_process_cmdline",
+                return_value=(
+                    "python -m hermes_cli.main --profile default gateway run"
+                    " --idle-exit --sessions-only"
+                ),
+            ),
+            patch(
+                "gateway.status._get_process_hermes_home",
+                return_value=profile_env / ".hermes",
+            ),
+        ):
+            assert _replace_target_belongs_to_other_profile(424242) is False
 
 
 class TestSignalBoundary:

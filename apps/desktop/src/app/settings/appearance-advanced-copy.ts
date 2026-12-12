@@ -1,4 +1,5 @@
 import { type BundledLocale, isBundledLocale } from '@/i18n'
+import type { PortalReadingWidth } from '@/store/portal-reading-width'
 
 type Row = readonly [title: string, description: string]
 
@@ -218,18 +219,18 @@ export function appearanceAdvancedCopy(locale: string): AppearanceAdvancedCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
-const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
-  en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
-  fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
-  de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },
-  es: { comfortable: 'Cómodo', wide: 'Ancho', full: 'Completo' },
-  ja: { comfortable: '標準', wide: 'ワイド', full: '全幅' },
-  zh: { comfortable: '舒适', wide: '宽屏', full: '全宽' },
-  'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
-  ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
-  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
+const READING_WIDTH_LABELS: Record<BundledLocale, Record<PortalReadingWidth, string>> = {
+  en: { narrow: 'Narrow', comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
+  fr: { narrow: 'Étroit', comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
+  de: { narrow: 'Schmal', comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },
+  es: { narrow: 'Estrecho', comfortable: 'Cómodo', wide: 'Ancho', full: 'Completo' },
+  ja: { narrow: '狭め', comfortable: '標準', wide: 'ワイド', full: '全幅' },
+  zh: { narrow: '较窄', comfortable: '舒适', wide: '宽屏', full: '全宽' },
+  'zh-hant': { narrow: '較窄', comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
+  ru: { narrow: 'Узкая', comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
+  ar: { narrow: 'ضيق', comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
 }
 
-export function readingWidthLabels(locale: string): { comfortable: string; wide: string; full: string } {
+export function readingWidthLabels(locale: string): Record<PortalReadingWidth, string> {
   return READING_WIDTH_LABELS[isBundledLocale(locale) ? locale : 'en']
 }

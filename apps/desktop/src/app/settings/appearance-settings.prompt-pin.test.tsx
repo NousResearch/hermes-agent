@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $promptPinned } from '@/store/prompt-pin'
@@ -27,9 +27,16 @@ afterEach(() => {
   localStorage.removeItem(KEY)
 })
 
+function LocationProbe() {
+  const { pathname, search } = useLocation()
+
+  return <output data-testid="location">{`${pathname}${search}`}</output>
+}
+
 function renderAppearance(subpage?: string) {
   return render(
     <MemoryRouter initialEntries={['/settings?tab=appearance']}>
+      <LocationProbe />
       <QueryClientProvider client={new QueryClient()}>
         <ThemeProvider>
           <AppearanceSettings subpage={subpage} />
@@ -72,6 +79,27 @@ describe('Appearance prompt pin row', () => {
 
     expect($promptPinned.get()).toBe(true)
     expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('opens the folded Advanced list when its search hit is chosen', async () => {
+    const { container } = renderAppearance()
+    const field = screen.getByPlaceholderText('Search appearance…') as HTMLInputElement
+
+    fireEvent.change(field, { target: { value: 'sticky' } })
+    fireEvent.click(screen.getByRole('button', { name: /Pin latest message/ }))
+
+    const destination = new URL(screen.getByTestId('location').textContent!, 'http://localhost')
+
+    expect(field.value).toBe('')
+    expect(destination.searchParams.get('tab')).toBe('config:appearance')
+    expect(destination.searchParams.get('setting')).toBe('appearance.prompt-pin')
+    expect(destination.searchParams.get('page')).toBe('general')
+
+    const details = container.querySelector('details')
+    const row = pinRow(container)
+
+    await waitFor(() => expect(row?.classList.contains('setting-field-highlight')).toBe(true))
+    expect(details?.open).toBe(true)
   })
 
   it('offers no row in the classic shell', () => {

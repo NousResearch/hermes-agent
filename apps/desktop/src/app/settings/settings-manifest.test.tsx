@@ -71,9 +71,7 @@ describe('the redesign’s settings in search', () => {
     }
 
     expect(target(SETTING_IDS.appearance.promptPin).label).toBe(appearanceAdvancedCopy('en').promptPin[0])
-    expect(settingsSubpageForTarget('config:appearance', undefined, SETTING_IDS.appearance.promptPin)).toBe(
-      'chat-display'
-    )
+    expect(settingsSubpageForTarget('config:appearance', undefined, SETTING_IDS.appearance.promptPin)).toBe('general')
 
     $shellChoice.set(false)
     expect(matchedIds('sticky')).not.toContain(SETTING_IDS.appearance.promptPin)

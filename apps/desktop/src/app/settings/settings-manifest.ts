@@ -285,7 +285,7 @@ export const SETTINGS_MANIFEST = {
       'reactions'
     ),
     promptPin: {
-      subpage: 'chat-display',
+      subpage: 'general',
       keywords: ['sticky', 'pin', 'pinned', 'prompt', 'latest message', 'scroll', 'transcript', 'bubble'],
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('promptPin', locale)

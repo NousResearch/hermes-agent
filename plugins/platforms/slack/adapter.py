@@ -2173,6 +2173,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return blocked
         chat_id = await self._dm_target(chat_id, metadata)
         thread_ts = None
+        team_id = None
+        send_started = time.time()
+        # Tag every chunk of this reply so a timed-out post can be found again exactly.
+        delivery_id = f"{send_started:.6f}-{os.urandom(6).hex()}"
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
@@ -2193,7 +2197,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 # stay stuck on "is thinking..." (#24117).
                 return SendResult(success=True)
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
-            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts)
+            last_result = await self._post_chunks(
+                chat_id, team_id, content, formatted, thread_ts, delivery_id=delivery_id)
             # Clear Slack Assistant status as soon as the final message is posted.
             if thread_ts:
                 await self.stop_typing(chat_id, metadata=metadata)
@@ -2215,13 +2220,117 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # tracked status for this channel, so a failed turn cannot leave "is thinking..." visible
             # (#24117).
             logger.error("[Slack] Send error: %s", e, exc_info=True)
+            if type(e) is TimeoutError and not str(e):
+                # aiohttp's total timeout raises a bare TimeoutError with an empty str()
+                # whether it fired before the request was sent (DNS / connect) or while waiting for
+                # the response after Slack accepted the post. The exception cannot tell them apart,
+                # so ask Slack: this reply already in the thread is a success (no plain-text re-send,
+                # no ledger redelivery); otherwise a labelled timeout keeps the normal redelivery.
+                posted_ts = await self._find_reply_posted_after_timeout(
+                    chat_id, team_id, thread_ts, send_started, delivery_id)
+                if posted_ts:
+                    logger.warning("[Slack] Send timed out but the reply is already in Slack (ts=%s); "
+                                   "not re-sending", posted_ts)
+                    self._bot_message_ts.add(self._workspace_message_marker(team_id or "", posted_ts))
+                    return SendResult(success=True, message_id=posted_ts)
+                return SendResult(success=False, error="Slack API request timed out",
+                                  raw_response={self._DELIVERY_UNCERTAIN: True})
             _retryable = self._is_retryable_upload_error(e)
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,
                 retry_after=self._retry_after_from_exc(e) if _retryable else None)
 
+    _DELIVERY_EVENT_TYPE = "hermes_reply_part"
+    # Same key the Telegram adapter uses for a send that may or may not be in the chat.
+    _DELIVERY_UNCERTAIN = "delivery_uncertain"
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A timed-out post Slack does not show yet is returned as-is, on the first send and
+        after every retry: no immediate plain-text re-send (it may still land), the delivery
+        ledger's timed redelivery decides later."""
+        raw = result.raw_response
+        return isinstance(raw, dict) and bool(raw.get(self._DELIVERY_UNCERTAIN))
+
+    # Whole budget for the post-timeout lookup (waits + every history call). The lookup only runs
+    # when Slack was slow enough to time out a post, so its own calls may be slow too; without a cap
+    # the 30 s SDK timeout per call could hold the send for minutes.
+    _TIMEOUT_LOOKUP_BUDGET = 20.0
+
+    async def _find_reply_posted_after_timeout(
+        self, chat_id: str, team_id: Optional[str], thread_ts: Optional[str], since: float,
+        delivery_id: str,
+    ) -> Optional[str]:
+        """``_poll_for_posted_reply`` within ``_TIMEOUT_LOOKUP_BUDGET`` seconds; ``None`` (not found,
+        so the delivery ledger redelivers) when the budget runs out."""
+        try:
+            async with asyncio.timeout(self._TIMEOUT_LOOKUP_BUDGET):
+                return await self._poll_for_posted_reply(
+                    chat_id, team_id, thread_ts, since, delivery_id)
+        except TimeoutError:
+            logger.warning("[Slack] Gave up checking whether a timed-out reply was posted after %.0fs",
+                           self._TIMEOUT_LOOKUP_BUDGET)
+            return None
+
+    async def _poll_for_posted_reply(
+        self, chat_id: str, team_id: Optional[str], thread_ts: Optional[str], since: float,
+        delivery_id: str,
+    ) -> Optional[str]:
+        """The ts of this reply when Slack already shows every part of it, else ``None``.
+
+        Each chunk is posted with message metadata ``{delivery_id, part, parts}``; a message counts
+        only when this bot posted it with this ``delivery_id``, and the reply counts only when every
+        part is there, so another post or a partly posted reply is never taken for this one (the text
+        is not compared: Slack rewrites URLs and emoji in history). Checked twice with a short wait,
+        because a post accepted as the client gave up can take a moment to show; a failed lookup is
+        retried at the next check, and the thread is read page by page. ``None`` when both checks
+        come back without every part."""
+        bot_user_id = self._team_bot_user_ids.get(team_id or "") or self._bot_user_id
+        if not bot_user_id:
+            return None
+        oldest = f"{since - 2:.6f}"
+        for delay in (2.0, 5.0):
+            await asyncio.sleep(delay)
+            parts: dict[int, str] = {}
+            total = 0
+            cursor = None
+            try:
+                client = self._get_client(chat_id, team_id=team_id)
+                for _page in range(5):  # a thread page holds up to 100 messages; stop at 500
+                    kwargs = {"channel": chat_id, "oldest": oldest, "inclusive": True, "limit": 100,
+                              "include_all_metadata": True}
+                    if cursor:
+                        kwargs["cursor"] = cursor
+                    if thread_ts:
+                        resp = await client.conversations_replies(ts=thread_ts, **kwargs)
+                    else:
+                        resp = await client.conversations_history(**kwargs)
+                    for msg in (resp.get("messages") or []):
+                        meta = msg.get("metadata") or {}
+                        payload = meta.get("event_payload") or {}
+                        if (msg.get("user") != bot_user_id
+                                or meta.get("event_type") != self._DELIVERY_EVENT_TYPE
+                                or payload.get("delivery_id") != delivery_id):
+                            continue
+                        try:
+                            part, total = int(str(payload.get("part"))), int(str(payload.get("parts")))
+                        except (TypeError, ValueError):
+                            continue
+                        parts.setdefault(part, str(msg.get("ts") or ""))
+                    if total and all(parts.get(i) for i in range(total)):
+                        return parts[total - 1]  # found: a later page failing cannot undo it
+                    cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+                    if not cursor:
+                        break
+            except Exception as lookup_err:
+                # A failed lookup is not "not posted": try again after the next wait.
+                logger.warning("[Slack] Could not check whether a timed-out reply was posted: %s",
+                               lookup_err, exc_info=True)
+                continue
+        return None
+
     async def _post_chunks(
-        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str]
+        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str],
+        delivery_id: Optional[str] = None,
     ) -> Any:
         """``chat.postMessage`` each ``MAX_MESSAGE_LENGTH`` chunk; returns the last response.
         Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
@@ -2241,6 +2350,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 kwargs["thread_ts"] = thread_ts
                 if broadcast and i == 0:
                     kwargs["reply_broadcast"] = True
+            if delivery_id:
+                # Lets a timed-out send find this exact part in history (no text match).
+                kwargs["metadata"] = {"event_type": self._DELIVERY_EVENT_TYPE, "event_payload": {
+                    "delivery_id": delivery_id, "part": i, "parts": len(chunks)}}
             client_fn = lambda: self._get_client(chat_id, team_id=team_id)
             last_result = await self._call_with_block_fallback(
                 client_fn, "chat_postMessage", kwargs, "send")

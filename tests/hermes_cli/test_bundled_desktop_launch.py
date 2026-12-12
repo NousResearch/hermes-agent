@@ -370,6 +370,37 @@ def _store_copy(store: Path, key: str, *, marker: dict | None, stamp: dict | Non
 class TestAppImagePayloadCopy:
     """`hermes desktop` from an AppImage's unpacked payload copy launches that AppImage."""
 
+    def test_missing_marker_never_selects_a_store_executable(self, tmp_path):
+        store = tmp_path / "hermes" / "bundles"
+        _exe(store / "stray-tool")
+        repo = _store_copy(store, "1.0.3-abc", marker=None)
+
+        layout = resolve_bundle_layout(repo)
+
+        assert layout.launcher is None
+        assert layout.app_root == store
+        assert "has no valid complete.json" in (layout.problem or "")
+
+    def test_cmd_gui_reports_a_missing_marker_and_launches_nothing(self, tmp_path, monkeypatch, capsys):
+        data = tmp_path / "Custom Data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data))
+        store = data / "hermes" / "bundles"
+        _exe(store / "stray-tool")
+        repo = _store_copy(store, "1.0.3-abc", marker=None)
+
+        code, builds, launches = TestCmdGuiOnABundle._run(monkeypatch, repo, TestCmdGuiOnABundle._args(skip_build=True))
+
+        assert "has no valid complete.json" in capsys.readouterr().out
+        assert code == 1
+        assert builds == []
+        assert launches == []
+
+    def test_unpacked_app_with_a_store_named_root_still_uses_its_launcher(self, tmp_path):
+        app = tmp_path / "hermes" / "bundles"
+        repo = _payload(app)
+        launcher = _exe(app / "Hermes")
+        assert resolve_bundle_layout(repo).launcher == launcher
+
     def test_launcher_is_the_appimage_named_by_the_copy_marker(self, tmp_path):
         image = _appimage(tmp_path / "Applications" / "Hermes-1.0.3.AppImage")
         store = tmp_path / "bundles"

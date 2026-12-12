@@ -167,15 +167,11 @@ class CredentialPoolSelectionMixin:
     def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
         """The active store's lock, then root's when this profile borrows root's single-use rows."""
         from agent.credential_pool import _pool_owner_lock
-        from agent.credential_pool_plugin import strict_refresh_enabled
         from hermes_cli.auth import _auth_store_lock
         stores = contextlib.ExitStack()
         try:
             stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
-            if (root := self._strict_borrowed_root) is not None:  # ty: ignore[missing-attribute]
-                stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds, target_path=root))
-            elif not strict_refresh_enabled(self.provider):  # ty: ignore[missing-attribute]
-                stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
+            stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
         except BaseException:
             stores.close()
             raise
@@ -209,8 +205,7 @@ class CredentialPoolSelectionMixin:
     def _save_rotation_unlocked(self, entry: PooledCredential, rotated: PooledCredential, *,
                                 clear_status: bool) -> None:
         """Save a POST's rotated pair before the pool lock is back; ``clear_status`` lifts the row's status too."""
-        from agent.credential_pool import _MARK_OK
-        from agent.credential_pool_store import persist_pool_entries
+        from agent.credential_pool import _MARK_OK, persist_pool_entries
         from hermes_cli.auth import _entry_ids, read_credential_pool
         saved = replace(rotated, **_MARK_OK) if clear_status else rotated
         try:
@@ -539,12 +534,6 @@ class CredentialPoolSelectionMixin:
             available = _serving(self._available_entries(model=model)[0], endpoint_url, as_called)
             return self._strategy_pick(available) if available else None
 
-    def choose_for_request(self, *, model: Optional[str] = None) -> Optional[PooledCredential]:
-        """Resolve a live OAuth row without committing the pool pick."""
-        with self._lock, self._store_synced(counters=True):  # ty: ignore[missing-attribute]
-            available, _ = self._available_entries(refresh=True, model=model)  # ty: ignore[missing-attribute]
-            return self._strategy_pick(available) if available else None
-
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
                as_called: AsCalled = None) -> Optional[PooledCredential]:
         """Record a ``choose`` result as used: its request count and the round-robin order move the way
@@ -631,11 +620,6 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
     round-robin move)."""
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from hermes_cli.auth import _POOL_STATUS_FIELDS, _merge_disk_cooldown_state
-    fence = row.get("refresh_fence")
-    if fence is not None and fence != entry.extra.get("refresh_fence"):
-        from agent.credential_pool import PooledCredential
-
-        entry = PooledCredential.from_dict(entry.provider, row)
     updates: dict[str, Any] = {}
     if health:
         merged = _merge_disk_cooldown_state(entry.to_dict(), row, entry.provider)

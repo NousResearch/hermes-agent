@@ -544,9 +544,8 @@ class AIAgent(
     def _current_main_runtime(self) -> dict[str, str]:
         """Return the live main runtime for session-scoped auxiliary routing."""
         return {
-            **{key: getattr(self, key, "") or ""
-               for key in ("model", "provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id")},
-            "credential_id": getattr(self, "_credential_pool_entry_id", "") or "",
+            key: getattr(self, key, "") or ""
+            for key in ("model", "provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id")
         }
 
     _check_compression_model_feasibility = _forward("agent.conversation_compression", "check_compression_model_feasibility")

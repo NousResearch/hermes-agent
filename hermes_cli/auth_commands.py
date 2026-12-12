@@ -680,6 +680,10 @@ def auth_remove_command(args) -> None:
     index, matched, error = pool.resolve_target(target)
     if matched is None or index is None:
         raise SystemExit(f"{error} Provider: {provider}.")
+    if provider == "kilocode" and matched.auth_type == AUTH_TYPE_OAUTH and matched.source == "manual:kilo_uts":
+        if dispatch_plugin_auth("remove", SimpleNamespace(sub=matched.id), provider):
+            return
+        raise SystemExit("Kilo OAuth removal was not handled; no credentials were changed.")
     removed = pool.remove_index(index)
     if removed is None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
@@ -771,7 +775,7 @@ def auth_refresh_command(args) -> None:
         if entry.auth_type != AUTH_TYPE_OAUTH or not strict_refresh_enabled(provider):
             return
         state, _, deadline = refresh_fence_state(entry)
-        if state == "reconnect_required":
+        if state in ("posting", "in_flight", "reconnect_required"):
             raise SystemExit(f"Sign in again with `hermes auth add {provider} --type oauth`.")
         remaining = deadline - time.time()
         if state == "cooldown_until" and remaining > 0:
@@ -823,7 +827,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if auth_mod.uses_single_use_refresh_grants(provider):
+    if provider != "kilocode" and auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
     _print_oauth_heal_notices()

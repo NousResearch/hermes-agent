@@ -186,16 +186,12 @@ def _pool_provider(args: Any) -> str:
     return profile.name if profile is not None else raw
 
 
-def _callback_params(query: str) -> dict[str, Any]:
-    params = parse_qs(query, keep_blank_values=True)
-    callback: dict[str, Any] = {
-        key: next((value for value in params.get(key, ()) if value), None)
-        for key in ("code", "state", "error", "error_description")
-    }
-    issuers = params.get("iss", [])
-    if issuers:
-        callback["iss"] = issuers[0] if len(issuers) == 1 else issuers
-    return callback
+def _callback_params(query: str, *, issuer_bound: bool) -> dict[str, Any]:
+    params = parse_qs(query, keep_blank_values=issuer_bound)
+    if not issuer_bound:
+        return {key: params.get(key, [None])[0] for key in ("code", "state", "error", "error_description")}
+    return {key: values[0] if len(values) == 1 else None
+            for key, values in params.items() if key in ("code", "state", "error", "iss")}
 
 
 def parse_oauth_callback_url(
@@ -218,7 +214,7 @@ def parse_oauth_callback_url(
     if not cleaned:
         return None
     parsed = urlsplit(cleaned)
-    callback = _callback_params(parsed.query)
+    callback = _callback_params(parsed.query, issuer_bound=expected_issuer is not None)
     if expected_issuer is not None:
         _validate_callback_params(
             provider or "oauth", callback, expected_state=expected_state or "",
@@ -262,7 +258,7 @@ def _validate_callback_params(
             retryable=True,
         )
     if error:
-        detail = str(callback.get("error_description") or error)
+        detail = str(callback.get("error_description") or error) if expected_issuer is None else "issuer returned an error"
         raise _err(provider, f"authorization failed: {detail}", "oauth_authorization_denied")
     code = str(callback.get("code") or "").strip()
     if not code:
@@ -289,30 +285,25 @@ def _make_pkce_callback_handler(
                 self.wfile.write(b"Not found.")
                 return
 
-            callback = _callback_params(parsed.query)
-            err_val = callback["error"]
-            status = 200
+            callback = _callback_params(parsed.query, issuer_bound=expected_issuer is not None)
+            err_val, status = callback.get("error"), 200
             with result_lock:
-                if expected_issuer is not None:
-                    try:
-                        _validate_callback_params(
-                            provider, callback, expected_state=expected_state,
-                            expected_issuer=expected_issuer, label=display_name,
-                        )
-                    except OAuthLoginCancelled:
-                        pass
-                    except AuthError as exc:
-                        err_val = "invalid_request"
-                        status = 400
-                        if exc.code in ("oauth_state_mismatch", "oauth_issuer_mismatch"):
-                            callback = None
-                    if result:
-                        err_val = "invalid_request"
-                        status = 400
-                    elif callback is not None:
-                        result.update(callback)
-                else:
+                if expected_issuer is None:
                     result.update(callback)
+                elif result:
+                    err_val, status = "invalid_request", 400
+                else:
+                    try:
+                        _validate_callback_params(provider, callback, expected_state=expected_state,
+                                                  expected_issuer=expected_issuer, label=display_name)
+                    except OAuthLoginCancelled:
+                        result.update(callback)
+                    except AuthError as exc:
+                        err_val, status = "invalid_request", 400
+                        if exc.code == "oauth_authorization_denied":
+                            result.update(callback)
+                    else:
+                        result.update(callback)
 
             from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
 
@@ -604,10 +595,10 @@ class PKCELoopbackSession:
             self._server.serve_forever, name="oauth-pkce-loopback", daemon=True, kwargs={"poll_interval": 0.05})
         thread.start()
         manual_lock, manual, reader_stop = threading.Lock(), {}, threading.Event()
-        if manual_callback_reader is not None:
+        if manual_callback_reader is not None and self.cfg.expected_issuer is None:
             _start_manual_reader(manual_callback_reader, manual_lock, manual, reader_stop)
-        paste = _TerminalPaste() if (
-            allow_stdin_paste and manual_callback_reader is None and _stdin_supports_poll()) else None
+        paste = _TerminalPaste() if (self.cfg.expected_issuer is None
+            and allow_stdin_paste and manual_callback_reader is None and _stdin_supports_poll()) else None
         deadline = time.monotonic() + max(0.05, float(self.cfg.timeout_seconds))
         try:
             while time.monotonic() < deadline:
@@ -684,7 +675,7 @@ def login(
     remote_or_headless = _is_remote_session() or not open_browser or not _can_open_graphical_browser()
     # Only advertise pasting when something will actually read the paste on this host.
     paste_readable = manual_callback_reader is not None or (remote_or_headless and _stdin_supports_poll())
-    allow_paste = bool(cfg.allow_manual_callback_paste and paste_readable)
+    allow_paste = bool(cfg.expected_issuer is None and cfg.allow_manual_callback_paste and paste_readable)
 
     print(f"\nOpen this URL to authorize Hermes with {display_name}:\n  {session.auth_url}\n")
     print(f"Waiting for callback on {session.redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")

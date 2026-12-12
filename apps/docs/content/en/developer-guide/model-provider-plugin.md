@@ -590,18 +590,6 @@ silently doing nothing.
 
 ## Provider-owned auth (`auth_handler`, `refresh_credential`)
 
-For a single-use OAuth grant, set `single_use_refresh_token=True` and opt in to
-`strict_refresh_fence=True` when an ambiguous refresh must never be replayed.
-Hermes durably fences the current generation before it calls `refresh_credential`.
-Return a new `access_token`, a changed `refresh_token`, and `expires_at_ms`.
-Raise `UnspentRefreshToken(retry_after)` only when the issuer guarantees it did not
-spend the submitted refresh token. Hermes persists that cooldown. Any ambiguous
-failure requires the user to sign in again; `hermes auth reset` cannot reopen it.
-
-For a provider that accepts API keys alongside OAuth, `oauth_base_url` binds
-pooled OAuth bearers to the trusted endpoint. `oauth_stripped_headers` names
-headers to remove from OAuth requests without changing API-key requests.
-
 `auth_type` describes *what kind* of credential a provider needs; `auth_handler` is how the plugin
 **acquires** it — its own device-code / OIDC / IdC flow inside the existing `hermes auth` command family
 (model-provider manifests are skipped by the generic command-plugin loader, so `register(ctx)` is not the

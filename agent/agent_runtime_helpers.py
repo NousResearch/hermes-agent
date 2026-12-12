@@ -586,11 +586,6 @@ def recover_with_credential_pool(
         )
         return False, has_retried_429
     api_key_hint, credential_id = _failed_credential_identity(agent, pool)
-    if status_code == 403:
-        from agent.process_bootstrap import bound_oauth_profile
-
-        if bound_oauth_profile(current_provider, api_key_hint, pool):
-            return False, has_retried_429
     effective_reason = classified_reason
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
@@ -696,7 +691,6 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
-    agent.auth_mode = rt.get("auth_mode", "")
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
     agent._client_kwargs = dict(rt["client_kwargs"])
@@ -1462,6 +1456,23 @@ def _profile_for_base_url(base_url: str) -> Any | None:
     return None
 
 
+def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
+    """Defense-in-depth: recovery/restore rebuild from a snapshot without re-running header
+    wiring, and a route whose provider requires its client headers (integration ids) 400s
+    without them. Only ADD missing keys, never override."""
+    from agent.provider_route_hooks import route_answer
+    required = route_answer("client_headers", provider=provider, base_url=str(client_kwargs.get("base_url", "")),
+                            api_key=str(client_kwargs.get("api_key", "") or ""))
+    if not required:
+        return
+    existing = dict(client_kwargs.get("default_headers") or {})
+    existing_lower = {k.lower() for k in existing}
+    for hk, hv in required.items():
+        if hk.lower() not in existing_lower:
+            existing[hk] = hv
+    client_kwargs["default_headers"] = existing
+
+
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
         _to_openai_base_url,
@@ -1480,7 +1491,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
-    profile = None
     try:
         from providers import get_provider_profile
 
@@ -1553,8 +1563,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
     # double-retry inside it (#26293). auxiliary_client keeps its own retry policy.
     client_kwargs.setdefault("max_retries", 0)
-    from agent.process_bootstrap import ensure_route_client_headers
-    ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
+    _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
     # All primary construction and recovery paths must identify Hermes to the official Codex
     # endpoint, including snapshots with custom header overrides.
     from agent.codex_headers import apply_required_codex_headers
@@ -1565,14 +1574,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
-    provider = str(getattr(agent, "provider", "") or "")
-    bound = (profile if profile and profile.oauth_base_url and reason != "switch_model" and getattr(agent, "auth_mode", "") == "oauth"
-             else process_bootstrap.bound_oauth_profile(provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None)))
-    if bound is not None:
-        process_bootstrap.install_bound_oauth_request_policy(client_kwargs.get("http_client"), bound)
-        agent.auth_mode = "oauth"
-    elif profile is not None and profile.oauth_base_url:
-        agent.auth_mode = "api_key"
     client = process_bootstrap.OpenAI(**client_kwargs)
     # Routing proxies name the deployment they served in a response header (#54864).
     from agent.served_model import install_served_model_capture
@@ -1608,7 +1609,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 
 # Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
-    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client", "auth_mode",
+    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,

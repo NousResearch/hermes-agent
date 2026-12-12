@@ -384,13 +384,11 @@ def _cancellable_sleep(seconds: float, cancelled: Optional[Callable[[], bool]]) 
 
 
 def _poll_device_token_generic(
-    post: Callable[[], httpx.Response], *, expires_in: float, poll_interval: int,
+    post: Callable[[], httpx.Response], *, expires_in: int, poll_interval: int,
     validate_success: Callable[[dict[str, Any]], None],
     on_non_json_error: Callable[[httpx.Response], Exception],
     on_error: Callable[[httpx.Response, dict[str, Any]], Exception],
-    on_timeout: Callable[[], Exception], cancelled: Optional[Callable[[], bool]] = None,
-    strict_single_use: bool = False,
-) -> dict[str, Any]:
+    on_timeout: Callable[[], Exception], cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """RFC 8628 device-code polling loop shared by the Nous and xAI flows.
 
     ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 1s (cap 30s).
@@ -400,35 +398,9 @@ def _poll_device_token_generic(
     non-JSON error body, and the deadline become provider-specific exceptions via the supplied
     factories so each caller keeps its exact error contract. *cancelled* is checked before every
     request and during every wait; once it fires the poll raises :class:`DeviceFlowCancelled`.
-    A strict-single-use issuer permits only explicit OAuth pending/slow-down retries;
-    the first poll waits one interval and each slow-down adds five seconds.
     """
-    deadline = time.monotonic() + (expires_in if strict_single_use else max(1, expires_in))
+    deadline = time.monotonic() + max(1, expires_in)
     current_interval = poll_interval
-    if strict_single_use:
-        while (remaining := deadline - time.monotonic()) > 0:
-            _cancellable_sleep(min(current_interval, remaining), cancelled)
-            if cancelled is not None and cancelled():
-                raise DeviceFlowCancelled()
-            if time.monotonic() >= deadline:
-                break
-            response = post()
-            try:
-                payload = response.json()
-            except ValueError as exc:
-                raise on_non_json_error(response) from exc
-            if not isinstance(payload, dict):
-                raise on_non_json_error(response)
-            if response.status_code == 200:
-                validate_success(payload)
-                return payload
-            error = payload.get("error")
-            if response.status_code == 400 and error in ("authorization_pending", "slow_down"):
-                if error == "slow_down":
-                    current_interval += 5
-                continue
-            raise on_error(response, payload)
-        raise on_timeout()
     edge_backoff = 0.0  # kept apart from current_interval so slow_down/pending pacing is untouched
     unavailable = 0  # HTTP status of the latest edge/service failure; 0 once the endpoint answers again
     while time.monotonic() < deadline:

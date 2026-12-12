@@ -171,7 +171,6 @@ class CredentialPoolAdminMixin:
                 )
                 self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
                 self._borrowed_root_ids = set()
-                self._strict_borrowed_root = None
             else:
                 self._persist()
             # Callers print "Added" on return; a row the store did not keep

@@ -313,18 +313,23 @@ def probe_atomic_write(path: str | Path, size: int = 0) -> None:
 
 
 def fsync_directory(path: str | Path, *, strict: bool = False) -> None:
-    """Sync a directory after rename. POSIX errors propagate only in strict mode."""
-    if os.name != "posix":
+    """Sync the rename on POSIX; only strict writes fail on a sync error."""
+    if os.name == "nt":
         return
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
     except OSError:
         if strict:
             raise
+        return
+    try:
+        if strict:
+            os.fsync(fd)
+        else:
+            with suppress(OSError):
+                os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def publish_new_file(temporary: str | Path, path: str | Path) -> bool:
@@ -445,7 +450,11 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
             write(f)
             f.flush()
             os.fsync(f.fileno())
-        replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
+        if strict_fsync:
+            replaced = Path(_publish_path(str(path)))
+            os.replace(tmp_path, replaced)
+        else:
+            replaced = Path(atomic_replace(tmp_path, path))
         _restore_file_metadata(replaced, original_owner, mode)
         if strict_fsync:
             fsync_directory(replaced.parent, strict=True)

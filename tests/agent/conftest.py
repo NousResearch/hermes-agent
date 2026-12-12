@@ -68,8 +68,6 @@ def fake_pool_store(monkeypatch):
     def _read(provider=None):
         return dict(store) if provider is None else list(store.get(provider, []))
 
-    monkeypatch.setattr("hermes_cli.auth.write_credential_pool", _write)
-    monkeypatch.setattr("hermes_cli.auth.read_credential_pool", _read)
     monkeypatch.setattr("agent.credential_pool.write_credential_pool", _write)
     monkeypatch.setattr("agent.credential_pool.read_credential_pool", _read)
     return store

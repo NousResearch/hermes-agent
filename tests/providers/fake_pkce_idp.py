@@ -37,8 +37,7 @@ class FakeIdP:
                 idp.codes[code] = q["code_challenge"][0]
                 state = idp.override_state if idp.override_state is not None else q["state"][0]
                 self.send_response(302)
-                callback = [("code", code), ("state", state), *(("iss", iss) for iss in idp.callback_issuers)]
-                self.send_header("Location", f"{q['redirect_uri'][0]}?{urlencode(callback)}")
+                self.send_header("Location", f"{q['redirect_uri'][0]}?{urlencode({'code': code, 'state': state})}")
                 self.end_headers()
 
             def do_POST(self):
@@ -79,7 +78,6 @@ class FakeIdP:
                 self.wfile.write(data)
 
         self.override_state: str | None = None
-        self.callback_issuers: tuple[str, ...] = ()
         self.granted_scope: str | None = None  # ``scope`` echoed in token responses (None = omitted)
         self.token_answer: tuple[int, dict] | None = None  # (status, JSON) answered to every token POST instead
         self.server = HTTPServer((host, port), Handler)

@@ -853,7 +853,9 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     elif mode == "choose":
         entry = pool.choose(model=model, as_called=as_called, **where)
     elif mode == "prepare":
-        entry = pool.choose_for_request(model=model)
+        with pool._lock:
+            available, _ = pool._available_entries(refresh=True, model=model)
+            entry = pool._strategy_pick(available) if available else None
     else:
         entry = pool.peek(model=model, **where)
     if entry is None:
@@ -906,10 +908,11 @@ class PoolChoice:
         self._endpoint_url = endpoint_url
         return self.picked
 
-    def choose_oauth(self, pool: CredentialPool, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
+    def choose_oauth(self, pool: Optional[CredentialPool], provider: str, model: Optional[str], endpoint_url: str,
+                     *, read_only: bool = False) -> Optional[PoolKey]:
         self.model = model or self.model
         self._endpoint_url = endpoint_url
-        self.picked = choose_pool_key(pool, provider, model=self.model, mode="prepare")
+        self.picked = choose_pool_key(pool, provider, model=self.model, mode="choose" if read_only else "prepare")
         return self.picked
 
     def commit(self) -> None:
@@ -938,24 +941,73 @@ def oauth_credential_pool(
     view._persisted_token_pairs = pool._persisted_token_pairs
     view._store_seen = pool._store_seen
     view._borrowed_root_ids = pool._borrowed_root_ids
-    view._strict_borrowed_root = pool._strict_borrowed_root
     return view
 
 
-def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str = "", has_api_key: bool = False) -> str:
-    """Return 'oauth', 'api_key', or '' (not a provider with endpoint-bound OAuth)."""
+def mixed_auth_selection(provider: str, pool: Optional[CredentialPool], *, base_url: str = "", api_key: Any = "",
+                         has_api_key: bool = False, from_main: bool = False,
+                         model: Optional[str] = None) -> tuple[str, Optional[CredentialPool]]:
+    """One mixed-pool rule for the primary route, auxiliary resolution, and cache lookup."""
     from providers import get_provider_profile
 
     profile = get_provider_profile(provider)
     if not profile or not profile.oauth_base_url:
-        return ""
-    if explicit_base_url and explicit_base_url.rstrip("/") != profile.oauth_base_url:
-        return "api_key"
-    if _cfg_provider(model_cfg) == provider:
-        mode = model_cfg.get("auth_mode")
-        if mode in (AUTH_TYPE_OAUTH, "api_key"):
-            return mode
-    return "api_key" if has_api_key else AUTH_TYPE_OAUTH
+        return "", pool
+    base_url = base_url.rstrip("/")
+    oauth_pool = oauth_credential_pool(pool, AUTH_TYPE_OAUTH)
+    if isinstance(api_key, str) and api_key:
+        row = next((row for row in oauth_pool.entries() if row.access_token == api_key), None) if oauth_pool else None
+        if row is not None:
+            if base_url and base_url != profile.oauth_base_url:
+                return "refuse", None
+            return AUTH_TYPE_OAUTH, oauth_credential_pool(oauth_pool, AUTH_TYPE_OAUTH, credential_id=row.id)
+        stale = getattr(profile, "is_stale_oauth_bearer", None)
+        api_pool = oauth_credential_pool(pool, "api_key")
+        if (callable(stale) and stale(api_key)) or (
+            from_main and base_url == profile.oauth_base_url
+            and not has_api_key and not (api_pool and api_pool.entry_id_for_api_key(api_key))
+        ):
+            return "refuse", None
+        return "api_key", api_pool
+    api_pool = oauth_credential_pool(pool, "api_key")
+    if base_url:
+        if base_url == profile.oauth_base_url and oauth_pool is not None:
+            return AUTH_TYPE_OAUTH, oauth_pool
+        return "api_key", api_pool
+    if has_api_key or (api_pool and api_pool.choose(model=model) is not None):
+        return "api_key", api_pool
+    return AUTH_TYPE_OAUTH, oauth_pool
+
+
+def auxiliary_mixed_auth(provider: str, pool: Optional[CredentialPool], *, base_url: str = "",
+                         api_key: Any = "", from_main: bool = False, model: Optional[str] = None,
+                         creds: Optional[dict[str, Any]] = None) -> tuple[str, Optional[CredentialPool]]:
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    if not profile or not profile.oauth_base_url:
+        return "", pool
+    if creds is None:
+        creds = resolve_api_key_provider_credentials(provider)
+    key = creds.get("api_key")
+    usable_key = key == api_key if api_key else key and not str(creds.get("source", "")).startswith("credential_pool:")
+    return mixed_auth_selection(provider, pool, base_url=base_url or _config_base_url_for_provider(
+        _get_model_config(), provider), api_key=api_key, has_api_key=bool(usable_key), from_main=from_main, model=model)
+
+
+def refresh_bound_aux_oauth(row_id: str, failed_key: str) -> str:
+    pool = oauth_credential_pool(load_pool("kilocode"), AUTH_TYPE_OAUTH, credential_id=row_id)
+    row = pool.try_refresh_matching(credential_id=row_id, api_key_hint=failed_key) if pool else None
+    return row.access_token if row else ""
+
+
+def mixed_auth_cache_stamp(pool: Optional[CredentialPool]) -> tuple:
+    from agent.credential_pool_plugin import refresh_fence_state
+
+    now = time.time()
+    return tuple((row.id, row.expires_at_ms, (row.expires_at_ms or 0) <= now * 1000,
+                  row.last_status, state, generation, now >= deadline)
+                 for row in pool.entries() for state, generation, deadline in (refresh_fence_state(row),)) if pool else ()
 
 
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
@@ -976,22 +1028,20 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
         pool = None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
-    mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url or "")
-    if mode == AUTH_TYPE_OAUTH and (
-        _cfg_provider(model_cfg) != provider or model_cfg.get("auth_mode") != AUTH_TYPE_OAUTH
-    ):
-        api_pool = oauth_credential_pool(pool, "api_key")
-        if api_pool is not None and api_pool.choose() is not None:
-            mode = "api_key"
-    scoped = oauth_credential_pool(pool, mode) if mode else pool
+    base_override = explicit_base_url or _config_base_url_for_provider(model_cfg, provider)
+    mode, scoped = mixed_auth_selection(provider, pool, base_url=base_override or "", model=target_model)
+    if mode == AUTH_TYPE_OAUTH and not base_override:
+        creds = resolve_api_key_provider_credentials(provider)
+        mode, scoped = mixed_auth_selection(provider, pool, model=target_model, has_api_key=bool(
+            creds.get("api_key") and not str(creds.get("source", "")).startswith("credential_pool:")))
     picked = choose_pool_key(scoped, provider, model=target_model)
     if picked is None:
-        if mode == AUTH_TYPE_OAUTH and (
-            (scoped is not None and scoped.entries()) or
-            (_cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") == AUTH_TYPE_OAUTH)
-        ):
-            raise AuthError(f"No usable {provider} OAuth credential. Check `hermes auth status {provider}`.",
-                            provider=provider, code="oauth_unavailable")
+        if mode == AUTH_TYPE_OAUTH:
+            if base_override and resolve_api_key_provider_credentials(provider).get("api_key"):
+                return _explicit_api_key_provider(provider, PROVIDER_REGISTRY[provider], requested_provider,
+                                                  model_cfg, "", base_override, target_model)
+            raise AuthError(f"No usable {provider} credentials. Run `hermes auth add {provider} --type oauth` "
+                            "or configure KILOCODE_API_KEY.", provider=provider, code="oauth_unavailable")
         return None
     pool, entry = picked.pool, picked.entry
     if credential_pool_matches_provider(pool, provider, base_url=_pool_entry_base_url(entry)):
@@ -1095,21 +1145,29 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
-    if not explicit_api_key:
-        if not explicit_base_url:
-            return None
-        mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url)
-        if mode == AUTH_TYPE_OAUTH:
-            picked_oauth = _cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") == AUTH_TYPE_OAUTH
-            if picked_oauth or not resolve_api_key_provider_credentials(provider).get("api_key"):
-                return None
+    if not explicit_api_key and not explicit_base_url:
+        return None
+    from providers import get_provider_profile
+    profile = get_provider_profile(provider)
+    if profile and profile.oauth_base_url:
+        if not explicit_api_key and explicit_base_url == profile.oauth_base_url:
+            return None  # The mixed pool chooses a grant; the API-key rung can still supply a key.
+        if explicit_api_key:
+            mode, _ = mixed_auth_selection(provider, load_pool(provider), base_url=explicit_base_url, api_key=explicit_api_key)
+            if mode != "api_key":
+                raise AuthError("Do not pass a Kilo OAuth bearer as an API key.", provider=provider, code="oauth_unsafe_override")
     resolver = _EXPLICIT_RESOLVERS.get(provider)
     if resolver is not None:
         return resolver(requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
     pconfig = PROVIDER_REGISTRY.get(provider)
     if not (pconfig and pconfig.auth_type == "api_key"):
         return None
-    return _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
+    runtime = _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
+                                        explicit_api_key, explicit_base_url, target_model)
+    if profile and profile.oauth_base_url and not runtime.get("api_key"):
+        raise AuthError(f"Configure KILOCODE_API_KEY to use {provider} with a custom endpoint.",
+                        provider=provider, code="missing_api_key")
+    return runtime
 
 
 # ── OAuth / auth-store providers ───────────────────────────────────────────────────────────

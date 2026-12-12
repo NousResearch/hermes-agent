@@ -108,54 +108,6 @@ def _live_credential_source_serves(base_url: str) -> bool:
     return not live_url or _same_endpoint(live_url, base_url)
 
 
-def _bound_probe_profile(api_key: object):
-    if not isinstance(api_key, str) or not api_key:
-        return None
-    from agent.process_bootstrap import bound_oauth_profile
-    from providers import get_provider_profile, list_providers
-
-    aux = sys.modules.get("agent.auxiliary_client")
-    if aux is not None and aux._runtime_main_value("auth_mode") == "oauth":
-        if api_key == aux._runtime_main_value("api_key"):
-            profile = get_provider_profile(aux._runtime_main_value("provider"))
-            if profile and profile.oauth_base_url:
-                return profile
-    return next((profile for profile in list_providers()
-                 if profile.oauth_base_url and bound_oauth_profile(profile.name, api_key)), None)
-
-
-def models_probe_identity(base_url: str, api_key: object):
-    if not api_key and not _live_credential_source_serves(base_url):
-        managed = _configured_oauth_probe(base_url)
-        if managed is not None:
-            return managed
-    key = probe_api_key(api_key, base_url)
-    profile = _bound_probe_profile(key)
-    return (profile.oauth_base_url, key, profile) if profile else (base_url, key, None)
-
-
-def _configured_oauth_probe(base_url: str):
-    from agent.credential_pool import load_pool
-    from hermes_cli.config import load_config_readonly
-    from hermes_cli.runtime_provider import oauth_credential_pool
-    from providers import get_provider_profile
-
-    cfg = load_config_readonly().get("model")
-    if not isinstance(cfg, dict) or cfg.get("auth_mode") != "oauth":
-        return None
-    provider = cfg.get("provider")
-    profile = get_provider_profile(provider) if isinstance(provider, str) else None
-    if profile is None or profile.oauth_base_url != base_url:
-        return None
-    aux = sys.modules.get("agent.auxiliary_client")
-    pinned = aux._runtime_main_value("credential_id") if (
-        aux and aux._runtime_main_value("provider") == profile.name and aux._runtime_main_value("auth_mode") == "oauth"
-    ) else ""
-    pool = oauth_credential_pool(load_pool(profile.name), "oauth", credential_id=pinned)
-    row = pool.choose() if pool is not None else None
-    return base_url, row.access_token if row is not None else "", profile
-
-
 def probe_api_key(api_key: object, base_url: str) -> object:
     """*api_key* when the caller supplied a credential (a token source included), else the configured
     one, unless a live credential source serves *base_url* (then none: a probe never mints a token)."""
@@ -164,17 +116,30 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
-def probe_headers(api_key: object, base_url: str, *, models_oauth=None) -> dict[str, str]:
+def _is_kilo_oauth(token: str) -> bool:
+    from hermes_cli.auth import read_credential_pool
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("kilocode")
+    if not profile or not profile.oauth_base_url:
+        return False
+    stale = getattr(profile, "is_stale_oauth_bearer", None)
+    if callable(stale) and stale(token):
+        return True
+    return any(isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("access_token") == token
+               for row in read_credential_pool(profile.name))
+
+
+def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
-    token = materialize_probe_api_key(api_key if models_oauth is not None else probe_api_key(api_key, base_url))
+    token = materialize_probe_api_key(probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
-    if models_oauth is not None:
-        excluded = {"authorization", *(name.lower() for name in models_oauth.oauth_stripped_headers)}
-        return {**({"Authorization": f"Bearer {token}"} if token else {}),
-                **{k: v for k, v in headers.items() if k.lower() not in excluded}}
-    if _bound_probe_profile(token) is not None:
+    if token and _is_kilo_oauth(token):
         return {}
-    return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
+    return {**({"Authorization": f"Bearer {token}"} if token else {}), **{
+        name: value for name, value in headers.items()
+        if name.lower() != "authorization" or not _is_kilo_oauth(value.split(maxsplit=1)[-1] if value.strip() else "")
+    }}
 
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:

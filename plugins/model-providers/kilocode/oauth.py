@@ -1,15 +1,18 @@
-"""Kilo UTS public-client OAuth and pooled account lifecycle."""
+"""Kilo UTS public-client OAuth and its bound inference transport."""
 
 from __future__ import annotations
 
+import base64
+import json
 import time
 import uuid
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
-from hermes_cli.auth_constants import AuthError, httpx
 from hermes_cli import auth_device_flow as device
 from hermes_cli import auth_oauth_pkce_plugin as pkce
+from hermes_cli.auth_constants import AuthError, httpx
 
 PROVIDER = "kilocode"
 ISSUER = "https://uts.kiloapps.io"
@@ -17,8 +20,6 @@ CLIENT_ID = f"{ISSUER}/oauth/clients/hermes"
 RESOURCE = "https://ai-gateway.kilo.ai"
 GATEWAY = f"{RESOURCE}/api/v1"
 INFERENCE = "kilo-gateway:inference"
-PROFILE = "kilo-gateway:profile.read"
-SCOPE = f"{INFERENCE} {PROFILE}"
 APPS_URL = f"{ISSUER}/signin/apps"
 SOURCE = "manual:kilo_uts"
 _SIGN_IN = "hermes auth add kilocode --type oauth"
@@ -29,14 +30,6 @@ class Grant:
     access_token: str
     expires_in: int
     refresh_token: str
-    profile_token: str | None
-
-    def token_fields(self) -> dict[str, Any]:
-        return {
-            "access_token": self.access_token,
-            "expires_in": self.expires_in,
-            "refresh_token": self.refresh_token,
-        }
 
 
 def _error(message: str, code: str = "oauth_kilo_request_failed") -> AuthError:
@@ -46,19 +39,18 @@ def _error(message: str, code: str = "oauth_kilo_request_failed") -> AuthError:
 def _client() -> httpx.Client:
     from hermes_cli.auth import _default_verify
 
-    return httpx.Client(follow_redirects=False, verify=_default_verify(), timeout=12.0)
+    return httpx.Client(follow_redirects=False, trust_env=False, verify=_default_verify(), timeout=12.0)
 
 
 def _post_form(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
-    return client.post(f"{ISSUER}{path}", data={**fields, "client_id": CLIENT_ID},
-                       headers={"Accept": "application/json"})
+    return client.post(f"{ISSUER}{path}", data={**fields, "client_id": CLIENT_ID}, headers={"Accept": "application/json"})
 
 
 def _post(client: httpx.Client, path: str, fields: dict[str, str]) -> httpx.Response:
     try:
         return _post_form(client, path, fields)
-    except httpx.HTTPError as exc:
-        raise _error(f"Kilo sign-in endpoint did not respond. Start again with `{_SIGN_IN}`.") from exc
+    except httpx.HTTPError:
+        raise _error(f"Kilo sign-in endpoint did not respond. Start again with `{_SIGN_IN}`.") from None
 
 
 def _json(response: httpx.Response) -> dict[str, Any]:
@@ -72,8 +64,8 @@ def _json(response: httpx.Response) -> dict[str, Any]:
 
 
 def _positive_seconds(value: Any) -> int:
-    if type(value) is not int or not 0 < value <= 2**31 - 1:
-        raise _error("Kilo returned an invalid token or device lifetime.", "oauth_kilo_invalid_response")
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= 2**31 - 1:
+        raise _error("Kilo returned an invalid credential lifetime.", "oauth_kilo_invalid_response")
     return value
 
 
@@ -83,34 +75,18 @@ def _token(value: Any) -> str:
     return value
 
 
-def _issued_for(payload: list, scope: str) -> dict[str, Any] | None:
-    matches = [item for item in payload if isinstance(item, dict) and item.get("scope") == scope
-               and item.get("audience") == "kilo-gateway"]
-    if len(matches) == 1 and matches[0].get("token_type") == "Bearer":
-        return matches[0]
-    return None
-
-
 def _grant(payload: dict[str, Any], *, previous_refresh: str | None = None) -> Grant:
     issued = payload.get("issued_tokens")
-    if not isinstance(issued, list) or not (inference := _issued_for(issued, INFERENCE)):
+    matches = [item for item in issued if isinstance(item, dict) and item.get("scope") == INFERENCE
+               and item.get("audience") == "kilo-gateway"] if isinstance(issued, list) else []
+    if len(matches) != 1 or matches[0].get("token_type") != "Bearer":
         raise _error("Kilo did not return a unique inference bearer.", "oauth_kilo_invalid_response")
     refresh = _token(payload.get("refresh_token"))
     if refresh == previous_refresh:
         raise _error("Kilo returned an unrotated refresh token.", "oauth_kilo_invalid_response")
     _positive_seconds(payload.get("refresh_token_expires_in"))
-    inference_token = _token(inference.get("access_token"))
-    ttl = _positive_seconds(inference.get("expires_in"))
-    profile_token = None
-    if profile := _issued_for(issued, PROFILE):
-        try:
-            _positive_seconds(profile.get("expires_in"))
-            candidate = _token(profile.get("access_token"))
-            if candidate != inference_token:
-                profile_token = candidate
-        except AuthError:
-            pass  # Profile data is optional; inference remains usable.
-    return Grant(inference_token, ttl, refresh, profile_token)
+    bearer = matches[0]
+    return Grant(_token(bearer.get("access_token")), _positive_seconds(bearer.get("expires_in")), refresh)
 
 
 def _grant_error(response: httpx.Response, payload: dict[str, Any]) -> AuthError:
@@ -120,32 +96,27 @@ def _grant_error(response: httpx.Response, payload: dict[str, Any]) -> AuthError
 
 
 def _browser_login(client: httpx.Client, args: Any) -> Grant:
-    result: Grant | None = None
-
     def exchange(form: dict[str, str]) -> dict[str, Any]:
-        nonlocal result
         response = _post(client, "/token", form)
         payload = _json(response)
         if response.status_code != 200:
             raise _grant_error(response, payload)
-        result = _grant(payload)
-        return result.token_fields()
+        grant = _grant(payload)
+        return {"access_token": grant.access_token, "refresh_token": grant.refresh_token, "expires_in": grant.expires_in}
 
     timeout = getattr(args, "timeout", None)
     cfg = pkce.OAuthPKCEConfig(
         client_id=CLIENT_ID, authorize_url=f"{ISSUER}/authorize", token_url=f"{ISSUER}/token",
-        scopes=(INFERENCE, PROFILE), extra_authorize_params={"resource": RESOURCE}, label="Kilo",
+        scopes=(INFERENCE,), extra_authorize_params={"resource": RESOURCE}, label="Kilo",
         expected_issuer=ISSUER, allow_manual_callback_paste=False, token_request=exchange,
         timeout_seconds=timeout if timeout and timeout > 0 else pkce.DEFAULT_OAUTH_TIMEOUT_SECONDS,
     )
-    pkce.login(PROVIDER, cfg, force_consent=bool(getattr(args, "force_consent", False)))
-    if result is None:
-        raise _error("Kilo did not issue credentials.")
-    return result
+    fields = pkce.login(PROVIDER, cfg, force_consent=bool(getattr(args, "force_consent", False)))
+    return Grant(fields["access_token"], fields["expires_in"], fields["refresh_token"])
 
 
 def _device_login(client: httpx.Client, *, timeout: float | None = None) -> Grant:
-    response = _post(client, "/device_authorization", {"scope": SCOPE, "resource": RESOURCE})
+    response = _post(client, "/device_authorization", {"scope": INFERENCE, "resource": RESOURCE})
     payload = _json(response)
     if response.status_code != 200:
         raise _grant_error(response, payload)
@@ -156,51 +127,31 @@ def _device_login(client: httpx.Client, *, timeout: float | None = None) -> Gran
     user_code = _token(payload.get("user_code"))
     expires_in = _positive_seconds(payload.get("expires_in"))
     interval = _positive_seconds(payload.get("interval", 5))
-    print(f"\nOpen {verify_url} and type this code: {user_code}\n"
-          "Typing the code works without the link-only passkey step-up.\n"
-          "Waiting for approval (Ctrl+C to cancel)…")
-    if timeout and timeout > 0:
-        expires_in = min(expires_in, timeout)
-    result = device._poll_device_token_generic(
-        lambda: _post(client, "/token", {"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                                         "device_code": device_code}),
-        expires_in=expires_in, poll_interval=interval, strict_single_use=True,
-        validate_success=lambda _: None, on_error=_grant_error,
-        on_non_json_error=lambda _: _error("Kilo did not return a valid device token response."),
-        on_timeout=lambda: _error(f"The Kilo device code expired. Start again with `{_SIGN_IN}`."),
-    )
-    return _grant(result)
-
-
-def _display(value: Any) -> str:
-    return " ".join("".join(c for c in value if c.isprintable()).split())[:100] if isinstance(value, str) else ""
-
-
-def _profile_label(client: httpx.Client, bearer: str | None) -> tuple[str, str | None]:
-    if bearer:
-        try:
-            response = client.get(f"{GATEWAY}/profile", headers={"Authorization": f"Bearer {bearer}"})
-            if response.status_code == 200:
-                payload = _json(response)
-                account = payload.get("account")
-                org = payload.get("organization")
-                if isinstance(account, dict) and "organization" in payload:
-                    account_id = account.get("id")
-                    name = _display(account.get("name")) or _display(account.get("email"))
-                    org_name = "Personal" if org is None else _display(org.get("name")) if isinstance(org, dict) else ""
-                    if name and org_name:
-                        return f"{name} ({org_name})", account_id if isinstance(account_id, str) else None
-        except (httpx.HTTPError, AuthError):
-            pass
-    print("Kilo profile details were unavailable; the sign-in still works.")
-    return "Kilo account", None
+    print(f"\nOpen {verify_url} and type this code: {user_code}\nWaiting for approval (Ctrl+C to cancel)…")
+    deadline = time.monotonic() + (min(expires_in, timeout) if timeout and timeout > 0 else expires_in)
+    while (now := time.monotonic()) < deadline:
+        time.sleep(min(interval, deadline - now))
+        if time.monotonic() >= deadline:
+            break
+        response = _post(client, "/token", {"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                                            "device_code": device_code})
+        payload = _json(response)
+        if response.status_code == 200:
+            return _grant(payload)
+        if response.status_code != 400 or payload.get("error") not in ("authorization_pending", "slow_down"):
+            raise _grant_error(response, payload)
+        if payload["error"] == "slow_down":
+            interval += 5
+    raise _error(f"The Kilo device code expired. Start again with `{_SIGN_IN}`.")
 
 
 def sign_in(args: Any):
     from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
-    from agent.credential_pool_plugin import REFRESH_FENCE
-    from hermes_cli.auth import mark_provider_active_if_unset
+    from agent.credential_pool_plugin import REFRESH_FENCE, owns_oauth_store
+    from hermes_cli import auth
 
+    if not owns_oauth_store():
+        raise _error("Use a separate auth.json for this profile before signing in to Kilo.")
     try:
         with _client() as client:
             if getattr(args, "no_browser", False) or device._is_remote_session() or not device._can_open_graphical_browser():
@@ -212,25 +163,26 @@ def sign_in(args: Any):
                     if exc.code != "oauth_callback_bind_failed":
                         raise
                     grant = _device_login(client, timeout=getattr(args, "timeout", None))
-            issued_at = time.time()
-            label, sub = _profile_label(client, grant.profile_token)
     except pkce.OAuthLoginCancelled:
         print("Kilo sign-in canceled. Existing credentials were kept unchanged.")
         return None
     except KeyboardInterrupt:
         print("\nKilo sign-in canceled. Existing credentials were kept unchanged.")
         raise SystemExit(130) from None
-    entry = load_pool(PROVIDER).add_entry(PooledCredential(
-        provider=PROVIDER, id=uuid.uuid4().hex[:12], label=_display(getattr(args, "label", None)) or label,
-        auth_type=AUTH_TYPE_OAUTH, priority=0, source=SOURCE, base_url=GATEWAY,
-        access_token=grant.access_token, refresh_token=grant.refresh_token,
-        expires_at_ms=int((issued_at + grant.expires_in) * 1000),
-        extra={REFRESH_FENCE: {"state": "ready", "generation": 0}, "kilo_account_id": sub},
-    ))
-    mark_provider_active_if_unset(PROVIDER)
-    priority = getattr(args, "priority", None)
-    if priority is not None:
-        load_pool(PROVIDER).move_entry(entry.id, int(priority))
+    with auth._auth_store_lock():
+        if not owns_oauth_store():
+            raise _error("Use a separate auth.json for this profile before signing in to Kilo.")
+        pool = load_pool(PROVIDER)
+        entry = pool.add_entry(PooledCredential(
+            provider=PROVIDER, id=uuid.uuid4().hex[:12], label=getattr(args, "label", None) or "Kilo account",
+            auth_type=AUTH_TYPE_OAUTH, priority=0, source=SOURCE, base_url=GATEWAY,
+            access_token=grant.access_token, refresh_token=grant.refresh_token,
+            expires_at_ms=int((time.time() + grant.expires_in) * 1000),
+            extra={REFRESH_FENCE: {"state": "ready", "generation": 0}},
+        ))
+        auth.mark_provider_active_if_unset(PROVIDER)
+        if (priority := getattr(args, "priority", None)) is not None:
+            pool.move_entry(entry.id, priority)
     print(f"Signed in to Kilo as {entry.label} (credential {entry.id}).")
     return entry
 
@@ -248,39 +200,37 @@ def refresh_credential(entry) -> dict[str, Any]:
             raise UnspentRefreshToken(5) from exc
         payload = _json(response)
     if response.status_code == 429 and payload.get("error") == "temporarily_unavailable":
-        retry_after = parse_retry_after_seconds(response.headers)
-        raise UnspentRefreshToken(30 if retry_after is None else retry_after)
+        delay = parse_retry_after_seconds(response.headers)
+        raise UnspentRefreshToken(max(1, delay) if delay is not None else 30)
     if response.status_code != 200:
         raise _grant_error(response, payload)
     grant = _grant(payload, previous_refresh=previous)
-    return {
-        "access_token": grant.access_token, "refresh_token": grant.refresh_token,
-        "expires_at_ms": int((time.time() + grant.expires_in) * 1000), "last_refresh": _utc_now_z(),
-    }
+    return {"access_token": grant.access_token, "refresh_token": grant.refresh_token,
+            "expires_at_ms": int((time.time() + grant.expires_in) * 1000), "last_refresh": _utc_now_z()}
 
 
 def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> dict[str, Any]:
+    from agent.credential_pool_plugin import owns_oauth_store
     from hermes_cli import auth
 
-    # The active store only. A named profile can use (and refresh) the root grant,
-    # but it never owns its removal or revocation.
     with auth._auth_store_lock(timeout_seconds=20):
+        if not owns_oauth_store():
+            return {"removed": 0, "revoked": None}
         store = auth._load_auth_store()
         pools = auth._store_section(store, "credential_pool")
         rows = pools.get(PROVIDER, [])
-        if not isinstance(rows, list):
-            rows = []
         matches = [row for row in rows if isinstance(row, dict) and row.get("source") == SOURCE
-                   and row.get("auth_type") == "oauth"]
+                   and row.get("auth_type") == "oauth"] if isinstance(rows, list) else []
         if sub:
             labels = [row for row in matches if row.get("label") == sub]
             matches = ([row for row in matches if row.get("id") == sub]
-                       or [row for row in matches if row.get("kilo_account_id") == sub]
-                       or (labels if len(labels) == 1 else []))
+                       or (labels if mode != "remove" and len(labels) == 1 else []))
         if not matches:
             return {"removed": 0, "revoked": None}
         pools[PROVIDER] = [row for row in rows if row not in matches]
         auth._save_auth_store(store, strict_fsync=True)
+    if mode == "sign_out":
+        return {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": None}
     revoked = True
     try:
         with _client() as client:
@@ -299,14 +249,6 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
     return outcome
 
 
-def classify_api_error(error: Exception, *, status_code: int | None, **_: Any) -> dict[str, Any] | None:
-    request = getattr(error, "request", None)
-    if status_code == 403 and getattr(request, "extensions", {}).get("hermes_bound_oauth") == PROVIDER:
-        return {"reason": "auth_permanent", "retryable": False, "should_rotate_credential": False,
-                "should_fallback": False}
-    return None
-
-
 def auth_handler(action: str, args: Any) -> bool:
     if action == "add" and getattr(args, "auth_type", None) == "oauth":
         if getattr(args, "api_key", None):
@@ -314,34 +256,115 @@ def auth_handler(action: str, args: Any) -> bool:
             return False
         sign_in(args)
         return True
-    if action in ("logout", "disconnect"):
+    if action in ("remove", "logout", "disconnect"):
         sub = (getattr(args, "sub", "") or "").strip()
-        result = disconnect_account(sub=sub or None)
+        result = disconnect_account(mode=action, sub=sub or None)
         if not result["removed"]:
             if sub:
-                raise SystemExit("No owned Kilo OAuth credential matches --sub; nothing was changed.")
+                raise SystemExit("No matching owned Kilo OAuth credential; nothing was changed.")
             print("No owned Kilo OAuth sign-in to remove. API keys were kept.")
         elif result["revoked"]:
-            print(f"Logged out of Kilo ({result['removed']} OAuth credential(s) removed and revoked).")
+            print(f"Removed {result['removed']} Kilo OAuth credential(s); Kilo acknowledged the revocation request.")
         else:
             print(result["message"])
         return True
-    if action == "status":
-        from agent.credential_pool import load_pool
-        from agent.credential_pool_plugin import refresh_fence_state
-
-        rows = [row for row in load_pool(PROVIDER).entries() if row.source == SOURCE]
-        if not rows:
-            return False  # keep existing API-key status
-        print("kilocode: OAuth credentials")
-        for row in rows:
-            state, _, deadline = refresh_fence_state(row)
-            if state in ("in_flight", "reconnect_required"):
-                note = f"reconnect required (`{_SIGN_IN}`)"
-            elif state == "cooldown_until" and deadline > time.time():
-                note = f"refresh available in {int(deadline - time.time()) + 1}s"
-            else:
-                note = "logged in" if (row.expires_at_ms or 0) > time.time() * 1000 else "needs refresh"
-            print(f"  {row.label} [{row.id}]: {note}")
-        return True
     return False
+
+
+def oauth_bearer_claims(token: str) -> bool:
+    """Recognize a stale Kilo JWT only to reject a send; these claims are not verified."""
+    parts = token.split(".", 3)
+    if len(parts) != 3 or len(parts[1]) > 8192:
+        return False
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, RecursionError):
+        return False
+    audience = payload.get("aud") if isinstance(payload, dict) and payload.get("iss") == ISSUER else None
+    return audience in ("kilo-gateway", RESOURCE) or (
+        isinstance(audience, list) and any(value in ("kilo-gateway", RESOURCE) for value in audience)
+    )
+
+
+def classify_api_error(error: Exception, *, status_code: int | None, **_: Any) -> dict[str, Any] | None:
+    request = getattr(error, "request", None)
+    if status_code == 403 and getattr(request, "extensions", {}).get("hermes_bound_oauth"):
+        return {"reason": "auth_permanent", "retryable": False, "should_rotate_credential": False,
+                "should_fallback": False}
+    return None
+
+
+def _gateway_http(bearer: str, row_id: str, *, async_mode: bool = False) -> Any:
+    from hermes_cli.auth import _default_verify
+
+    target = httpx.URL(GATEWAY)
+
+    def guard(request: httpx.Request) -> None:
+        url = request.url
+        if (url.scheme, url.host, url.port) != (target.scheme, target.host, target.port) or url.userinfo or not (
+            url.path == target.path or url.path.startswith(target.path + "/")
+        ) or any(part in (".", "..") for part in url.path.split("/")):
+            raise RuntimeError("Refusing to send a Kilo OAuth bearer outside its gateway.")
+        request.headers["Host"] = target.host
+        request.headers["Authorization"] = f"Bearer {bearer}"
+        request.headers.pop("X-KiloCode-OrganizationId", None)
+        request.extensions["hermes_bound_oauth"] = row_id
+
+    def refuse_redirect(response: httpx.Response) -> None:
+        if response.has_redirect_location:
+            raise RuntimeError("Kilo OAuth inference does not follow redirects.")
+
+    async def aguard(request: httpx.Request) -> None:
+        guard(request)
+
+    async def arefuse_redirect(response: httpx.Response) -> None:
+        refuse_redirect(response)
+
+    kwargs = {"trust_env": False, "follow_redirects": False, "verify": _default_verify()}
+    if async_mode:
+        return httpx.AsyncClient(**kwargs, event_hooks={"request": [aguard], "response": [arefuse_redirect]})
+    return httpx.Client(**kwargs, event_hooks={"request": [guard], "response": [refuse_redirect]})
+
+
+@cache
+def _gateway_client_type():
+    from openai import AsyncOpenAI, OpenAI
+
+    class GatewayClient(OpenAI):
+        HERMES_KILO_OAUTH = True
+
+        @staticmethod
+        def HERMES_ASYNC_CLIENT(sync_client):
+            from agent.auxiliary_async_rebuild import configured_default_headers
+            return AsyncOpenAI(
+                api_key=sync_client.api_key, base_url=GATEWAY, timeout=sync_client.timeout,
+                max_retries=0, default_headers=configured_default_headers(sync_client),
+                http_client=_gateway_http(sync_client.api_key, sync_client.kilo_row_id, async_mode=True),
+            )
+
+    return GatewayClient
+
+
+def create_client(*, api_key: Any = "", base_url: str = "", **kwargs: Any) -> Any:
+    from agent.credential_pool_plugin import refresh_fence_state
+    from agent.credential_pool import PooledCredential
+    from hermes_cli.auth import read_credential_pool
+
+    if not isinstance(api_key, str) or not api_key:
+        return None
+    row = next((row for row in read_credential_pool(PROVIDER) if isinstance(row, dict) and row.get("source") == SOURCE
+                and row.get("auth_type") == "oauth" and row.get("access_token") == api_key), None)
+    if row is None:
+        if oauth_bearer_claims(api_key):
+            raise RuntimeError(f"Stale Kilo OAuth bearer. Resolve the saved sign-in again or run `{_SIGN_IN}`.")
+        return None
+    credential = PooledCredential.from_dict(PROVIDER, row)
+    if base_url.rstrip("/") != GATEWAY or refresh_fence_state(credential)[0] not in ("ready", "cooldown_until") or (
+        credential.last_status == "dead" or (credential.expires_at_ms or 0) <= time.time() * 1000
+    ):
+        raise RuntimeError("Refusing an unavailable or incorrectly routed Kilo OAuth credential.")
+    kwargs.pop("http_client", None)
+    kwargs["max_retries"] = 0
+    client = _gateway_client_type()(api_key=api_key, base_url=GATEWAY, http_client=_gateway_http(api_key, credential.id), **kwargs)
+    client.kilo_row_id = credential.id
+    return client

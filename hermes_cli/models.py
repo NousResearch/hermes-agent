@@ -1927,9 +1927,12 @@ def _credential_fingerprint(provider: str) -> str:
             _mtime_part(path, path)
     else:
         try:
+            from hermes_cli.auth import auth_store_credential_view
             from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
+            # The pool rewrites auth.json on every request it serves; only its credentials key the catalog.
+            auth_view = auth_store_credential_view(get_hermes_home() / "auth.json")
+            parts.append("auth.json@" + json.dumps(auth_view, sort_keys=True, default=str))
+            _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         except Exception:
             pass
         from providers import list_providers

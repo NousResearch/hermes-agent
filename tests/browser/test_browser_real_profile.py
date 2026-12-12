@@ -1239,3 +1239,103 @@ def test_a_configured_disable_features_switch_keeps_the_real_profile_keychain_fi
     assert set(features[0].split("=", 1)[1].split(",")) == {
         "Translate", "KeychainKeyProviderUserDataDirProtection", "AutofillServerCommunication"}
     assert argv[-1] == "about:blank"
+
+
+def _capture_real_profile_launch(tmp_path, monkeypatch, systemctl_stdout: str, returncode: int = 0):
+    """Run ``real_profile_cdp`` with the launcher stubbed and return what the launch env carried."""
+    copy_dir = tmp_path / "copy"
+    (copy_dir / "Default").mkdir(parents=True)
+    records = tmp_path / "records"
+    records.mkdir()
+    monkeypatch.setattr(launcher, "_records_dir", lambda _home: records)
+    monkeypatch.setattr(launcher, "_start_time", lambda pid: None)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr(bs, "ensure_screen_for_headed_chromium", lambda: None)
+    captured = {}
+
+    class FakeChrome:
+        pid = 2147483000
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_spawn(argv, env, user_data_dir):
+        captured["env"] = env
+        (copy_dir / "DevToolsActivePort").write_text("41000\n/devtools/browser/x\n", encoding="utf-8")
+        return FakeChrome()
+
+    def fake_systemctl(argv, **kwargs):
+        assert argv[:3] == ["systemctl", "--user", "show-environment"]
+        return SimpleNamespace(returncode=returncode, stdout=systemctl_stdout, stderr="")
+
+    monkeypatch.setattr(rp.subprocess, "run", fake_systemctl)
+    with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+         patch("hermes_cli.browser_connect.detect_default_chromium", return_value="brave"), \
+         patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
+         patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(str(copy_dir), None)), \
+         patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/brave"), \
+         patch.object(launcher, "_spawn", side_effect=fake_spawn), \
+         patch.object(bs_cloud, "is_headed_mode", return_value=False):
+        cdp, err = rp.real_profile_cdp()
+    return cdp, err, captured.get("env", {})
+
+
+class TestDesktopSessionMarkers:
+    """The copy-browser must resolve the SAME OS keyring backend as the live profile.
+
+    Chromium picks its Linux password store from the desktop identity; launched without it (Hermes under
+    a systemd user unit, a gateway started from a headless shell, a cron job) it resolves a different key,
+    cannot decrypt the mirrored cookies and DELETES them at startup (#141241)."""
+
+    def test_login_session_markers_reach_the_copy_launch(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+        session = ("XDG_CURRENT_DESKTOP=KDE\nKDE_SESSION_VERSION=6\nXDG_SESSION_TYPE=wayland\n"
+                   "XDG_SESSION_DESKTOP=KDE\nPATH=/usr/bin\n")
+        cdp, err, env = _capture_real_profile_launch(tmp_path, monkeypatch, session)
+        assert err is None and cdp
+        # KDE_SESSION_VERSION is the marker that separates kwallet5 from kwallet6: without it the copy
+        # resolves another key and the whole jar is purged.
+        assert env["XDG_CURRENT_DESKTOP"] == "KDE"
+        assert env["KDE_SESSION_VERSION"] == "6"
+        assert env["XDG_SESSION_TYPE"] == "wayland"
+        assert env.get("PATH") != "/usr/bin"  # only the desktop markers are adopted
+
+    def test_a_desktop_started_hermes_keeps_its_own_markers(self, tmp_path, monkeypatch):
+        """Nothing is asked and nothing is overridden: the launch already inherits the real values."""
+        monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+        calls = []
+        monkeypatch.setattr(rp.subprocess, "run", lambda *a, **kw: calls.append(a))
+        assert rp.desktop_session_env() == {}
+        assert calls == []
+        cdp, err, env = _capture_real_profile_launch(
+            tmp_path, monkeypatch, "XDG_CURRENT_DESKTOP=KDE\nKDE_SESSION_VERSION=6\n")
+        assert err is None and cdp
+        assert env["XDG_CURRENT_DESKTOP"] == "GNOME"
+        assert "KDE_SESSION_VERSION" not in env
+
+    def test_no_markers_when_the_session_has_no_desktop(self, monkeypatch):
+        """A TTY/SSH session or a failed systemd call adds nothing: a guessed marker is as wrong as none."""
+        monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+        monkeypatch.setattr(rp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+            returncode=1, stdout="", stderr="Failed to connect to bus"))
+        assert rp.desktop_session_env() == {}
+        monkeypatch.setattr(rp.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+            returncode=0, stdout="XDG_RUNTIME_DIR=/run/user/1000\n", stderr=""))
+        assert rp.desktop_session_env() == {}
+
+    def test_a_missing_systemctl_adds_nothing(self, monkeypatch):
+        monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+
+        def no_systemctl(*_a, **_kw):
+            raise FileNotFoundError("systemctl")
+
+        monkeypatch.setattr(rp.subprocess, "run", no_systemctl)
+        assert rp.desktop_session_env() == {}
+
+    def test_other_platforms_are_untouched(self, monkeypatch):
+        monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+        monkeypatch.setattr(rp.sys, "platform", "darwin")
+        assert rp.desktop_session_env() == {}

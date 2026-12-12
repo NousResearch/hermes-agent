@@ -794,6 +794,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                 !lib.hasInfix "/var/lib/hermes/.hermes/SOUL.md" activation
               ) "hermesHomeFiles must install into HERMES_HOME"
               ++ lib.optional (
+                !lib.hasInfix "chown -h hermes:hermes /var/lib/hermes/.hermes/config.yaml" activation
+              ) "a merged config.yaml must belong to the Hermes service user"
+              ++ lib.optional (
                 containerModeEtc == null
                 || containerModeEtc.mode != "0644"
                 || containerModeEtc.user != "+0"

@@ -6,6 +6,8 @@
  *
  *   - LISTING: `GET /api/cloud/machines` on the local gateway, cached and fetched at most
  *     once per 60 s (a token confirmation that misses the machine may re-list once sooner);
+ *     a gateway that answers 404 (an older runtime without the route) is not asked again
+ *     until the local gateway is another one (restarted, updated, new endpoint);
  *   - BEARER: a row with `cloudAccountId` + `cloudMachineId` gets its machine pass from
  *     `POST /api/cloud/agents/{machineId}/token?account=<accountId>`, but only while that
  *     account's listing names the machine at the row's URL (the audience comes from the
@@ -50,6 +52,9 @@ export interface CloudRowIds {
 export interface GatewayCloudMachinesDeps {
   /** The local gateway's REST, or null when Desktop would have to spawn a backend to ask. */
   localGateway: () => LocalGatewayCall | null
+  /** Which local gateway is running (endpoint instance, origin, booted commit), without starting
+   *  one; null when unknown. A listing route that answered 404 is asked again once this changes. */
+  localGatewayInstance?: () => Promise<null | string>
   /** The local gateway, started if it is not running: only a pass a Cloud row's dial needs asks for
    *  it (a remote-primary desktop whose primary is a gateway-saved Cloud machine); never a listing. */
   startLocalGateway?: () => LocalGatewayCall
@@ -160,6 +165,21 @@ export function parseListing(body: any, fetchedAt = 0): Listing {
   return { accounts, fetchedAt }
 }
 
+/** A local gateway descriptor's instance for `localGatewayInstance`: a restart, an update or another
+ *  endpoint changes it. */
+export function gatewayInstanceKey(
+  connection: null | {
+    baseUrl?: string
+    gatewayEndpoint?: { code_sha?: null | string; instance_id?: string }
+  }
+): null | string {
+  const endpoint = connection?.gatewayEndpoint
+
+  return connection
+    ? JSON.stringify([connection.baseUrl ?? '', endpoint?.instance_id ?? '', endpoint?.code_sha ?? ''])
+    : null
+}
+
 const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
 
 /** Portal lifecycles a dial cannot wake (asleep machines list RUNNING + isSleeping). */
@@ -170,6 +190,8 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
+  /** The gateway instance whose listing route answered 404; undefined while none has. */
+  let routeMissingOn: null | string | undefined
   /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
 
@@ -177,7 +199,15 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     attemptedAt = now()
     flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
       .then(body => (listing = parseListing(body, now())))
-      .catch(error => {
+      .catch(async error => {
+        // A missing capability, not a transient failure: retrying cannot make an older runtime grow it.
+        if (readStatusCode(error) === 404) {
+          routeMissingOn = (await deps.localGatewayInstance?.()) ?? null
+          deps.log?.('[cloud] local gateway has no machine listing (an older runtime); not asking it again')
+
+          return listing
+        }
+
         deps.log?.(
           `[cloud] local gateway machine listing failed: ${error instanceof Error ? error.message : String(error)}`
         )
@@ -195,7 +225,19 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return null
     }
 
-    return now() - attemptedAt < maxAgeMs ? (flight ?? listing) : relist(call)
+    if (now() - attemptedAt < maxAgeMs) {
+      return flight ?? listing
+    }
+
+    if (routeMissingOn !== undefined) {
+      if (((await deps.localGatewayInstance?.()) ?? null) === routeMissingOn) {
+        return listing
+      }
+
+      routeMissingOn = undefined
+    }
+
+    return relist(call)
   }
 
   const sameUrl = (a: null | string, b: string) => a !== null && deps.normalizeBaseUrl(a) === deps.normalizeBaseUrl(b)

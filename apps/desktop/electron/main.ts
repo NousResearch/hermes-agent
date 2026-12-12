@@ -7450,12 +7450,11 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 //     the existing bearer transport (REST + ws-ticket) is reused as-is.
 // No embedded window and no partition cookies are involved for cloud.
 
-// Hermes Cloud (hermes-cloud-runtime.ts): the desktop portal session shares the encrypted
-// native token store (and its keychain-optional policy) with gateway tokens; rows the local
-// gateway saved for its Nous accounts mint through that gateway, which is never spawned
-// just to list (null); a Cloud row's own dial starts it (startLocalGateway), even on a remote primary.
-const localGatewayCall = async (requestPath, request) =>
-  fetchJsonForBackend(await ensureRegistryBackend(LOCAL_CONNECTION_ID, 'default', '', { authHost: true }), requestPath, request)
+// Hermes Cloud (hermes-cloud-runtime.ts): the portal session shares the encrypted native token store (and its
+// keychain-optional policy) with gateway tokens; rows the local gateway saved mint through it, never spawned just to
+// list (null) or to name it (passive); a Cloud row's own dial starts it (startLocalGateway), even on a remote primary.
+const localGatewayDescriptor = (passive = false) => ensureRegistryBackend(LOCAL_CONNECTION_ID, 'default', '', { authHost: true, passive })
+const localGatewayCall = async (requestPath, request) => fetchJsonForBackend(await localGatewayDescriptor(), requestPath, request)
 const hermesCloud = createHermesCloudRuntime({
   userDataDir: () => app.getPath('userData'),
   portalBaseUrl: resolvePortalBaseUrl,
@@ -7473,6 +7472,7 @@ const hermesCloud = createHermesCloudRuntime({
   openExternal: url => shell.openExternal(url),
   localGateway: () =>
     shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), LOCAL_CONNECTION_ID) ? null : localGatewayCall,
+  localGatewayDescriptor: () => localGatewayDescriptor(true).catch(() => null),
   startLocalGateway: () => localGatewayCall,
   readRegistry: readDesktopConnectionsRegistry,
   log: rememberLog

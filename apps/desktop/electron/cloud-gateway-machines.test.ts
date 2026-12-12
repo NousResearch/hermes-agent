@@ -70,6 +70,8 @@ function harness(
   const portalExchanges: string[] = []
   let gatewayUp = options.gateway ?? true
   const background = { value: false }
+  /** Which local gateway runs (a restart or an update makes it another one). */
+  const gatewayInstance = { value: 'gateway-1' }
   let minted = 0
 
   const call = async (path: string, request: LocalGatewayRequest) => {
@@ -112,6 +114,7 @@ function harness(
 
   const machines = createGatewayCloudMachines({
     localGateway: () => (gatewayUp ? call : null),
+    localGatewayInstance: async () => gatewayInstance.value,
     ...(options.startable && { startLocalGateway: () => ((gatewayUp = true), call) }),
     rowIdsFor: url => rows.get(normalizeRemoteBaseUrl(url)) ?? null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
@@ -162,6 +165,7 @@ function harness(
     listings,
     portalExchanges,
     background,
+    gatewayInstance,
     rows,
     setGateway: (up: boolean) => void (gatewayUp = up)
   }
@@ -447,4 +451,47 @@ test('a Cloud primary with no running local gateway mints through the gateway it
     idle.machines.shouldDeferRoster({ cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' })
   ).resolves.toBe(true)
   expect(idle.listings()).toBe(0)
+})
+
+/** Five minutes of the Bot Mode roster poll (every 5 s) and a reconnect redial (every 10 s). */
+async function pollFiveMinutes(h: ReturnType<typeof harness>, row: { cloudAccountId: string; cloudMachineId: string }) {
+  for (let second = 0; second < 300; second += 5) {
+    h.clock.ms += 5_000
+    await h.machines.shouldDeferRoster(row)
+
+    if (second % 10 === 0) {
+      await h.machines.confirmedMachineId(URL_A).catch(() => null)
+    }
+  }
+}
+
+test('a local gateway without the listing route is asked once, and again only once another gateway runs', async () => {
+  let routeMissing = true
+  const h = harness({ listingError: () => (routeMissing ? httpStatusError(404, '{"detail":"Not Found"}') : null) })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  await pollFiveMinutes(h, row)
+
+  expect(h.listings()).toBe(1)
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
+
+  // Updated and restarted: the new gateway has the route.
+  routeMissing = false
+  h.gatewayInstance.value = 'gateway-2'
+  h.clock.ms += 5_000
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+  await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
+  expect(h.listings()).toBe(2)
+})
+
+test.each([
+  ['a 503', () => httpStatusError(503, 'busy')],
+  ['a timeout', () => new Error('timeout')]
+])('a listing that failed with %s is still retried', async (_label, failure) => {
+  const h = harness({ listingError: failure })
+
+  await pollFiveMinutes(h, { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' })
+
+  expect(h.listings()).toBeGreaterThan(5)
 })

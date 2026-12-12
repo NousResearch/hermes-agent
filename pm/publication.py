@@ -115,18 +115,21 @@ def validate_manifest(source: Path) -> dict:
 
 def _admitted(source: Path, *, new: bool) -> bool:
     """Refuse a change that newly enables or stages a plugin which does not fit; one enabled
-    before it whose ``hermes-agent`` requirement misses this Hermes sits out (False), as the
-    build leaves it out, rather than refusing every other plugin's change."""
+    before it that does not accept this Hermes (its ``requires_hermes`` or ``hermes-agent``
+    requirement, ``hermes_fit_error``) sits out (False), as the build leaves it out, rather than
+    refusing every other plugin's change."""
     from pm.plugin_declarations import read_python_declaration, manifest_version_error
-    from pm.workspace import core_requirement_error
+    from pm.workspace import hermes_fit_error
 
     if new:
         validate_manifest(source)
         return True
     declaration = read_python_declaration(source)
+    if hermes_fit_error(declaration):
+        return False
     if reason := manifest_version_error(declaration.manifest, source.name):
         raise ValueError(reason)
-    return not core_requirement_error(declaration)
+    return True
 
 
 def _durable_create_bytes(path: Path, data: bytes) -> bool:

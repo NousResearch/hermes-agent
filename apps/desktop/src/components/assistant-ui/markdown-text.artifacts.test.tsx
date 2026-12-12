@@ -70,6 +70,14 @@ describe('MarkdownTextContent artifacts', () => {
     expect($previewTabs.get()).toHaveLength(0)
   })
 
+  it('routes closed math and Mermaid fences to their rich renderers', async () => {
+    const text = `${fenced('MATH', 'E = mc^2')}\n${fenced('mermaid', 'graph TD\nA --> B')}`
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+    expect(container.querySelector('.katex')).not.toBeNull()
+    await screen.findByRole('img', { name: 'Mermaid diagram' })
+    expect(container.querySelector('[data-slot="code-card"]')).toBeNull()
+  })
+
   it('keeps a small fence as a plain code block', async () => {
     const { container } = render(<MarkdownTextContent isRunning={false} text={fenced('js', SMALL_SNIPPET)} />)
 

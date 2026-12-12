@@ -48,7 +48,12 @@ const item = (command: string, group = 'Skills'): Unstable_TriggerItem => ({
   metadata: { command, display: command, meta: '', group, action: '', rawText: command }
 })
 
-function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false) {
+function mountTrigger(
+  editor: HTMLDivElement,
+  items: Unstable_TriggerItem[],
+  slashOff = false,
+  sessionId?: null | string
+) {
   const editorRef = createRef<HTMLDivElement>() as { current: HTMLDivElement | null }
   editorRef.current = editor
 
@@ -68,6 +73,7 @@ function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], sla
       draftRef,
       editorRef,
       requestMainFocus: vi.fn(),
+      sessionId,
       setComposerText,
       slash: { adapter: slashOff ? null : adapter, loading: false }
     })
@@ -321,6 +327,118 @@ describe('useComposerTrigger — chip survival (the plaintext-demotion bug class
 
     expect(composerPlainText(editor)).toBe('please run /clean ')
     expect(editor.querySelector('[data-slash-kind]')).not.toBeNull()
+  })
+})
+
+describe('useComposerTrigger — exact command-name expansion and session-scoped argument_mode', () => {
+  it('expands an exact command completion with trailing space into the options stage instead of chipping', () => {
+    rememberDesktopCommandsCatalog({
+      canon: { '/gw': '/gw' },
+      commands: { '/gw': { argument_mode: 'options', desktop: null } }
+    })
+
+    const editor = mountEditor('/gw')
+    // Exact command matches arrive from complete.slash with a trailing space (`"/gw "`).
+    const exactSpaced: Unstable_TriggerItem = {
+      id: '/gw ',
+      type: 'slash',
+      label: 'gw',
+      metadata: {
+        action: '',
+        command: '/gw ',
+        display: '/gw',
+        group: 'Commands',
+        meta: 'Gateway controls',
+        rawText: '/gw '
+      }
+    }
+
+    const { hook } = mountTrigger(editor, [exactSpaced])
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.replaceTriggerWithChip(exactSpaced))
+
+    expect(composerPlainText(editor)).toBe('/gw ')
+    expect(editor.querySelector('[data-slash-kind]')).toBeNull()
+  })
+
+  it('trims trailing space from exact no-arg slash chips so only a single separator space is emitted', () => {
+    const editor = mountEditor('/version')
+    const exactNoArg: Unstable_TriggerItem = {
+      id: '/version ',
+      type: 'slash',
+      label: 'version',
+      metadata: {
+        action: '',
+        command: '/version ',
+        display: '/version',
+        group: 'Commands',
+        meta: 'Show version',
+        rawText: '/version '
+      }
+    }
+
+    const { hook } = mountTrigger(editor, [exactNoArg])
+
+    act(() => hook.result.current.refreshTrigger())
+    act(() => hook.result.current.replaceTriggerWithChip(exactNoArg))
+
+    expect(composerPlainText(editor)).toBe('/version ')
+    const chip = editor.querySelector('[data-slash-kind]')
+    expect(chip).not.toBeNull()
+    expect(chip?.getAttribute('data-ref-text')).toBe('/version')
+  })
+
+  it("reads argument_mode from its own session's catalog even after another session overwrites the global catalog", () => {
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { '/gw': '/gw' },
+        commands: { '/gw': { argument_mode: 'options', desktop: null } }
+      },
+      'session-a'
+    )
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { '/personality': '/personality' },
+        commands: { '/personality': { argument_mode: 'options', desktop: null } }
+      },
+      'session-b'
+    )
+
+    const makeLiveEditor = (text: string) => {
+      const editor = document.createElement('div')
+      editor.dataset.slot = RICH_INPUT_SLOT
+      editor.contentEditable = 'true'
+      document.body.append(editor)
+      editor.append(document.createTextNode(text))
+      const range = document.createRange()
+      range.selectNodeContents(editor)
+      range.collapse(false)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+
+      return editor
+    }
+
+    const hookA = mountTrigger(makeLiveEditor('/gw '), [item('/gw status', 'Options')], false, 'session-a').hook
+    act(() => hookA.result.current.refreshTrigger())
+    expect(hookA.result.current.trigger).toMatchObject({ kind: '/', query: 'gw ' })
+
+    // Negative control: session-b has no `/gw` metadata so arg stage closes.
+    const hookB = mountTrigger(makeLiveEditor('/gw '), [item('/gw status', 'Options')], false, 'session-b').hook
+    act(() => hookB.result.current.refreshTrigger())
+    expect(hookB.result.current.trigger).toBeNull()
+
+    // Unloaded session-c still falls back to liveCatalog() for built-ins like `/personality`.
+    const hookC = mountTrigger(
+      makeLiveEditor('/personality '),
+      [item('/personality helpful', 'Options')],
+      false,
+      'session-c'
+    ).hook
+    act(() => hookC.result.current.refreshTrigger())
+    expect(hookC.result.current.trigger).toMatchObject({ kind: '/', query: 'personality ' })
   })
 })
 

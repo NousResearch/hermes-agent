@@ -99,6 +99,8 @@ interface UseComposerTriggerOptions {
   /** Bank the pre-commit state so a popover pick is a single undo step. */
   recordUndoPoint?: () => void
   requestMainFocus: () => void
+  /** Session owning this composer, so argument-mode lookups read its own catalog. */
+  sessionId?: null | string
   setComposerText: (text: string) => void
   slash: CompletionSource
 }
@@ -134,6 +136,7 @@ export function useComposerTrigger({
   emoji,
   recordUndoPoint,
   requestMainFocus,
+  sessionId,
   setComposerText,
   slash
 }: UseComposerTriggerOptions) {
@@ -194,7 +197,7 @@ export function useComposerTrigger({
     // suggested, while arbitrary goal text remains valid.
     const argumentMode =
       found?.kind === '/' && slashArgStage(found.query)
-        ? desktopSlashCommandArgumentMode(slashCommandToken(found.query))
+        ? desktopSlashCommandArgumentMode(slashCommandToken(found.query), sessionId)
         : null
 
     const detected =
@@ -215,7 +218,7 @@ export function useComposerTrigger({
     if (detected?.kind !== trigger?.kind || detected?.query !== trigger?.query) {
       resetTriggerActive()
     }
-  }, [editorRef, resetTriggerActive, slashOff, trigger])
+  }, [editorRef, resetTriggerActive, sessionId, slashOff, trigger])
 
   const triggerAdapter: Unstable_TriggerAdapter | null =
     trigger?.kind === '@'
@@ -258,7 +261,7 @@ export function useComposerTrigger({
 
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)
-      ? desktopSlashCommandArgumentMode(slashCommandToken(trigger.query))
+      ? desktopSlashCommandArgumentMode(slashCommandToken(trigger.query), sessionId)
       : null
 
   const slashFreeTextArgStage = slashArgumentMode === 'mixed' || slashArgumentMode === 'text'
@@ -291,7 +294,7 @@ export function useComposerTrigger({
     // Free prose must stay ordinary contentEditable text. This guard also
     // protects against a stale completion result reaching the keydown path
     // before refreshTrigger has caught up with the latest DOM input.
-    if (desktopSlashCommandArgumentMode(slashCommandToken(trigger.query)) !== 'options') {
+    if (desktopSlashCommandArgumentMode(slashCommandToken(trigger.query), sessionId) !== 'options') {
       return false
     }
 
@@ -386,14 +389,18 @@ export function useComposerTrigger({
 
     // Picking a bare arg-taking command (e.g. `/personality`) shouldn't commit
     // it — expand to its options step so the popover shows the inline list, just
-    // as typing `/personality ` by hand would. A serialized value with a space is
-    // already an arg pick (`/personality alice`), so it commits normally. An
-    // inline (mid-message) pick never expands: it's a reference inside prose, so
-    // there's no command invocation for the args to belong to.
+    // as typing `/personality ` by hand would. Exact command-name completions
+    // arrive with a trailing space from the backend (`"/my-cmd "` so classic
+    // prompt_toolkit keeps its dropdown open), so trim trailing whitespace when
+    // distinguishing a bare command from an arg pick (`"/personality alice"`).
+    // An inline (mid-message) pick never expands: it's a reference inside prose,
+    // so there's no command invocation for the args to belong to.
     const command = (item.metadata as { command?: string } | undefined)?.command ?? ''
+    const trimmedSerialized = serialized.trimEnd()
 
-    const argumentMode = desktopSlashCommandArgumentMode(command)
-    const expandsToArgs = trigger.kind === '/' && !trigger.inline && !serialized.includes(' ') && argumentMode !== null
+    const argumentMode = desktopSlashCommandArgumentMode(command, sessionId)
+    const expandsToArgs =
+      trigger.kind === '/' && !trigger.inline && !trimmedSerialized.includes(' ') && argumentMode !== null
 
     const text = starter || serialized.endsWith(' ') ? serialized : `${serialized} `
     const directive = !starter && serialized.match(/^@([^:]+):(.+)$/)
@@ -403,7 +410,7 @@ export function useComposerTrigger({
     const keepTriggerOpen = starter || (expandsToArgs && argumentMode !== 'text')
 
     const chip = slashKind
-      ? slashChipElement(serialized, slashKind)
+      ? slashChipElement(trimmedSerialized, slashKind)
       : directive
         ? // Carry the picked row's own label into the chip rather than letting
           // it re-derive one from the value. Upstream's DirectiveNode does the

@@ -13,17 +13,16 @@ const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
 /** The real composer + submission hooks; `complete.slash` answers like the classic CLI's completer,
  *  which ranks the longer `/platforms` first for a fully typed `/platform`. */
-function mount() {
+function mount(
+  slashResponse: { items: Array<{ display: string; kind: string; text: string }>; replace_from: number } = {
+    items: [{ display: '/platforms', kind: 'command', text: 'platforms' }],
+    replace_from: 1
+  }
+) {
   resetUiState()
   patchUiState({ sid: 'owner' })
 
-  const request = vi.fn((method: string) =>
-    Promise.resolve(
-      method === 'complete.slash'
-        ? { items: [{ display: '/platforms', kind: 'command', text: 'platforms' }], replace_from: 1 }
-        : {}
-    )
-  )
+  const request = vi.fn((method: string) => Promise.resolve(method === 'complete.slash' ? slashResponse : {}))
 
   const gw = { isCanonical: true, request } as any
   const ran: string[] = []
@@ -143,6 +142,107 @@ it('still accepts the completion for a partial name', async () => {
     // macrotask when its 5ms slice runs out, so wait for the commit instead of a fixed flush.
     await vi.waitFor(() => expect(h.composer.state.input).toBe('/platforms'))
     expect(h.ran).toEqual([])
+  } finally {
+    h.close()
+  }
+})
+
+it('submits free-text arguments for mixed commands on Enter unless the user explicitly arrowed', async () => {
+  setSlashCatalog({
+    canon: { '/goal': '/goal' },
+    categories: [],
+    commands: { '/goal': { argument_mode: 'mixed' } },
+    pairs: [],
+    skillCount: 0,
+    sub: { '/goal': ['status', 'clear'] }
+  })
+
+  const h = mount({
+    items: [{ display: 'status', kind: 'command', text: 'status' }],
+    replace_from: 6
+  })
+
+  try {
+    await h.type('/goal stat')
+    await h.submit('/goal stat')
+    expect(h.ran).toEqual(['/goal stat'])
+
+    // Deliberately arrowing (marking compExplicit) lets Enter accept the highlighted option.
+    await vi.waitFor(() => expect(h.composer.state.completions).toHaveLength(0))
+    await h.type('/goal stat')
+    h.composer.actions.setCompExplicit?.(true)
+    await vi.waitFor(() => expect(h.composer.state.compExplicit).toBe(true))
+    await h.submit('/goal stat')
+    await vi.waitFor(() => expect(h.composer.state.input).toBe('/goal status'))
+    expect(h.ran).toEqual(['/goal stat'])
+
+    // Typing more text after arrowing immediately invalidates compExplicit and ignores stale rows
+    // before the 60ms debounce + RPC settle.
+    h.composer.actions.setInput('/goal status ship it')
+    await flush()
+    await h.submit('/goal status ship it')
+    expect(h.ran).toEqual(['/goal stat', '/goal status ship it'])
+  } finally {
+    h.close()
+  }
+})
+
+it('ignores stale command-name completion rows when submitting free-text arguments before RPC settles', async () => {
+  setSlashCatalog({
+    canon: { '/goal': '/goal' },
+    categories: [],
+    commands: { '/goal': { argument_mode: 'mixed' } },
+    pairs: [],
+    skillCount: 0,
+    sub: { '/goal': ['status'] }
+  })
+
+  const h = mount({
+    items: [{ display: '/goal', kind: 'command', text: 'goal ' }],
+    replace_from: 1
+  })
+
+  try {
+    await h.type('/goal')
+    // Type the rest of the command and submit immediately while `/goal`'s `replace_from: 1` row is still cached.
+    h.composer.actions.setInput('/goal ship the release')
+    await flush()
+    await h.submit('/goal ship the release')
+    expect(h.ran).toEqual(['/goal ship the release'])
+  } finally {
+    h.close()
+  }
+})
+
+it('submits an exact subcommand instead of replacing it with a longer prefix sibling', async () => {
+  setSlashCatalog({
+    canon: { '/gw': '/gw' },
+    categories: [],
+    commands: { '/gw': { argument_mode: 'options' } },
+    pairs: [],
+    skillCount: 0,
+    sub: { '/gw': ['status', 'status-all'] }
+  })
+
+  const h = mount({
+    items: [{ display: 'status-all', kind: 'command', text: 'status-all' }],
+    replace_from: 4
+  })
+
+  try {
+    await h.type('/gw status')
+    await h.submit('/gw status')
+    expect(h.ran).toEqual(['/gw status'])
+    expect(h.composer.state.input).not.toBe('/gw status-all')
+
+    // Deliberate arrowing still lets Enter pick the longer sibling.
+    await vi.waitFor(() => expect(h.composer.state.completions).toHaveLength(0))
+    await h.type('/gw status')
+    h.composer.actions.setCompExplicit?.(true)
+    await vi.waitFor(() => expect(h.composer.state.compExplicit).toBe(true))
+    await h.submit('/gw status')
+    await vi.waitFor(() => expect(h.composer.state.input).toBe('/gw status-all'))
+    expect(h.ran).toEqual(['/gw status'])
   } finally {
     h.close()
   }

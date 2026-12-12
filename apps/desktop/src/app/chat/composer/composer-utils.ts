@@ -131,7 +131,8 @@ export function implicitSlashAcceptIndex(
   query: string,
   itemTexts: readonly string[],
   activeIndex: number,
-  activeExplicit: boolean
+  activeExplicit: boolean,
+  isExactTypedArg = false
 ): number | null {
   // A deliberately arrowed highlight ALWAYS wins — "Enter means I want this
   // one", even on a bare `/` query where no command name has been typed yet.
@@ -151,6 +152,13 @@ export function implicitSlashAcceptIndex(
 
   if (exact >= 0) {
     return exact
+  }
+
+  // An already-complete subcommand (e.g. `status` when an older backend dropped
+  // the exact row and returned only `status-all`) must never be silently
+  // rewritten into a longer sibling on implicit Enter/Space.
+  if (isExactTypedArg) {
+    return null
   }
 
   const active = itemTexts[activeIndex]

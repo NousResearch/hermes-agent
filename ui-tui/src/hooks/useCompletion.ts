@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CompletionItem } from '../app/interfaces.js'
 import { findSlashCommand } from '../app/slash/registry.js'
 import { $slashCatalog } from '../app/slashCatalog.js'
-import { isRetiredSlashCommand, tuiOffersSlashCommand } from '../app/slashOffer.js'
+import { isRetiredSlashCommand, slashCommandArgumentMode, tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
@@ -35,10 +35,29 @@ export function mergeWidgetAppItems(input: string, items: CompletionItem[]): Com
 /** Command-name completions the shared gateway's TUI cannot run (`tuiOffersSlashCommand`) are dropped:
  *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`.
  *  A retired name is dropped on any backend. */
-export function offeredSlashCompletions(input: string, items: CompletionItem[], canonical: boolean): CompletionItem[] {
+export function offeredSlashCompletions(
+  input: string,
+  items: CompletionItem[],
+  canonical: boolean,
+  skillsOnly = false
+): CompletionItem[] {
   const catalog = $slashCatalog.get()
 
+  if (skillsOnly) {
+    return items
+  }
+
   if (input.includes(' ')) {
+    // A text-only leading slash command has no option completions once its free-form argument
+    // begins, unless the caret is on an inline `/skill` reference mid-message.
+    if (
+      looksLikeSlashCommand(input) &&
+      !inlineSlashTrigger(input) &&
+      slashCommandArgumentMode(input, catalog) === 'text'
+    ) {
+      return []
+    }
+
     return canonical ? runnableArgCompletions(input, items, catalog) : items
   }
 
@@ -101,6 +120,10 @@ export function completionRequestForInput(
   }
 
   if (isSlashCommand) {
+    if (input.includes(' ') && slashCommandArgumentMode(input, $slashCatalog.get()) === 'text') {
+      return null
+    }
+
     return { method: 'complete.slash', params: { text: input }, replaceFrom: 1 }
   }
 
@@ -122,6 +145,8 @@ export function completionRequestForInput(
 export function useCompletion(input: string, blocked: boolean, gw: GatewayClient) {
   const [completions, setCompletions] = useState<CompletionItem[]>([])
   const [compIdx, setCompIdx] = useState(0)
+  const [compExplicit, setCompExplicit] = useState(false)
+  const [compInput, setCompInput] = useState('')
   const [compReplace, setCompReplace] = useState(0)
   const ref = useRef('')
 
@@ -129,6 +154,8 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
     const clear = () => {
       setCompletions(prev => (prev.length ? [] : prev))
       setCompIdx(prev => (prev ? 0 : prev))
+      setCompExplicit((prev: boolean) => (prev ? false : prev))
+      setCompInput((prev: string) => (prev ? '' : prev))
       setCompReplace(prev => (prev ? 0 : prev))
     }
 
@@ -144,6 +171,9 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
     }
 
     ref.current = input
+    // Any keystroke invalidates an earlier arrow-key pick immediately rather than waiting for the
+    // 60ms debounce + gateway round-trip, so stale rows cannot override argument-mode guards.
+    setCompExplicit((prev: boolean) => (prev ? false : prev))
 
     const request = completionRequestForInput(input)
 
@@ -175,7 +205,10 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
 
           const fetched =
             request.method === 'complete.slash'
-              ? mergeWidgetAppItems(input, offeredSlashCompletions(input, r?.items ?? [], Boolean(gw.isCanonical)))
+              ? mergeWidgetAppItems(
+                  input,
+                  offeredSlashCompletions(input, r?.items ?? [], Boolean(gw.isCanonical), Boolean(request.skillsOnly))
+                )
               : (r?.items ?? [])
 
           // Mid-message offers SKILLS only. A built-in like `/model` or `/new`
@@ -190,6 +223,8 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
 
           setCompletions(items)
           setCompIdx(0)
+          setCompExplicit(false)
+          setCompInput(input)
           // An inline reference replaces its own token, so the gateway's
           // `replace_from` (an offset into the synthetic `/query` it was sent)
           // doesn't apply — the caller already knows where the token starts.
@@ -210,6 +245,8 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
             }
           ])
           setCompIdx(0)
+          setCompExplicit(false)
+          setCompInput(input)
           setCompReplace(request.replaceFrom)
         })
     }, 60)
@@ -217,5 +254,5 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
     return () => clearTimeout(timer)
   }, [blocked, gw, input])
 
-  return { completions, compIdx, setCompIdx, compReplace }
+  return { completions, compIdx, setCompIdx, compExplicit, setCompExplicit, compInput, compReplace }
 }

@@ -785,9 +785,8 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (cState.completions.length && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
       const len = cState.completions.length
-
+      cActions.setCompExplicit?.(true)
       cActions.setCompIdx(i => (key.upArrow ? (i - 1 + len) % len : (i + 1) % len))
-
       return
     }
 

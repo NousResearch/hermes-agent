@@ -77,6 +77,15 @@ export const applyCompletion = (value: string, rowText: string, compReplace: num
   return value.slice(0, compReplace) + text
 }
 
+export interface CompletionSubmitOptions {
+  /** The user moved the highlight deliberately (arrow keys) rather than inheriting row 0. */
+  activeExplicit?: boolean
+  /** The command's `argument_mode` from `commands.catalog`. */
+  argumentMode?: 'mixed' | 'options' | 'text' | null
+  /** True when the typed first argument is already a known exact subcommand. */
+  isExactSubcommand?: boolean
+}
+
 /**
  * Decide what Enter does when a completion is highlighted: returns the value
  * to set (accept the completion) or `null` to fall through to submit.
@@ -89,12 +98,18 @@ export const applyCompletion = (value: string, rowText: string, compReplace: num
  * completes the name → Enter adds the space → Enter finally submits. Treating a
  * whitespace-only delta as "already complete" collapses that back to the
  * expected one/two presses.
+ *
+ * In an argument stage (`/cmd arg`), an implicit (non-arrowed) Enter never
+ * overwrites free-form text for `mixed`/`text` commands or an already-complete
+ * exact subcommand with a longer sibling (`status` → `status-all`); Tab or an
+ * explicit arrow highlight still accepts the highlighted row.
  */
 export const completionToApplyOnSubmit = (
   value: string,
   rowText: string | undefined,
   compReplace: number,
-  isLocalCommand: (name: string) => boolean = () => false
+  isLocalCommand: (name: string) => boolean = () => false,
+  options?: CompletionSubmitOptions
 ): string | null => {
   // The gateway does not know TUI-local commands, so its fuzzy list can rank another command
   // above one typed in full (`/connectors` matches a description word of `/login`).
@@ -102,6 +117,22 @@ export const completionToApplyOnSubmit = (
 
   if (!rowText || (/^\/[\w-]+$/.test(typed) && isLocalCommand(typed.slice(1)))) {
     return null
+  }
+
+  // Inline `/skill` triggers sit right after whitespace + `/` (`inlineSlashTrigger`),
+  // so they are never an argument-stage completion for the leading command (unlike paths `/a/b`).
+  const inline = inlineSlashTrigger(value)
+  const isInlineSlash = inline !== null && (compReplace === inline.start || compReplace === inline.start + 1)
+  const inArgStage = /^\/\S+\s+/.test(value.trimStart()) && compReplace > 1 && !isInlineSlash
+
+  if (inArgStage && !options?.activeExplicit) {
+    if (options?.argumentMode === 'mixed' || options?.argumentMode === 'text') {
+      return null
+    }
+
+    if (options?.isExactSubcommand) {
+      return null
+    }
   }
 
   const next = applyCompletion(value, rowText, compReplace)

@@ -153,6 +153,15 @@ describe('implicitSlashAcceptIndex', () => {
   it('matches an arg-stage prefix against the full completion text', () => {
     expect(implicitSlashAcceptIndex('personality alic', ['/personality alice', '/personality none'], 0, false)).toBe(0)
   })
+
+  it('keeps an exact subcommand when overlapping prefix siblings exist', () => {
+    // New backend returns exact match first alongside longer sibling.
+    expect(implicitSlashAcceptIndex('gw status', ['/gw status', '/gw status-all'], 0, false, true)).toBe(0)
+    // Older backend returned only the longer sibling; exact typed arg must not be rewritten implicitly.
+    expect(implicitSlashAcceptIndex('gw status', ['/gw status-all'], 0, false, true)).toBeNull()
+    // Deliberately arrowing to the longer sibling still accepts it.
+    expect(implicitSlashAcceptIndex('gw status', ['/gw status-all'], 0, true, true)).toBe(0)
+  })
 })
 
 describe('isPendingDraftPersistCurrent (#54527 integrity guard)', () => {

@@ -6,6 +6,8 @@ import {
   canonicalDesktopSlashCommand,
   type CommandCatalogMeta,
   type CommandsCatalogLike,
+  desktopCatalogHasExactQuerySubcommand,
+  desktopCatalogHasSubcommand,
   desktopRetiredSlashNotice,
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
@@ -232,6 +234,42 @@ describe('desktop slash command curation', () => {
 
     expect(canonicalDesktopSlashCommand('/my-tool')).toBe('/my_tool')
     expect(desktopSlashCommandArgumentMode('/my-tool')).toBe('text')
+  })
+
+  it('scopes argument_mode and catalog subcommands to the requesting session', () => {
+    rememberDesktopCommandsCatalog(
+      {
+        ...REGISTRY_CATALOG,
+        canon: { ...REGISTRY_CATALOG.canon, '/gw_ctl': '/gw_ctl' },
+        commands: { ...REGISTRY_CATALOG.commands, '/gw_ctl': { argument_mode: 'options', desktop: null } },
+        sub: { '/gw_ctl': ['status', 'status-all'] }
+      },
+      'session-a'
+    )
+    rememberDesktopCommandsCatalog(
+      {
+        ...REGISTRY_CATALOG,
+        canon: { ...REGISTRY_CATALOG.canon },
+        commands: { ...REGISTRY_CATALOG.commands },
+        sub: {}
+      },
+      'session-b'
+    )
+
+    expect(desktopSlashCommandArgumentMode('/gw-ctl', 'session-a')).toBe('options')
+    expect(desktopSlashCommandArgumentMode('/gw-ctl', 'session-b')).toBeNull()
+    // An unloaded session falls back to liveCatalog() so built-ins still resolve before its first catalog arrives.
+    expect(desktopSlashCommandArgumentMode('/personality', 'session-unloaded')).toBe('options')
+    expect(desktopCatalogHasSubcommand('/gw-ctl', 'status', 'session-a')).toBe(true)
+    expect(desktopCatalogHasSubcommand('/gw-ctl', 'status', 'session-b')).toBe(false)
+    expect(desktopCatalogHasSubcommand('/gw-ctl', 'unknown', 'session-a')).toBe(false)
+
+    // Exact query helper protects the token being replaced, never a trailing-space next-arg stage.
+    expect(desktopCatalogHasExactQuerySubcommand('gw-ctl status', 'session-a')).toBe(true)
+    expect(desktopCatalogHasExactQuerySubcommand('/gw_ctl STATUS', 'session-a')).toBe(true)
+    expect(desktopCatalogHasExactQuerySubcommand('gw-ctl status ', 'session-a')).toBe(false)
+    expect(desktopCatalogHasExactQuerySubcommand('gw-ctl status extra', 'session-a')).toBe(false)
+    expect(desktopCatalogHasExactQuerySubcommand('gw-ctl status', 'session-b')).toBe(false)
   })
 
   it('never offers a retired name, nor routes it as a skill', () => {

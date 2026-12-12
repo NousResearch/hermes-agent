@@ -1,7 +1,7 @@
-import { useAuiState } from "@assistant-ui/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuiState } from '@assistant-ui/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-const TYPED_CHAR = /[^\r\n]/;
+const TYPED_CHAR = /[^\r\n]/
 
 /**
  * IME composition state for the composer: `composingRef` for the synchronous
@@ -16,38 +16,30 @@ const TYPED_CHAR = /[^\r\n]/;
  * commit (a cancelled preedit) releases it at once.
  */
 export function useComposerComposing() {
-  const composingRef = useRef(false);
-  const [preedit, setPreedit] = useState(false);
-  const [commitHold, setCommitHold] = useState(false);
-  const storeHasTypedChar = useAuiState((s) =>
-    TYPED_CHAR.test(s.composer.text),
-  );
+  const composingRef = useRef(false)
+  const [preedit, setPreedit] = useState(false)
+  const [commitHold, setCommitHold] = useState(false)
+  const storeHasTypedChar = useAuiState(s => TYPED_CHAR.test(s.composer.text))
 
   useEffect(() => {
     if (commitHold && storeHasTypedChar) {
-      setCommitHold(false);
+      setCommitHold(false)
     }
-  }, [commitHold, storeHasTypedChar]);
+  }, [commitHold, storeHasTypedChar])
 
   const setComposing = useCallback((next: boolean) => {
-    composingRef.current = next;
-    setPreedit(next);
-    setCommitHold(false);
-  }, []);
+    composingRef.current = next
+    setPreedit(next)
+    setCommitHold(false)
+  }, [])
 
-  const clearComposing = useCallback(() => setComposing(false), [setComposing]);
+  const clearComposing = useCallback(() => setComposing(false), [setComposing])
 
   const endComposition = useCallback((editor: HTMLElement) => {
-    composingRef.current = false;
-    setPreedit(false);
-    setCommitHold(TYPED_CHAR.test(editor.textContent ?? ""));
-  }, []);
+    composingRef.current = false
+    setPreedit(false)
+    setCommitHold(TYPED_CHAR.test(editor.textContent ?? ''))
+  }, [])
 
-  return {
-    clearComposing,
-    composing: preedit || commitHold,
-    composingRef,
-    endComposition,
-    setComposing,
-  };
+  return { clearComposing, composing: preedit || commitHold, composingRef, endComposition, setComposing }
 }

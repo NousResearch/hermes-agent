@@ -56,7 +56,7 @@ jobs:
           fetch-depth: 1
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -67,7 +67,7 @@ jobs:
       # limited to members: read. A missing variable or key fails the job: there is no
       # fallback to another token.
       - id: members-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -119,7 +119,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/trusted" rev-parse HEAD)" = "$WORKFLOW_SHA"
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -151,7 +151,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/trusted" rev-parse HEAD)" = "$WORKFLOW_SHA"
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -188,7 +188,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/trusted" rev-parse HEAD)" = "$WORKFLOW_SHA"
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -234,7 +234,7 @@ jobs:
           fetch-depth: 1
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -277,7 +277,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/src/.git"
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -388,7 +388,7 @@ jobs:
           fetch-depth: 1
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -397,14 +397,14 @@ jobs:
       # into `path` itself.
       - id: download-slim
         if: contains(fromJSON(needs.plan.outputs.variants), 'slim')
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: preview-image-slim
           path: ${{ runner.temp }}/in/preview-image-slim
 
       - id: download-desktop
         if: contains(fromJSON(needs.plan.outputs.variants), 'desktop')
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: preview-image-desktop
           path: ${{ runner.temp }}/in/preview-image-desktop
@@ -449,7 +449,7 @@ jobs:
           fetch-depth: 1
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -520,7 +520,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/trusted" rev-parse HEAD)" = "$WORKFLOW_SHA"
 
       - id: setup-python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 

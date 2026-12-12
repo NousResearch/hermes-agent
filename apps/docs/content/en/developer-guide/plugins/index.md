@@ -1876,7 +1876,7 @@ The same grant also gates `deregister()`: without it, a plugin cannot
 remove a tool it does not own (which would otherwise be a way around the
 override check).
 
-### Ask the user before a tool acts (preview + apply) {#approval-tool-contract}
+### Ask the user before a tool acts (preview + apply) [#approval-tool-contract]
 
 A tool whose call commits something the user should see first (sending a message, spending money,
 publishing) can register a `preview` and an `apply` instead of a plain handler:

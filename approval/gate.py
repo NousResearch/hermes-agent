@@ -13,9 +13,9 @@ call time; sibling-defined names are imported from their defining module.
 
 from dataclasses import dataclass
 import hashlib
-import importlib
 import logging
 import os
+import sys
 import threading
 from typing import Any, Iterable, Optional
 
@@ -375,11 +375,16 @@ def clear_session(session_key: str) -> None:
             entry.event.set()
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # finished conversation cannot leak a live interpreter. A kernel module this process never imported holds
+    # no kernels, and importing it here would load the tool registry (and plugin discovery) into processes
+    # that must not run plugin code, such as the classic CLI clearing its old session.
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
                              ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner")):
+        loaded = sys.modules.get(module)
+        if loaded is None:
+            continue
         try:
-            getattr(importlib.import_module(module), shutdown)(session_key)
+            getattr(loaded, shutdown)(session_key)
         except Exception:
             pass
 

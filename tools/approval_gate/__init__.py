@@ -7,9 +7,26 @@ records), ``preview`` (the ``write_file`` / ``patch`` card, rendered from the to
 Only the names below are cross-package surface.
 """
 
-from tools.approval_gate.decisions import apply_approved
-from tools.approval_gate.gate import asks_every_call, pop_record, resolve_pre_tool_block
+import importlib
+
 from tools.approval_gate.preview import patch_preview, take_planned_sha256, write_file_preview
+
+# ``gate`` and ``decisions`` import ``approval.gate``, which reads the permanent allowlist (config, and
+# with it the profile's home directories) at import. The file tool imports this package to register its
+# previews, so they load on first use: importing a tool module stays free of profile side effects.
+_LAZY = {
+    "apply_approved": "tools.approval_gate.decisions",
+    "asks_every_call": "tools.approval_gate.gate",
+    "pop_record": "tools.approval_gate.gate",
+    "resolve_pre_tool_block": "tools.approval_gate.gate",
+}
+
+
+def __getattr__(name: str):
+    module = _LAZY.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module(module), name)
 
 __all__ = [
     "apply_approved",

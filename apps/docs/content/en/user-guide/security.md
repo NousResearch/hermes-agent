@@ -296,7 +296,7 @@ Local sessions (classic CLI, TUI, Desktop, ACP editor) follow the interactive CL
 - `delegate_task` children and `/bg` / `/btw` side tasks
 - a viewer's turn that runs while no viewer who can approve is attached
 
-### Approving every tool call (`approvals.scope: all`) {#approve-every-tool-call}
+### Approving every tool call (`approvals.scope: all`) [#approve-every-tool-call]
 
 The pattern list only covers shell commands, so a model can reach a file the terminal refused through `read_file`, `write_file` or `search_files`. With `approvals.scope: all`, every tool call asks first: file tools, meta tools (`tool_call`, `execute_code`'s own tool calls, connector entries), `delegate_task`, memory and MCP tools, and **each** terminal command. The check runs at the one pre-call verdict every dispatch path shares, under the real tool name.
 
@@ -317,7 +317,7 @@ Every decision is recorded on the tool message's `display_metadata` as `approval
 
 Only sessions with a human who can answer are gated. Single-query (`-q`, `hermes -z`), cron and unattended platforms keep the pattern-only behaviour. `delegate_task` children are gated too: a synchronous child's prompts reach you while the parent's turn is running, and it shares the parent session's grants. An approval prompt can only reach you while a turn is running, so with `scope: all` a `background: true` request runs the child synchronously instead (the result carries a note saying so); YOLO and `mode: off` keep background delegation. If a child still ends up outside a running turn, a call that needs approval is refused at once with a "do not retry" reason (grants you already gave still apply). In the classic CLI a child cannot prompt, so `delegation.subagent_auto_approve` answers (default: deny). A child's turn budget is `delegation.max_iterations` (default 250), separate from `agent.max_turns`. Two paths are outside the gate: a plugin calling `ctx.dispatch_tool` directly, and the Codex app-server runtime's native shell and patch tools (they use Codex's own approvals).
 
-### Tools that ask before they act (preview + apply) {#approval-tools}
+### Tools that ask before they act (preview + apply) [#approval-tools]
 
 A tool can declare itself an **approval tool** when it is registered (built-in or plugin): it supplies a `preview(args)` that renders the exact change, and an `apply(args, decision_id)` that performs it. For such a tool:
 

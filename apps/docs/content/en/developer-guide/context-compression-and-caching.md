@@ -304,7 +304,7 @@ compression:
   codex_gpt55_autoraise: true  # gpt-5.5 on Codex OAuth: raise trigger to 85% (default: true)
   codex_gpt55_autoraise_notice: true  # Show the one-time autoraise notice (default: true)
   codex_app_server_auto: native  # native|hermes|off for Codex app-server thread compaction
-  codex_responses_native: false  # Opt-in server compaction: gpt-5.6 on OpenAI/Codex; selected GPT-6 models on Codex OAuth
+  codex_responses_native: false  # Try every model on official Codex OAuth; gpt-5.6 only on the direct OpenAI API
   codex_responses_compact_threshold: null  # Server compaction trigger; only used when codex_responses_native: true
   in_place: true             # Compact on the same session id, no rotation (default: true)
   prepare_ahead: false       # Opt-in: prepare the next summary in the background (default: false)
@@ -333,7 +333,7 @@ auxiliary:
 | `codex_gpt55_autoraise` | `true` | bool | Raise the trigger to 85% for gpt-5.4/5.5/5.6 and gpt-6 Astra on the ChatGPT Codex OAuth route (see below). Set `false` to keep the global `threshold` |
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
-| `codex_responses_native` | `false` | bool | Opt in to OpenAI's server-side compaction on the Responses API. Supports the gpt-5.6 family on the direct OpenAI API or a ChatGPT Codex subscription, and selected GPT-6 models and their `-900k` aliases on official Codex OAuth (see below). |
+| `codex_responses_native` | `false` | bool | Request server-side compaction for every model on official Codex OAuth or the gpt-5.6 family on the direct OpenAI API. Local compression remains available as a fallback. |
 | `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when `codex_responses_native: true`** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `in_place` | `true` | bool | Compact on the same session id instead of rotating to a new one (see below) |
 | `prepare_ahead` | `false` | bool | Opt-in: near the trigger, write the next summary in the background and splice it at the next automatic compaction when it still covers the same messages (see below) |
@@ -499,7 +499,7 @@ Hermes' local transcript is never rewritten on this runtime — state.db records
 the compaction boundary while the visible transcript stays intact. All other
 routes (including Codex OAuth chat sessions) keep Hermes' summary compressor.
 
-### Native Responses compaction (gpt-5.6 and selected GPT-6 models)
+### Native Responses compaction
 
 OpenAI's Responses API supports server-side compaction: when a request includes
 `context_management: [{type: "compaction", compact_threshold: N}]` and the
@@ -510,31 +510,24 @@ turns, standing in for the pruned history — long-horizon recall without a
 client-side summary pass, and ZDR-friendly (`store: false`, no
 `previous_response_id`).
 
-Opt in with `compression.codex_responses_native: true`. The gate is deliberately
-narrow, re-checked on every request:
+Opt in with `compression.codex_responses_native: true`. Hermes checks the route
+on every request:
 
-- **Models:** the gpt-5.6 family, plus `gpt-6-astra`, `gpt-6.2-astra`,
-  `gpt-6.2-sol` and `gpt-6.3-astra` on official Codex subscription OAuth.
-  Each `-900k` picker alias uses the same wire model and checkpoint handling
-  as its base model. Only the context budget changes. Other GPT-6 models are
-  excluded. gpt-5.1/5.2 return HTTP 500 or stall the stream when the
-  field is present (no structured rejection to downgrade on, verified live Aug 2026).
-- **Routes:** `api.openai.com` (OpenAI API key) or the ChatGPT Codex backend
-  (Codex subscription OAuth) only. xAI, plugin providers, OpenRouter, relays, and
-  local servers never see the field.
+- **Codex subscription OAuth:** Hermes requests compaction for every model,
+  including new releases and `-900k` picker aliases. This requires both the
+  `openai-codex` provider and the official `https://chatgpt.com/backend-api/codex`
+  endpoint. A proxy cannot opt into this model-independent behavior.
+- **Direct OpenAI API:** Only the gpt-5.6 family is eligible. On `api.openai.com`,
+  gpt-5.1 and gpt-5.2 have returned HTTP 500 or stalled instead of explicitly
+  rejecting `context_management`.
 
-For these GPT-6 models, both the resolved `openai-codex` provider and an official HTTPS
-`chatgpt.com/backend-api/codex` endpoint are required. A trusted proxy override
-does not enable their native compaction. This uses the existing automatic
-`context_management` path and does not add `configuration_update` history.
-
-Everything else about compression is unchanged: the local compressor stays
-armed as the fallback owner (the native threshold is clamped ~8K tokens below
-the local trigger so the server compacts first), and a structured provider
-rejection of the field disables native compaction for the session and retries
-the request without it. Switching the session to a non-eligible model or route
-simply stops the field from being sent — captured checkpoints are dropped from
-replay by the existing cross-issuer guard when the endpoint changes.
+Requesting compaction does not guarantee a checkpoint. If the server returns
+none, Hermes can still compress locally at the local threshold. If the server
+explicitly rejects the compaction field, Hermes disables native compaction for
+the session and retries once without it. Timeouts and 5xx errors follow normal
+retry handling. Switching to an ineligible route stops both the request field
+and checkpoint replay. Switching Codex models does not make a checkpoint from
+a different model replayable.
 
 `compression.codex_responses_compact_threshold` is consulted only while
 `codex_responses_native: true` is in effect; with native compaction off (the

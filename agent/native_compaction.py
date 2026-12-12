@@ -2,8 +2,8 @@
 
 ``context_management=[{"type": "compaction", "compact_threshold": N}]`` makes the server
 summarize older context into an opaque ``compaction`` item once the input crosses N tokens.
-Deliberately narrow: gpt-5.6 on api.openai.com or the ChatGPT Codex backend, plus verified
-GPT-6 models on official Codex OAuth only. The local compressor stays armed as fallback
+Opted-in sessions try every model on official Codex OAuth. The direct OpenAI API
+remains limited to gpt-5.6. The local compressor stays armed as fallback
 (native threshold clamped below the local trigger); compaction items
 ride the ``codex_reasoning_items`` sidecar. No transport imports (shared gate, no cycles).
 """
@@ -15,9 +15,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
-from agent.model_metadata import strip_codex_context_variant_suffix
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
-from agent.reasoning_effort import is_astra_model
 
 logger = logging.getLogger(__name__)
 
@@ -25,20 +23,19 @@ logger = logging.getLogger(__name__)
 LOCAL_TRIGGER_SAFETY_MARGIN = 8_192
 # Fallback when automatic mode has no local trigger to follow.
 DEFAULT_COMPACT_THRESHOLD = 200_000
-# Substring match so dated snapshots and variants (gpt-5.6-mini) stay eligible.
-_ELIGIBLE_MODEL_MARKER = "gpt-5.6"
-_CODEX_OAUTH_CHECKPOINT_MODELS = frozenset({"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"})
 
 
 def is_native_compaction_model(
     model: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
 ) -> bool:
-    """The verified GPT-6 wire models and their picker aliases require official Codex OAuth."""
-    return _ELIGIBLE_MODEL_MARKER in (model or "").lower() or (
-        (is_astra_model(model) or strip_codex_context_variant_suffix(model).lower() in _CODEX_OAUTH_CHECKPOINT_MODELS)
-        and (provider or "").strip().lower() == "openai-codex"
-        and is_official_codex_base_url(base_url or "")
-    )
+    """Decide whether to request compaction, not whether the model will emit a checkpoint."""
+    model = (model or "").strip()
+    if not model:
+        return False
+    if (provider or "").strip().lower() == "openai-codex":
+        return is_official_codex_base_url(base_url or "")
+    # Older direct API models can stall instead of rejecting context_management.
+    return "gpt-5.6" in model.lower()
 
 
 def resolve_native_compaction_capabilities(

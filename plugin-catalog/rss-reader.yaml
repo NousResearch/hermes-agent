@@ -1,20 +1,21 @@
 name: rss-reader
 repo: https://github.com/apoapostolov/hermes-agent-awesome-plugins
-sha: 30d6dc6311bfce951c10ed120c878dc3f28a7ced
+sha: 0cbe29d5b1dc0bc1cc3c51e0630e3b040aa669c8
 subdir: public/rss-reader
-description: "Desktop RSS reader with reader-mode capture, drag-reorder subscriptions, mute rules, saved searches, AI summaries, keyboard shortcuts, and an optional headline ticker. Disclosure — optional YouTube cookies you paste in Settings are sent with YouTube feed requests; selectable User-Agent presets (incl. a ChatGPT-User string) are sent to feed hosts; YouTube videos render as youtube-nocookie.com embed iframes inside the reader."
+description: "Desktop RSS reader with reader-mode capture, drag-reorder subscriptions, mute rules, saved searches, AI summaries, keyboard shortcuts, an optional headline ticker, and a Services tab that shows Reddit account status. Reddit community feeds use your Reddit account when signed in and the configured Reddit app otherwise, as a bridge ending before March 2027. Disclosure — optional YouTube cookies you paste in Settings are sent with YouTube feed requests; selectable User-Agent presets (incl. a ChatGPT-User string) are sent to feed hosts; YouTube videos render as youtube-nocookie.com embed iframes inside the reader."
 maintainer: apoapostolov
 tier: community
 category: desktop
 docs_url: https://github.com/apoapostolov/hermes-agent-awesome-plugins/tree/main/public/rss-reader
-version: "1.1.0"
-image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/30d6dc6311bfce951c10ed120c878dc3f28a7ced/public/rss-reader/docs/hero.png
+version: "1.3.0"
+image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/0cbe29d5b1dc0bc1cc3c51e0630e3b040aa669c8/public/rss-reader/docs/hero.png
 screenshots:
-- https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/30d6dc6311bfce951c10ed120c878dc3f28a7ced/public/rss-reader/docs/screenshot.png
+- https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/0cbe29d5b1dc0bc1cc3c51e0630e3b040aa669c8/public/rss-reader/docs/screenshot.png
+- https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/0cbe29d5b1dc0bc1cc3c51e0630e3b040aa669c8/public/rss-reader/docs/services.png
 platforms: []
 capabilities:
   provides_tools: 
-    - rss
+    - rss_reader
   provides_hooks: []
   provides_middleware: []
   requires_env: []

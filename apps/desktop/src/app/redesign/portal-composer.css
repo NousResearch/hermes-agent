@@ -468,9 +468,13 @@
   margin-inline: 5px;
 }
 
+/* Anchored on the drawer, not the dock: a `:has()` on the dock (an ancestor of the composer's
+   editor) followed by a combinator restyled the dock on every keystroke. The drawer and the
+   composer are siblings in the dock column. */
 :root[data-shell='portal']
-  [data-redesigned-composer]:has(.status-drawer:not([data-collapsed]) [data-slot='composer-status-stack'])
-  > [data-portal-composer]
+  [data-redesigned-composer]
+  > .status-drawer:not([data-collapsed]):has([data-slot='composer-status-stack'])
+  ~ [data-portal-composer]
   [data-slot='composer-surface'] {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
@@ -480,8 +484,9 @@
    sit between the tray and the card and split the outline in two, so it stands down while the tray
    is open; the 5px grab margin down both sides and under the card stays the drag target. */
 :root[data-shell='portal']
-  [data-redesigned-composer]:has(.status-drawer:not([data-collapsed]) [data-slot='composer-status-stack'])
-  > [data-portal-composer] {
+  [data-redesigned-composer]
+  > .status-drawer:not([data-collapsed]):has([data-slot='composer-status-stack'])
+  ~ [data-portal-composer] {
   padding-block-start: 0;
 }
 

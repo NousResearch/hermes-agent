@@ -40,6 +40,13 @@ logger = logging.getLogger(__name__)
 # supervisor thread and warnings forever for the latter.
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
 
+# A live page answers ``Page.enable`` within milliseconds. In a user's own browser some page targets
+# attach and then never answer at all (seen on background tabs). With several tabs to choose from, one
+# that stays silent this long is passed over, and the initial attach stops passing tabs over well
+# inside ``start()``'s timeout.
+_PAGE_ANSWER_TIMEOUT_S = 1.0
+_INITIAL_ATTACH_BUDGET_S = 10.0
+
 
 def _redact_cdp_error_text(exc: object) -> str:
     """Redact CDP endpoint credentials from an exception's (or URL's) string form.
@@ -363,8 +370,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                    timeout: float = 10.0) -> dict[str, Any]:
         """Re-attach the supervisor's page session to an open page target on ``origin``
         (``scheme://host[:port]``, or a tuple of them for an item saved for several sites). The
-        initial attach picks the FIRST page target, but tools that open their own tabs (browser_exec)
-        put the login form somewhere else. With ``accept`` (a JS expression) the first matching tab
+        initial attach picks the first page target that answers, but tools that open their own tabs
+        (browser_exec) put the login form somewhere else. With ``accept`` (a JS expression) the first matching tab
         where it evaluates truthy wins, so a login and a checkout tab on one site resolve to the right
         one. When the tab browser_exec drives (``set_driven_target``) is on one of the origins it is the
         only candidate, probe or not: on a shared CDP browser another matching tab can be another
@@ -376,15 +383,14 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         loop = self._loop
         if loop is None or not loop.is_running():
             return _fail("supervisor loop is not running")
-
-        async def _attach(target_id: str) -> str:
-            attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
-            sid = attach["result"]["sessionId"]
-            await self._enable_page_domains(sid, timeout=timeout)
-            await self._install_dialog_bridge(sid)
-            return sid
+        # Whichever side decides first, under the state lock, settles the outcome: the search by
+        # publishing its session, or this thread by giving up. A search that ends after the caller
+        # gave up must not switch the page session behind the reported failure.
+        settled: Optional[dict[str, Any]] = None
+        deadline = loop.time() + timeout
 
         async def _focus() -> dict[str, Any]:
+            nonlocal settled
             from agent.vault_store import normalize_origin
             targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
             candidates = []
@@ -404,21 +410,45 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 # Focus our own tab even before its form renders (the fill then finds no field) rather
                 # than let the probe fall through to another session's tab on the same origin.
                 candidates, probe = own, None
+            # A lone candidate keeps the full wait; among several, a tab that stays silent is passed over quickly.
+            wait, silent = (timeout if len(candidates) == 1 else min(timeout, _PAGE_ANSWER_TIMEOUT_S)), 0
             for target_id, url in candidates:
-                sid = await _attach(target_id)
+                sid = await self._attach_answering(target_id, answer_timeout=wait, timeout=timeout)
+                if sid is None:
+                    silent += 1
+                    continue
                 if probe:
-                    probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
-                                             session_id=sid, timeout=timeout)
+                    try:
+                        probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
+                                                 session_id=sid, timeout=timeout)
+                    except BaseException:
+                        await self._detach_quietly(sid)
+                        raise
                     if not probed.get("result", {}).get("result", {}).get("value"):
                         await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
                         continue
                 with self._state_lock:
-                    self._page_session_id = sid
-                return {"ok": True, "url": url, "session_id": sid}
-            return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
+                    if settled is None:
+                        self._page_session_id = sid
+                        settled = {"ok": True, "url": url, "session_id": sid}
+                        return settled
+                await self._detach_quietly(sid)
+                return settled
+            return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}"
+                         + (" with the expected form" if accept and candidates else "")
+                         + (f" ({silent} matching tab(s) attached but did not answer)" if silent else ""))
+
+        async def _focus_in_time() -> dict[str, Any]:
+            async with asyncio.timeout_at(deadline):
+                return await _focus()
 
         try:
-            return _schedule(_focus(), loop, timeout=timeout + 1)
+            return _schedule(_focus_in_time(), loop, timeout=timeout + 1)
+        except TimeoutError:
+            with self._state_lock:
+                if settled is None:
+                    settled = _fail(f"no page answered within {timeout:g}s")
+            return settled
         except Exception as exc:
             return _err(exc)
 
@@ -546,15 +576,50 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             backoff = min(backoff * 2, 10.0)
 
     async def _attach_initial_page(self) -> None:
-        """Find (or create) a page target, attach flattened, enable domains, install dialog bridge."""
+        """Find (or create) a page target that answers, attach flattened, enable domains, install dialog bridge."""
         targets = (await self._cdp("Target.getTargets")).get("result", {}).get("targetInfos", [])
-        page_target = next((t for t in targets if t.get("type") == "page"), None)
-        if page_target is None:
-            page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
-        attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
-        self._page_session_id = sid = attach["result"]["sessionId"]
-        await self._enable_page_domains(sid, timeout=10.0)
-        await self._install_dialog_bridge(sid)
+        pages = [t for t in targets if t.get("type") == "page"]
+        if not pages:
+            pages = [(await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]]
+        # ``Target.getTargets`` lists pages in no useful order, so none is preferred: as before, the first
+        # one wins, unless it stays silent. A lone page keeps the full wait (nothing else to try).
+        wait = 10.0 if len(pages) == 1 else _PAGE_ANSWER_TIMEOUT_S
+        deadline, tried = time.monotonic() + _INITIAL_ATTACH_BUDGET_S, 0
+        for target in pages:
+            if time.monotonic() >= deadline:
+                break
+            tried += 1
+            sid = await self._attach_answering(target["targetId"], answer_timeout=wait, timeout=10.0)
+            if sid is not None:
+                self._page_session_id = sid
+                return
+        raise RuntimeError(f"none of the browser's page targets answered after attach (tried {tried} of {len(pages)})")
+
+    async def _attach_answering(self, target_id: str, *, answer_timeout: float, timeout: float) -> Optional[str]:
+        """Attach flattened to ``target_id``, enable its domains and install the dialog bridge: the
+        session id, or None when the tab attached and then left ``Page.enable`` unanswered for
+        ``answer_timeout``. Its session is detached again, as is one whose setup fails after it
+        answered (that failure propagates)."""
+        attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
+        sid = attach["result"]["sessionId"]
+        kept = False
+        try:
+            try:
+                await self._cdp("Page.enable", session_id=sid, timeout=answer_timeout)
+            except TimeoutError:
+                return None
+            await self._enable_page_domains(sid, timeout=timeout, page_enabled=True)
+            await self._install_dialog_bridge(sid)
+            kept = True
+            return sid
+        finally:
+            if not kept:
+                await self._detach_quietly(sid)
+
+    async def _detach_quietly(self, session_id: str) -> None:
+        """Best-effort detach of a session the supervisor will not use (the socket may be gone)."""
+        with contextlib.suppress(Exception):
+            await self._cdp("Target.detachFromTarget", {"sessionId": session_id}, timeout=_PAGE_ANSWER_TIMEOUT_S)
 
     async def _cdp(self, method: str, params: Optional[dict[str, Any]] = None, *,
                    session_id: Optional[str] = None, timeout: Optional[float] = 10.0) -> dict[str, Any]:

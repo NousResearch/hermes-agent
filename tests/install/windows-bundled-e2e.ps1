@@ -20,6 +20,7 @@ $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $Work 'electron-user-data'
 $env:HOME = Join-Path $Work 'os-home'
 New-Item -ItemType Directory -Path $env:HOME | Out-Null
 . (Join-Path $Assets 'desktop-smoke-windows.ps1')
+. (Join-Path $Assets 'windows-appx-settle.ps1')
 $Node = if ($env:HERMES_E2E_NODE) { $env:HERMES_E2E_NODE } else { (Get-Command node.exe).Source }
 function Run-Node([string[]]$Argv) {
     & $Node @Argv
@@ -254,9 +255,14 @@ try {
     Close-VerifiedDesktop $new.exe $newProcess.ProcessId
     @{ phase='new'; launch='post-update-launch'; automaticRelaunchProof='relaunch-proof.json' } |
         ConvertTo-Json | Set-Content (Join-Path $Proof 'desktop-chat-new-launch.json')
-    Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $new.exe, '--root', $payloadRoot, '--origin', 'bundled',
-        '--home', $env:HERMES_HOME, '--user-data', $env:HERMES_DESKTOP_USER_DATA_DIR, '--out', $Proof,
-        '--phase', 'new', '--expect-commit', $m.new.commit, '--mock-url', $env:HERMES_E2E_MOCK_URL)
+    # The chat launches NEW by path; let any AppX deployment the update set off finish first
+    # (windows-appx-settle.ps1 says why), and retry a launch that is still denied.
+    [void](Wait-AppxDeploymentsIdle)
+    Invoke-WithAccessDeniedRetry -ReceiptPath (Join-Path $Proof 'desktop-chat-new.json') -Action {
+        Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $new.exe, '--root', $payloadRoot, '--origin', 'bundled',
+            '--home', $env:HERMES_HOME, '--user-data', $env:HERMES_DESKTOP_USER_DATA_DIR, '--out', $Proof,
+            '--phase', 'new', '--expect-commit', $m.new.commit, '--mock-url', $env:HERMES_E2E_MOCK_URL)
+    }
     @{ ok=$true; oldVersion=$m.old.version; newVersion=$m.new.version; oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; stamp=$new.stamp; automaticRelaunch=$true } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'acceptance.json')
     $passed = $true
 } finally {

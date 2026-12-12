@@ -45,6 +45,12 @@ class _Transport:
     def touch(self, guild_id):
         pass
 
+    def utterance_started(self, guild_id):
+        pass
+
+    def utterance_speaker(self, guild_id):
+        return 42
+
 
 def _call(humans: int, utterance: str):
     fired: list[tuple] = []
@@ -151,3 +157,44 @@ def test_only_the_hand_off_turn_itself_goes_voice_only():
     assert spoken.voice_consult_turn and spoken.voice_consult_silent
     # No streamed draft or commentary for it: the final send alone could not hold those back.
     assert TurnRunner(runner, spoken)._setup_stream_consumer("discord") == (None, None, None, False)
+
+
+class _Room(_Transport):
+    """Two people take turns; ``talker`` is who is speaking right now."""
+
+    def __init__(self):
+        super().__init__(2)
+        self.talker = 0
+        self.started: list[int] = []
+
+    def utterance_started(self, guild_id):
+        self.started.append(self.talker)
+
+    def utterance_speaker(self, guild_id):
+        return self.talker
+
+    def speaker_id(self, guild_id):
+        return self.talker
+
+
+def test_a_hand_off_is_credited_to_the_person_whose_utterance_caused_it():
+    """require_wake_name: off with two speakers. Alice speaks, then Bob asks for work; Bob's tool
+    call lands on the session thread before either transcript has run on the loop, and Alice is
+    still the room's latest transcribed speaker. The turn must be Bob's."""
+    room = _Room()
+    credited: list[int] = []
+    calls = GrokVoiceCalls(room, lambda guild, name, call_id, args: credited.append(calls.speaker_id(guild)))
+    session = _Session()
+    session.config = load_surface_config({"grok_live": {"require_wake_name": "off"}})
+    calls._sessions[GUILD] = session
+
+    for user in (1001, 2002):  # Alice, then Bob: started -> audio -> stopped, on the session thread
+        room.talker = user
+        calls._on_speech_started(GUILD, _Loop())
+        calls._on_speech_stopped(GUILD)
+    room.talker = 1001  # Alice starts talking again before Bob's hand-off is dispatched
+    calls._gate_function_call(GUILD, "ask_hermes", "c1", json.dumps({"request": "book it"}), loop=None)
+    asyncio.run(calls._on_transcript(GUILD, "Alice: sounds good"))  # late, out of order: changes nothing
+    asyncio.run(calls._on_transcript(GUILD, "Bob: book it for Friday"))
+    assert credited == [2002]
+    assert calls._dispatch_speaker == {}  # the dispatch-scoped speaker never outlives its hand-off

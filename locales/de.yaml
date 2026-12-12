@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "Spracheingabe nicht verfügbar: {error}"
       paused: "Echtzeit-Zuhören pausiert — {shortcut} zum Fortsetzen."
       idle_paused: "Eine Weile keine Sprache — Echtzeit-Zuhören pausiert ({shortcut} zum Fortsetzen)."
+      unsaid: "Nicht gesprochen (der Sprachchat endete während der Pause): {text}"
       ready: "🎙 Echtzeit-Sprache bereit — sprechen Sie einfach."
       ready_hint: "({shortcut} pausiert)"
       reconnecting: "Echtzeit-Sprache wird neu verbunden…"

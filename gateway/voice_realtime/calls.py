@@ -7,7 +7,9 @@ grok_voice.py``) and provides:
 
 - ``open_mic(guild_id, on_frame)``: a microphone (``close()``) the adapter feeds with the channel's
   mixed receive stream; ``open_speaker(guild_id)``: a playout sink on the guild's mixer.
-- ``speaker_id(guild_id)``: who contributed the most audio lately (else whoever joined the bot).
+- ``utterance_started(guild_id)`` / ``utterance_speaker(guild_id)``: reset, then read, who spoke
+  most in the current utterance (read at its speech_stopped: a hand-off is credited to the person
+  whose utterance caused it); ``speaker_id(guild_id)``: the latest speaker (else whoever joined).
 - ``human_count(guild_id)``, ``bot_name()``, ``touch(guild_id)`` (reset the inactivity timeout,
   on the loop), ``post_line(guild_id, text)`` (coroutine: the bound text channel), ``forget(guild_id)``.
 
@@ -64,9 +66,12 @@ class GrokVoiceCalls:
         self.transport = transport
         self._on_function_call = on_function_call
         self._sessions: dict[int, Any] = {}
-        self.last_transcribed: dict[int, int] = {}  # guild -> speaker of the last accepted utterance
+        # guild -> who spoke the utterance that ended last (snapshotted at its speech_stopped, on
+        # the session thread, so it is in order with the hand-off that utterance causes).
+        self._utterance_speaker: dict[int, int] = {}
+        self._dispatch_speaker: dict[int, int] = {}  # guild -> speaker of the hand-off being dispatched
         self._wake_last: dict[int, tuple[bool, float]] = {}  # guild -> (accepted, when)
-        self._pending_asks: dict[int, tuple[str, str, str]] = {}  # guild -> held (name, call_id, args)
+        self._pending_asks: dict[int, tuple[str, str, str, int]] = {}  # guild -> held (name, call_id, args, speaker)
 
     @staticmethod
     def load_config() -> Optional[GrokVoiceSurfaceConfig]:
@@ -96,6 +101,7 @@ class GrokVoiceCalls:
                 on_transcript=lambda text: asyncio.run_coroutine_threadsafe(
                     self._on_transcript(guild_id, text), loop),
                 on_speech_started=lambda: self._on_speech_started(guild_id, loop),
+                on_speech_stopped=lambda: self._on_speech_stopped(guild_id),
                 on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop),
                 on_function_call=lambda name, call_id, args: self._gate_function_call(
                     guild_id, name, call_id, args, loop),
@@ -117,7 +123,8 @@ class GrokVoiceCalls:
         """Tear down the guild's session (idempotent; joins threads, so keep it off the loop)."""
         session = self._sessions.pop(guild_id, None)
         self.transport.forget(guild_id)
-        self.last_transcribed.pop(guild_id, None)
+        self._utterance_speaker.pop(guild_id, None)
+        self._dispatch_speaker.pop(guild_id, None)
         self._wake_last.pop(guild_id, None)
         pending = self._pending_asks.pop(guild_id, None)
         if pending is not None and session is not None:
@@ -129,16 +136,22 @@ class GrokVoiceCalls:
                 logger.debug("Grok Voice session stop failed", exc_info=True)
 
     def speaker_id(self, guild_id: int) -> int:
-        """Who a hand-off's turn is attributed to: the last accepted utterance's speaker, else the
-        transport's latest speaker."""
-        return int(self.last_transcribed.get(guild_id) or self.transport.speaker_id(guild_id) or 0)
+        """Who a hand-off's turn is attributed to: the speaker of the utterance that caused it
+        (captured when its tool call arrived), else the last utterance's, else the transport's
+        latest speaker. Never a later transcript: that runs on the loop, out of order."""
+        return int(self._dispatch_speaker.get(guild_id) or self._utterance_speaker.get(guild_id)
+                   or self.transport.speaker_id(guild_id) or 0)
 
     # -- callbacks from the session threads --------------------------------
 
     def _on_speech_started(self, guild_id: int, loop) -> None:
         # A new utterance: the previous one's wake-name decision must not judge its hand-off.
         self._wake_last.pop(guild_id, None)
+        self.transport.utterance_started(guild_id)
         loop.call_soon_threadsafe(self.transport.touch, guild_id)
+
+    def _on_speech_stopped(self, guild_id: int) -> None:
+        self._utterance_speaker[guild_id] = self.transport.utterance_speaker(guild_id)
 
     def _on_state(self, guild_id: int, state: str, detail: str, loop) -> None:
         if state != "dead":
@@ -175,29 +188,38 @@ class GrokVoiceCalls:
         if session is not None:
             self._ignore_on(session, call_id)
 
-    def _fire(self, guild_id: int, name: str, call_id: str, args_json: str) -> None:
+    def _fire(self, guild_id: int, name: str, call_id: str, args_json: str, speaker: int = 0) -> None:
+        """Dispatch a hand-off; its turn (submitted synchronously below) is attributed to
+        ``speaker``, the person whose utterance caused it."""
+        if speaker:
+            self._dispatch_speaker[guild_id] = speaker
         try:
             self._on_function_call(guild_id, name, call_id, args_json)
         except Exception:
             logger.warning("Grok Voice hand-off dispatch failed", exc_info=True)
+        finally:
+            self._dispatch_speaker.pop(guild_id, None)
 
     def _gate_function_call(self, guild_id: int, name: str, call_id: str, args_json: str, loop) -> None:
         """Drop crowded-room hand-offs nobody addressed to the bot. Steer and cancel pass through;
-        an ask waits briefly for its utterance's wake-name decision when that is not in yet."""
+        an ask waits briefly for its utterance's wake-name decision when that is not in yet. Runs
+        on the session thread, right after the utterance's speech_stopped: its speaker is taken
+        here and travels with the hand-off, held or not."""
+        speaker = self._utterance_speaker.get(guild_id, 0)
         if name != ASK_TOOL or not wake_gate_active(self._policy(guild_id), self.transport.human_count(guild_id)):
-            self._fire(guild_id, name, call_id, args_json)
+            self._fire(guild_id, name, call_id, args_json, speaker)
             return
         last = self._wake_last.get(guild_id)
         if last is not None and time.monotonic() - last[1] <= WAKE_DECISION_TTL_S:
             if last[0]:
-                self._fire(guild_id, name, call_id, args_json)
+                self._fire(guild_id, name, call_id, args_json, speaker)
             else:
                 self._ignore(guild_id, call_id)
             return
         previous = self._pending_asks.get(guild_id)
         if previous is not None:
             self._ignore(guild_id, previous[1])
-        self._pending_asks[guild_id] = (name, call_id, args_json)
+        self._pending_asks[guild_id] = (name, call_id, args_json, speaker)
 
         def _timeout() -> None:
             held = self._pending_asks.pop(guild_id, None)
@@ -217,7 +239,7 @@ class GrokVoiceCalls:
 
     async def _on_transcript(self, guild_id: int, transcript: str) -> None:
         """A finished utterance. The voice already heard it and answered or handed off; the
-        transcript decides the wake-name gate and who a hand-off's turn is attributed to."""
+        transcript decides the wake-name gate (attribution was fixed at its speech_stopped)."""
         transcript = (transcript or "").strip()
         if not transcript:
             return
@@ -233,9 +255,6 @@ class GrokVoiceCalls:
             if pending is not None:
                 self._ignore(guild_id, pending[1])
             return
-        user_id = self.transport.speaker_id(guild_id)
-        if user_id:
-            self.last_transcribed[guild_id] = int(user_id)
         if pending is not None:
             self._fire(guild_id, *pending)
 

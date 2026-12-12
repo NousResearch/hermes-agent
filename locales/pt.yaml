@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "Entrada de voz indisponível: {error}"
       paused: "Escuta em tempo real pausada — {shortcut} para retomar."
       idle_paused: "Nenhuma fala há algum tempo — escuta em tempo real pausada ({shortcut} para retomar)."
+      unsaid: "Não falado (o chat de voz terminou enquanto estava em pausa): {text}"
       ready: "🎙 Voz em tempo real pronta — é só falar."
       ready_hint: "({shortcut} pausa)"
       reconnecting: "Reconectando a voz em tempo real…"

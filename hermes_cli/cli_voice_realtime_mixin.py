@@ -236,7 +236,15 @@ class CLIVoiceRealtimeMixin:
                 # No classic recorder to stop — "listening" flag clears here.
                 self._voice_recording = False
         if sess is not None:
+            self._voice_realtime_print_unsaid(sess)
             spawn_context_thread(sess.stop, name="voice-rt-stop").start()
+
+    def _voice_realtime_print_unsaid(self, sess) -> None:
+        """An answer that finished while listening was paused waits for the resume; when the call
+        ends first, it is printed instead of lost."""
+        _cprint, _DIM, _ACCENT, _RST = _ui()
+        for text in sess.take_unsaid():
+            _cprint(f"\n{_DIM}{t('cli.voice.realtime.unsaid', text=text)}{_RST}")
 
     def _voice_realtime_gate(self) -> bool:
         """Input gate polled by the session; closed → frames and speech events are dropped.
@@ -361,6 +369,7 @@ class CLIVoiceRealtimeMixin:
             with self._voice_lock:
                 self._voice_recording = False
             if sess is not None:
+                self._voice_realtime_print_unsaid(sess)
                 sess.stop()  # idempotent; safe from session threads (skips self-join)
             if self._voice_mode and self._voice_continuous:
                 spawn_context_thread(

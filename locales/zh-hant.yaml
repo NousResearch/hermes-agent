@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "語音輸入無法使用：{error}"
       paused: "即時聆聽已暫停 — 按 {shortcut} 恢復。"
       idle_paused: "一段時間未偵測到語音 — 即時聆聽已暫停（按 {shortcut} 恢復）。"
+      unsaid: "未朗讀（語音聊天在暫停時結束）：{text}"
       ready: "🎙 即時語音已就緒 — 直接說話即可。"
       ready_hint: "（{shortcut} 暫停）"
       reconnecting: "即時語音正在重新連線…"

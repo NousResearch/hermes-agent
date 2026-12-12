@@ -2354,6 +2354,7 @@ cli:
       input_unavailable: "Voice input unavailable: {error}"
       paused: "Realtime listening paused — {shortcut} to resume."
       idle_paused: "No speech for a while — realtime listening paused ({shortcut} to resume)."
+      unsaid: "Not spoken (the voice chat ended while paused): {text}"
       ready: "🎙 Realtime voice ready — just talk."
       ready_hint: "({shortcut} pauses)"
       reconnecting: "Realtime voice reconnecting…"

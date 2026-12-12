@@ -2278,6 +2278,7 @@ cli:
       input_unavailable: "A hangbemenet nem érhető el: {error}"
       paused: "A valós idejű figyelés szünetel — {shortcut} a folytatáshoz."
       idle_paused: "Egy ideje nincs beszéd — a valós idejű figyelés szünetel ({shortcut} a folytatáshoz)."
+      unsaid: "Nem hangzott el (a hangcsevegés szünet közben ért véget): {text}"
       ready: "🎙 A valós idejű hang kész — csak beszélj."
       ready_hint: "({shortcut} szüneteltet)"
       reconnecting: "A valós idejű hang újracsatlakozik…"

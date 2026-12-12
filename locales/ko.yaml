@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "음성 입력을 사용할 수 없어요: {error}"
       paused: "실시간 듣기를 일시정지했어요 — 재개하려면 {shortcut}."
       idle_paused: "한동안 음성이 없어 실시간 듣기를 일시정지했어요 (재개하려면 {shortcut})."
+      unsaid: "말하지 못했어요 (일시정지 중에 음성 채팅이 끝났어요): {text}"
       ready: "🎙 실시간 음성이 준비됐어요 — 그냥 말하세요."
       ready_hint: "({shortcut} 키로 일시정지)"
       reconnecting: "실시간 음성에 다시 연결하는 중…"

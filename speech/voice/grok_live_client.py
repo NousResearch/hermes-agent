@@ -436,12 +436,24 @@ class GrokVoiceSession:
             if thread is not None and thread.is_alive() and thread is not threading.current_thread():
                 thread.join(timeout=3)
 
+    def take_unsaid(self) -> list[str]:
+        """Forced speech still waiting (a call ended while paused or reconnecting), oldest first;
+        the queue is emptied so the surface delivers it its own way exactly once."""
+        with self._speech_lock:
+            unsaid = list(self._speech_queue)
+            self._speech_queue.clear()
+        return unsaid
+
     def set_armed(self, armed: bool) -> None:
         """Arm or disarm listening; disarming clears the server buffer so a paused mic cannot
         produce a stale utterance."""
         if armed:
             self._last_voice_activity = time.monotonic()
             self._armed.set()
+            with self._speech_lock:
+                flush = self._ready and bool(self._speech_queue) and not self._active_response
+            if flush:  # answers that finished while paused: said on resume, in order
+                self._response_finished()
             return
         self._armed.clear()
         self._send_event({"type": "input_audio_buffer.clear"})
@@ -449,13 +461,14 @@ class GrokVoiceSession:
 
     def speak_verbatim(self, text: str) -> bool:
         """Say exact text in the voice (xAI ``force_message``), after whatever is being said. True
-        when accepted: during a reconnect it waits for the next connection. False only for empty
-        text or a session that has ended."""
+        when accepted: during a reconnect it waits for the next connection, and while listening is
+        paused (its audio would be dropped) it waits for the resume; ``take_unsaid`` hands back
+        what never got said. False only for empty text or a session that has ended."""
         text = (text or "").strip()
         if not text or self._dead.is_set() or self._stop.is_set():
             return False
         with self._speech_lock:
-            if self._active_response or self._speech_queue or not self._ready:
+            if self._active_response or self._speech_queue or not self._ready or not self._armed.is_set():
                 self._speech_queue.append(text)
                 return True
         self._send_forced(text)
@@ -548,7 +561,7 @@ class GrokVoiceSession:
     def _response_finished(self) -> None:
         with self._speech_lock:
             self._end_response_locked()
-            if not self._ready:  # between connections: the queue waits for session.updated
+            if not self._ready or not self._armed.is_set():  # reconnecting or paused: the queue waits
                 return
             queued = self._speech_queue.popleft() if self._speech_queue else None
             respond = queued is None and self._pending_response

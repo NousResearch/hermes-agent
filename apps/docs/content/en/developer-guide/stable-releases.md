@@ -249,10 +249,17 @@ Any other red reruns at most once, and only when it reads as an infrastructure
 failure (`scripts/releases/failure_report.py` `infra`): every red that blocks
 the run (not a summary gate, not an auto-waived leg or its aggregator) either
 failed no step (the runner was lost), failed a setup step (`Set up job`,
-checkout, `setup-pm`), or has a network error in its log (`Failed to connect`,
-`Operation timed out`, `content-length mismatch`, ...). That rerun is run attempt
-2, via `rerun-failed-jobs` in the same GitHub Actions run, applied at once with
-no backoff. A real build, signing, staging or smoke red, or a second infra red,
+checkout, `setup-pm`), or logged a network error in its first failed step
+(`Failed to connect`, `Operation timed out`, `content-length mismatch`, ...).
+A warning from a passing step doesn't count. GitHub reports step times to the
+second, so the sequencer ignores the second shared with a preceding step. If
+another step starts in the failed step's last second, the sequencer counts
+lines through the first `##[error]` only if it appears in that second before
+the next step's log starts. If the error appeared earlier or there's no such
+marker, it ignores the shared second.
+
+The sequencer starts attempt 2 immediately with `rerun-failed-jobs` in the
+same GitHub Actions run. A real build, signing, staging or smoke red, or a second infra red,
 burns the claim at once: a whole-job rerun costs 15-100 minutes and repeats a
 deterministic red. A burned claim with no abandon marker is still derived from
 its run, so a manual `gh run rerun <run> --failed` after a fix to CI that the

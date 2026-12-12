@@ -1,4 +1,4 @@
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow, SessionInfo } from '@/hermes'
 
 import { parseCronDeliveryTargets } from '../cron/cron-job-model'
 import { jobDeliveryFailed, jobLastRunFailed, jobState, jobTitle, nextRunOverdueMs } from '../cron/job-state'
@@ -299,7 +299,7 @@ const EXECUTION_CHIP: Record<string, RunChip> = {
  * matched terminal outcome belongs to that row, even after a newer attempt. Older backends can
  * still supply a status title or a matching latest execution; never guess an outcome otherwise.
  */
-export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
+export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
   if (run.source === 'cron' && run.ended_at == null && run.scheduler_owned) {
     return 'running'
   }

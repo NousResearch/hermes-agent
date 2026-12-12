@@ -1157,7 +1157,9 @@ def _(rid, params: dict) -> dict:
                     return _err(rid, 4001, "session not found")
                 change = persistence.sessions.set_archived(key, archived)
             emit_session_deleted(persistence.scope.profile_dir, change.archived_ids, reason="archive", primary=key)
-            _bust_tree_cache(params)
+            # Live tier wrote through _session_db(session) — bust THAT home (the
+            # session's own, under multiplex); params tier keeps the fallback.
+            _bust_tree_cache(params, profile_home=(session or {}).get("profile_home"))
             return _ok(rid, {"archived": archived, "session_key": key})
         except Exception as e:
             return _err(rid, 5007, str(e))
@@ -1190,7 +1192,9 @@ def _(rid, params: dict) -> dict:
                 if not (key := persistence.sessions.resolve_id(target)):
                     return _err(rid, 4001, "session not found")
                 persistence.sessions.set_hidden(key, hidden)
-            _bust_tree_cache(params)
+            # Live tier wrote through _session_db(session) — bust THAT home (the
+            # session's own, under multiplex); params tier keeps the fallback.
+            _bust_tree_cache(params, profile_home=(session or {}).get("profile_home"))
             return _ok(rid, {"hidden": hidden, "session_key": key})
         except Exception as e:
             return _err(rid, 5007, str(e))

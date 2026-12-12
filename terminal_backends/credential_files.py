@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from hermes_cli.config import cfg_get
+from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_hermes_dir, get_hermes_home
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
@@ -117,6 +118,22 @@ def _read_guard_allows_mount(rel: str, resolved: Path, hermes_home: Path, refusa
     return True
 
 
+def _is_agent_state(rel_parts: tuple[str, ...]) -> bool:
+    """True when the HERMES_HOME-relative *rel_parts* name Hermes' own agent state
+    (``SKILL_UNMOUNTABLE_SUBPATHS``, also under ``profiles/<name>/``), matched case-insensitively;
+    the SQLite sidecars ``state.db-wal``/``-shm``/``-journal`` count as the store, while a credential
+    that merely shares a prefix (``cron-token.json``) does not. A spelling that climbs out of the home
+    (``../.hermes/config.yaml``) cannot be judged by name, so it counts as state."""
+    rel = [part.lower() for part in rel_parts]
+    if rel[:1] == [os.pardir]:
+        return True
+    if len(rel) >= 3 and rel[0] == "profiles":
+        rel = rel[2:]
+    rel_path = "/".join(rel)
+    return rel_path.startswith("state.db-") or any(
+        rel_path == p or rel_path.startswith(p + "/") for p in (s.lower() for s in SKILL_UNMOUNTABLE_SUBPATHS))
+
+
 def register_credential_file(relative_path: str, container_base: str = "/root/.hermes") -> bool:
     """Register a HERMES_HOME-relative credential file for mounting; True if it exists and was registered.
 
@@ -135,6 +152,12 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
         logger.debug("credential_files: skipping %s (not found)", resolved)
         return False
     if not _read_guard_allows_mount(relative_path, resolved, get_hermes_home(), _SKILL_REFUSALS):
+        return False
+    # Both spellings: the declared one (a protected name that is a symlink elsewhere is still
+    # protected) and the resolved file the upload reads.
+    if (_is_agent_state(Path(os.path.normpath(relative_path)).parts)
+            or _is_agent_state(resolved.relative_to(get_hermes_home().resolve()).parts)):
+        logger.warning("credential_files: refused %r — Hermes agent state is not a skill credential file", relative_path)
         return False
 
     container_path = f"{container_base.rstrip('/')}/{relative_path}"
@@ -277,10 +300,12 @@ def _safe_skills_path(skills_dir: Path) -> str:
 
 
 def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
-    """Per-file entries for all skills files (for backends that upload individually)."""
-    return [_mount(item, f"{container_root}/{item.relative_to(host_dir).as_posix()}")
+    """Per-file entries for all skills files (for backends that upload individually); ``skill_path``
+    is the file's POSIX path inside its skill root."""
+    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel}
             for host_dir, container_root in _skill_dir_roots(container_base)
-            for _base, files in _walk_skill_tree(host_dir) for item in files]
+            for _base, files in _walk_skill_tree(host_dir) for item in files
+            for rel in (item.relative_to(host_dir).as_posix(),)]
 
 
 # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---

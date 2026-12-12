@@ -1,4 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
+import { itOnboarding } from './it_onboarding'
+import { itVoiceNotices } from './it_voice_notices'
 
 export const itApp = {
   sharedMetrics: {
@@ -8,10 +10,10 @@ export const itApp = {
     whatIsCollected: 'Cosa viene raccolto',
     collectedActivity: 'Attività, durata delle sessioni, risultati e classi di errore',
     collectedModels: 'Percorsi dei modelli e totali di token',
-    collectedNames: 'Nomi di strumenti, comandi ed elementi del catalogo integrato',
+    collectedNames: 'Funzioni: strumenti integrati, comandi e aree dell’app usati, impostazioni cambiate o disattivate',
     collectedMilestones: 'Conteggi di configurazione raggruppati',
     collectedReliability:
-      'Risultati e durata degli aggiornamenti, errori, velocità di avvio e di risposta, stato delle piattaforme di messaggistica',
+      'Stato dell’app: arresti anomali, velocità di avvio e di risposta, aggiornamenti, connessioni di messaggistica, quanti gateway di ogni tipo colleghi, come accedono e si avviano, e se la connessione funziona',
     collectedUsage:
       'Come si usa Hermes: precisione ed efficienza dell’agente (modifiche riuscite, cicli, recuperi, token e chiamate a strumenti per attività, interruzioni di cache), tempo attivo per superficie e modalità Desktop, quali aree, azioni e impostazioni dell’app vengono usate, chiuse subito o disattivate, e risultati della configurazione dei provider',
     collectedMachine:
@@ -479,7 +481,8 @@ export const itApp = {
       steps: {
         startingConnection: 'Avvio della connessione',
         startingHermes: 'Avvio di Hermes…'
-      }
+      },
+      loadingHeadline: 'Caricamento dell’app web…'
     },
     errors: {
       backgroundExited:
@@ -548,6 +551,7 @@ export const itApp = {
       identityProvider: 'il tuo provider di identità',
     webappDescription: 'Esegui hermes webapp su questo computer per autenticare questo browser.',
     webappTitle: 'Accedi a Hermes',
+      browserSignInIncompleteMessage: 'L’accesso nel browser non è stato completato.',
 
 
     },
@@ -575,7 +579,9 @@ export const itApp = {
       confirmKeepWaiting: 'Continua ad attendere',
       confirmStart: 'Avvia comunque',
       startAnywayRefused: 'Ciò che tratteneva l’installazione è cambiato prima che Hermes potesse avviarsi. Controlla e riprova.'
-    }
+    },
+    loadingDesktopHeadline: 'Caricamento dell’app desktop…',
+    loadingSubtitle: 'Si apre qui appena il tuo agente è pronto. Può volerci qualche istante.'
   },
   notifications: {
     region: 'Notifiche',
@@ -636,7 +642,8 @@ export const itApp = {
       errorPage: (status: null | number) =>
         status === null
           ? 'Il server ha restituito un errore. Riprova.'
-          : `Il server ha restituito un errore (${status}). Riprova.`
+          : `Il server ha restituito un errore (${status}). Riprova.`,
+      noSttProvider: 'Nessun servizio di trascrizione vocale è pronto per questo agente. Scegline uno in Impostazioni → Voce.'
     },
     actions: {
       restartHermes: 'Riavvia Hermes',
@@ -645,6 +652,7 @@ export const itApp = {
       openMaintenance: 'Apri Manutenzione'
     },
     voice: {
+      ...itVoiceNotices,
       configureSpeechToText: 'Configura la conversione da voce a testo per usare la modalità vocale.',
       couldNotStartSession: 'Impossibile avviare la sessione vocale',
       microphoneAccessDenied: 'Accesso al microfono negato.',
@@ -668,8 +676,7 @@ export const itApp = {
       liveEndedClosed: 'Il servizio ha chiuso la sessione vocale live.',
       liveError: 'Voce live',
       liveDelegationFailed: 'Impossibile passare la richiesta a Hermes',
-      liveUnavailable: reason =>
-        `La chat vocale GPT-Live non è disponibile: ${reason}. Verrà usata la conversione da voce a testo al suo posto.`,
+      liveUnavailable: reason => `La chat vocale dal vivo non è disponibile: ${reason}. Uso la trascrizione vocale.`,
     microphoneNeedsHttps: 'Il microfono richiede una connessione sicura. Apri la Webapp via HTTPS, oppure tramite un tunnel SSH verso 127.0.0.1, per usarlo.',
 
 
@@ -696,6 +703,11 @@ export const itApp = {
       backgroundDoneTitle: 'Attività in background completata',
       backgroundFailedTitle: 'Attività in background non riuscita',
       creditsTitle: 'Crediti'
+    },
+    configIssues: {
+      title: 'Problemi in config.yaml',
+      message: count =>
+        `Hermes ha trovato ${count} ${count === 1 ? 'problema' : 'problemi'} in config.yaml. Queste impostazioni potrebbero essere ignorate finché non vengono corrette.`
     }
   },
   sendDiagnostics: {
@@ -1429,6 +1441,7 @@ export const itApp = {
     failedRename: 'Impossibile rinominare il profilo',
     exportNeedsHost: (name) => `Il browser non può salvare un archivio del profilo. Sul host Hermes, esegui: hermes profile export ${name}`,
     notServedHere: 'Non disponibile qui',
+    unfinishedDelete: 'Eliminazione non completata',
 
 
   },
@@ -1940,103 +1953,5 @@ export const itApp = {
     reloadRetry: 'Ricarica e riprova',
     openLogs: 'Apri i log'
   },
-  onboarding: {
-    headerTitle: 'Configuriamo Hermes Agent',
-    headerDesc: 'Collega un provider di modelli per iniziare a chattare. La maggior parte delle opzioni richiede un clic.',
-    preparingInstall: 'Hermes sta completando l’installazione. Al primo avvio di solito richiede meno di un minuto.',
-    setupSlowTitle: 'La configurazione sta richiedendo più tempo del solito.',
-    setupSlowBody: 'Hermes sta ancora avviandosi in background.',
-    continueWithoutSetup: 'Continua senza configurazione',
-    starting: 'Avvio di Hermes…',
-    lookingUpProviders: 'Ricerca dei provider...',
-    collapse: 'Comprimi',
-    otherProviders: 'Altri provider',
-    haveApiKey: 'Ho una chiave API',
-    chooseLater: 'Sceglierò un provider più tardi',
-    recommended: 'Consigliato',
-    connected: 'Connesso',
-    featuredPitch: 'Un abbonamento, oltre 300 modelli frontier: il modo consigliato di usare Hermes',
-    fireworksPitch: 'API diretta ai modelli: modelli frontier ospitati su Fireworks',
-    localModelsTitle: 'Esegui modelli localmente',
-    localModelsPitch: 'Senza account: scarica un modello ed eseguilo su questo computer',
-    openRouterPitch: 'Una chiave, centinaia di modelli: un buon valore predefinito',
-    apiKeyOptions: {
-      fireworks: {
-        short: 'API diretta al modello',
-        description: 'Accesso diretto ai modelli ospitati su Fireworks AI.'
-      },
-      openrouter: {
-        short: 'una chiave, tanti modelli',
-        description:
-          'Ospita centinaia di modelli dietro un’unica chiave. Buon valore predefinito per le nuove installazioni.'
-      },
-      openai: {
-        short: 'modelli tipo GPT',
-        description: 'Accesso diretto ai modelli di OpenAI.'
-      },
-      gemini: {
-        short: 'modelli Gemini',
-        description: 'Accesso diretto ai modelli di Google Gemini.'
-      },
-      xai: {
-        short: 'modelli Grok',
-        description: 'Accesso diretto ai modelli Grok di xAI.'
-      },
-      local: {
-        short: 'self-hosted',
-        description:
-          'Punta Hermes a un endpoint locale o self-hosted compatibile con OpenAI (vLLM, llama.cpp, Ollama, ecc.).'
-      }
-    },
-    backToSignIn: 'Torna all’accesso',
-    getKey: 'Ottieni una chiave',
-    replaceCurrent: 'Sostituisci valore attuale',
-    pasteApiKey: 'Incolla chiave API',
-    localApiKeyPlaceholder: 'Chiave API (opzionale; solo se il tuo endpoint la richiede)',
-    localModelNamePlaceholder: 'Nome del modello (ad es. command-a-plus-05-2026)',
-    couldNotSave: 'Impossibile salvare la credenziale.',
-    connecting: 'Connessione in corso',
-    update: 'Aggiorna',
-    flowSubtitles: {
-      pkce: 'Apre il browser per l’accesso, poi si continua qui',
-      device_code: 'Apre una pagina di verifica nel tuo browser; Hermes si connette automaticamente',
-      external: 'Accedi una volta dal tuo terminale e torna qui per chattare'
-    },
-    startingSignIn: provider => `Avvio dell’accesso con ${provider}...`,
-    verifyingCode: provider => `Verifica del tuo codice con ${provider}...`,
-    connectedProvider: provider => `${provider} connesso`,
-    connectedPicking: provider => `${provider} connesso. Scelta del modello predefinito in corso...`,
-    signInFailed: 'Accesso non riuscito. Riprova.',
-    signInExpired:
-      'La pagina di accesso è scaduta prima che finissi. Riprova e completa il passaggio nel browser entro pochi minuti, oppure usa una chiave API.',
-    signInDidNotFinish: (provider: string) =>
-      `L’accesso con ${provider} non è stato completato. Controlla la tua connessione a internet e riprova, oppure scegli un altro provider.`,
-    tryAgain: 'Riprova',
-    useApiKeyInstead: 'Usa una chiave API',
-    errorDetails: 'Dettagli',
-    pickDifferentProvider: 'Scegli un altro provider',
-    signInWith: provider => `Accedi con ${provider}`,
-    openedBrowser: provider => `Abbiamo aperto ${provider} nel tuo browser.`,
-    authorizeThere: 'Autorizza Hermes lì.',
-    copyAuthCode: 'Copia il codice di autorizzazione e incollalo qui sotto.',
-    pasteAuthCode: 'Incolla codice di autorizzazione',
-    reopenAuthPage: 'Riapri pagina di autorizzazione',
-    waitingAuthorize: 'In attesa della tua autorizzazione...',
-    externalPending: provider =>
-      `${provider} effettua l’accesso con la propria CLI. Esegui questo comando in un terminale e poi torna qui e scegli "Accesso già effettuato":`,
-    qwenOAuthDiscontinued:
-      'L’accesso OAuth a Qwen è stato dismesso. Esegui questo comando in un terminale, scegli un provider Qwen con chiave API e poi torna qui e scegli "Accesso già effettuato":',
-    signedIn: 'Accesso già effettuato',
-    deviceCodeOpened: provider => `Abbiamo aperto ${provider} nel tuo browser. Inserisci questo codice lì:`,
-    reopenVerification: 'Riapri pagina di verifica',
-    copy: 'Copia',
-    defaultModel: 'Modello predefinito',
-    freeTier: 'Piano gratuito',
-    pro: 'Pro',
-    free: 'Gratis',
-    price: (input, output) => `${input} in ingresso / ${output} in uscita per Mtok`,
-    change: 'Cambia',
-    startChatting: 'Inizia',
-    docs: provider => `Documentazione di ${provider}`
-  },
+  onboarding: itOnboarding,
 } satisfies TranslationOverrides

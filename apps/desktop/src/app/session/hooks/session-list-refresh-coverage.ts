@@ -1,14 +1,210 @@
 /** Computes per-slice delta-refresh coverage metadata (`excludedProfiles`,
  *  owner-qualified `excludedSessionKeys` for carried-forward rows, and
  *  `coveredSessionKeys` for primary `profile: 'all'` error remote overrides)
+ *  plus owner-scoped error filtering and uncovered-connection carry-forward
  *  so `use-session-list-actions.ts` stays focused on list fetching and paging. */
 import type { SessionInfo } from '@/hermes'
+import { latestCoveredRows } from '@/store/covered-session-rows'
 import {
   deltaSessionExclusionKey,
   type DeltaWriteTarget,
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
 import { ALL_PROFILES } from '@/store/profile'
+import { carryForwardFailedProfileSessions } from '@/store/session'
+import {
+  $removedSessionIds,
+  sessionRemovalIntersected,
+  type SessionTombstoneGenerationSnapshot,
+  tombstoneRowIds
+} from '@/store/session-removal'
+
+interface ScopedProfileScanError {
+  connection_id?: string
+  error?: string
+  profile?: string
+}
+
+interface ReconcileCoveredSlicePageParams {
+  defaultOwner: null | string
+  errors?: null | ScopedProfileScanError[]
+  incoming: SessionInfo[]
+  previous: SessionInfo[]
+  previousOnScreen?: SessionInfo[]
+  slice?: 'cron' | 'messaging' | 'recents'
+  uncoveredConnections?: readonly string[]
+}
+
+const sessionRecency = (session: SessionInfo): number => Math.max(session.last_active || 0, session.started_at || 0)
+
+const sessionOwner = (session: SessionInfo): string => (session.connection_id ?? '').trim() || 'local'
+
+/** Keep only errors belonging to `primaryConnectionId` (or untagged errors,
+ *  which come from the primary gateway) for profile-name-only stores like
+ *  `$sessionProfilesFailed` and `profiles_truncated` / `profiles_usage`. */
+export function ownerScopedProfileErrors<T extends ScopedProfileScanError>(
+  errors: T[] | null | undefined,
+  primaryConnectionId: null | string
+): T[] | undefined {
+  if (!errors?.length) {
+    return undefined
+  }
+
+  const owner = (primaryConnectionId ?? '').trim() || 'local'
+  const scoped = errors.filter(error => ((error.connection_id ?? '').trim() || owner) === owner)
+
+  return scoped.length > 0 ? scoped : undefined
+}
+
+function carryForwardOwnedProfileErrors(
+  previous: SessionInfo[],
+  incoming: SessionInfo[],
+  errors: ScopedProfileScanError[] | null | undefined,
+  defaultOwner: null | string
+): SessionInfo[] {
+  if (!errors?.length || previous.length === 0) {
+    return incoming
+  }
+
+  const fallbackOwner = (defaultOwner ?? '').trim() || 'local'
+  const byOwner = new Map<string, ScopedProfileScanError[]>()
+
+  for (const error of errors) {
+    const owner = (error.connection_id ?? '').trim() || fallbackOwner
+    const group = byOwner.get(owner)
+
+    if (group) {
+      group.push(error)
+    } else {
+      byOwner.set(owner, [error])
+    }
+  }
+
+  let next = incoming
+
+  for (const [owner, ownerErrors] of byOwner) {
+    const ownedPrevious = previous.filter(session => sessionOwner(session) === owner)
+    const ownedIncoming = next.filter(session => sessionOwner(session) === owner)
+    const otherIncoming = next.filter(session => sessionOwner(session) !== owner)
+    const carriedOwner = carryForwardFailedProfileSessions(ownedPrevious, ownedIncoming, ownerErrors)
+
+    if (carriedOwner !== ownedIncoming) {
+      next = [...otherIncoming, ...carriedOwner].sort((a, b) => sessionRecency(b) - sessionRecency(a))
+    }
+  }
+
+  return next
+}
+
+/** Carry forward rows from uncovered gateways using connection-scoped identity
+ *  (`connection_id + profile + id`) so a healthy copy on another gateway with
+ *  the same profile and session id never suppresses an offline gateway's copy. */
+function carryForwardUncoveredConnections(
+  coveredPrevious: SessionInfo[],
+  incoming: SessionInfo[],
+  uncovered: readonly string[] | undefined
+): SessionInfo[] {
+  if (!uncovered?.length || coveredPrevious.length === 0) {
+    return incoming
+  }
+
+  const unread = new Set(uncovered)
+  const keyOf = (session: SessionInfo): string =>
+    `${sessionOwner(session)}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
+  const incomingKeys = new Set(incoming.map(keyOf))
+  const carried: SessionInfo[] = []
+
+  for (const session of coveredPrevious) {
+    if (session.hidden || !unread.has(sessionOwner(session)) || incomingKeys.has(keyOf(session))) {
+      continue
+    }
+
+    incomingKeys.add(keyOf(session))
+    carried.push(session)
+  }
+
+  if (carried.length === 0) {
+    return incoming
+  }
+
+  return [...incoming, ...carried].sort((a, b) => sessionRecency(b) - sessionRecency(a))
+}
+
+/** Reconcile one fetched slice against partial per-profile scan errors and
+ *  uncovered gateways. Applies partial per-profile carry-forward first so
+ *  `latestCoveredRows` remembers the complete covered page per gateway. */
+export function reconcileCoveredSlicePage(params: ReconcileCoveredSlicePageParams): SessionInfo[] {
+  const carriedPage = carryForwardOwnedProfileErrors(
+    params.previous,
+    params.incoming,
+    params.errors,
+    params.defaultOwner
+  )
+  const onScreen = params.previousOnScreen ?? params.previous
+  const coveredPrevious = params.slice
+    ? latestCoveredRows(params.slice, onScreen, carriedPage, params.uncoveredConnections)
+    : onScreen
+
+  return carryForwardUncoveredConnections(coveredPrevious, carriedPage, params.uncoveredConnections)
+}
+
+/** Exact survivor rows kept from `previous` (never rows present in `fetched`,
+ *  even when mergeSessionPage preserves a previous connection_id on an untagged fetch). */
+export function carriedRowsFromPrevious(
+  previous: readonly SessionInfo[],
+  fetched: readonly SessionInfo[] | undefined,
+  reconciled: readonly SessionInfo[]
+): SessionInfo[] {
+  const previousRows = new Set(previous)
+  const fetchedRows = new Set(fetched ?? [])
+
+  return reconciled.filter(row => previousRows.has(row) && !fetchedRows.has(row))
+}
+
+// Drop rows the user just deleted/archived: ANY list fetch (full refresh,
+// "Load more" paging, a per-platform messaging page, the cron slice) can race
+// an in-flight delete RPC, and the backend page still carries the doomed row
+// until the DELETE commits — so it flashed back into the sidebar (#50928).
+// Honoring the optimistic tombstone at every ingestion point keeps the removal
+// stable; the tombstone self-clears once projects.tree confirms the delete,
+// and a failed delete untombstones immediately, so nothing is filtered on the
+// non-destructive paths. A tombstone matches the row on ANY id the
+// conversation has answered to (tip, root, and every intermediate lineage
+// segment) — armed on one name, it must still catch the same conversation
+// returning under another (#123685).
+export function dropTombstoned(sessions: SessionInfo[]): SessionInfo[] {
+  const tombstones = $removedSessionIds.get()
+
+  if (!tombstones.size) {
+    return sessions
+  }
+
+  const tombstoned = (session: SessionInfo): boolean => tombstoneRowIds(session).some(id => tombstones.has(id))
+
+  const kept = sessions.filter(session => !tombstoned(session))
+
+  return kept.length === sessions.length ? sessions : kept
+}
+
+// A fetch whose page was READ before an archive/delete committed can land
+// after the projects.tree prune has already dropped the tombstone (the tree is
+// right to prune — the id is gone from its snapshot), so `dropTombstoned` has
+// nothing left to honor and the stale row resurrected through the keep set
+// (#123685). The tombstone's generation counter survives the prune: capture it
+// at fetch start, and reject any row whose removal lifecycle moved toward
+// removal underneath the request. A release edge (failed RPC, unarchive)
+// re-admits the row as before.
+export function dropRemovalRaced(
+  sessions: SessionInfo[],
+  snapshot: SessionTombstoneGenerationSnapshot
+): SessionInfo[] {
+  const raced = (session: SessionInfo): boolean =>
+    tombstoneRowIds(session).some(id => sessionRemovalIntersected(snapshot, id))
+
+  const kept = sessions.filter(session => !raced(session))
+
+  return kept.length === sessions.length ? sessions : kept
+}
 
 export interface ListSliceRefreshCommitParams {
   carriedRows?: readonly SessionInfo[]

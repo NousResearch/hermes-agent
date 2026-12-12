@@ -59,20 +59,45 @@ def _rate_limit(agent):
     return None
 
 
+def _gauge_payload(gauges) -> dict | None:
+    """The status bar's one allowance from a window plan's gauge list (reply headers or the cached
+    account snapshot): a full allowance is what blocks, so it wins over today's; a passed reset is no
+    longer current."""
+    from agent.usage_gauges import binding_gauge
+    binding = binding_gauge(gauges)
+    day = next((g for g in gauges if g.id == "day" and g.scope == "all"), None)
+    gauge = binding if binding is not None and binding.full else (day or binding)
+    if gauge is None:
+        return None
+    reset = getattr(gauge, "resets_at_ms", None)
+    if isinstance(reset, int) and 0 < reset <= int(time.time() * 1000):
+        return None
+    return {"id": gauge.id, "label": gauge.label, "used_bp": int(gauge.used_bp),
+            "resets_at_ms": gauge.resets_at_ms}
+
+
 def plan_gauge(agent) -> dict | None:
     """Window plans only: the allowance the status bar shows at a glance (today's, else the one that binds),
     from the reply headers the agent already tracks — no extra round trip, None for everyone else."""
     with contextlib.suppress(Exception):
         state = getattr(agent, "_credits_state", None)
         if getattr(state, "is_usage_window", False) is True:  # `is True`: a Mock agent's attribute is not a plan
-            binding = state.binding_gauge
-            day = next((g for g in state.gauges if g.id == "day" and g.scope == "all"), None)
-            # A full allowance is what blocks, so it wins over today's; a passed reset is no longer current.
-            gauge = binding if binding is not None and binding.full else (day or binding)
-            reset = getattr(gauge, "resets_at_ms", None)
-            if gauge is not None and not (isinstance(reset, int) and 0 < reset <= int(time.time() * 1000)):
-                return {"id": gauge.id, "label": gauge.label, "used_bp": int(gauge.used_bp),
-                        "resets_at_ms": gauge.resets_at_ms}
+            return _gauge_payload(state.gauges)
+    return None
+
+
+def account_plan_gauge() -> dict | None:
+    """Window plans only, cache-only: the allowance from the signed-in account's last usage-window
+    snapshot, which the model pickers already fetched. A resumed chat has no reply headers in this
+    process yet, so this keeps the status bar's allowance (and its show/hide row) on screen without a
+    new round trip; signed-out accounts and non-window plans have no snapshot and answer None."""
+    with contextlib.suppress(Exception):
+        from agent.credits_tracker import _window_seed_fields
+        from hermes_cli.nous_account import cached_nous_portal_account_info
+        window = getattr(cached_nous_portal_account_info(any_age=True), "usage_window", None)
+        fields = _window_seed_fields(window)
+        if fields is not None:
+            return _gauge_payload(fields["gauges"])
     return None
 
 
@@ -368,8 +393,15 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if row is None:
         return None
     live = authority.sessions.get(ref.session_id)
-    usage = tui_usage({**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
-                       "compression_count": carried_compression_count(live, agent)})
+    stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
+             "compression_count": carried_compression_count(live, agent)}
+    # The stored row has no allowance, but this process may already know one: the session's own reply
+    # headers on a still-built agent, else the account snapshot the pickers cached. A reopened window-plan
+    # chat therefore paints its gauge (and keeps its show/hide row) before the first turn runs.
+    gauge = plan_gauge(agent) or account_plan_gauge()
+    if gauge is not None:
+        stats["plan_gauge"] = gauge
+    usage = tui_usage(stats)
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:

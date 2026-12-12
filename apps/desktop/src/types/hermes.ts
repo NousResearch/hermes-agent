@@ -600,6 +600,9 @@ export interface PaginatedSessions {
   errors?: Array<{ profile: string; error: string }>
   /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
   storage?: Record<string, 'corrupt'>
+  /** The lower-cased search `/api/profiles/sessions` matched these rows against; absent when the
+   *  request had none or the server predates server-side search. */
+  search?: string
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
@@ -682,6 +685,14 @@ export interface SessionInfo {
   _reset_from?: null | string
   /** Parent of a genuine /branch fork. The sidebar nests only these. */
   _branched_from?: null | string
+  /** Durable SQLite message row id of the last inherited message copied when this branch
+   *  was created (0 when forked from an empty parent). Authoritative fork boundary across reloads. */
+  fork_after_row_id?: null | number
+  /** Number of inherited parent messages copied when this branch was created
+   *  (stamped for desktop-created branches; optional on older backends). */
+  fork_message_count?: null | number
+  /** First new user message sent on a branch after forking. */
+  first_branch_message?: null | string
   /** True for an internal delegate_task child. Exact-id endpoints return these
    *  rows for direct watch/resume, but ordinary session lists must not surface
    *  them. Undefined against backends predating the projection. */
@@ -709,6 +720,8 @@ export interface SessionInfo {
   source: null | string
   started_at: number
   title: null | string
+  /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
+  title_source?: 'derived' | 'llm' | 'user' | null
   tool_call_count: number
   /** Origin platform when this session was handed off from a messaging
    *  platform (e.g. a Telegram thread continued in the desktop app). The live
@@ -729,6 +742,10 @@ export interface SessionInfo {
    *  rows served by the primary/local backend. Opens must route through the
    *  connection-scoped gateway (`ensureGatewayAgent`) when present. */
   connection_id?: string
+  /** Client-only marker for a new chat that has not had its first prompt sent.
+   *  The sidebar paints it as the muted provisional row under its agent; it is
+   *  never part of session history and disappears with its unsent tab. */
+  provisional?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -816,6 +833,10 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
+  active?: boolean | number
+  compacted?: boolean | number
+  session_id?: string
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string
@@ -1208,8 +1229,18 @@ export interface ProfileSoul {
   exists: boolean
 }
 
+/** A profile whose delete did not finish: its files remain, so `hermes profile list` shows it as delete incomplete. */
+export interface UnfinishedProfileDelete {
+  /** How to finish the delete or keep the profile (CLI commands). */
+  message: string
+  name: string
+  path: string
+}
+
 export interface ProfilesResponse {
   profiles: ProfileInfo[]
+  /** Absent on older backends. */
+  unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
 export interface SkillInfo {
@@ -1279,6 +1310,14 @@ export interface ToolProvider {
    *  provider's voice/model settings (tts.<key>.*). Absent on other toolsets
    *  and older backends. */
   tts_provider?: string
+  /** STT toolset only: the provider key written to stt.provider when this row is selected ('nous'
+   *  for the managed row instead), doubling as its stt.<key>.* section. Plugin rows carry their
+   *  registered name. Absent on other toolsets and older backends. */
+  stt_provider?: string
+  /** A credential the runtime also accepts instead of this row's sign-in (xAI's XAI_API_KEY). */
+  alt_env_vars?: ToolEnvVar[]
+  /** Managed (Nous) rows that need auth: signed out, or signed in on a plan without this feature. */
+  auth_detail?: 'signed_out' | 'not_entitled'
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]
@@ -1306,6 +1345,13 @@ export interface ToolsetConfig {
    *  Tool Gateway (billed to the subscription) instead of the user's own key. */
   search_via_nous?: boolean
   extract_via_nous?: boolean
+  /** STT toolset only: what an unset stt.provider runs right now, as a row's selection value
+   *  ('nous' when OpenAI rides the managed gateway; 'none' when nothing can; 'disabled' when
+   *  speech-to-text is off), null for an explicit pick. Absent on older backends. */
+  stt_auto_provider?: string | null
+  /** The config keys a pick writes through `PUT .../provider` (e.g. `stt.provider`): the page
+   *  saves them only through that route. Absent on older backends. */
+  selection_keys?: string[]
 }
 
 /** Health status of a terminal execution backend row.
@@ -1419,6 +1465,10 @@ export interface SessionSearchResult {
    *  for untitled sessions. The sidebar maps it onto the synthesized row so
    *  search hits show the actual name, not the matched-message snippet. */
   title?: string | null
+  /** Profile that served the hit. Search is profile-scoped, so this is the
+   *  owning profile — the one a synthesized row's actions must route to.
+   *  Older gateways omit it; callers fall back to the requested scope. */
+  profile?: string | null
 }
 
 export interface SessionSearchResponse {
@@ -1689,6 +1739,9 @@ export interface BackendUpdateCheckResponse {
    *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
   ahead_of_release?: boolean | null
   can_apply: boolean
+  /** True when the connected backend is a git source install that can persist a channel via
+   *  `POST /api/hermes/update/channel`. Absent on older backends that predate channel switching. */
+  channel_selectable?: boolean
   update_command: string | null
   message: string | null
   commits?: BackendUpdateCommit[]
@@ -1914,13 +1967,15 @@ export interface CuratorStatusResponse {
   archive_after_days: number | null
 }
 
-/** `POST /api/ops/debug-share` — shareable diagnostics upload result. */
+/** `POST /api/ops/debug-share` — `hermes debug share --nous`: the bundle went privately to Nous
+ *  storage; support finds it by the staff-only view URL or, failing that, the reference id. */
 export interface DebugShareResponse {
   ok: boolean
-  urls: Record<string, string>
-  failures: Record<string, string>
+  destination: 'nous'
+  view_url: null | string
+  upload_id: null | string
+  expires_at: null | string
   redacted: boolean
-  auto_delete_seconds: number | null
 }
 
 export interface ModelAssignmentResponse {

@@ -7,6 +7,8 @@ export const jaRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {
+    collectedReliability:
+      'アプリの状態：クラッシュ、起動と応答の速さ、アップデート、メッセージングの接続、種類ごとの接続先マシンの数、そのサインインと起動の方法、接続できたかどうか',
     collectedMilestones: 'セットアップ：完了したステップ、プロバイダーの接続、スキル・プラグイン・ルーティンの数',
     sending:
       '共有すると、Hermes はこのエージェント用のランダムな ID とともに 1 日 1 回 Nous に統計を送信します。Hermes がインストールされたことを示す 1 回限りの記録を除き、オプトイン前の統計が送信されることはありません。この設定はいつでも設定画面で変更できます。',
@@ -132,8 +134,9 @@ export const jaRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'マシンのアップデートチャンネル',
         heldBody: (v: string) =>
-          `このビルドは安定版 ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しい安定版が出るまで、Hermes はこのビルドのままです。`
+          `このビルドはリリース ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しいリリースが出るまで、Hermes はこのビルドのままです。`
       }
     },
     gateway: {
@@ -620,7 +623,9 @@ export const jaRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'このターミナルが動作していたマシンは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
-      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。'
+      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このマシンの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのマシンを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。'
   },
   preview: {
     saveScopeChanged: 'この下書きを保存するには、元の接続とエージェントに戻ってください。',

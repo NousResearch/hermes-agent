@@ -28,6 +28,7 @@ from session_rules.media import admission_media_references, hosted_document_refe
 
 from .._authority import RESULT_SCRUBBED, authority_state, record_retirement
 from .._lease_fence import lease_guarded
+from .._lineage_intent import pinned_tail
 from ..housekeeping.state_meta import state_meta_table
 from .sessions_titles_config import ascii_lower
 
@@ -299,12 +300,17 @@ class SessionDeleteMixin:
         return (session_id,)
 
     def _is_empty_ended(self, scope: ProfileScope, row: Mapping[str, Any]) -> bool:
-        """The empty-sweep predicate: ended, unarchived, no stored rows."""
+        """The empty predicate: ended, unarchived, no stored rows."""
         return row["ended_at"] is not None and not row["archived"] and self._message_count(scope, row) == 0
+
+    def _sweepable(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """The delete-empty sweep's rows: empty ones, never a pinned chat (a pinned row or a continuation its pinned segment covers)."""
+        kept = {sid for sid, row in table.items() if row.get("pinned")} | pinned_tail(table)
+        return [sid for sid, row in table.items() if sid not in kept and self._is_empty_ended(scope, row)]
 
     def count_empty(self) -> int:
         scope = self._backend.scope
-        return sum(1 for row in self._table(scope).values() if self._is_empty_ended(scope, row))
+        return len(self._sweepable(scope, self._table(scope)))
 
     def delete_empty(self, *, media_root: str) -> tuple[SessionId, ...]:
         scope = self._backend.scope
@@ -313,8 +319,8 @@ class SessionDeleteMixin:
             # Skip-busy polarity: one busy row must not abort the sweep; it survives untouched.
             doomed = sorted(
                 sid
-                for sid, row in staged.scope.get("sessions", {}).items()
-                if self._is_empty_ended(scope, row) and self._ledger_idle(staged.authority, sid)
+                for sid in self._sweepable(scope, staged.scope.get("sessions", {}))
+                if self._ledger_idle(staged.authority, sid)
             )
             self._retire_staged(staged.scope, staged.authority, doomed, media_root)
             for row in staged.scope.get("sessions", {}).values():

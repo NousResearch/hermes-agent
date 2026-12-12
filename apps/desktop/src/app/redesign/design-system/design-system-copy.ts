@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { GalleryGroup } from './registry/types'
@@ -467,9 +468,7 @@ const ar: DesignSystemCopy = {
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
 const COPY: Record<BundledLocale, DesignSystemCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function designSystemCopy(locale: string): DesignSystemCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const designSystemCopy = redesignCopy('designSystem', COPY)
 
 export function useDesignSystemCopy(): DesignSystemCopy {
   return designSystemCopy(useI18n().locale)

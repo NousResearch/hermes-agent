@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 type Row = readonly [title: string, description: string]
@@ -15,7 +16,7 @@ export interface AgentSettingsLayoutCopy {
 }
 
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_AGENT_SETTINGS_LAYOUT: AgentSettingsLayoutCopy = {
+const EN_SETTINGS_LAYOUT_COPY: AgentSettingsLayoutCopy = {
   groups: {
     responses: 'Responses',
     memory: 'Memory',
@@ -40,6 +41,7 @@ const EN_AGENT_SETTINGS_LAYOUT: AgentSettingsLayoutCopy = {
     'memory.memory_enabled': ['Persistent memory', 'Save durable memories that help future chats.'],
     'memory.user_profile_enabled': ['User profile', 'Keep a compact profile of your preferences.'],
     'memory.provider': ['Memory provider', 'Where memories are stored.'],
+    'context.engine': ['Context engine', 'What keeps long chats within the model’s context.'],
     'compression.enabled': ['Auto-compression', 'Summarize older context when a chat gets long.'],
     'stt.enabled': ['Speech to text', 'Turn your voice messages into text.'],
     'stt.provider': ['Speech-to-text provider', 'Transcribes what you say.'],
@@ -54,8 +56,8 @@ const EN_AGENT_SETTINGS_LAYOUT: AgentSettingsLayoutCopy = {
 }
 
 const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
-    en: EN_AGENT_SETTINGS_LAYOUT,
-  it: EN_AGENT_SETTINGS_LAYOUT,
+  en: EN_SETTINGS_LAYOUT_COPY,
+  it: EN_SETTINGS_LAYOUT_COPY,
   fr: {
     groups: {
       responses: 'Réponses',
@@ -90,6 +92,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       ],
       'memory.user_profile_enabled': ['Profil utilisateur', 'Garde un profil compact de vos préférences.'],
       'memory.provider': ['Fournisseur de mémoire', 'Où les souvenirs sont stockés.'],
+      'context.engine': ['Moteur de contexte', 'Ce qui garde les longues discussions dans le contexte du modèle.'],
       'compression.enabled': ['Compression automatique', 'Résume l’ancien contexte quand une discussion s’allonge.'],
       'stt.enabled': ['Reconnaissance vocale', 'Transforme vos messages vocaux en texte.'],
       'stt.provider': ['Fournisseur de reconnaissance vocale', 'Transcrit ce que vous dites.'],
@@ -130,6 +133,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['Dauerhaftes Gedächtnis', 'Speichert Erinnerungen, die künftigen Chats helfen.'],
       'memory.user_profile_enabled': ['Benutzerprofil', 'Hält ein kompaktes Profil deiner Vorlieben.'],
       'memory.provider': ['Gedächtnisanbieter', 'Wo Erinnerungen gespeichert werden.'],
+      'context.engine': ['Kontext-Engine', 'Hält lange Chats im Kontext des Modells.'],
       'compression.enabled': ['Automatische Komprimierung', 'Fasst älteren Kontext zusammen, wenn ein Chat lang wird.'],
       'stt.enabled': ['Sprache zu Text', 'Wandelt deine Sprachnachrichten in Text um.'],
       'stt.provider': ['Spracherkennungsanbieter', 'Transkribiert, was du sagst.'],
@@ -170,6 +174,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['Memoria persistente', 'Guarda recuerdos duraderos que ayudan en chats futuros.'],
       'memory.user_profile_enabled': ['Perfil de usuario', 'Mantiene un perfil breve de tus preferencias.'],
       'memory.provider': ['Proveedor de memoria', 'Dónde se guardan los recuerdos.'],
+      'context.engine': ['Motor de contexto', 'Mantiene los chats largos dentro del contexto del modelo.'],
       'compression.enabled': ['Compresión automática', 'Resume el contexto antiguo cuando un chat se alarga.'],
       'stt.enabled': ['Voz a texto', 'Convierte tus mensajes de voz en texto.'],
       'stt.provider': ['Proveedor de voz a texto', 'Transcribe lo que dices.'],
@@ -216,6 +221,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['永続メモリー', '今後のチャットに役立つ記憶を保存します。'],
       'memory.user_profile_enabled': ['ユーザープロフィール', 'あなたの好みを簡潔なプロフィールに保ちます。'],
       'memory.provider': ['メモリープロバイダー', '記憶の保存先です。'],
+      'context.engine': ['コンテキストエンジン', '長いチャットをモデルのコンテキスト内に収めます。'],
       'compression.enabled': ['自動圧縮', 'チャットが長くなったら古い文脈を要約します。'],
       'stt.enabled': ['音声入力', '音声メッセージをテキストにします。'],
       'stt.provider': ['音声認識プロバイダー', '話した内容を文字起こしします。'],
@@ -247,6 +253,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['持久记忆', '保存对以后对话有帮助的长期记忆。'],
       'memory.user_profile_enabled': ['用户画像', '保留一份简洁的偏好画像。'],
       'memory.provider': ['记忆提供方', '记忆的存储位置。'],
+      'context.engine': ['上下文引擎', '让长对话保持在模型的上下文之内。'],
       'compression.enabled': ['自动压缩', '对话变长时总结较早的上下文。'],
       'stt.enabled': ['语音转文字', '把你的语音消息转成文字。'],
       'stt.provider': ['语音识别提供方', '转写你说的话。'],
@@ -278,6 +285,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['持久記憶', '儲存對日後對話有幫助的長期記憶。'],
       'memory.user_profile_enabled': ['使用者輪廓', '保留一份精簡的偏好輪廓。'],
       'memory.provider': ['記憶提供者', '記憶的儲存位置。'],
+      'context.engine': ['上下文引擎', '讓長對話保持在模型的上下文之內。'],
       'compression.enabled': ['自動壓縮', '對話變長時摘要較早的內容。'],
       'stt.enabled': ['語音轉文字', '將你的語音訊息轉成文字。'],
       'stt.provider': ['語音辨識提供者', '轉錄你說的話。'],
@@ -318,6 +326,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['Постоянная память', 'Сохраняет воспоминания, полезные в будущих чатах.'],
       'memory.user_profile_enabled': ['Профиль пользователя', 'Хранит краткий профиль ваших предпочтений.'],
       'memory.provider': ['Провайдер памяти', 'Где хранятся воспоминания.'],
+      'context.engine': ['Движок контекста', 'Удерживает длинные чаты в контексте модели.'],
       'compression.enabled': ['Автосжатие', 'Сжимает старый контекст, когда чат становится длинным.'],
       'stt.enabled': ['Речь в текст', 'Превращает голосовые сообщения в текст.'],
       'stt.provider': ['Провайдер распознавания речи', 'Расшифровывает то, что вы говорите.'],
@@ -355,6 +364,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['ذاكرة دائمة', 'يحفظ ذكريات دائمة تفيد المحادثات القادمة.'],
       'memory.user_profile_enabled': ['ملف المستخدم', 'يحتفظ بملف موجز لتفضيلاتك.'],
       'memory.provider': ['مزوّد الذاكرة', 'مكان حفظ الذكريات.'],
+      'context.engine': ['محرك السياق', 'يُبقي المحادثات الطويلة ضمن سياق النموذج.'],
       'compression.enabled': ['الضغط التلقائي', 'يلخص السياق الأقدم عندما تطول المحادثة.'],
       'stt.enabled': ['تحويل الكلام إلى نص', 'يحوّل رسائلك الصوتية إلى نص.'],
       'stt.provider': ['مزوّد التعرف على الكلام', 'يفرّغ ما تقوله نصًا.'],
@@ -369,8 +379,10 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
   }
 }
 
+export const agentSettingsLayoutCopy = redesignCopy('agentSettingsLayout', COPY)
+
 export function useAgentSettingsLayoutCopy(): AgentSettingsLayoutCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return agentSettingsLayoutCopy(locale)
 }

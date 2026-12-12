@@ -38,6 +38,18 @@ async def recover_failed_settlement(authority, row):
             await asyncio.sleep(1)
 
 
+def _local_viewer_streamed_final(response, captured_result):
+    """Final reply text for a streamed local-viewer turn whose handler returned ``None`` to
+    suppress messaging-adapter resend, matching tui_gateway's ``message.complete`` contract."""
+    if response is not None or captured_result.get('_notification_reply_muted'):
+        return None
+    final = captured_result.get('final_response')
+    if not isinstance(final, str) or not final:
+        return None
+    from gateway.response_filters import is_intentional_silence_agent_result
+    return None if is_intentional_silence_agent_result(captured_result, final) else final
+
+
 def completion_payload(row, settled, response, captured):
     # ``status`` is the message.complete contract's TurnStatus: the Desktop
     # extends a Stopped bubble to the persisted partial only on 'interrupted'.
@@ -59,17 +71,13 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
-    if response and captured_result.get('response_reused'):
-        complete['response_reused'] = True
     if captured_result.get('local_viewer'):
+        if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
+            complete['text'] = complete['content'] = final
         if captured_result.get('response_previewed'):
             complete['response_previewed'] = True
         if captured_result.get('response_transformed'):
             complete['response_transformed'] = True
-            # The stream carried the raw reply and the turn counts as delivered (``response`` is
-            # None): this frame is the only carrier of the rewrite the session stored.
-            if not response and (final := captured_result.get('final_response')):
-                complete['text'] = complete['content'] = final
         if isinstance(captured_result.get('warning'), str) and captured_result['warning']:
             complete['warning'] = captured_result['warning']
         if isinstance(captured_result.get('billing_block'), dict):
@@ -78,6 +86,8 @@ def completion_payload(row, settled, response, captured):
             complete['failure_reason'] = captured_result['failure_reason']
         if isinstance(captured_result.get('last_reasoning'), str) and captured_result['last_reasoning'].strip():
             complete['reasoning'] = captured_result['last_reasoning'].strip()
+    if complete.get('text') and captured_result.get('response_reused'):
+        complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to
     # its stored row, so a transcript read racing this frame never paints it twice.
     # ``submission_id`` names whose turn it is: the sending viewer binds its optimistic
@@ -382,6 +392,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             # a versioned viewer fence would discard them as late frames.
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.turn_segments = None
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)

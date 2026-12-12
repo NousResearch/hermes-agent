@@ -43,7 +43,7 @@ def build_tools_parser(subparsers, *, cmd_tools: Callable) -> None:
             "KittenTTS/Piper, ddgs, xAI, Codex). Stable,\n"
             "non-interactive target the dashboard spawns to drive backend\n"
             "setup. Keys: chromium, lightpanda, cua_driver, kittentts,\n"
-            "piper, ddgs, xai_grok, openai_codex.")
+            "piper, ddgs, xai_grok, xai_oauth, openai_codex.")
     tools_postsetup_p.add_argument(
         "post_setup_key", metavar="KEY",
         help="Post-setup hook key (e.g. chromium, cua_driver, kittentts)")

@@ -37,5 +37,9 @@ export const itModelMenu = {
     title: 'Esecuzione locale · gratuito, privato',
     text: (model: string, size: string) => `${model} gira su questo computer · ${size} di download`,
     action: 'Configura'
-  }
+  },
+  allowanceUsed: (percent: string) => `${percent}% usato`,
+  allowanceRemaining: (percent: string) => `${percent}% rimanente`,
+  modelShares: 'Quota di utilizzo per modello',
+  usageUnavailable: 'Utilizzo momentaneamente non disponibile'
 }

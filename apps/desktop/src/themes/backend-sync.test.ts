@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $activeGatewayProfile } from '@/store/profile'
+
 import {
   $backendCustomCSS,
+  $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
   __resetBackendSkinSync,
+  activateConnectionSkins,
   ingestBackendSkin
 } from './backend-sync'
 
@@ -166,5 +170,222 @@ describe('ingestBackendSkin', () => {
     const fresh = await import('./backend-sync')
 
     expect(fresh.$backendThemes.get()).toEqual({})
+  })
+
+  it('tracks per-profile lastSynced baselines and backend profile skins independently', () => {
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'default' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    $pendingSkinApply.set(null)
+
+    // Another profile applying the same skin name must not be suppressed by default's baseline.
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    expect($backendProfileSkins.get()).toEqual({
+      default: 'neon',
+      'hermes-contributor': 'neon'
+    })
+
+    // Switching back to stock default removes that profile's backend fallback without touching others.
+    $pendingSkinApply.set(null)
+    ingestBackendSkin(skin('default'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('default')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon' })
+  })
+
+  it('records a background profile skin without clobbering the active $backendCustomCSS', () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+
+    ingestBackendSkin(skinWithCSS('mono', '.other { color: red; }'), {
+      apply: false,
+      profile: 'hermes-contributor',
+      background: true
+    })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('mono')
+  })
+
+  it("registers another connection's palette but never its built-in skin CSS", () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('mono', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'remote', activeConnection: false })
+
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendProfileSkins.get().remote).toBeUndefined()
+  })
+
+  it("rebuilds a profile's built-in skin CSS on a switch back exactly as live ingestion left it", () => {
+    $activeGatewayProfile.set('default')
+    const switchAwayAndBack = () => {
+      $activeGatewayProfile.set('work')
+      $activeGatewayProfile.set('default')
+    }
+
+    // `default` and `nous` share one stylesheet key; the later report wins, a stylesheet-less one clears it.
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skin('nous'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
+  })
+
+  it("registers another connection's custom skin palette without its customCSS", () => {
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.name).toBe('neon')
+    expect($backendThemes.get().neon?.customCSS).toBeUndefined()
+
+    // The active connection's CSS for that name survives another connection's report.
+    ingestBackendSkin(skinWithCSS('neon', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
+    expect($backendThemes.get().neon?.customCSS).toBe('.active { color: gold; }')
+  })
+
+  it("never replaces the active connection's palette with another connection's same-named skin", () => {
+    const white = { name: 'neon', colors: { background: '#ffffff', ui_accent: '#ff33aa', banner_text: '#eeeeee' } }
+
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
+    const activePalette = $backendThemes.get().neon?.colors
+    ingestBackendSkin(white, { apply: false, profile: 'default', activeConnection: false })
+
+    expect($backendThemes.get().neon?.colors).toEqual(activePalette)
+    expect(JSON.parse(window.localStorage.getItem('hermes-desktop-backend-themes-v1') ?? '{}').neon.colors).toEqual(
+      activePalette
+    )
+  })
+
+  it("paints the picked gateway's own copy of a same-named skin, per profile, without a fresh ready", () => {
+    const colored = (background: string) => ({
+      name: 'neon',
+      colors: { background, ui_accent: '#ff33aa', banner_text: '#eeeeee' }
+    })
+    const painted = () => $backendThemes.get().neon?.colors.background
+
+    $activeGatewayProfile.set('default')
+    // Gateway A on screen: dark `neon` on default, green `neon` on its background `work` profile.
+    ingestBackendSkin(colored('#101020'), { apply: false, profile: 'default', connectionId: 'a' })
+    ingestBackendSkin(colored('#00aa00'), { apply: false, profile: 'work', background: true, connectionId: 'a' })
+    // Gateway B, not on screen, serves white `neon`.
+    ingestBackendSkin(colored('#ffffff'), {
+      apply: false,
+      profile: 'default',
+      activeConnection: false,
+      connectionId: 'b'
+    })
+    expect(painted()).toBe('#101020')
+
+    // A switch reuses the open sockets: no gateway.ready arrives from either side.
+    activateConnectionSkins('b')
+    expect(painted()).toBe('#ffffff')
+
+    $activeGatewayProfile.set('work')
+    activateConnectionSkins('a')
+    expect(painted()).toBe('#00aa00')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon', work: 'neon' })
+
+    $activeGatewayProfile.set('default')
+    expect(painted()).toBe('#101020')
+
+    // Apply baselines are per gateway too: A applying `neon` never swallows B's own activation.
+    ingestBackendSkin(colored('#101020'), { apply: true, profile: 'default', connectionId: 'a' })
+    $pendingSkinApply.set(null)
+    activateConnectionSkins('b')
+    ingestBackendSkin(colored('#ffffff'), { apply: true, profile: 'default', connectionId: 'b' })
+    expect($pendingSkinApply.get()).toBe('neon')
+  })
+
+  // Electron's boot seed: `window.hermesDesktop.localSkin`, read once when the module loads.
+  async function bootWith(localSkin: ReturnType<typeof skin> & { customCSS?: string }, bootProfile = 'default') {
+    vi.resetModules()
+    vi.stubGlobal('hermesDesktop', { localSkin: { skin: localSkin, profile: bootProfile } })
+
+    try {
+      const [sync, profile] = await Promise.all([import('./backend-sync'), import('@/store/profile')])
+      profile.$activeGatewayProfile.set('default')
+
+      return { ...sync, $activeGatewayProfile: profile.$activeGatewayProfile }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it('keeps the boot-time skin when the connection on screen is first named', async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+
+    // $activeConnectionId goes null -> 'local' before that gateway's first gateway.ready.
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+  })
+
+  it('retires the boot-time skin once the gateway on screen reports that profile, and never gives it to that gateway', async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+
+    // A remote primary is the first connection named, and its default profile is on the stock skin.
+    fresh.activateConnectionSkins('remote')
+    fresh.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'default', connectionId: 'remote' })
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
+
+    fresh.activateConnectionSkins('local')
+    fresh.activateConnectionSkins('remote')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
+  })
+
+  it('a complete snapshot that leaves out the boot profile retires the boot-time skin', async () => {
+    const fresh = await bootWith(skin('neon'), 'work')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ work: 'neon' })
+
+    // gateway.ready from the launch profile `default`; `work` is on the stock skin, so
+    // profile_skins omits it.
+    fresh.activateConnectionSkins('local')
+    fresh.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'default', connectionId: 'local' })
+    fresh.retainBackendProfileSkins(new Set(['default']), 'local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+
+    fresh.$activeGatewayProfile.set('work')
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+  })
+
+  it("never paints this computer's boot skin on another connection's same-named profile", async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+
+    // A remote primary whose ready is partial (no profile_skins) and launched on `work`, not the
+    // boot profile: nothing from it ever speaks for its own `default`.
+    fresh.activateConnectionSkins('remote')
+    fresh.ingestBackendSkin(skin('neon'), { apply: false, profile: 'work', background: true, connectionId: 'remote' })
+    expect(fresh.$backendProfileSkins.get()).toEqual({ work: 'neon' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
+
+    // Back on this computer's gateway, which has not reported yet: the boot skin is its own.
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+  })
+
+  it('a reconnect gap that names no connection keeps the skins on screen', () => {
+    $activeGatewayProfile.set('default')
+    ingestBackendSkin(skinWithCSS('mono', '.local { color: gold; }'), {
+      apply: false,
+      profile: 'default',
+      connectionId: 'local'
+    })
+    activateConnectionSkins('local')
+
+    // use-gateway-request drops $connection to null on a failed reconnect attempt.
+    activateConnectionSkins(null)
+    expect($backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect($backendCustomCSS.get()).toEqual({ mono: '.local { color: gold; }' })
+
+    activateConnectionSkins('local')
+    expect($backendProfileSkins.get()).toEqual({ default: 'mono' })
   })
 })

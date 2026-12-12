@@ -21,6 +21,9 @@ interface VoiceRecorderOptions {
   /** Stop-and-send: the settled transcript goes straight out as the turn (empty text sends the
    *  draft the user already typed). */
   onTranscriptAndSend?: (text: string) => void
+  /** Session owner for a surface outside every composer scope (a plugin's room bound to its own
+   *  connection and profile); a composer leaves it unset and its scope supplies the owner. */
+  owner?: { connectionId: null | string; profile: null | string }
 }
 
 /**
@@ -41,14 +44,16 @@ export function useVoiceRecorder({
   onTranscribeAudio,
   focusInput,
   onTranscript,
-  onTranscriptAndSend
+  onTranscriptAndSend,
+  owner
 }: VoiceRecorderOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const { handle, levelStore, recording } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot tile's own connection + profile); the
   // main composer leaves it unset and the ambient scope fills it at mic-open.
-  const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  const scope = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
@@ -198,8 +203,9 @@ export function useVoiceRecorder({
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
-    const stream = liveStream(owner)
-    const dictation: Dictation = { live: stream.session, owner, warmup: Promise.resolve() }
+    let dictation: Dictation
+    const stream = liveStream(owner, () => dictationRef.current === dictation)
+    dictation = { live: stream.session, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
 
     try {
@@ -220,6 +226,7 @@ export function useVoiceRecorder({
       // it as the readiness barrier before transcription (see above).
       dictation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, owner)
       startedAtRef.current = Date.now()
+      setPartial('')
       setElapsedSeconds(0)
       setVoiceStatus('recording')
       recordFeatureUse('voice_dictation')
@@ -240,17 +247,22 @@ export function useVoiceRecorder({
   // Live dictation plumbing for one take: chunks captured before the socket opens are buffered
   // (bounded) and flushed, so the first words reach the provider too. `session()` is null when the
   // host has no live wire, or when the meter never reported a rate (no PCM tap this take).
-  const liveStream = (owner: ResolvedOwner) => {
+  const liveStream = (owner: ResolvedOwner, isActive: () => boolean) => {
     let session: DictationStreamSession | null = null
     let settled = false
     let buffered: ArrayBuffer[] = []
     let opening: Promise<DictationStreamSession | null> | null = null
 
+    const onPartial = (text: string) => {
+      if (isActive()) {
+        setPartial(text)
+      }
+    }
+
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, setPartial) : null
-
+        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, onPartial) : null
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
         }

@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -73,7 +74,7 @@ export function forHost(wording: HostWording): string {
 }
 
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_SETTINGS_PAGES: SettingsPagesCopy = {
+const EN_SETTINGS_PAGES_COPY: SettingsPagesCopy = {
   archive: 'Archive',
   newSessions: 'New chats',
   version: 'Version',
@@ -134,7 +135,10 @@ const EN_SETTINGS_PAGES: SettingsPagesCopy = {
   },
   account: { planCredits: 'Plan & credits' },
   schedules: { scheduled: 'Scheduled', scheduledDesc: 'Each run starts fresh and posts where you choose.' },
-  model: { fallbacks: 'Fallbacks', fallbacksDesc: 'Tried in order if the main model fails.' },
+  model: {
+    fallbacks: 'Fallback models',
+    fallbacksDesc: 'Backup provider and model pairs tried in order if the main model fails or hits a rate limit.'
+  },
   providers: { addKey: 'Add key' },
   messaging: {
     channels: 'Channels',
@@ -162,8 +166,8 @@ const EN_SETTINGS_PAGES: SettingsPagesCopy = {
 }
 
 const COPY: Record<BundledLocale, SettingsPagesCopy> = {
-  en: EN_SETTINGS_PAGES,
-  it: EN_SETTINGS_PAGES,
+  en: EN_SETTINGS_PAGES_COPY,
+  it: EN_SETTINGS_PAGES_COPY,
   fr: {
     archive: 'Archives',
     newSessions: 'Nouvelles discussions',
@@ -853,9 +857,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
-export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {
   return settingsPagesCopy(useI18n().locale)

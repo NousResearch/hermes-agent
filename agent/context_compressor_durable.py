@@ -58,7 +58,7 @@ class DurableStateMixin:
     ):
         """Best-effort read of a durable per-session value; ``default`` when unbound/unsupported/failed.
         Returns ``(found, value)``: ``found`` is False when no read happened; ``value`` is None when the
-        row held a non-numeric value. Defaults to the bound session row; pass
+        row held a non-numeric value. ``coerce=None`` returns the stored value as is. Defaults to the bound session row; pass
         ``session_db``/``session_id`` (and the handle beside that store) to read another row (parent lineage)."""
         if session_db is None:
             session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
@@ -70,6 +70,8 @@ class DurableStateMixin:
             if not session_id or not callable(getter):
                 return False, default
             stored = getter(session_id, *args)
+            if coerce is None:  # a structured value (a JSON object), returned as stored
+                return True, stored
             if isinstance(stored, (int, float, str)):
                 return True, max(default, coerce(stored))
             return True, None
@@ -92,7 +94,7 @@ class DurableStateMixin:
             return True
         except Exception as exc:  # health: allow BLE001 -- a durable write is best-effort: any failure reports False
             suffix = "" if isinstance(exc, (sqlite3.Error, PersistenceError)) else " (non-sqlite)"
-            logger.debug("%s persist failed%s: %s", label, suffix, exc)
+            logger.info("%s persist failed%s: %s", label, suffix, exc)
         return False
 
     def _load_durable(self, attr: str, method: str, label: str, coerce, default, *args) -> None:

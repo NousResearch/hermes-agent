@@ -1,6 +1,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import type { TranslationOverrides } from './define-locale'
+import { itCloudSignIn } from './it_cloud_sign_in'
 
 export const itSettings = {
   settings: {
@@ -95,7 +96,8 @@ export const itSettings = {
       notifications: 'Notifiche',
       vault: 'Password e accessi',
       system: 'Sistema',
-      usage: 'Utilizzo'
+      usage: 'Utilizzo',
+      keysCustom: 'Personalizzate'
     },
     plugins: {
       title: 'Plugin desktop',
@@ -262,7 +264,15 @@ export const itSettings = {
         unlockDescription:
           'Inserisci la tua password principale. Viene consegnata al gestore di password di questo computer e poi scartata: non viene mai salvata, registrata nei log né mostrata all’agente.',
         masterPasswordPlaceholder: 'Password principale'
-      }
+      },
+      editAction: 'Modifica elemento salvato',
+      editTitle: 'Modifica elemento salvato',
+      editDescription: 'I segreti salvati non vengono più mostrati. Lascia vuoto un campo segreto per mantenere il valore salvato.',
+      editConfirm: 'Salva le modifiche',
+      saving: 'Salvataggio…',
+      updated: 'Elemento salvato aggiornato',
+      keepSecretPlaceholder: 'Lascia vuoto per mantenerlo',
+      editUnsupported: 'Questa versione di Hermes non può ancora modificare gli elementi salvati. Aggiorna Hermes, oppure elimina l’elemento e aggiungilo di nuovo.'
     },
     notifications: {
       title: 'Notifiche',
@@ -620,6 +630,26 @@ export const itSettings = {
         gptLive: {
           voice: 'Voce di GPT-Live',
           instructions: 'Personalità di GPT-Live'
+        },
+        instructions: 'Istruzioni per la voce',
+        conciseResponses: 'Risposte parlate brevi',
+        greeting: 'Saluto alla connessione',
+        grokLive: {
+          model: 'Modello di Grok Voice',
+          voice: 'Voce di Grok Voice',
+          instructions: 'Persona di Grok Voice'
+        },
+        elevenlabsLive: {
+          model: 'Modello di ElevenLabs Realtime',
+          voice: 'Voce di ElevenLabs Realtime',
+          instructions: 'Persona di ElevenLabs Realtime'
+        },
+        geminiLive: {
+          model: 'Modello di Gemini Live',
+          voice: 'Voce di Gemini Live',
+          instructions: 'Persona di Gemini Live',
+          googleSearch: 'Ricerca Google di Gemini Live',
+          turnDetection: 'Rilevamento dei turni di Gemini Live'
         }
       },
       stt: {
@@ -652,7 +682,8 @@ export const itSettings = {
           languageCode: 'Lingua di ElevenLabs',
           tagAudioEvents: 'Etichetta gli eventi audio',
           diarize: 'Diarizzazione dei parlanti'
-        }
+        },
+        language: 'Lingua parlata'
       },
       tts: {
         provider: 'Provider di testo in voce',
@@ -810,6 +841,26 @@ export const itSettings = {
           voice: 'Voce della modalità GPT-Live. Sono accettati ID voce personalizzati.',
           instructions:
             'Frasi aggiuntive per la personalità della voce live (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.'
+        },
+        greeting: 'La voce dal vivo dice un breve saluto (“Ciao, cosa posso fare?”) appena la chiamata si collega.',
+        instructions: 'Come Hermes deve parlare con te in ogni conversazione vocale, con parole tue (lingua, livello di dettaglio, pronuncia). Vengono inviate a ogni turno parlato e aggiunte alla persona di ogni voce dal vivo; i messaggi scritti non le vedono.',
+        conciseResponses: 'Chiede poche frasi brevi e pronunciabili (niente tabelle né blocchi di codice) quando la risposta verrà letta ad alta voce. Disattivalo per trattare la dettatura come un testo scritto.',
+        grokLive: {
+          model: 'Modello vocale in tempo reale di xAI usato per la chat vocale full-duplex.',
+          voice: 'Voce per la modalità Grok Voice.',
+          instructions: 'Frasi aggiuntive per la persona di Grok Voice (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.'
+        },
+        elevenlabsLive: {
+          model: 'Modello di ElevenLabs Realtime: Mini è il più veloce ed economico, Max ragiona prima di rispondere.',
+          voice: 'Voce per la modalità ElevenLabs Realtime (il nome di una voce ElevenLabs Realtime).',
+          instructions: 'Frasi aggiuntive per la persona della voce ElevenLabs (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.'
+        },
+        geminiLive: {
+          model: 'Modello audio nativo di Gemini Live usato per la chat vocale full-duplex.',
+          voice: 'Voce per la modalità Gemini Live.',
+          instructions: 'Frasi aggiuntive per la persona della voce Gemini Live (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.',
+          googleSearch: 'Permette a Gemini Live di rispondere alle domande di attualità con la propria Ricerca Google invece di chiedere a Hermes.',
+          turnDetection: 'Sensibilità del rilevamento dell’attività vocale per i turni di Gemini Live.'
         }
       },
       tts: {
@@ -835,7 +886,8 @@ export const itSettings = {
         echoTranscripts: 'Pubblica la trascrizione grezza 🎙️ dei messaggi vocali nella chat.',
         elevenlabs: {
           languageCode: 'Codice lingua ISO-639-3 opzionale. Se in bianco, ElevenLabs lo rileva automaticamente.'
-        }
+        },
+        language: 'La lingua che parli, inviata a ogni servizio di trascrizione come suggerimento (en, it, …). Lascia vuoto per il rilevamento automatico.'
       },
       updates: {
         nonInteractiveLocalChanges:
@@ -931,7 +983,7 @@ export const itSettings = {
       channel: {
         title: 'Canale di aggiornamento',
         description:
-          'Le installazioni stabili ricevono solo release pubblicate. Con l’opzione «ogni commit» segui il branch main man mano che le modifiche arrivano.',
+          'Stable installa solo le release pubblicate. Canary segue le build di anteprima notturne. Ogni commit segue il branch main man mano che arrivano le modifiche.',
         detailsLabel: 'Canale',
         stable: 'Release stabili',
         main: 'Ogni commit',
@@ -939,17 +991,25 @@ export const itSettings = {
         failed: 'Impossibile cambiare il canale di aggiornamento',
         latestRelease: v => `Sei sull’ultima release stabile (${v}).`,
         branch: b => `Branch: ${b}`,
-        rollbackTitle: v => `Torna alla release stabile ${v}`,
+        rollbackTitle: v => `Torna alla release ${v}`,
         rollbackBody: v =>
-          `Questa build è più recente della release stabile ${v}. Installarla riporta Hermes a quella release.`,
+          `Questa build è più recente della release ${v}. Installandola Hermes torna a quella release.`,
         heldBody: (v: string) =>
-          `Questa build è più recente della release stabile ${v}. Le tue sessioni usano già un runtime del gateway che ${v} non può aprire, quindi Hermes resta su questa build finché non esce una release stabile più recente.`,
+          `Questa build è più recente della release ${v}. Le tue sessioni usano già un runtime del gateway che ${v} non può aprire, quindi Hermes resta su questa build finché non esce una release più recente.`,
         rollbackAction: v => `Torna a ${v}`,
         stableConfirmTitle: 'Passare alle release stabili?',
         stableConfirmBody:
           'Hermes passerà all’ultima release pubblicata, che può essere più vecchia del codice che usi ora. I dati scritti da codice più recente potrebbero non essere leggibili correttamente: fai prima un backup.',
         stableConfirm: 'Passa alla stabile',
-        allChanges: 'Vedi tutte le modifiche'
+        allChanges: 'Vedi tutte le modifiche',
+        backendTitle: 'Canale di aggiornamento del backend',
+        packagedStableDescription: 'Questo pacchetto segue le release Stable. Installa Canary in parallelo per provare le build di anteprima notturne senza sostituire questa app.',
+        packagedStoreDescription: 'Gli aggiornamenti di questa build Stable li gestisce Microsoft Store. Canary è un’installazione separata, in parallelo, per provare le build di anteprima notturne.',
+        packagedCanaryDescription: 'Questo pacchetto segue le build di anteprima notturne Canary. Installa Stable in parallelo se vuoi anche le release pubblicate.',
+        packagedChannelDescription: c => `Questo pacchetto è compilato per il canale ${c}. Installa Stable in parallelo se vuoi anche le release pubblicate.`,
+        aboutCanary: 'Informazioni su Canary',
+        downloadCanary: 'Scarica Canary',
+        downloadStable: 'Scarica Stable'
       },
       prestageTitle: 'Prepara gli aggiornamenti in background',
       prestageDesc:
@@ -1002,7 +1062,8 @@ export const itSettings = {
         'Imposta la scorciatoia di registrazione vocale in Impostazioni → Scorciatoie da tastiera (“Avvia / interrompi conversazione vocale”). Il valore di configurazione voice.record_key si applica solo a CLI e TUI.',
       desktopReadAloudTitle: 'Leggi le risposte ad alta voce in questa app',
       desktopReadAloudDesc:
-        'Legge ad alta voce ogni risposta completata nel Desktop. È lo stesso interruttore del pulsante del compositore: si applica a tutte le finestre aperte e spegnerlo interrompe la risposta a metà frase. “Leggi le risposte ad alta voce” qui sotto vale per la messaggistica e la CLI.'
+        'Legge ad alta voce ogni risposta completata nel Desktop. È lo stesso interruttore del pulsante del compositore: si applica a tutte le finestre aperte e spegnerlo interrompe la risposta a metà frase. “Leggi le risposte ad alta voce” qui sotto vale per la messaggistica e la CLI.',
+      builtinEngine: 'Integrato'
     },
     hudModifier: {
       title: 'Premi per mostrare l’HUD',
@@ -1108,7 +1169,7 @@ export const itSettings = {
       kindSsh: 'SSH',
       kindLocalDesc: 'L’ambiente di esecuzione di Hermes gestito da questa app.',
       kindRemoteDesc: 'Un gateway di Hermes raggiungibile via HTTP(S): LAN, Tailscale o internet.',
-      kindCloudDesc: 'Un’istanza ospitata rilevata tramite il tuo account Hermes Cloud.',
+      kindCloudDesc: 'Una macchina Hermes Cloud, salvata automaticamente quando accedi.',
       kindSshDesc: 'Un’installazione di Hermes raggiungibile via SSH.',
       labelTitle: 'Nome',
       labelDesc:
@@ -1129,7 +1190,7 @@ export const itSettings = {
       sameBackendHint: (label: string) => `Stesso backend di “${label}”`,
       localAddHint: 'Locale non è disponibile: la connessione locale gestita esiste già (può essercene solo una).',
       cloudAddHint:
-        'Suggerimento: accedendo a Hermes Cloud qui sopra, i tuoi agenti vengono rilevati automaticamente; usa questo modulo solo per registrare manualmente l’URL di un’istanza nota.',
+        'Suggerimento: accedendo a Hermes Cloud qui sopra le tue macchine vengono aggiunte automaticamente; usa questo modulo solo per registrare a mano l’URL di una macchina che conosci.',
       save: 'Salva connessione',
       saving: 'Salvataggio…',
       cancel: 'Annulla',
@@ -1179,40 +1240,9 @@ export const itSettings = {
       cloudTitle: 'Hermes Cloud',
       cloudDesc:
         'Accedi una sola volta a Hermes Cloud e scegli uno degli agenti del tuo account; non devi incollare nessun URL.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Accedi a Hermes Cloud',
-      cloudSignedIn: 'Accesso effettuato a Hermes Cloud',
-      cloudNeedsSignIn: 'Accedi a Hermes Cloud per individuare gli agenti del tuo account.',
-      cloudSignedInDesc: 'Accesso effettuato. Scegli un agente qui sotto; la sessione si aggiorna automaticamente.',
-      cloudAgentsTitle: 'I tuoi agenti',
-      cloudOrgPickerTitle: 'Scegli un’organizzazione',
-      cloudOrgSelect: 'Seleziona',
-      cloudOrgChange: 'Cambia organizzazione',
-      cloudOrgRole: role => `Ruolo: ${role}`,
-      cloudLoadingAgents: 'Caricamento dei tuoi agenti…',
-      cloudNoAgents: {
-        before: 'Non sono stati trovati agenti in questo account. Creane uno nel ',
-        linkText: 'Portale di Nous',
-        after: ', poi aggiorna.'
-      },
-      cloudRefresh: 'Aggiorna',
-      cloudConnect: 'Connetti',
-      cloudSavedTitle: 'Gateway di Cloud salvati',
-      cloudSavedDesc:
-        'Usa un gateway salvato senza modificare quello predefinito. Accedi qui sotto per aggiungere istanze. Gestisci i nomi e l’accesso nell’elenco delle connessioni salvate.',
-      cloudUseSaved: 'Usa gateway',
-      cloudActive: 'Attivo in questa finestra',
-      cloudConnecting: 'Connessione…',
-      cloudDiscoverFailed: 'Impossibile caricare i tuoi agenti di Hermes Cloud',
+      ...itCloudSignIn,
       cloudConnectFailed: 'Impossibile connettersi a quell’agente',
       cloudSignInFailed: 'Accesso a Hermes Cloud non riuscito',
-      cloudSignedOutTitle: 'Disconnessione da Hermes Cloud',
-      cloudSignedOutMessage: 'La sessione Hermes Cloud è stata eliminata.',
-      cloudConnectedTitle: 'Connesso',
-      cloudConnectedPill: 'Connesso',
-      cloudConnectedTo: name => `Connesso a ${name}.`,
-      cloudAgentProvisioning: 'Preparazione…',
-      cloudStatusLabel: status => `Stato: ${status}`,
       remoteUrlTitle: 'URL remoto',
       remoteUrlDesc: 'URL di base del backend della dashboard remota. Sono supportati i prefissi di percorso, ad esempio /hermes.',
       probing: 'Verifica di come si autentica questo gateway…',
@@ -1364,6 +1394,21 @@ export const itSettings = {
       finish: 'Completa',
       failed: 'Impossibile completare l’accesso'
     },
+      userDevice: {
+        section: 'Questo computer',
+        title: 'Esecuzione remota',
+        description: 'Permetti agli agenti remoti e Cloud di eseguire comandi, modificare file e usare app su questo computer. Le approvazioni dei comandi restano valide.',
+        modes: {
+          off: 'Disattivata',
+          ask: 'Chiedi ogni volta',
+          always: 'Consenti sempre'
+        },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash: 'Per eseguire comandi qui serve Git for Windows. Installalo da git-scm.com, poi riavvia Hermes.',
+        computerUseOn: 'Uso del computer disponibile',
+        computerUseOff: 'Uso del computer non disponibile',
+        failed: 'Impossibile cambiare questa impostazione'
+      },
 
 
 

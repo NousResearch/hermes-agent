@@ -419,19 +419,26 @@ def test_native_task_query_uses_installed_xml_and_vendor_launcher(wrong, tmp_pat
     suffix = service.service_suffix(home)
     name = 'Hermes_Gateway' + ('_' + suffix if suffix else '')
     xml = _build_scheduled_task_xml(name, script, 'S-1-5-18' if wrong else sid)
-    peer = tmp_path / 'supervisor.py'
-    row = f'"\\{name}","N/A","Ready"'
-    peer.write_text('import sys\n' + f'xml={xml!r}\n' +
-        'if "/XML" in sys.argv: sys.stdout.buffer.write(xml.encode("utf-16"))\n'
-        + f'elif "/Query" in sys.argv: print({row!r})\n', encoding='utf-8')
+    # schtasks is a stand-in. Return its wire bytes directly instead of spending
+    # the discovery budget starting a Python interpreter for each query.
+    row = f'"\\{name}","N/A","Ready"\r\n'.encode('ascii')
     actual = subprocess.run
     calls = []
+
     def boundary(argv, **kw):
         if argv[0] == 'whoami.exe':
             return actual(argv, **kw)
         assert argv[0] == 'schtasks.exe'
         calls.append(argv)
-        return actual([sys.executable, str(peer), *argv[1:]], **kw)
+        if '/XML' in argv:
+            out = xml.encode('utf-16')
+        elif '/Query' in argv:
+            out = row
+        else:
+            assert '/Run' in argv
+            out = b''
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr=b'')
+
     monkeypatch.setattr(subprocess, 'run', boundary)
     if wrong:
         with pytest.raises(service.RuntimeStartError, match='service_account_mismatch'):

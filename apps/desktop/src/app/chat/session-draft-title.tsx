@@ -27,7 +27,8 @@ export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
   const portal = usePortalShell()
   const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
 
-  // Classic uses the localized placeholder (upstream keeps a fixed English one here); the redesign
-  // names it in its own wording.
-  return draft || (portal ? t.sidebar.nav['new-session'] : newSessionTitle())
+  // Classic uses the localized placeholder (upstream keeps a fixed English one here). The redesign
+  // calls the not-yet-named chat "Untitled chat" in every locale, matching its sidebar row
+  // (HADESK-587).
+  return draft || (portal ? t.sidebar.row.untitledPlaceholder : newSessionTitle())
 }

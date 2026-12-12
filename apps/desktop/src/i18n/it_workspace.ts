@@ -257,12 +257,11 @@ export const itWorkspace = {
       backupDesc: 'Comprimi configurazione, memorie, skills e sessioni in un file ZIP',
       debugShare: 'Condividi dati di debug',
       debugShareDesc:
-        'Carica un riepilogo (versioni, chiavi di configurazione, conteggi di errori; nessun testo di log) e ottieni un link condivisibile (eliminato automaticamente dopo 6 h)',
-      debugShareConfirm: 'Caricare il rapporto di debug su un paste pubblico?',
+        'Invia in privato al team di Nous un pacchetto di debug con i log completi (non un paste pubblico; si elimina da solo dopo 14 giorni)',
+      debugShareConfirm: 'Inviare in privato il rapporto di debug al team di Nous?',
       debugShareConfirmDesc:
-        'Carica un riepilogo su un servizio di paste pubblico: versioni di Hermes, Python e del sistema operativo, nomi delle piattaforme e dei toolset connessi, nomi delle chiavi di configurazione (senza valori) e conteggi di avvisi ed errori. Non contiene righe di log né testo dei messaggi. I paste si eliminano automaticamente dopo 6 ore; se paste.rs non è raggiungibile, il ripiego su dpaste.com li mantiene pubblici per 1 giorno e non è possibile eliminarli prima.',
-      debugShareRunning: 'Caricamento del rapporto di debug…',
-      debugShareLinks: 'Link da condividere',
+        'Carica un pacchetto di debug su uno spazio interno di Nous, non su un paste pubblico. Contiene informazioni di sistema (versioni di sistema operativo, Python e Hermes, provider, quali chiavi API sono configurate ma mai le chiavi stesse) e i log completi di agente, servizio Hermes e desktop (fino a 512 KB ciascuno, più i log degli aggiornamenti se presenti), che probabilmente contengono testo delle conversazioni, output degli strumenti e percorsi di file. I segreti vengono oscurati prima del caricamento. Possono vederlo solo lo staff di Nous e i moderatori Discord autorizzati, e si elimina da solo dopo 14 giorni.',
+      debugShareRunning: 'Invio a Nous…',
       debugShareFailed: 'Impossibile condividere i dati di debug',
       copyLink: 'Copia link',
       linkCopied: 'Link copiato',
@@ -292,7 +291,15 @@ export const itWorkspace = {
       actionStarted: name => `${name} avviato; segui il log…`,
       actionFailed: name => `Impossibile avviare ${name}`,
       running: 'In esecuzione…',
-      viewLog: 'Log delle azioni'
+      viewLog: 'Log delle azioni',
+      debugShareSend: 'Invia a Nous',
+      debugShareSent: 'Inviato in privato al team di Nous',
+      debugShareSentDesc: 'Solo lo staff di Nous può aprire questo link. Condividilo, o condividi l’ID di riferimento, nella tua richiesta di supporto. Il pacchetto si elimina da solo dopo 14 giorni.',
+      debugShareViewLink: 'Link per lo staff',
+      debugShareReference: 'ID di riferimento',
+      debugShareBackendTooOld: 'Non inviato: lo Hermes a cui è collegata questa app è troppo vecchio per la condivisione privata del debug. Aggiorna Hermes dove è in esecuzione, poi riprova.',
+      copyId: 'Copia ID',
+      idCopied: 'ID di riferimento copiato'
     },
     activeChats: 'Chat attive',
     agentLabel: 'Agente',
@@ -334,7 +341,10 @@ export const itWorkspace = {
       open: 'Aperta',
       merged: 'Unita',
       closed: 'Chiusa',
-      noPR: 'Senza PR'
+      noPR: 'Senza PR',
+      source: 'Origine',
+      hideMessagingChats: 'Nascondi le chat di messaggistica',
+      messagingChatsHidden: 'Chat di messaggistica nascoste'
     },
     gatewayGroups: {
       grouping: 'Gateway e profilo',
@@ -471,7 +481,8 @@ export const itWorkspace = {
       reorder: label => `Riordina ${label}`,
       toggle: (label, open) => `${open ? 'Mostra' : 'Nascondi'} le sessioni di ${label}`,
       showAllCount: (count: number) => `Mostra tutte le ${count} sessioni`,
-      back: 'Tutti i progetti'
+      back: 'Tutti i progetti',
+      menuClearActive: 'Togli progetto attivo'
     },
     newSessionIn: label => `Nuova sessione in ${label}`,
     showMoreIn: (count, label) => `Mostra altri ${count} in ${label}`,
@@ -547,7 +558,10 @@ export const itWorkspace = {
       ageNow: 'adesso',
       ageDay: 'g',
       ageHour: 'h',
-      ageMin: 'm'
+      ageMin: 'm',
+      branchTag: branch => `branch ${branch}`,
+      alreadyOpen: 'Già aperta',
+      openInNewTabAlreadyOpen: 'Apri in una nuova scheda, non disponibile, già aperta'
     },
     dateDivider: {
       today: 'Oggi, prima',
@@ -620,7 +634,7 @@ export const itWorkspace = {
     voiceEngine: 'Motore della chat vocale',
     voiceEngineChained: 'Voce in testo + voce di Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega a Hermes)',
-    voiceEngineLiveNeedsKey: 'Richiede una chiave API di OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: accedi o aggiungi una chiave API di OpenAI',
     voiceEngineChangeFailed: 'Non è stato possibile cambiare il motore della chat vocale',
     voiceEngineChainedShort: 'voce in testo',
     voiceEngineLiveShort: 'GPT-Live',
@@ -816,7 +830,11 @@ export const itWorkspace = {
     link: 'Link',
     messageHermes: 'Scrivi a Hermes',
     moreOptions: 'Altre opzioni',
-    portalPlaceholders: ['Chiedi qualsiasi cosa a Hermes', 'Affida un compito a Hermes', 'Automatizza qualcosa con Hermes'],
+    portalPlaceholders: [
+      agent => `Chiedi qualsiasi cosa a ${agent}`,
+      agent => `Affida un compito a ${agent}`,
+      agent => `Automatizza qualcosa con ${agent}`
+    ],
     queuedForRun: 'In coda · viene inviato al termine di questa esecuzione',
     sessionControls: 'Controlli della sessione',
     stopAndSend: 'Interrompi e invia',
@@ -826,7 +844,41 @@ export const itWorkspace = {
     voiceOptions: 'Opzioni vocali',
     voiceSettings: 'Impostazioni vocali',
     wakeWordHint: (phrase: string) => `Di’ «${phrase}» per iniziare`,
-    wakeWordLabel: 'Parola di attivazione'
+    wakeWordLabel: 'Parola di attivazione',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega a Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: aggiungi una chiave API di Gemini',
+    voiceEngineNotInNous: 'Le voci dal vivo usano il tuo account OpenAI, xAI o Google, non l’abbonamento Nous. Voce in testo + voce di Hermes funziona con Nous.',
+    voiceAccessDescription: 'Le voci dal vivo usano l’accesso del tuo abbonamento o una tua chiave API. Con entrambi, si parte dall’abbonamento e la chiave API subentra quando la franchigia vocale del piano finisce.',
+    voiceAccessUse: engine => `${engine} usa`,
+    voiceAccessAuto: 'Prima l’abbonamento, poi la chiave API',
+    voiceAccessSubscriptionOnly: 'Solo abbonamento',
+    voiceAccessApiKeyOnly: vendor => `Solo chiave API di ${vendor}`,
+    voiceAccessSignedIn: account => `Accesso a ${account}: collegato`,
+    voiceAccessNotSignedIn: account => `Accesso a ${account}: non collegato`,
+    voiceAccessNoSubscription: 'Nessun abbonamento copre Gemini Live: serve una chiave API di Gemini.',
+    voiceAccessKeyAdded: vendor => `Chiave API di ${vendor}: aggiunta`,
+    voiceAccessKeyMissing: vendor => `Chiave API di ${vendor}: non aggiunta`,
+    voiceAccessAddKey: 'Aggiungi chiave API',
+    voiceAccessNextSubscription: (account, fallsBack) =>
+      fallsBack
+        ? `Prossima chiamata: il tuo piano ${account}, poi la chiave API se finisce`
+        : `Prossima chiamata: il tuo piano ${account}`,
+    voiceAccessNextApiKey: vendor => `Prossima chiamata: la tua chiave API di ${vendor} (a pagamento al minuto)`,
+    voiceAccessNextNone: 'Prossima chiamata: non ancora disponibile.',
+    voiceAccessNextPinned: 'Prossima chiamata: non disponibile con questa scelta. Accedi, oppure scegli un’altra opzione qui sopra.',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automatico (la migliore voce dal vivo con una chiave)',
+    voiceEngineAutoPicked: name => `Automatico: ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega a Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: accedi o aggiungi una chiave API di xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega a Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: aggiungi una chiave API di ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Accedi con ${account}`,
+    wakeWordUnspellable: phrases => `Il modello di attivazione non riconosce ${phrases}; scegli una frase in lettere semplici`,
+    wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} è impostata anche per ${agent}; apre ${winner}`,
+    wakeWordNotSaved: reason => `La parola di attivazione è attiva per ora ma non è stata salvata: ${reason}`
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -986,10 +1038,14 @@ export const itWorkspace = {
       branchInFolder: (branch: string, folder: string) => `${branch}, in uso in ${folder}`,
       mainLane: 'Questa chat',
       sessionBranches: (count: number) => (count === 1 ? '1 branch' : `${count} branch`),
-      sessionBranchesTitle: 'Branch su cui sta lavorando questa chat'
+      sessionBranchesTitle: 'Branch su cui sta lavorando questa chat',
+      pinnedTo: title => `Fissato a ${title}`,
+      pinnedToOtherChat: 'Fissato a un’altra chat'
     },
     backgroundTask: 'Attività in background',
-    subagent: 'Subagente'
+    subagent: 'Subagente',
+    goalNeedsYou: 'Obiettivo in attesa di te',
+    tasksRunning: count => `${count} attività in corso`
   },
   shell: {
     windowControls: 'Controlli finestra',
@@ -1063,7 +1119,9 @@ export const itWorkspace = {
       smart: 'Intelligente',
       smartDescription: 'Valuta automaticamente le azioni e chiedi solo quando necessario',
       off: 'Disattivato',
-      offDescription: 'Esegui senza richieste di approvazione'
+      offDescription: 'Esegui senza richieste di approvazione',
+      unread: 'Sconosciuta',
+      unreadDescription: 'Questo agente ora non è connesso, quindi la sua modalità di approvazione non si può ancora leggere.'
     },
     statusbar: {
       unknown: 'sconosciuto',
@@ -1188,7 +1246,8 @@ export const itWorkspace = {
       openModelPicker: 'Apri selettore modello',
       modelPinned: 'fissato da te; le nuove chat lo usano al posto di quello predefinito delle Impostazioni',
       modelTitle: (provider, model) => `Modello · ${provider}: ${model}`,
-      providerModelTitle: (provider, model) => `${provider} · ${model}`
+      providerModelTitle: (provider, model) => `${provider} · ${model}`,
+      moreProjects: 'Altri progetti'
     }
   },
   rightSidebar: {
@@ -1248,6 +1307,8 @@ export const itWorkspace = {
     terminalGatewayRemoved: 'Gateway rimosso',
     terminalGatewayRemovedBody: 'Il gateway su cui girava questo terminale è stato rimosso, quindi non può riaprirsi. Chiudi questa scheda.',
     terminalNewOn: 'Nuovo terminale su…',
+    terminalGatewayTooOldBody: 'Lo Hermes di questo gateway è troppo vecchio per i terminali remoti. Aggiorna Hermes lì, poi apri un nuovo terminale.',
+    terminalGatewayUnresolvedBody: 'Desktop non è riuscito a caricare i gateway salvati, quindi questo terminale non si può ancora aprire. Si apre appena vengono caricati.',
 
 
   },
@@ -1397,6 +1458,12 @@ export const itWorkspace = {
       label: 'Avanzato',
       description:
         'Per sviluppatori. Terminale, file, diff, barra di stato e layout, come li configuri.'
+    },
+    actions: {
+      switchToAdvanced: 'Passa alla modalità Avanzata',
+      switchToSimple: 'Passa alla modalità Semplice',
+      currentlySimple: 'Ora: Semplice',
+      currentlyAdvanced: 'Ora: Avanzata'
     }
   },
   zones: {
@@ -1582,7 +1649,12 @@ export const itWorkspace = {
     attachFailed: 'Collegamento fallito',
     dropFilesMore: (count) => `e altri ${count}`,
     steerAttachmentsIgnoredBody: 'Steer non può portare allegati; usa /queue oppure invialo dopo il turno.',
-    stopRetry: 'Riprova'
+    stopRetry: 'Riprova',
+    branchHistoryMissing: 'Questo turno non è più nella cronologia salvata della chat, quindi non c’è nulla da cui creare un branch.',
+    branchHistoryTooLarge: 'Questa chat è troppo grande per essere caricata per intero, quindi non si può creare un branch da un turno più vecchio. Crea il branch da un turno più recente.',
+    branchHistoryUnreadable: 'Non è stato possibile leggere la cronologia salvata della chat, quindi il branch di questo turno non è stato creato. Riprova.',
+    previousImage: 'Immagine precedente',
+    nextImage: 'Immagine successiva'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',
@@ -1619,7 +1691,7 @@ export const itWorkspace = {
     agent: 'Cosa può fare questo agente, cosa sa e quando lavora da solo.',
     behavior: 'Come i tuoi agenti ti parlano e cosa mostrano in una chat.',
     library: 'Immagini, file e link che i tuoi agenti hanno creato o salvato, tutti in un unico posto.',
-    mainModel: 'Il modello con cui iniziano le nuove chat e quanto ragiona.',
+    mainModel: 'Il modello con cui iniziano le nuove chat, i modelli di riserva se fallisce e quanto ragiona.',
     projectsDiscovery: 'Dove lavorano i tuoi agenti su questo computer e in quali cartelle Hermes cerca i progetti.',
     providers: 'I servizi di IA su cui funzionano i tuoi agenti. Accedi con un account o aggiungi una chiave.',
     toolsKeys: 'Chiavi che permettono ai tuoi agenti di usare strumenti esterni, come la ricerca web o la voce.'

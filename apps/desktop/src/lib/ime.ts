@@ -41,3 +41,28 @@ export function isImeComposing(event: ImeAwareKeyEvent): boolean {
 export function isSubmitEnter(event: ImeAwareKeyEvent): boolean {
   return event.key === 'Enter' && !isImeComposing(event)
 }
+
+/**
+ * Keep an IME's Escape away from the app, once per renderer window.
+ *
+ * Escape during a composition (Japanese/Chinese/Korean candidate text) cancels
+ * the conversion. macOS and Linux Chromium still dispatch that keydown with
+ * `key === 'Escape'`, so every Escape listener — Radix dialog/popover/sheet/menu
+ * dismissal, find bars, hand-rolled overlay closers — used to also close the
+ * surface and drop what the user was typing. Per-handler checks drift (most
+ * Escape handlers never had one), so this one window-capture listener owns the
+ * rule: it is registered before any other keydown listener, which makes it the
+ * first to run, and it stops the event from reaching anything else. The default
+ * action is left alone, so the IME still cancels its conversion.
+ */
+export function installImeEscapeGuard(target: Window = window): () => void {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && isImeComposing(event)) {
+      event.stopImmediatePropagation()
+    }
+  }
+
+  target.addEventListener('keydown', onKeyDown, { capture: true })
+
+  return () => target.removeEventListener('keydown', onKeyDown, { capture: true })
+}

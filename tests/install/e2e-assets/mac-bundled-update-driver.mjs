@@ -30,7 +30,7 @@ const require = createRequire(import.meta.url);
 const { _electron } = createRequire(new URL('../../../tests-js/package.json', import.meta.url))('@playwright/test');
 const { observeProcessClose, recordProcessOutput } = require('./process-close.cjs');
 const { prepareWindowForInput } = require('./window-input.cjs');
-const { pickAppWindow, openAbout, waitForUpdate } = require('./update-ui.cjs');
+const { clickUpdate, pickAppWindow, openAbout, waitForUpdate } = require('./update-ui.cjs');
 
 const { values } = parseArgs({
   options: {
@@ -95,7 +95,7 @@ await openAbout(page, { log, shot, prepare: () => prepareWindowForInput(app, pag
 const updateNow = await waitForUpdate(page, { log, shot });
 
 // ── The click under test ────────────────────────────────────────────────
-await updateNow.click();
+await clickUpdate(page, updateNow, { log, shot });
 log('clicked: Update now');
 await new Promise(resolve => setTimeout(resolve, 1_200));
 await shot(page, '05-updating-overlay');

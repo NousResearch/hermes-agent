@@ -2,6 +2,7 @@
 """
 
 import asyncio
+import contextlib
 import logging
 import ipaddress
 import os
@@ -257,6 +258,54 @@ def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial
             pass
 
     threading.Thread(target=_open, daemon=True).start()
+
+
+def _terminal_stdout():
+    """The process's real stdout when it is an open terminal, else None.
+
+    ``sys.stdout`` may point elsewhere (importing the TUI gateway points it at stderr), so the
+    terminal test is made on the stream a one-use link would be written to. A missing or closed
+    stream counts as not interactive.
+    """
+    out = sys.__stdout__
+    try:
+        return out if out is not None and out.isatty() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool, initial_profile: str) -> None:
+    """Hand the operator this start's one-use launch link (``web_routers.webapp.launch_url``): the
+    dashboard's pages never carry the session token. Printed always; opened in the browser too when
+    asked. A launch ticket only this OS user's connection can spend may cross a browser launcher's
+    argv; elsewhere (macOS, the BSDs, WSL) the link reaches the browser through a user-only page."""
+    from urllib.parse import quote
+
+    from agent.memory_provider import spawn_context_thread
+    from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.url_utils import format_url_host
+    from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
+    from hermes_cli.webapp_launcher import _open, _open_privately
+    from hermes_constants import get_hermes_home
+
+    origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
+    query = f"?profile={quote(initial_profile)}" if initial_profile else ""
+    checked = _one_use_links_work()
+    out = _terminal_stdout()
+    # Optional output: a closed or failing stream never aborts the start.
+    with contextlib.suppress(OSError, ValueError):
+        if out is None:
+            # Service-manager output and pipes end up in logs: never a live link there.
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.",
+                  file=sys.__stdout__ or sys.stderr, flush=True)
+        else:
+            print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
+                  "run `hermes dashboard` again for a new one):", file=out, flush=True)
+            print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
+    if open_browser:
+        url = launch_url(state, origin, query, checked=checked)
+        spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),
+                             name="dashboard-launch-open").start()
 
 
 def _is_serve_orphaned(
@@ -591,23 +640,22 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     The ping only detects half-open connections (proxy 524, dropped tunnels), impossible on
     loopback where a dead client sends a real FIN/RST -> WebSocketDisconnect. So: no ping on
     loopback; non-loopback sits behind a Cloudflare Tunnel (~100s idle) and keeps a config-driven
-    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20. *ws_ping* overrides
-    both (SSH-isolated Desktop backends).
+    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20, failed only after
+    two consecutive missed pongs while the detection budget stays under that idle cap (#165247: one
+    miss is a suspended client, not a gone peer). An explicit ``null``/``0`` turns the ping off for
+    a local-only ``0.0.0.0`` bind (#88617). Both rules live in ``web_server_keepalive``, shared
+    with ``web_server._build_uvicorn_server``. *ws_ping* overrides the cadence (SSH-isolated
+    Desktop backends).
     """
     import uvicorn
     from hermes_cli.config import load_config
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES, _LOOPBACK_HOST_VALUES
+    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
 
     try:
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
-
-    def _ws_ping_setting(key: str, default: float = 20.0) -> float:
-        try:
-            return float(dash_cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -615,8 +663,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     # bind, or a loopback bind behind a public URL / tunnel, which engages the auth gate) compresses.
     per_message_deflate = auth_required or host not in _LOOPBACK_HOST_VALUES
     if ws_ping is None:
-        ws_ping = (None, None) if host in _LOOPBACK_HOST_VALUES else (
-            _ws_ping_setting("ws_ping_interval"), _ws_ping_setting("ws_ping_timeout"))
+        ws_ping = listener_ws_ping(host, dash_cfg)
     _uvicorn_console_logging()
     config = uvicorn.Config(
         served_app, host=host, port=port, log_level="warning", log_config=None,
@@ -627,6 +674,10 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         # Loopback-only unless the operator trusts a bounded upstream proxy, so
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(dash_cfg),
+        # Two-strike policy (web_server_keepalive): extends the transport's own failure path when
+        # the cadence fits the tunnel idle cap; otherwise "auto" (pings off / one cycle already
+        # owns the budget / no sansio keepalive) and the auto-resolved transport stays untouched.
+        ws=strike_keepalive_protocol(ws_ping),
         ws_ping_interval=ws_ping[0],
         ws_ping_timeout=ws_ping[1],
         ws_per_message_deflate=per_message_deflate,

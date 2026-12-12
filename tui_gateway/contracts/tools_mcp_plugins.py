@@ -647,6 +647,17 @@ class PluginsAction(WireEnum):
     check = "check"
 
 
+class PluginCapabilityConsent(Params):
+    sha: str
+    hash: str
+
+
+class PluginCapabilityDisclosure(Result):
+    declared: list[str]
+    hash: str
+    descriptions: dict[str, str]
+
+
 class PluginsManageParams(ProfileParams):
     """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
     (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
@@ -671,6 +682,7 @@ class PluginsManageParams(ProfileParams):
     force: bool | None = None
     ref: str | None = None
     inspected_sha: str | None = None
+    capability_consent: PluginCapabilityConsent | None = None
     accept_capabilities: bool | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
@@ -768,6 +780,8 @@ class PluginLiveSkill(Result):
 class PluginLiveNow(Result):
     mcp_servers: list[PluginLiveServer] = Field(default_factory=list)
     skills: list[PluginLiveSkill] = Field(default_factory=list)
+    # Plugins whose dashboard API routes (``/api/plugins/<name>/``) were remounted from updated code.
+    dashboard_apis: list[str] = Field(default_factory=list)
 
 
 class PluginRestartTarget(WireEnum):
@@ -787,7 +801,8 @@ class PluginActivation(Result):
     running process cannot import (installed after it booted, or never); ``missing_in`` names which
     processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
     ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
-    model-provider plugin's updated tree failed to import (the previous version keeps serving)."""
+    model-provider plugin's updated tree failed to import (the previous version keeps serving).
+    ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving)."""
 
     name: str
     key: str
@@ -797,6 +812,7 @@ class PluginActivation(Result):
     missing_dependencies: list[str] = Field(default_factory=list)
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
     load_error: str | None = None
+    dashboard_api_failed: list[str] = Field(default_factory=list)
 
 
 class OnboardingCatalogPlugin(Result):
@@ -891,6 +907,8 @@ class PluginsManageResult(Result):
     unchanged: bool | None = None
     restart_required: bool | None = None
     gateway_reloaded: bool | None = None
+    # Platforms whose adapter the running gateway rebuilt from the plugin's updated code.
+    platforms_restarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None
@@ -900,6 +918,7 @@ class PluginsManageResult(Result):
     missing_env: list[str] | None = None
     # ``install`` → the manifest's ``python_dependencies`` the installer applied (``[]`` when none).
     python_dependencies: list[str] | None = None
+    capabilities: PluginCapabilityDisclosure | None = None
     # ``install`` from the catalog → the entry's informational ``known_issues`` (``[]`` when none).
     known_issues: list[str] | None = None
     after_install_path: str | None = None

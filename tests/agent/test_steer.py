@@ -718,11 +718,70 @@ class TestSteerSurvivesRedirectRebuild:
         # The rebuild reached the wire: the redirect correction is a real user message.
         assert self.REDIRECT_TEXT in blob
         # The steer accepted just before the redirect must ride the same rebuild
-        # (injected into the newest tool result by the pre-API drain).
+        # (appended after the tool-result tail before the correction rows).
         assert self.STEER_TEXT in blob
         # Fully consumed: nothing left for the finalizer's leftover handoff.
         assert result.get("pending_steer") is None
         assert result["completed"] is True
+
+    @pytest.mark.parametrize(
+        ("previous_turn_used_tool", "current_turn_uses_tool"),
+        [(True, True), (True, False), (False, False)],
+        ids=["next-tool-delivery", "leftover-with-old-tool", "leftover-without-old-tool"],
+    )
+    def test_first_iteration_steer_preserves_previous_turn(
+        self, previous_turn_used_tool, current_turn_uses_tool, monkeypatch,
+    ):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from tests.agent.test_run_agent import _mock_response
+
+        agent = self._loop_agent()
+        history = [{"role": "user", "content": "previous question"}]
+        if previous_turn_used_tool:
+            history.extend([
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "prior_call", "type": "function",
+                    "function": {"name": _STEER_SURVIVAL_TOOL, "arguments": "{}"},
+                }]},
+                {"role": "tool", "tool_call_id": "prior_call", "content": "previous result"},
+            ])
+        history.append({"role": "assistant", "content": "previous final answer"})
+        first_request_tail = deepcopy(history) + [{"role": "user", "content": "new question"}]
+        requests = []
+
+        def model_call(api_kwargs):
+            requests.append(deepcopy(api_kwargs["messages"]))
+            if current_turn_uses_tool and len(requests) == 1:
+                tool_call = SimpleNamespace(
+                    id="current_call", type="function",
+                    function=SimpleNamespace(name=_STEER_SURVIVAL_TOOL, arguments="{}"),
+                )
+                return _mock_response(content=None, finish_reason="tool_calls", tool_calls=[tool_call])
+            return _mock_response(content="new final answer", finish_reason="stop")
+
+        agent._interruptible_api_call = model_call
+        for method in ("_flush_messages_to_session_db", "_persist_session", "_save_trajectory", "_cleanup_task_resources"):
+            monkeypatch.setattr(agent, method, MagicMock())
+
+        assert agent.steer(self.STEER_TEXT) is True
+        result = agent.run_conversation("new question", conversation_history=history)
+
+        assert result["completed"] is True
+        assert requests[0][1:] == first_request_tail
+        if current_turn_uses_tool:
+            first, second = requests
+            assert second[:len(first)] == first
+            tool_call, tool_result, steer = second[len(first):]
+            assert tool_call["tool_calls"][0]["id"] == "current_call"
+            assert tool_result["role"] == "tool" and tool_result["tool_call_id"] == "current_call"
+            assert steer == {"role": "user", "content": format_steer_marker(self.STEER_TEXT).lstrip()}
+            assert result.get("pending_steer") is None
+        else:
+            assert len(requests) == 1
+            assert result["pending_steer"] == self.STEER_TEXT
 
 
 class TestPreApiCallSteerDrain:
@@ -733,9 +792,9 @@ class TestPreApiCallSteerDrain:
 
     def test_pre_api_drain_appends_user_row_and_leaves_tool_row_untouched(self):
         """A steer pending when the loop builds api_messages lands THIS iteration as a
-        standalone user row after the newest tool result; the (already persisted, append-only)
+        standalone user row after the tool-result tail; the (already persisted, append-only)
         tool row is byte-identical afterwards so replay cannot diverge from the live request."""
-        from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
 
         agent = _bare_agent()
         tool_row = {"role": "tool", "content": "output here", "tool_call_id": "tc1"}
@@ -748,7 +807,7 @@ class TestPreApiCallSteerDrain:
             tool_row,
         ]
         agent.steer("focus on error handling")
-        _inject_steer_after_newest_tool_result(agent, messages, agent._drain_pending_steer())
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is True
         assert tool_row == before
         assert messages[-2] is tool_row
         assert messages[-1]["role"] == "user"
@@ -756,7 +815,121 @@ class TestPreApiCallSteerDrain:
         assert "focus on error handling" in messages[-1]["content"]
         assert agent._pending_steer is None
 
+    @staticmethod
+    def _previous_turn_then(*current_turn):
+        return [
+            {"role": "user", "content": "turn1"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            {"role": "assistant", "content": "done1"},
+            *current_turn,
+        ]
 
+    def test_pre_api_drain_never_injects_into_a_previous_turn(self):
+        """#158385: with no tool result yet this turn, the previous turn's tool row must never
+        receive the steer (that would put it before the already-sent final answer); the steer
+        stays buffered, untouched, for the post-tool drain or the turn-end hand-back."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then({"role": "user", "content": "turn2_no_tools_yet"})
+        before = [dict(m) for m in messages]
+        agent.steer("urgent steer", ticket="t-1")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "urgent steer"
+        # Not drained at all: its owner can still withdraw it.
+        assert agent.withdraw_steer("t-1") is True
+
+    def test_pre_api_drain_ignores_a_tool_row_that_is_not_the_tail(self):
+        """No turn boundary is needed: an older tool row followed by any other row is not
+        the live tail, so nothing is drained or inserted."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then()
+        before = [dict(m) for m in messages]
+        agent.steer("urgent steer")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "urgent steer"
+
+    def test_pre_api_drain_still_injects_after_this_turns_tool_result(self):
+        """A tool result of THIS turn at the tail still receives the steer as a standalone
+        user row appended after it."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then(
+            {"role": "user", "content": "turn2 with tools"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+        )
+        prefix = [dict(m) for m in messages]
+        agent.steer("focus on error handling")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is True
+        assert messages[:-1] == prefix
+        assert messages[-1]["role"] == "user"
+        assert "focus on error handling" in messages[-1]["content"]
+        assert agent._pending_steer is None
+
+    def test_pre_api_drain_never_lands_behind_a_redirect_correction(self):
+        """This turn's tool -> assistant placeholder -> user correction rows were already
+        persisted by the redirect; nothing may be inserted before the correction."""
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
+
+        agent = _bare_agent()
+        messages = self._previous_turn_then(
+            {"role": "user", "content": "turn2"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+            {"role": "assistant", "content": "partial"},
+            {"role": "user", "content": "redirect", "api_content": "[ctx]\n\nredirect"},
+        )
+        before = [dict(m) for m in messages]
+        agent.steer("late steer")
+        assert _deliver_pending_steer_at_tool_tail(agent, messages) is False
+        assert messages == before
+        assert agent._pending_steer == "late steer"
+
+    def test_redirect_delivers_a_pending_steer_before_its_correction_rows(self):
+        """begin_iteration applies a pending redirect; a steer already pending while the tool
+        result is the tail is appended there first, so the correction stays the newest row."""
+        from types import SimpleNamespace
+
+        from agent.turn_iteration_prep import begin_iteration
+
+        agent = _bare_agent()
+        agent._persist_session = lambda *a, **k: None
+        agent._checkpoint_mgr = SimpleNamespace(new_turn=lambda: None)
+        agent._budget_grace_call = False
+        agent.iteration_budget = SimpleNamespace(consume=lambda: True, used=1, max_total=10)
+        agent._touch_activity = lambda *a, **k: None
+        messages = [
+            {"role": "user", "content": "turn2"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t2", "function": {"name": "terminal", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t2", "content": "out"},
+        ]
+        agent.steer("steer first")
+        agent._pending_redirect = "then redirect"
+        start = begin_iteration(
+            agent, messages=messages, conversation_history=[], original_user_message="turn2",
+            api_call_count=1, interrupted=False, _turn_exit_reason="unknown",
+        )
+        assert start.action == "fallthrough"
+        roles = [m["role"] for m in messages]
+        assert roles == ["user", "assistant", "tool", "user", "assistant", "user"], roles
+        assert "steer first" in messages[3]["content"]
+        assert messages[-1]["content"] == "then redirect"
+        assert agent._pending_steer is None
 
 
 class TestSteerMarkerContract:

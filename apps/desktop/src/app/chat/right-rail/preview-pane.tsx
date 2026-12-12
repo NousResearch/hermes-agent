@@ -12,6 +12,7 @@ import { PanelEmpty } from '@/app/overlays/panel'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
@@ -485,6 +486,7 @@ export function PreviewPane({
 
       const handle = event.currentTarget
       const pointerId = event.pointerId
+      const scale = browserUiScale(handle)
       const startY = event.clientY
       const startHeight = consoleState.$height.get()
       const previousCursor = document.body.style.cursor
@@ -507,7 +509,7 @@ export function PreviewPane({
           return
         }
 
-        resize.push(clampConsoleHeight(startHeight + startY - moveEvent.clientY))
+        resize.push(clampConsoleHeight(startHeight + (startY - moveEvent.clientY) / scale))
       }
 
       const cleanup = () => {

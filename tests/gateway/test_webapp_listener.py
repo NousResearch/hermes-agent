@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import webapp_listener as webapp
+from tests.loopback_ports import listen_port
 
 
 def _home(tmp_path, config=None):
@@ -336,6 +337,18 @@ def test_behind_the_dashboard_sign_in_the_launcher_gets_the_webapp_address(monke
     assert not getattr(state, "webapp_window_tickets", None)
 
 
+@pytest.mark.parametrize("bound", ["0.0.0.0", "127.0.0.1"])
+def test_the_status_names_the_host_the_webapps_listener_bound(monkeypatch, tmp_path, bound):
+    """``address`` names only a specific address; ``bind_host`` names loopback and wildcard binds too,
+    so hermes webapp can tell a gateway on 0.0.0.0 from one on 127.0.0.1 on the same port."""
+    runner, _, _ = _start_runtime_api(monkeypatch, tmp_path, f"webapp:\n  enabled: true\n  host: '{bound}'\n")
+    runner.session_api.app = SimpleNamespace(web=SimpleNamespace(app=SimpleNamespace(
+        state=SimpleNamespace(bound_host=bound))))
+    status = _ask(runner, "webapp-status")["result"]
+    assert (status["state"], status["bind_host"]) == ("serving", bound)
+    assert "address" not in status
+
+
 LAN = "192.168.1.20"
 
 
@@ -514,9 +527,7 @@ def test_a_fixed_port_binds_again_while_the_last_gateways_connections_linger():
     import socket
 
     from gateway import run_api
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     first = run_api._listener_socket(socket.AF_INET, socket.SOCK_STREAM, 0, port)
     first.bind(("127.0.0.1", port))
     first.listen()

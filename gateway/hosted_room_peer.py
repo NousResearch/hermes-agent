@@ -375,7 +375,7 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
         parsed = urllib.parse.urlsplit(raw)
         hostname = (parsed.hostname or "").rstrip(".").lower()
         # Force urllib to validate a malformed/out-of-range port.
-        parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise HostedRoomPeerError("target_url is invalid") from exc
     if not hostname or parsed.username is not None or parsed.password is not None:

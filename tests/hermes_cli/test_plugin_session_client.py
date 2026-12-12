@@ -116,7 +116,8 @@ def register(ctx):
         def callback(session_id=None, **kw):
             line = {{"hook": hook, "session_id": session_id, "client": plugin_session.turn_client(),
                      "viewers": plugin_session.session_viewers(),
-                     "ctx": [ctx.turn_client(), ctx.session_viewers()]}}
+                     "active_clients": plugin_session.active_clients(),
+                     "ctx": [ctx.turn_client(), ctx.session_viewers(), ctx.active_clients()]}}
             with _LOCK, open(OUT, "a", encoding="utf-8") as out:
                 out.write(json.dumps(line) + "\\n")
         return callback
@@ -235,17 +236,26 @@ def test_turn_hooks_read_their_own_turn_s_client_and_viewers_while_two_sessions_
         assert {key: viewer[key] for key in ('name', 'kind', 'basis', 'can_alert')} == {
             'name': label['name'], 'kind': label['kind'], 'basis': basis, 'can_alert': can_alert}, line
         assert 0 <= viewer['idle_seconds'] < 60, line
-        ctx_client, ctx_viewers = line['ctx']  # read a moment later: only the idle time moved
+        active_by_name = {c['name']: c for c in line['active_clients'] if c['name']}
+        assert set(active_by_name) == {'hermes-desktop', 'hermes-webapp'}, line
+        for expected_label, expected_basis, expected_alert in reports.values():
+            entry = active_by_name[expected_label['name']]
+            assert {key: entry[key] for key in ('name', 'kind', 'basis', 'can_alert')} == {
+                'name': expected_label['name'], 'kind': expected_label['kind'],
+                'basis': expected_basis, 'can_alert': expected_alert}, line
+            assert 0 <= entry['idle_seconds'] < 60, line
+        ctx_client, ctx_viewers, ctx_active = line['ctx']  # read a moment later: only the idle time moved
         assert ctx_client == label and [v['name'] for v in ctx_viewers] == [label['name']], line
+        assert {c['name'] for c in ctx_active if c['name']} == {'hermes-desktop', 'hermes-webapp'}, line
 
 
 def test_outside_a_gateway_turn_and_in_a_messaging_turn_there_is_no_client_or_viewer():
     from gateway.session_context import clear_session_vars, set_session_vars
-    from hermes_cli.plugin_session import session_viewers, turn_client
-    assert (turn_client(), session_viewers()) == (None, [])
+    from hermes_cli.plugin_session import active_clients, session_viewers, turn_client
+    assert (turn_client(), session_viewers(), active_clients()) == (None, [], [])
     tokens = set_session_vars(platform='telegram', chat_id='1', session_key='agent:main:telegram:dm:1', session_id='s')
     try:
-        assert (turn_client(), session_viewers()) == (None, [])  # no stamp; no gateway in this process
+        assert (turn_client(), session_viewers(), active_clients()) == (None, [], [])  # no stamp; no gateway in this process
     finally:
         clear_session_vars(tokens)
 
@@ -256,8 +266,8 @@ from hermes_cli import plugin_session
 
 def register(ctx):
     ctx.register_hook("post_llm_call", lambda **kw: {
-        "module": [plugin_session.turn_client(), plugin_session.session_viewers()],
-        "ctx": [ctx.turn_client(), ctx.session_viewers()]})
+        "module": [plugin_session.turn_client(), plugin_session.session_viewers(), plugin_session.active_clients()],
+        "ctx": [ctx.turn_client(), ctx.session_viewers(), ctx.active_clients()]})
 '''
 
 
@@ -265,9 +275,10 @@ def register(ctx):
 @pytest.mark.platforms('any')  # the host is a child process
 async def test_a_hosted_plugin_reads_the_turn_through_ctx_and_nothing_at_module_level(tmp_path, monkeypatch):
     """``plugins.isolation: host``: the plugin's own process has no turn context and no gateway, so
-    the module-level accessors answer ``None`` / ``[]`` there and do not fail. ``ctx.turn_client()``
-    and ``ctx.session_viewers()`` call back into the gateway in the calling hook's context: they answer
-    for that turn, and for no session when the caller has none bound."""
+    the module-level accessors answer ``None`` / ``[]`` there and do not fail. ``ctx.turn_client()``,
+    ``ctx.session_viewers()`` and ``ctx.active_clients()`` call back into the gateway in the calling
+    hook's context: ``turn_client`` / ``session_viewers`` answer for that turn (and empty when no
+    session is bound), while ``ctx.active_clients()`` lists live gateway connections until closed."""
     import contextvars
 
     from gateway.session_context import clear_session_vars
@@ -287,9 +298,13 @@ async def test_a_hosted_plugin_reads_the_turn_through_ctx_and_nothing_at_module_
             clear_session_vars(tokens)
     try:
         assert manager._plugins['hostedturn'].error is None
-        assert await asyncio.to_thread(turn) == [{'module': [None, []], 'ctx': [DESKTOP, [_DESKTOP_VIEWER]]}]
+        assert await asyncio.to_thread(turn) == [
+            {'module': [None, [], []], 'ctx': [DESKTOP, [_DESKTOP_VIEWER], [_DESKTOP_VIEWER]]}]
         unbound = await asyncio.to_thread(contextvars.Context().run, manager.invoke_hook, 'post_llm_call')
-        assert unbound == [{'module': [None, []], 'ctx': [None, []]}]
+        assert unbound == [{'module': [None, [], []], 'ctx': [None, [], [_DESKTOP_VIEWER]]}]
+        await client.connection.close()
+        closed = await asyncio.to_thread(contextvars.Context().run, manager.invoke_hook, 'post_llm_call')
+        assert closed == [{'module': [None, [], []], 'ctx': [None, [], []]}]
     finally:
         manager.unload()
         manager._plugin_host().shutdown()
@@ -323,7 +338,7 @@ async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn
     """A child runs in a copy of its parent turn's context: that turn's admission is not the child's."""
     from gateway.session_context import clear_session_vars
     from gateway.session_surface import surface_turn_scope
-    from hermes_cli.plugin_session import session_viewers, turn_client
+    from hermes_cli.plugin_session import active_clients, session_viewers, turn_client
     from agent.subagents.child_run import _ChildRun
     _authority, client = await _served_session(tmp_path, monkeypatch)
     seen = []
@@ -332,20 +347,20 @@ async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn
         session_id, model, provider = 'child', 'some/model', 'openrouter'
 
         def run_conversation(self, **kwargs):
-            seen.append((turn_client(), session_viewers()))
+            seen.append((turn_client(), session_viewers(), active_clients()))
             return {'completed': True, 'final_response': 'ok'}
 
     def parent_turn():
         tokens = _local_turn_vars()
         try:
             with surface_turn_scope({'client': DESKTOP}):
-                seen.append((turn_client(), session_viewers()))
+                seen.append((turn_client(), session_viewers(), active_clients()))
                 _ChildRun(Child(), SimpleNamespace(_current_task_id=None), 0, 'Probe', None, None).await_child()
         finally:
             clear_session_vars(tokens)
     try:
         await asyncio.to_thread(parent_turn)
-        assert seen == [(DESKTOP, [_DESKTOP_VIEWER]), (None, [])], seen
+        assert seen == [(DESKTOP, [_DESKTOP_VIEWER], [_DESKTOP_VIEWER]), (None, [], [])], seen
     finally:
         await client.connection.close()
 
@@ -460,7 +475,7 @@ def test_a_plugin_importing_the_session_accessors_gets_no_private_import_warning
     from hermes_cli.plugin_validate import validate_plugin_dir
     from tests.hermes_cli.test_plugin_validate_private_imports import _plugin, _private_warnings
     plugin = _plugin(tmp_path / 'notify', {'gate.py': (
-        'from hermes_cli.plugin_session import fork_origin, in_delegated_child, session_source\n')})
+        'from hermes_cli.plugin_session import active_clients, fork_origin, in_delegated_child, session_source\n')})
     assert _private_warnings(validate_plugin_dir(plugin)) == []
 
 

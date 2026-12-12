@@ -85,6 +85,9 @@ dependencies = [
   # Requirement and version checks must work in lean installs without
   # relying on another package to bring packaging in transitively.
   "packaging==26.3; python_version >= '3.14'",
+  # Hardened XML parsing for untrusted input (read_file's DOCX/XLSX parts, Task Scheduler
+  # XML): blocks entity expansion and external references. Pure Python, zero deps.
+  "defusedxml==0.7.1; python_version >= '3.14'",
   # Markdown -> HTML conversion for rich message delivery (Matrix
   # `formatted_body`, and the `send_message` tool's HTML path). Now on the
   # DEFAULT delivery path, not matrix-specific: without it both
@@ -272,7 +275,7 @@ piper = [
 ]
 modal = ["modal==1.6.2"]
 daytona = ["daytona==0.225.0"]
-vercel = ["vercel==0.12.0"]
+vercel = ["vercel==0.7.2"]
 messaging = [
   "python-telegram-bot[webhooks]==22.8",
   "discord.py[voice]==2.7.1",
@@ -578,6 +581,7 @@ all = [
 # Build and test tooling never ships in runtime payloads.
 dev = [
   "debugpy==1.8.22",
+  "hypothesis==6.170.29",
   "pytest==9.1.1",
   "pytest-asyncio==1.4.0",
   "mcp==2.3.0",
@@ -774,6 +778,7 @@ hermes_cli = [
   "data/*.json",
   "local_runtime/*.json",
   "process_supervisor.sh",
+  "assets/**/*",
 ]
 # gateway/assets/ ships status_phrases.yaml and the Telegram BotFather
 # screenshot. Without this, sealed venvs (uv2nix) silently lose both —

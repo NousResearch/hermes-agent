@@ -1,5 +1,7 @@
 """Backend selection uses reviewed target pins and never installs on lookup."""
 
+from pathlib import Path
+
 import pytest
 
 import pm
@@ -106,3 +108,79 @@ def test_missing_pin_is_refused_instead_of_constructing_download_url(tmp_path, m
     assert binaries.pinned_tag("cpu") == "b123"
     with pytest.raises(binaries.BinaryResolutionError, match="not pinned"):
         binaries.resolve_backend("cpu", target=pm.current_target())
+
+
+@pytest.mark.platforms("posix")
+def test_sealed_payload_installs_llamacpp_into_writable_store_on_demand(tmp_path, monkeypatch):
+    """A sealed desktop bundle ships no llama.cpp engines in its read-only payload store:
+    lookup returns None, pm doctor treats absent optional engines as soft, and ensure_engine()
+    installs the pinned build into the writable store without touching the sealed payload."""
+    import hashlib
+    import io
+    import tarfile
+    import threading
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    from pm import cli as pm_cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = tmp_path / "payload"
+    shipped = payload / "tools"
+    shipped.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo":"hermes-agent","store":"tools","venv":"venv"}', encoding="utf-8")
+    (shipped / "facts.json").write_text('{"schema": 1, "packages": {}}\n', encoding="utf-8")
+    shipped_before = sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*"))
+    facts_before = (shipped / "facts.json").read_bytes()
+
+    target = pm.current_target()
+    version = "12969"
+    docroot = tmp_path / "mirror"
+    docroot.mkdir()
+    archive = docroot / "llama-cpu-fixture.tar.gz"
+    script_bytes = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"version: 12969 (fixture)\"; exit 0; fi\nexit 0\n"
+    with tarfile.open(archive, "w:gz") as tf:
+        info = tarfile.TarInfo("build/bin/llama-server")
+        info.size = len(script_bytes)
+        info.mode = 0o755
+        tf.addfile(info, io.BytesIO(script_bytes))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(docroot)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        lock = Lockfile(tmp_path / "lock.json")
+        lock.set_pin("llamacpp-cpu", version, {
+            target: {"url": f"http://127.0.0.1:{server.server_port}/{archive.name}", "sha256": digest},
+        })
+        lock.save()
+
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
+        monkeypatch.delenv("TERMUX_VERSION", raising=False)
+        monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+        monkeypatch.setattr("pm.client.is_runtime", lambda: True)
+
+        writable = paths.writable_store_root()
+        assert writable != shipped
+        assert binaries.installed_engine("cpu") is None
+        assert pm_cli.cmd_doctor(None) == 0
+
+        engine = binaries.ensure_engine("cpu")
+        assert engine.backend == "cpu"
+        assert engine.tag == f"b{version}"
+        assert engine.binary.is_file()
+        assert engine.binary.resolve().is_relative_to(writable.resolve())
+        assert binaries.installed_engine("cpu", allow_outdated=False) == engine
+
+        assert sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*")) == shipped_before
+        assert (shipped / "facts.json").read_bytes() == facts_before
+        assert pm_cli.cmd_doctor(None) == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

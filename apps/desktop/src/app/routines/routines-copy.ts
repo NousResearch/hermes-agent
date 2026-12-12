@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesigned Routines page's own words (Figma "Routines final rev" 1081:29252). The redesign
@@ -1469,9 +1470,7 @@ const ar: RoutinesCopy = {
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
 const COPY: Record<BundledLocale, RoutinesCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function routinesCopy(locale: string): RoutinesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const routinesCopy = redesignCopy('routines', COPY)
 
 export function useRoutinesCopy(): RoutinesCopy {
   return routinesCopy(useI18n().locale)

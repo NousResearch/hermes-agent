@@ -49,6 +49,20 @@ def _serves_this_home(item, home: Path, host) -> bool:
             == _normalized_home_for_compare(str(_get_platform_default_hermes_home())))
 
 
+def backends_serving_home(items, home: Path) -> list:
+    """The *items* (``collect_backends``) that are an old backend of *home*: none Desktop owns, no stopped
+    unit a migration retired, and each judged by :func:`_serves_this_home` (a stopped systemd unit by the
+    environment systemd would give it). Only reads."""
+    from hermes_cli.backend_migration_marker import backend_retired_by_migration
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    host = SystemHost(home)
+    # A unit a migration stopped but could not make `disabled` (a `static` one) is not a backend left over.
+    retired = backend_retired_by_migration(home)
+    return [item for item in items
+            if item.supervisor not in _DESKTOP_OWNED and (item.running or not retired)
+            and _serves_this_home(item, home, host)]
+
+
 def _describe(item) -> str:
     from hermes_cli.main_dashboard import _parse_dashboard_runtime
     runtime = _parse_dashboard_runtime(shlex.join(item.argv)) if item.argv else None
@@ -71,29 +85,45 @@ def plan_command(home: Path) -> str:
     return f"{hermes_command(str(home), powershell=os.name == 'nt')} {PLAN_ARGS}"
 
 
+def _chats_relayed_to_gateway(home: Path) -> bool:
+    """Does a backend of *home* pass its chats to the gateway? Answered by the relay's own switch
+    (``sessions_mode``, ``dashboard.sessions``) over *home*'s config, so an unset value is the relay's
+    default. Only reads: ``load_config`` prepares the home and keeps a backup, so the file goes through
+    the loader that adds the same layers without either. A config that cannot be read cleanly (unreadable,
+    unparseable, a root that is not a mapping, no config backend) keeps the wording for a backend that
+    runs its own chats. Never raises."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.web_server_session_relay import GATEWAY, sessions_mode
+    try:
+        config = load_user_config_effective(Path(home) / "config.yaml", fail_closed=True, backup=False)
+        return sessions_mode(lambda: config) == GATEWAY
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the notice must never stop an update
+        logger.debug("Old backend notice: dashboard.sessions of %s could not be read", home, exc_info=True)
+        return False
+
+
 def old_backend_notice(home: Path | None = None) -> str | None:
     """The paragraph, or None when no old backend serves *home* (the active home by default) or a plugin
     runs its profile elsewhere."""
-    from hermes_cli.backend_migration_marker import backend_retired_by_migration
     from hermes_cli.gateway_migrate_backends import collect_backends
-    from hermes_cli.gateway_migrate_backends_host import SystemHost
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     from hermes_constants import get_hermes_home
     home = Path(home) if home is not None else get_hermes_home()
     if run_elsewhere_for_home(home) is not None:
         return None  # a plugin runs this profile elsewhere: a backend of its home is not one to move
-    host = SystemHost(home)
-    # A unit a migration stopped but could not make `disabled` (a `static` one) is not a backend left over.
-    retired = backend_retired_by_migration(home)
-    found = [item for item in collect_backends()
-             if item.supervisor not in _DESKTOP_OWNED and (item.running or not retired)
-             and _serves_this_home(item, home, host)]
+    found = backends_serving_home(collect_backends(), home)
     if not found:
         return None
     what = "; ".join(_describe(item) for item in found)
     noun = "an old Hermes backend" if len(found) == 1 else f"{len(found)} old Hermes backends"
-    return (f"Found {noun} for this profile: {what}. Phones and browsers connected to it use a second copy "
-            "of Hermes that runs its own chats, apart from the gateway. Moving it to the gateway makes its "
+    if _chats_relayed_to_gateway(home):
+        chats = ("Chats from phones and browsers connected to it already run in the gateway: this old backend "
+                 "only passes them through, so moving it mainly changes which address serves what.")
+    else:
+        chats = ("Phones and browsers connected to it use a second copy "
+                 "of Hermes that runs its own chats, apart from the gateway.")
+    return (f"Found {noun} for this profile: {what}. {chats} Moving it to the gateway makes its "
             "address serve the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages are "
             "not served at that address. The dry run lists what changes. To see what moving it to the gateway "
             f"would do (this changes nothing): {plan_command(home)}")

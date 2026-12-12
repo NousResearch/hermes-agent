@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { itClarify } from './it_clarify'
+import { itDesktopHalf } from './it_desktop_half'
 import { itThemePicker } from './it_theme_picker'
 
 export const itAssistant = {
@@ -128,6 +129,7 @@ export const itAssistant = {
       pinnedProvenance: (sha: string) =>
         `Fissato al commit ${sha}. Gli aggiornamenti vengono rifiutati finché non viene reinstallato con un nuovo commit fissato.`,
       pinnedBadge: (sha: string) => `fissato @ ${sha}`,
+      ...itDesktopHalf,
       updateToPin: (sha: string) => `Aggiorna a ${sha}`,
       updateFailed: (name: string) => `Impossibile aggiornare ${name}`,
       updateScanBlocked: (name: string) =>
@@ -218,7 +220,16 @@ export const itAssistant = {
           ? `${names} richiede un riavvio di Hermes per avere effetto.`
           : `${count} plugin richiedono un riavvio di Hermes per avere effetto: ${names}.`,
       restartRequiredTip: 'Riavvia Hermes perché questo plugin abbia effetto.',
-      restartRequiredToast: (name: string) => `${name} è attivo. Riavvia Hermes perché abbia effetto.`
+      restartRequiredToast: (name: string) => `${name} è attivo. Riavvia Hermes perché abbia effetto.`,
+      pluginOptions: 'Opzioni del plugin',
+      updatesSection: 'Aggiornamenti',
+      autoUpdateHint: 'Si aggiorna automaticamente all’avvio',
+      localFilesSection: 'File locali',
+      reloadLocalPlugins: 'Ricarica i plugin locali',
+      reloadLocalPluginsHint: 'Rilegge dal disco le modifiche manuali',
+      capabilitiesTitle: 'Funzioni dell’host',
+      pinInspectionFailed: (pin, reason) => `Impossibile esaminare il commit ${pin}: ${reason}`,
+      pinInspectionMismatch: pin => `Il commit ${pin} non è stato esaminato. Ripeti la revisione prima di installare.`
     },
     officialCatalog: 'Disponibili per l’installazione',
     officialPill: 'Ufficiale',
@@ -478,7 +489,7 @@ export const itAssistant = {
         },
         free_tier_rate_limited: {
           title: 'Hai esaurito la franchigia gratuita',
-          body: 'Si rinnova a breve. Accedi con un account Nous per una franchigia maggiore; è gratis.'
+          body: 'Accedi o registrati a Nous Portal per continuare, oppure collega un altro provider.'
         },
         free_tier_at_capacity: {
           title: 'Il piano gratuito è occupato',
@@ -503,6 +514,11 @@ export const itAssistant = {
         usage_window: {
           title: 'Utilizzo incluso esaurito',
           body: 'L’utilizzo incluso del tuo piano è esaurito fino al ripristino. Aggiungi crediti in /billing topup per continuare.'
+        },
+        data_policy_denied: {
+          title: 'Questa chat richiede un modello che non si addestra sui tuoi dati',
+          body: (provider, model) =>
+            `Questa chat contiene un risultato di un’app collegata. ${model || 'Questo modello'} su ${provider} può addestrarsi sui tuoi dati, quindi Hermes non l’ha inviata. Scegli un modello che non lo fa, oppure inizia una nuova chat.`
         }
       },
       errorAuthKinds: {
@@ -537,7 +553,7 @@ export const itAssistant = {
       errorOpenHermesFolderFailed: 'Impossibile aprire la cartella di Hermes',
       errorUpdateApiKey: 'Aggiorna chiave API',
       errorSignInAgain: (provider: string) => `Accedi di nuovo a ${provider}`,
-      errorSignInFreeTier: 'Accedi con un account Nous',
+      errorSignInFreeTier: 'Accedi o registrati a Nous Portal',
       errorOauthExpired: (provider: string) =>
         `La tua sessione di ${provider} è scaduta o è stata revocata. Accedi di nuovo per continuare a chattare.`,
       errorOpenLogs: 'Apri i log',
@@ -581,7 +597,32 @@ export const itAssistant = {
     errorSetupGuideLink: 'Guida di configurazione',
     errorStartNewChatLink: 'Avvia una nuova chat',
       pinPrompts: 'Fissa i prompt',
-      unpinPrompts: 'Sblocca i prompt'
+      unpinPrompts: 'Sblocca i prompt',
+      waitingForModel: model => `In attesa di ${model}`,
+      waitingForResponse: 'In attesa della risposta',
+      waitingFirstToken: model => `In attesa di ${model} · primo token`,
+      waitingSlowModel: model => `In attesa di ${model} · più lento del solito`,
+      waitingSlowResponse: 'Più lento del solito',
+      stillThinking: 'Sto ancora ragionando',
+      reviewingToolOutput: 'Esame dell’output degli strumenti',
+      continuingWithModel: model => `Continuo con ${model}`,
+      worked: 'Ha lavorato',
+      workedFor: duration => `Ha lavorato per ${duration}`,
+      reviewGroup: count => `${count} revisioni di auto-miglioramento`,
+      failedTurnRetry: {
+        before: 'La tua richiesta non è stata elaborata. ',
+        action: 'Inviala di nuovo',
+        after: ' se vuoi ancora che la porti a termine.'
+      },
+      errorUpgradePlan: 'Passa a un piano superiore',
+      errorChooseCompressionModel: 'Scegli il modello di compressione',
+      errorDataPolicyFreeModel: {
+        title: 'I modelli gratuiti non possono leggere questa chat',
+        body: 'Questa chat contiene un risultato di un’app collegata e i modelli gratuiti possono addestrarsi sui tuoi dati. Passa a un piano superiore per usare un modello che non lo fa, oppure inizia una nuova chat senza quel risultato.'
+      },
+      errorConnectProvider: 'Usa un altro provider',
+      saidAloud: 'Detto ad alta voce',
+      youSaid: 'Hai detto:'
     },
     approval: {
       gatewayDisconnected:
@@ -625,6 +666,15 @@ export const itAssistant = {
         alwaysTitle: 'Consentire sempre questo sito?',
         alwaysDescription:
           'Il sito viene aggiunto ai siti consentiti di questo profilo. Hermes non chiederà più conferma per questo sito in nessuna chat.'
+      },
+      device: {
+        title: 'Eseguire sul tuo computer?',
+        allowOnce: 'Consenti una volta',
+        allowSession: 'Consenti per questa chat',
+        deny: 'Nega',
+        badge: 'Il tuo computer',
+        badgeHint: 'È stato eseguito sul tuo computer, non dove gira l’agente.',
+        sendFailed: 'Impossibile inviare la tua risposta'
       }
     },
     clarify: itClarify,
@@ -694,7 +744,17 @@ export const itAssistant = {
       envRequired: 'Compila prima le credenziali obbligatorie',
       sendFailed: 'Impossibile inviare la risposta di configurazione MCP',
       reloadFailed: 'Server salvato, ma il ricaricamento degli strumenti MCP non è riuscito: verranno caricati nella prossima sessione',
-      gatewayDisconnected: 'Hermes non è connesso in questo momento. Riconnettiti e invialo di nuovo.'
+      gatewayDisconnected: 'Hermes non è connesso in questo momento. Riconnettiti e invialo di nuovo.',
+      updateTitle: 'Aggiorna i server MCP',
+      disableTitle: 'Disattiva i server MCP',
+      removeTitle: 'Rimuovi i server MCP',
+      updateAction: 'Aggiorna',
+      disableAction: 'Disattiva',
+      removeAction: 'Rimuovi',
+      updated: server => `${server} aggiornato`,
+      disabled: server => `${server} disattivato`,
+      removed: server => `${server} rimosso`,
+      launchPrevious: target => `Prima: ${target}`
     },
     tool: {
       copyCode: 'Copia codice',

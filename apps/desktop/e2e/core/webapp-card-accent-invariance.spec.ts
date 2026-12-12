@@ -31,7 +31,7 @@ async function readPaintedColors(page: Page) {
       return getComputedStyle(probe).backgroundColor
     }
 
-    const themeControls = document.querySelector<HTMLElement>('.discovery-theme-controls')
+    const themeControls = document.querySelector<HTMLElement>('.appearance-mode-section .global-settings-card')
     const settingsCard = document.querySelector<HTMLElement>('.global-settings-card')
     const checkedSwitch = document.querySelector<HTMLElement>('[role="switch"][aria-checked="true"]')
 
@@ -85,7 +85,7 @@ test('Portal cards and sidebar agent slabs stay navy across all Appearance accen
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=config:appearance'
     })
-    await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('.appearance-mode-section .global-settings-card')).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('.global-settings-card').first()).toBeVisible({ timeout: 30_000 })
 
     await page.locator('.discovery-artwork[data-artwork="none"]').click()
@@ -117,7 +117,7 @@ test('Portal cards and sidebar agent slabs stay navy across all Appearance accen
     }
 
     await page.locator('.discovery-theme-color[data-accent="blue"]').click()
-    await page.locator('label.discovery-theme-mode', { has: page.locator('input[value="light"]') }).click()
+    await page.locator('label.appearance-thumb', { has: page.locator('input[value="light"]') }).click()
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
 
     const baselineLight = await readPaintedColors(page)

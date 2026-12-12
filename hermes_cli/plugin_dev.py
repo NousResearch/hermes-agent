@@ -17,7 +17,9 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
 
-from hermes_constants import get_hermes_home
+from hermes_cli.config import load_config_readonly
+from hermes_cli.plugin_isolation import in_process_import_refusal
+from hermes_constants import get_hermes_home, get_hermes_home_override
 
 
 class _DoctorLoadError(RuntimeError):
@@ -56,6 +58,28 @@ def _stage_copy(source: Path, staged: Path) -> None:
     shutil.copytree(source, staged, ignore=_ignore)
 
 
+def _refuse_to_run(plugin_path: Path) -> None:
+    """Refuse before any plugin code runs when Doctor cannot keep it in this process and its temporary
+    home: under ``plugins.isolation: host`` (decided on the caller's config) third-party code never runs
+    here, and a context-bound profile home outranks the temporary ``HERMES_HOME``."""
+    if get_hermes_home_override() is not None:
+        raise _DoctorLoadError(
+            "Plugin Doctor cannot run while a profile home is bound to this context: the plugin would "
+            "register against that profile's real home instead of Doctor's temporary one")
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    bundled = plugin_path.is_relative_to(get_bundled_plugins_dir().resolve())
+    what = f"Plugin Doctor's import and registration check of {plugin_path.name!r}"
+    if in_process_import_refusal(what, source="bundled" if bundled else "user",
+                                 config=load_config_readonly() or {}) is not None:
+        # Doctor is a development check: point at a throwaway profile rather than at turning this
+        # profile's host isolation off.
+        raise _DoctorLoadError(
+            f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code never "
+            "runs inside the Hermes process); run it from a separate development profile that sets "
+            "plugins.isolation: in_process (hermes -p <dev-profile> plugins doctor <path>) instead of "
+            "changing this profile's setting")
+
+
 @contextmanager
 def _doctor_runtime(plugin_path: Path):
     """Load one plugin through the real runtime and restore global state afterwards.
@@ -63,6 +87,7 @@ def _doctor_runtime(plugin_path: Path):
     Private Doctor machinery, not a plugin test framework. Registration code runs under a temporary
     HERMES_HOME with outbound socket connects blocked.
     """
+    _refuse_to_run(plugin_path)
     stack = ExitStack()
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
@@ -102,7 +127,8 @@ def _doctor_runtime(plugin_path: Path):
     from tools.registry import registry
     entries_before = {entry.name: entry for entry in registry._snapshot_entries()}
     policy_before = dict(registry._plugin_override_policy)
-    modules_before = {name for name in sys.modules if _is_plugin_module(name)}
+    # list(sys.modules) is an atomic snapshot; the live dict races concurrent imports (#123926)
+    modules_before = {name for name in list(sys.modules) if _is_plugin_module(name)}
     manager = PluginManager()
     try:
         manifests = manager._scan_directory(plugins_root, source="user")

@@ -535,6 +535,10 @@ class HostedRoomRepository(Protocol):
         """Tombstone a room permanently and idempotently in one write: replays bypass the fence (a retired id with no row returns ``history_expired``; a disbanded row returns its tombstone and stored event); then the authority; a held owed revoke of the room expiring after ``now`` refuses ``RoomHeldGrantsPendingError('Group chat grants still need revoking; retry Disband.')``, and the room's expired held rows are deleted; then the ``room.disbanded`` event, the fenced update, the retired id, the room's recorded member and attempt homes forgotten (``record_member_home``, ``record_attempt_home``; only the profile placement holds them) and the retention prune. Returns ``{room_id, disbanded_at, idempotent, event}``."""
         ...
 
+    def claim_authority(self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int, new_gateway_id: str, event_id: str, now: float | None = None) -> Mapping[str, JsonValue]:
+        """Fence a verified authority transfer with a compare-and-swap epoch in one write: an identical ``event_id`` replays while the claimed epoch still stands (``AuthoritySupersededError`` if superseded; ``EventConflictError`` on differing content); a stale authority raises ``AuthorityConflictError``. Returns the claimed room state plus ``claim_event``."""
+        ...
+
     def claim_router_call(self, *, placement: HostedPlacement, room_id: str, discussion_event_id: str, owner: str, expires_at: float, now: float | None = None) -> bool:
         """Take the one router-call claim of ``(room_id, discussion_event_id)`` for ``owner`` until ``expires_at``, in one write: inserted when absent, taken over when the stored claim expired at ``now``, else left to its holder. True when ``owner`` holds the claim after the write. Claims are liveness state: a hand-off or a pre-isolation import never copies them."""
         ...

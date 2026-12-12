@@ -37,6 +37,7 @@ import {
   type AgentSettingsSection,
   resolveAgentSettingsSection
 } from './settings-routes'
+import { AgentUserDeviceSetting } from './user-device-setting'
 
 interface AgentSettingsEditorProps extends SettingsPageProps {
   owner: AgentRouteOwner
@@ -176,6 +177,7 @@ function AgentSettingsEditorContent({
             )}
           </AgentCapabilitiesSettings>
         )}
+        {section === 'safety' && <AgentUserDeviceSetting owner={owner} />}
         {section === 'messaging' && <MessagingView className="agent-settings-messaging" />}
         {section === 'schedules' && <AgentRoutines owner={owner} />}
         {section === 'browser' && (
@@ -266,6 +268,10 @@ function AgentCapabilitiesSettings({
   const layout = useAgentSettingsLayoutCopy()
   const tools = capability === 'toolsets'
 
+  if (section === 'plugins' && (params.get('agent') || params.get('plugin'))) {
+    return <AgentPluginSettings />
+  }
+
   return (
     <>
       <CapabilitiesView
@@ -288,7 +294,6 @@ function AgentCapabilitiesSettings({
           {children}
         </SettingsDisclosure>
       )}
-      {section === 'plugins' && (params.get('plugin') || params.get('agent')) && <AgentPluginSettings />}
     </>
   )
 }

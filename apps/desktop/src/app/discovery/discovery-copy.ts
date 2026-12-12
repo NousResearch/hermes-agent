@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 import type { OldNameAlias } from '@/lib/old-name-aliases'
 
@@ -547,9 +548,7 @@ const ar: DiscoveryCopy = {
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
 const COPY: Record<BundledLocale, DiscoveryCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function discoveryCopy(locale: string): DiscoveryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const discoveryCopy = redesignCopy('discovery', COPY)
 
 export function useDiscoveryCopy(): DiscoveryCopy {
   return discoveryCopy(useI18n().locale)

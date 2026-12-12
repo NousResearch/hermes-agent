@@ -6,7 +6,15 @@ export const itSettingsModels = {
     keys: {
       loading: 'Caricamento delle chiavi API e delle credenziali...',
       failedLoad: 'Impossibile caricare le chiavi API',
-      empty: 'Non c’è ancora niente configurato in questa categoria.'
+      empty: 'Non c’è ancora niente configurato in questa categoria.',
+      customTitle: 'Chiavi personalizzate',
+      customHint: 'Variabili d’ambiente in .env che Hermes non definisce da sé. Usale per skill, script, server MCP o strumenti tuoi.',
+      addCustomKey: 'Aggiungi una chiave personalizzata',
+      customKeyName: 'Nome della variabile',
+      customKeyNamePlaceholder: 'es. MIO_SERVIZIO_API_KEY',
+      customKeyExists: 'Esiste già una variabile con questo nome.',
+      invalidKeyName: 'Usa solo lettere, numeri e trattini bassi (il nome deve iniziare con una lettera o un trattino basso).',
+      add: 'Aggiungi'
     },
     search: {
       placeholder: 'Cerca in tutte le impostazioni…',
@@ -115,7 +123,7 @@ export const itSettingsModels = {
       inheritMainEffort: 'eredita · sforzo del modello principale',
       providerDefault: '(predefinito del provider)',
       fallbackAdd: 'Aggiungi fallback',
-      fallbackEmpty: 'Nessun modello di fallback; viene usato il modello predefinito a meno che non fallisca.',
+      fallbackEmpty: 'Nessun modello di fallback; viene usato il modello principale a meno che non fallisca.',
       notInCatalog: 'non è nella lista dei modelli di questo provider; le chiamate possono ripiegare su un fallback.',
       moaTitle: 'Mixture of Agents',
       moaPreset: 'Preset',
@@ -402,7 +410,8 @@ export const itSettingsModels = {
         processing: 'Elaborazione… verifica della liquidazione',
         added: (amount: string) => `Aggiunti ${amount}. Il saldo si sta aggiornando.`,
         retry: 'Riprova',
-        openPortal: 'Apri il portale'
+        openPortal: 'Apri il portale',
+        portalAction: 'Acquista crediti'
       },
       plan: {
         title: 'Piani',
@@ -475,7 +484,9 @@ export const itSettingsModels = {
             customerDefault: 'predefinita del cliente',
             subPin: 'carta dell’abbonamento',
             suffix: (label: string) => ` - ${label}`
-          }
+          },
+          manageAction: 'Gestisci',
+          managePaymentMethodAction: 'Gestisci il metodo di pagamento'
         },
         buyCredits: {
           description: 'Un singolo addebito sulla tua carta che si aggiunge oggi al tuo saldo.'
@@ -829,7 +840,10 @@ export const itSettingsModels = {
         },
         unavailable: 'Non disponibile: la macchina che esegue Hermes non ha Chrome, Edge, Brave o Chromium come browser predefinito, quindi non c’è un profilo da copiare. Gli agenti cloud non ne hanno mai uno.',
         unavailableNoProfile: 'Non ancora disponibile: il browser predefinito sulla macchina che esegue Hermes non è mai stato aperto, quindi non ha un profilo da copiare. Aprilo una volta per crearne uno, poi torna qui.'
-      }
+      },
+      oauthAuthDoneTitle: provider => `${provider} connesso`,
+      oauthAuthDoneMessage: 'Accesso completato. Questo backend è pronto all’uso.',
+      oauthAuthFailed: provider => `L’accesso a ${provider} non è stato completato`
     }
   }
 } satisfies TranslationOverrides
@@ -885,7 +899,8 @@ export const itModelSections = {
       `Rispetto a ${model}, usa circa ${multiplier}× in più dell’utilizzo del tuo piano per richiesta.`,
     usageLessTip: (model: string) => `Rispetto a ${model}, usa meno dell’utilizzo del tuo piano per richiesta.`,
     sectionRecommended: 'Consigliati',
-    sectionOther: 'Altri modelli'
+    sectionOther: 'Altri modelli',
+    customModelUse: (model, provider) => `Usa “${model}” come modello personalizzato su ${provider}`
   },
   modelVisibility: {
     title: 'Modelli',

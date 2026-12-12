@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import asyncio
+import contextvars
 import logging
 import os
 import threading
@@ -210,6 +211,17 @@ async def standalone_lifespan(app: "FastAPI"):
             _terminate_desktop_managed_gateway()
 
 
+def _list_cloud_machines_at_boot() -> None:
+    """List the install's Hermes Cloud machines once, so an existing Nous sign-in saves them with no
+    Machines page open. Signed out, it makes no portal call. Never raises: the gateway serves on."""
+    from hermes_cli.cloud_agents import machines
+
+    try:
+        machines.list_in_background()  # binds the default profile's scope itself (the login is global)
+    except Exception:
+        logger.warning("Hermes Cloud machines were not listed at boot", exc_info=True)
+
+
 @asynccontextmanager
 async def http_lifespan(app: FastAPI):
     """The gateway already owns schema, rooms, scheduler and model services."""
@@ -228,11 +240,12 @@ async def http_lifespan(app: FastAPI):
         asyncio.create_task(run_reaper(PTY_REGISTRY), name="gateway-api-pty-reaper"),
         asyncio.create_task(_dashboard_selftest_loop(), name="gateway-api-selftest"),
     ]
+    # Off the loop: resolving the Nous login may refresh it over the network.
+    threading.Thread(target=contextvars.copy_context().run, args=(_list_cloud_machines_at_boot,),
+                     name="cloud-list-at-boot", daemon=True).start()
     try:
         async with AsyncExitStack() as surface:
-            if policy(app.state).host_terminal:
-                from hermes_cli.web_host_terminal_sessions import host_terminal_lifespan
-                await surface.enter_async_context(host_terminal_lifespan(app))
+            await surface.enter_async_context(_host_terminals(app))
             if policy(app.state).gateway_connections:
                 from hermes_cli import gateway_connections_ssh
                 from hermes_cli.gateway_connections_watch import watch_store
@@ -250,7 +263,24 @@ async def http_lifespan(app: FastAPI):
 
 
 @asynccontextmanager
+async def _host_terminals(app: FastAPI):
+    """The host-terminal service, on a surface whose policy opens host shells."""
+    from hermes_cli.web_server_surface import policy
+
+    if not policy(app.state).host_terminal:
+        yield
+        return
+    from hermes_cli.web_host_terminal_sessions import host_terminal_lifespan
+
+    async with host_terminal_lifespan(app):
+        yield
+
+
+@asynccontextmanager
 async def app_lifespan(app: FastAPI):
-    lifespan = http_lifespan if getattr(app.state, "gateway_runner", None) is not None else standalone_lifespan
-    async with lifespan(app):
+    if getattr(app.state, "gateway_runner", None) is not None:
+        async with http_lifespan(app):
+            yield
+        return
+    async with standalone_lifespan(app), _host_terminals(app):
         yield

@@ -111,6 +111,20 @@ describe('preview tiles keep a live page alive across Hide', () => {
   })
 })
 
+// A zone holding only file peeks had no "+" at all: the strip asks each tab
+// what it mints, and a file tab declined (#148954).
+describe('a file preview tab offers the strip "+"', () => {
+  it('mints a new Browser from a file-only preview zone', () => {
+    openPreview(fileTarget('/tmp/only.ts'))
+
+    const newTab = (paneDataOf('preview-tile:file:/tmp/only.ts') as { newTab?: () => void } | undefined)?.newTab
+
+    expect(newTab).toBeTypeOf('function')
+    newTab!()
+    expect($previewTabs.get().filter(tab => tab.target.kind === 'url')).toHaveLength(1)
+  })
+})
+
 describe('preview tiles are narrow sheets in the redesign', () => {
   // Below wide a docked preview column crushed the chat; the redesign routes
   // preview panes through NarrowOverlays instead, which needs `collapsible`.

@@ -107,13 +107,13 @@ def apply_exit_choice(info: dict, echo) -> bool:
             echo(f"\033[33m{t('cli.worktree.archived_kept', path=path, ref=ref, reason=why or '?')}\033[0m")
         echo(f"  {t('cli.worktree.restore_hint', name=name)}")
         return True
-    from hermes_cli._subprocess_compat import noninteractive_git_env
+    from hermes_cli._subprocess_compat import workspace_git
     from hermes_cli.worktree_ops import _git_quiet, release_lsp_clients
     release_lsp_clients(path)
     _git_quiet(["worktree", "unlock", path], repo_root, log="git worktree unlock failed (non-fatal)")
     _git_quiet(["worktree", "remove", path, "--force"], repo_root, timeout=60, log="Failed to remove worktree")
-    if branch and not os.path.isdir(path):
-        _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}",
-                   env=noninteractive_git_env())
+    if branch and not os.path.isdir(path) and (guarded := workspace_git(repo_root)) is not None:
+        _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=guarded[1],
+                   executable=guarded[0])
     echo(f"\033[33m{t('cli.worktree.discarded', path=path)}\033[0m")
     return True

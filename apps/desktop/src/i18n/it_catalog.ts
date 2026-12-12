@@ -122,5 +122,14 @@ export const itCatalog: CatalogTranslations = {
   updateAvailable: 'Aggiornabile',
   updatedDate: 'Aggiornato',
   updatesAvailable: count => `Aggiornamenti · ${count}`,
-  version: 'Versione'
+  version: 'Versione',
+  relevance: 'Pertinenza',
+  searchCategories: 'Cerca nelle categorie',
+  noCategoryMatches: query => `Nessuna categoria corrisponde a “${query}”.`,
+  clearSearch: 'Cancella la ricerca',
+  showAllCategories: count => `Mostra tutte (${count})`,
+  filtersActive: count => `Filtri (${count} attivi)`,
+  sortedBy: label => `Ordina: ${label}`,
+  updatesFilter: count => `Aggiornamenti ${count}`,
+  updateAllCount: count => `Aggiorna tutti (${count})`
 }

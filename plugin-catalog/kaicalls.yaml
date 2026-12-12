@@ -1,0 +1,37 @@
+name: kaicalls
+title: KaiCalls
+repo: https://github.com/KaiCalls/kaicalls-mcp
+sha: c0fa1b90f0839f5497f4a8eef70dde3e988ec18d
+subdir: integrations/hermes
+version: "1.2.0"
+description: |
+  A secretary for your business phone, and a phone number for your agent. One package, two hosted servers, one key.
+
+  kaicalls server: your own phone rings first; when you can't pick up, Kai answers, takes the caller's details and texts you. Hermes then tells you what you missed, texts customers back, has Kai call them back, and changes what Kai says on calls.
+  - "What did I miss?": calls, unheard voicemails, texts and open to-dos in one read
+  - Change the greeting, opening hours, closed days and what Kai tells callers
+
+  callmcp server: ask Hermes to call the pharmacy, the landlord or a shop. Kai places the call, gets through the phone menu, asks your question and reports what they said. If Kai needs something only you know, Hermes asks you mid-call.
+  - Calls US and Canada businesses for you; your first call to a business line is free
+  - Waits on hold and rings you when a real person picks up; joins Zoom, Meet, Teams or Webex and emails a summary
+
+  Agent Plugins v1 package (plugin.json + mcp.json + skills/kaicalls + skills/callmcp), configuration only.
+
+  Disclosure —
+  - Hosted-only connectors with no local code: every tool call, with its arguments, goes to www.kaicalls.com or callmcp.ai (Streamable HTTP, API key auth). Both are run by KaiCalls.
+  - Call audio, transcripts, voicemails, texts, meeting notes, caller details and phone numbers are handled by KaiCalls; the business line needs a paid KaiCalls plan, and callmcp use after the free first call counts toward one.
+  - The package marks both servers untrusted, so Hermes asks before every call, text, meeting or change.
+  - One key, read from KAICALLS_API_KEY in the profile .env (or the plugin's settings form), is sent as a bearer header to both servers.
+  - The tool sets are served by the remote servers at runtime and are not covered by the pinned sha. No telemetry.
+maintainer: KaiCalls
+tier: community
+category: tools
+docs_url: https://github.com/KaiCalls/kaicalls-mcp/tree/c0fa1b90f0839f5497f4a8eef70dde3e988ec18d/integrations/hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [KAICALLS_API_KEY]

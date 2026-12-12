@@ -67,13 +67,18 @@ export function getCronJob(jobId: string): Promise<CronJob> {
   })
 }
 
-export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<SessionInfo[]> {
+/** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
+export interface CronRunRow extends SessionInfo {
+  execution_outcome?: { delivery_outcome?: string; status: string }
+}
+
+export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {
   // Captured before awaiting: runs belong to the source the request is pinned
   // to, `local` included. An unpinned request rides the profile door, which can
   // resolve to a legacy per-profile remote override, so its runs stay untagged.
   const owner = scope?.connectionId?.trim() || getApiRequestConnection()
 
-  const { runs } = await hermesApi<{ runs: SessionInfo[] }>({
+  const { runs } = await hermesApi<{ runs: CronRunRow[] }>({
     ...cronScoped(scope),
     path: `/api/cron/jobs/${encodeURIComponent(jobId)}/runs?limit=${limit}${ownerQuery(scope, '&')}`
   })

@@ -8,6 +8,7 @@ import {
   type DirectTtsConfig,
   fetchVoiceClientConfig,
   isSttSilenceHallucination,
+  streamSpeechClientDirect,
   synthesizeSpeechClientDirect,
   transcribeAudioClientDirect,
   transcriptFromOpenAiMultipartBody
@@ -236,6 +237,18 @@ describe('transcribeAudioClientDirect', () => {
     expect(isSttSilenceHallucination('The end...', filter)).toBe(true)
   })
 
+  it('names the provider by the backend label, as the relay path does', async () => {
+    mockDesktopApi({ ok: true, stt: { ...directStt, label: 'Groq' }, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 }))
+    )
+
+    await expect(transcribeAudioClientDirect(new Blob(['x']))).rejects.toThrow(
+      'Groq STT error (HTTP 401): Invalid API Key'
+    )
+  })
+
   it('surfaces provider rejections instead of silently relaying', async () => {
     mockDesktopApi({ ok: true, stt: directStt, tts: relay })
     vi.stubGlobal(
@@ -394,6 +407,23 @@ describe('synthesizeSpeechClientDirect', () => {
     speed: null
   }
 
+  it.each([
+    ['the rate the response reports', { 'X-Audio-Sample-Rate': '22050' }, 44_100, 22_050],
+    ['a Content-Type rate', { 'Content-Type': 'audio/pcm; rate=16000' }, null, 16_000],
+    ['tts.openai.pcm_sample_rate when the server says nothing', {}, 44_100, 44_100],
+    ['24 kHz when nothing says otherwise', {}, null, 24_000]
+  ])('a PCM stream plays at %s', async (_case, headers, configured, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 })))
+    const rates: number[] = []
+    const tts = { ...openaiTts, base_url: 'http://localhost:8880/v1', pcm_sample_rate: configured }
+
+    for await (const _chunk of streamSpeechClientDirect(tts, 'Hi.', undefined, rate => rates.push(rate))) {
+      // drain
+    }
+
+    expect(rates).toEqual([expected])
+  })
+
   it('POSTs the openai speech shape and returns audio bytes', async () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer
 
@@ -474,6 +504,11 @@ describe('transcriptFromOpenAiMultipartBody', () => {
   })
 
   it('leaves a non-envelope JSON object intact', () => {
-    expect(transcriptFromOpenAiMultipartBody('{"error":"nope"}')).toBe('{"error":"nope"}')
+    expect(transcriptFromOpenAiMultipartBody('{"example":"spoken JSON"}')).toBe('{"example":"spoken JSON"}')
+    expect(transcriptFromOpenAiMultipartBody('{not JSON}')).toBe('{not JSON}')
+  })
+
+  it('rejects a provider error instead of inserting it as dictation', () => {
+    expect(() => transcriptFromOpenAiMultipartBody('{"error":"nope"}')).toThrow(/transcription.*response/i)
   })
 })

@@ -1,11 +1,32 @@
 import { sessionMatchesStoredId } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
+import { routeSessionId, sessionRouteOwner } from '../routes'
+
 interface ActiveTranscriptState {
   activeRuntimeId: null | string
   contextSwitching: boolean
   messagesEmpty: boolean
   transcriptStoredSessionId: null | string
+}
+
+/**
+ * The owner the URL names for the primary session it is showing, when the
+ * route names that exact stored session. This is the one display-owner source
+ * that exists before any list row or resume hint: opening another profile's
+ * chat navigates to `/<stored>?profile=<owner>` while the ambient gateway
+ * profile stays put, so the composer must read the owner from the route.
+ */
+export function routeOwnerForPrimarySession(
+  isPrimary: boolean,
+  storedSessionId: null | string,
+  location: { pathname: string; search: string }
+): undefined | { connectionId: string; profile: string } {
+  if (!isPrimary || !storedSessionId || routeSessionId(location.pathname) !== storedSessionId) {
+    return undefined
+  }
+
+  return sessionRouteOwner(location.search) ?? undefined
 }
 
 /**

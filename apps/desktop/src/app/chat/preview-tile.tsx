@@ -15,6 +15,7 @@ import { useStore } from '@nanostores/react'
 import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
+  hiddenByPanelToggle,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -29,6 +30,7 @@ import {
   revealTreePane,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
@@ -47,6 +49,7 @@ import {
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
@@ -276,9 +279,12 @@ export function watchPreviewTiles(): void {
   // switching tabs changes only the active id.
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
+    const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-    if (tabId && targetFor(tabId)) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+    // A tab the panel toggle hid in this chat stays hidden: an explicit open reveals through
+    // `$previewReveal` below.
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !hiddenByPanelToggle(paneId)) {
+      revealTreePane(paneId)
     }
   }
 
@@ -289,6 +295,11 @@ export function watchPreviewTiles(): void {
   // THEN reveal the tab the re-home left active. Registered after the mirror,
   // so the pane set is already synced when this runs.
   $visiblePreviewTabs.listen(() => {
+    // A close picks the next selection itself, after the tree's close choice.
+    if (isPreviewSelectionHeld()) {
+      return
+    }
+
     rehome()
 
     if (!isSilentPreviewTabUpdate()) {
@@ -311,15 +322,19 @@ export function watchPreviewTiles(): void {
       // remember the chat that owned the open and hand its group back below.
       const chatPane = $focusedTreePaneId.get()
 
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-      prepareDeveloperToolPanel(paneId)
+      // One open for opener tracking: fronting the Overview on the way must not
+      // make it the preview's opener (closing the preview returns to its opener).
+      holdTabOpeners(() => {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+        prepareDeveloperToolPanel(paneId)
 
-      if (chatPane && chatPane !== paneId) {
-        revealTreePane(chatPane)
-      }
+        if (chatPane && chatPane !== paneId) {
+          revealTreePane(chatPane)
+        }
 
-      revealTreePane(paneId)
+        revealTreePane(paneId)
+      }, () => $layoutTree.get())
 
       return
     }
@@ -447,9 +462,10 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
 
     return target.kind === 'url' ? browserTabLabel(target, $browserPages.get()[tabId]) : previewTitle(tabId)
   },
-  // A Browser is a vessel, so there can be more of it — a file peek is one of
-  // a kind and leaves the strip's "+" to whatever else the zone holds.
-  newTab: tabId => (targetFor(tabId)?.kind === 'url' ? newBrowserTab : undefined),
+  // A file peek is one of a kind, but the preview zone's "+" is always a new
+  // Browser: leaving it to "whatever else the zone holds" left a zone of only
+  // file tabs with no "+" at all (#148954).
+  newTab: () => newBrowserTab,
   // Pin/unpin rides the zone tab menu for every preview tab: pinned tabs are
   // the explicit cross-session workspace, everything else belongs to the
   // session that opened it (#73890).

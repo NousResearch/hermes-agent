@@ -1,12 +1,13 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 // `it` rides on the English copy until the dedicated pass translates the redesign modules.
-const EN_AGENT_SETTINGS = {
+const EN_COPY = {
   back: 'Back to chat',
   overview: 'Overview',
   history: 'History',
-  openChat: 'Open chat',
+  openChat: 'Chat with agent',
   behavior: 'Behavior',
   instructions: 'Instructions',
   channels: 'Channels',
@@ -25,7 +26,6 @@ const EN_AGENT_SETTINGS = {
   approvals: 'Access',
   approvalMode: 'Approval mode',
   recent: 'Recent activity',
-  noSessions: 'No recent chats',
   openAgent: 'Open agent',
   openAgentDescription: 'Open this agent to see its overview and change its settings.',
   unavailable: 'Unavailable',
@@ -36,13 +36,13 @@ const EN_AGENT_SETTINGS = {
 }
 
 const copy = {
-    en: EN_AGENT_SETTINGS,
-  it: EN_AGENT_SETTINGS,
+  en: EN_COPY,
+  it: EN_COPY,
   fr: {
     back: 'Retour à la discussion',
     overview: 'Vue d’ensemble',
     history: 'Historique',
-    openChat: 'Ouvrir la discussion',
+    openChat: 'Discuter avec l’agent',
     behavior: 'Comportement',
     instructions: 'Instructions',
     channels: 'Canaux',
@@ -61,7 +61,6 @@ const copy = {
     approvals: 'Accès',
     approvalMode: 'Mode d’approbation',
     recent: 'Activité récente',
-    noSessions: 'Aucune discussion récente',
     openAgent: 'Ouvrir l’agent',
     openAgentDescription: 'Ouvrez cet agent pour voir sa vue d’ensemble et modifier ses paramètres.',
     unavailable: 'Indisponible',
@@ -74,7 +73,7 @@ const copy = {
     back: 'Zurück zum Chat',
     overview: 'Übersicht',
     history: 'Verlauf',
-    openChat: 'Chat öffnen',
+    openChat: 'Mit dem Agenten chatten',
     behavior: 'Verhalten',
     instructions: 'Anweisungen',
     channels: 'Kanäle',
@@ -93,7 +92,6 @@ const copy = {
     approvals: 'Zugriff',
     approvalMode: 'Freigabemodus',
     recent: 'Letzte Aktivitäten',
-    noSessions: 'Keine letzten Chats',
     openAgent: 'Agent öffnen',
     openAgentDescription: 'Öffne diesen Agenten, um seine Übersicht zu sehen und seine Einstellungen zu ändern.',
     unavailable: 'Nicht verfügbar',
@@ -106,7 +104,7 @@ const copy = {
     back: 'Volver al chat',
     overview: 'Resumen',
     history: 'Historial',
-    openChat: 'Abrir chat',
+    openChat: 'Chatear con el agente',
     behavior: 'Comportamiento',
     instructions: 'Instrucciones',
     channels: 'Canales',
@@ -125,7 +123,6 @@ const copy = {
     approvals: 'Acceso',
     approvalMode: 'Modo de aprobación',
     recent: 'Actividad reciente',
-    noSessions: 'No hay chats recientes',
     openAgent: 'Abrir agente',
     openAgentDescription: 'Abre este agente para ver su resumen y cambiar su configuración.',
     unavailable: 'No disponible',
@@ -138,7 +135,7 @@ const copy = {
     back: 'チャットに戻る',
     overview: '概要',
     history: '履歴',
-    openChat: 'チャットを開く',
+    openChat: 'エージェントとチャット',
     behavior: '動作',
     instructions: '指示',
     channels: 'チャンネル',
@@ -157,7 +154,6 @@ const copy = {
     approvals: 'アクセス',
     approvalMode: '承認モード',
     recent: '最近のアクティビティ',
-    noSessions: '最近のチャットはありません',
     openAgent: 'エージェントを開く',
     openAgentDescription: 'このエージェントを開くと、概要の確認と設定の変更ができます。',
     unavailable: '利用不可',
@@ -170,7 +166,7 @@ const copy = {
     back: '返回对话',
     overview: '概览',
     history: '历史',
-    openChat: '打开对话',
+    openChat: '与智能体聊天',
     behavior: '行为',
     instructions: '指令',
     channels: '频道',
@@ -189,7 +185,6 @@ const copy = {
     approvals: '访问权限',
     approvalMode: '审批模式',
     recent: '最近活动',
-    noSessions: '暂无最近对话',
     openAgent: '打开智能体',
     openAgentDescription: '打开此智能体以查看概览并更改其设置。',
     unavailable: '不可用',
@@ -202,7 +197,7 @@ const copy = {
     back: '返回對話',
     overview: '概覽',
     history: '歷史',
-    openChat: '開啟對話',
+    openChat: '與智慧體聊天',
     behavior: '行為',
     instructions: '指令',
     channels: '頻道',
@@ -221,7 +216,6 @@ const copy = {
     approvals: '存取權限',
     approvalMode: '核准模式',
     recent: '最近活動',
-    noSessions: '尚無最近對話',
     openAgent: '開啟智慧體',
     openAgentDescription: '開啟此智慧體以查看概覽並變更其設定。',
     unavailable: '無法使用',
@@ -234,7 +228,7 @@ const copy = {
     back: 'Назад к чату',
     overview: 'Обзор',
     history: 'История',
-    openChat: 'Открыть чат',
+    openChat: 'Чат с агентом',
     behavior: 'Поведение',
     instructions: 'Инструкции',
     channels: 'Каналы',
@@ -253,7 +247,6 @@ const copy = {
     approvals: 'Доступ',
     approvalMode: 'Режим подтверждения',
     recent: 'Недавняя активность',
-    noSessions: 'Нет недавних чатов',
     openAgent: 'Открыть агента',
     openAgentDescription: 'Откройте этого агента, чтобы увидеть обзор и изменить настройки.',
     unavailable: 'Недоступно',
@@ -266,7 +259,7 @@ const copy = {
     back: 'العودة إلى المحادثة',
     overview: 'نظرة عامة',
     history: 'السجل',
-    openChat: 'فتح المحادثة',
+    openChat: 'الدردشة مع الوكيل',
     behavior: 'السلوك',
     instructions: 'التعليمات',
     channels: 'القنوات',
@@ -285,7 +278,6 @@ const copy = {
     approvals: 'الوصول',
     approvalMode: 'وضع الموافقة',
     recent: 'النشاط الأخير',
-    noSessions: 'لا توجد محادثات حديثة',
     openAgent: 'فتح الوكيل',
     openAgentDescription: 'افتح هذا الوكيل لعرض نظرته العامة وتغيير إعداداته.',
     unavailable: 'غير متاح',
@@ -296,7 +288,7 @@ const copy = {
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 
-export const agentSettingsCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
+export const agentSettingsCopy = redesignCopy('agentSettings', copy)
 
 export function useAgentSettingsCopy() {
   const { locale } = useI18n()

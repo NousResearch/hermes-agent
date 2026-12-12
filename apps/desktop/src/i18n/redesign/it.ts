@@ -12,6 +12,7 @@ export const itRedesign: RedesignOverlay = {
     sendDesc: 'Solo conteggi, inviati una volta al giorno con un ID casuale per questo agente. Mai i tuoi messaggi, file, percorsi o testi di errore.',
     consentBody: 'Hermes può contare come lo usi: lunghezza delle chat, quali modelli e strumenti vengono eseguiti e quando qualcosa non funziona. Non registra mai i tuoi messaggi, file, percorsi né testi di errore.',
     collectedActivity: 'Chat: lunghezza, esito, tipo di errore, tempo attivo al giorno',
+    collectedReliability: 'Stato dell’app: arresti anomali, velocità di avvio e di risposta, aggiornamenti, connessioni di messaggistica, quante macchine di ogni tipo colleghi, come accedono e si avviano, e se la connessione funziona',
   },
   appTour: {
     capabilities: {
@@ -213,6 +214,8 @@ export const itRedesign: RedesignOverlay = {
     'Chiavi API e accessi'
   ],
       gatewayDown: (agent) => `I file sono arrivati, ma ${agent} non si è riavviato: i suoi bot e le sue routine non sono in esecuzione. Riavvialo dal portale Hermes Cloud, oppure esegui \`hermes gateway start\` su di esso.`,
+      routinesPaused: (count, agent) =>
+        `${count} ${count === 1 ? 'routine è arrivata in pausa' : 'routine sono arrivate in pausa'} su ${agent}, quindi ciascuna viene ancora eseguita solo qui. Quando vuoi, spostale dalla pagina Routine: mettile in pausa qui e riprendile lì.`,
     },
     vault: {
       otpHint: 'La “chiave di configurazione” che il sito mostra all’attivazione della 2FA. Se la salvi, l’agente genera i codici da solo.',
@@ -258,7 +261,9 @@ export const itRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
-        heldBody: (v) => `Questa build è più recente della release stabile ${v}. Le tue chat usano già un runtime di Hermes che ${v} non può aprire, quindi Hermes resta su questa build finché non esce una release stabile più recente.`,
+        heldBody: (v: string) =>
+          `Questa build è più recente della release ${v}. Le tue chat usano già un runtime di Hermes che ${v} non può aprire, quindi Hermes resta su questa build finché non esce una release più recente.`,
+        backendTitle: 'Canale di aggiornamento della macchina',
       },
     },
     connections: {
@@ -275,6 +280,7 @@ export const itRedesign: RedesignOverlay = {
       headersTitle: 'Intestazioni aggiuntive della connessione',
       headersDesc: 'Vengono inviate con ogni richiesta HTTP e WebSocket a questa macchina, per proxy di accesso come Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). I valori vengono salvati cifrati. Le intestazioni gestite da Hermes (Authorization, Cookie, Host…) vengono ignorate.',
       duplicateUrl: (label) => `Esiste già una connessione all’URL di questa macchina (“${label}”).`,
+      addConnection: 'Aggiungi macchina',
     },
     managedUpdates: {
       intro: 'Aggiorna in modo transazionale le installazioni SSH gestite dall’app: le chat in esecuzione terminano, la copia remota viene aggiornata e ogni agente viene ripristinato con una ricevuta correlata.',
@@ -314,9 +320,6 @@ export const itRedesign: RedesignOverlay = {
       sshDesc: 'Connettiti a una macchina tramite SSH.',
       remoteTitle: 'Macchina remota',
       remoteAuthHint: 'Le macchine ospitate usano OAuth oppure nome utente e password; quelle self-hosted possono usare un token di sessione.',
-      cloudSavedTitle: 'Macchine di Cloud salvate',
-      cloudSavedDesc: 'Usa una macchina salvata senza modificare quella predefinita. Accedi qui sotto per aggiungere istanze. Gestisci i nomi e l’accesso nell’elenco delle connessioni salvate.',
-      cloudUseSaved: 'Usa macchina',
       probing: 'Verifica di come si autentica questa macchina…',
       authSignedInPassword: 'Questa macchina usa nome utente e password. Accesso già effettuato; la sessione si aggiorna automaticamente.',
       authSignedInOauth: 'Questa macchina usa OAuth. Accesso già effettuato; la sessione si aggiorna automaticamente.',
@@ -715,6 +718,15 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
   ],
     queueDroppedBody: 'Questa voce è stata scartata in background perché la sua chat non è stata ripristinata dopo diversi tentativi. Il resto della coda non è stato influenzato.',
     browseAllSessions: 'Sfoglia tutte le chat…',
+    portalPlaceholders: [
+      agent => `Chiedi qualsiasi cosa a ${agent}`,
+      agent => `Affida un compito a ${agent}`,
+      agent => `Crea una routine con ${agent}`
+    ],
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega all’agente)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega all’agente)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega all’agente)',
+    sessionControls: 'Controlli della chat',
   },
   statusStack: {
     coding: {
@@ -771,6 +783,8 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
     terminalGatewayRemoved: 'Macchina rimossa',
     terminalGatewayRemovedBody: 'La macchina su cui girava questo terminale è stata rimossa, quindi non può riaprirsi. Chiudi questa scheda.',
     terminalGatewayNoShellBody: 'Questa macchina non ha accesso alla shell, quindi questo terminale non può riaprirsi. Chiudi questa scheda.',
+    terminalGatewayTooOldBody: 'Lo Hermes di questa macchina è troppo vecchio per i terminali remoti. Aggiorna Hermes lì, poi apri un nuovo terminale.',
+    terminalGatewayUnresolvedBody: 'Desktop non è riuscito a caricare le macchine salvate, quindi questo terminale non si può ancora aprire. Si apre appena vengono caricate.',
   },
   preview: {
     saveScopeChanged: 'Torna alla connessione e all’agente originali per salvare questa bozza.',
@@ -955,5 +969,8 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
   zones: {
     closeRunningBody: 'Questa chat sta ancora lavorando o attende la tua risposta. Chiudere la scheda la nasconde; la chat conserva i progressi e può essere riaperta dalla barra laterale.',
     newSessionTab: 'Nuova scheda di chat',
+  },
+  gatewayAutostart: {
+    changeLater: 'Puoi cambiarlo quando vuoi in Impostazioni → Sistema → Avvio.'
   },
 }

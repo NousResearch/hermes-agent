@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import socket
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +12,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+from tests.loopback_ports import listen_port as _free_port
 
 _PLUGIN_PROTO = "hermes-plugin-v1"
 _PLUGIN_TICKET_PREFIX = "hermes-plugin-ticket."
@@ -90,12 +90,6 @@ def _expect_refused(client: TestClient, url: str, *, codes: tuple[int, ...] = (4
             ws.receive_text()
     assert closed.value.code in codes, (closed.value.code, closed.value.reason)
     return closed.value.code
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _write_probe_plugin(bundled_root: Path, name: str) -> Path:

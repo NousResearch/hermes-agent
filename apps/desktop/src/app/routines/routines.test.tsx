@@ -19,6 +19,7 @@ import {
   settleMetrics,
   storedMetricsRecords
 } from '@/store/desktop-metrics-test-locks'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
@@ -322,6 +323,95 @@ describe('the Routines page', () => {
     expect(screen.getByText(copy.emptyDescription)).toBeTruthy()
   })
 
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of the empty state, then reloads', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      renderPage()
+
+      expect(await screen.findByText(en.boot.failure.remoteTitle)).toBeTruthy()
+      expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([brief])
+      fireEvent.click(screen.getByRole('button', { name: en.prompts.reconnect }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
+      expect(await screen.findByText('Daily brief')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('replaces an older page-local 503 error with a newer background 401 Reconnect action', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('503: unavailable'))
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: en.common.retry })).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+    })
+
+    expect(screen.getByText(en.boot.failure.remoteTitle)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.common.retry })).toBeNull()
+  })
+
+  it('keeps a known 401 visible while a later background poll is still in flight', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValueOnce([])
+    renderPage()
+
+    expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+    const poll = () => refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await poll()
+    })
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+
+    let answer: (jobs: CronJob[]) => void = () => undefined
+    api.getCronJobs.mockReturnValueOnce(new Promise<CronJob[]>(resolve => (answer = resolve)))
+    let pending: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      pending = poll()
+    })
+
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    await act(async () => {
+      answer([brief])
+      await pending
+    })
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
+  })
+
+  it('surfaces a non-auth cron load failure with Retry instead of the empty state', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    renderPage()
+
+    expect(await screen.findByText(en.cron.failedLoad)).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    api.getCronJobs.mockResolvedValueOnce([brief])
+    fireEvent.click(screen.getByRole('button', { name: en.common.retry }))
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
+  })
+
   it('offers Run now and Pause on a routine that is on, Run routine and Resume on a paused one', async () => {
     selectRoutine({ id: brief.id, profile: 'default' })
     const { unmount } = renderPage()
@@ -409,6 +499,18 @@ describe('the Routines page', () => {
     expect(within(summary).getByText(copy.notRunYet)).toBeTruthy()
     expect(within(summary).getByText(copy.keptInRuns)).toBeTruthy()
   })
+
+  it('keeps the status chip beside the H1, out of the heading’s own name', () => {
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
+    const name = heading().parentElement as HTMLElement
+
+    expect(name.className).toContain('portal-page-header-name')
+    expect(heading().textContent).toBe('Daily brief')
+    expect(within(name).getByText(copy.status.on)).toBeTruthy()
+  })
 })
 
 describe('the run history', () => {
@@ -446,6 +548,18 @@ describe('the run history', () => {
     expect(within(second).getByText(copy.runChips.failed)).toBeTruthy()
     fireEvent.click(within(second).getByRole('button', { name: copy.actions.viewError }))
     expect(screen.getByText('Script exited 1')).toBeTruthy()
+  })
+
+  it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
+    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+
+    const table = await screen.findByRole('table')
+
+    // The card gives its whole bleed to the rows (page-section.css card-table): a row's fill and the
+    // hairline above it run to the card's edges, never an inset box inside it.
+    expect(table.parentElement?.getAttribute('data-card')).toBe('table')
   })
 
   it('loads the next batch as the end of the history scrolls into view', async () => {

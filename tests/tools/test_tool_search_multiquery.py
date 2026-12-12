@@ -536,3 +536,92 @@ class TestConfigAndSchema:
         describe_params = schemas["tool_describe"]["parameters"]
         assert describe_params["required"] == ["names"]
         assert describe_params["properties"]["names"]["type"] == "array"
+
+
+# ---------------------------------------------------------------------------
+# Source-anchored OOV degradation
+# ---------------------------------------------------------------------------
+
+
+class TestSourceAnchoredOov:
+    """One relaxation of the rarest-token floor: a long hunt whose rarest tokens no
+    document carries (a device name like ``alice``, a host) still returns nothing UNLESS
+    the query names a CONNECTED source by its label — then the named source's own tools
+    stay searchable under the rarest answerable tokens, jointly (OR-gate). Un-anchored
+    OOV queries keep the [] floor: the same guard that stopped the 216-search hunt."""
+
+    @pytest.fixture
+    def relay_defs(self):
+        return [
+            _register("mcp__wu_remote__desktop_act", "mcp-wu_remote",
+                      "Handle gui input on the remote desktop: click, scroll and select displays.",
+                      {"display": {"type": "string"}, "element": {"type": "string"}}),
+            _register("mcp__wu_remote__device_takeover", "mcp-wu_remote",
+                      "Take over a paired remote device.",
+                      {"device_id": {"type": "string"}}),
+            _register("mcp__wu_remote__desktop_list", "mcp-wu_remote",
+                      "List windows on the remote desktop.",
+                      {"display": {"type": "string"}}),
+            _register("mcp__browser__browser_act", "mcp-browser",
+                      "Drive a browser: click elements and read the page.",
+                      {"element": {"type": "string"}, "page": {"type": "string"}}),
+        ]
+
+    def test_anchored_oov_degrades_to_named_source(self, relay_defs):
+        # 'alice' is a device name no description carries; 'wu remote' names the source,
+        # so the wu_remote tools stay reachable and the browser tool cannot leak in.
+        from tools.deferral import build_catalog, search_catalog
+
+        catalog = build_catalog(relay_defs)
+        hits = search_catalog(catalog, "wu remote click gui window alice", limit=5)
+        names = [h.name for h in hits]
+        assert names[0] == "mcp__wu_remote__desktop_act"
+        assert "mcp__browser__browser_act" not in names
+        assert "mcp__wu_remote__device_takeover" not in names
+
+    def test_equally_rare_answerable_words_each_admit_their_tool(self, relay_defs):
+        # The strict-path twin lives in test_tool_search.py::TestRelevanceFloor; this is
+        # the same tie under the degradation: 'gui' and 'window' sit in one source tool
+        # each ('hermes'/'relay' name nothing real), so both tools must come back.
+        from tools.deferral import build_catalog, search_catalog
+
+        catalog = build_catalog(relay_defs)
+        hits = search_catalog(catalog, "wu remote gui window hermes relay", limit=5)
+        assert {h.name for h in hits} == {
+            "mcp__wu_remote__desktop_act", "mcp__wu_remote__desktop_list"}
+
+    def test_unanchored_oov_long_query_stays_blocked(self, relay_defs):
+        # No label of any connected source ('wu remote', 'browser') appears among the
+        # query's answerable terms, so the degradation never opens a subset.
+        from tools.deferral import build_catalog, search_catalog
+
+        catalog = build_catalog(relay_defs)
+        assert search_catalog(
+            catalog, "take over paired device hermes relay", limit=5) == []
+
+    def test_short_oov_query_stays_blocked(self, relay_defs):
+        # Below the 4-unique-term floor an OOV word keeps vetoing — the 'send gmail
+        # email' shape must never open the degradation.
+        from tools.deferral import build_catalog, search_catalog
+
+        catalog = build_catalog(relay_defs)
+        assert search_catalog(catalog, "click gui hermes", limit=5) == []
+
+    def test_fully_unknown_query_lists_every_unknown_term(self, relay_defs):
+        from tools.deferral import build_catalog
+        from tools.tool_search_catalog import _corpus_stats, unmatched_query_terms
+
+        catalog = build_catalog(relay_defs)
+        stats = _corpus_stats(catalog)
+        assert unmatched_query_terms(
+            "quantum teleportation frobnicate", stats[2]) == [
+                "quantum", "teleportation", "frobnicate"]
+
+    def test_long_gmail_variant_stays_blocked(self, issue_defs):
+        # A 5-token hunt for an absent service must not open the floor just for being
+        # long — it names no connected source either.
+        from tools.deferral import build_catalog, search_catalog
+
+        catalog = build_catalog(issue_defs)
+        assert search_catalog(
+            catalog, "send gmail email notification alert", limit=5) == []

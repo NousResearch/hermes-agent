@@ -1,11 +1,4 @@
-import '../redesign/portal-artwork.css'
-import '../redesign/portal-typography.css'
-import '../redesign/portal-layout.css'
-import '../redesign/portal-shell.css'
-import '../redesign/portal-controls.css'
-import '../redesign/portal-floating.css'
-import '../redesign/portal-pages.css'
-import '../redesign/page-section.css'
+import '../redesign/portal-stylesheets'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
@@ -91,14 +84,7 @@ import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-sta
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
-import {
-  $reviewOpen,
-  $reviewScopeCwd,
-  $reviewScopeTarget,
-  closeReview,
-  openReview,
-  REVIEW_PANE_ID
-} from '@/store/review'
+import { $reviewOpen, closeReview, openReviewFor, REVIEW_PANE_ID } from '@/store/review'
 import {
   $cronSessions,
   $currentCwd,
@@ -146,6 +132,7 @@ import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-preset
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
+import { ContribShellFrame } from './shell-frame'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
@@ -683,7 +670,8 @@ bindPaneVisibility(
   'review',
   computed([$reviewOpen, $hasWorkspace], (open, workspace) => open && workspace),
   closeReview,
-  () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
+  // A pane already pinned to a tile keeps that tile; otherwise it opens for the focused chat.
+  () => openReviewFor(null)
 )
 // Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
 bindPaneVisibility(
@@ -919,16 +907,7 @@ export function ContribController() {
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
         <AppPromptOverlays />
-        <div
-          className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
-          // Window-glass hook: this div and the sidebar-wrapper above it are
-          // the app shell's two full-window opaque painters; the
-          // [data-hermes-glass] rules in styles.css clear them so the tint
-          // painted by <body> is the only thing between the page and the
-          // vibrancy material.
-          data-contrib-shell=""
-          style={{ '--titlebar-height': '0px' } as CSSProperties}
-        >
+        <ContribShellFrame>
           <div className="flex min-h-0 flex-1">
             <WiredPane part="globalNav" />
             <WorkspaceFrame />
@@ -947,7 +926,7 @@ export function ContribController() {
           <Butterbar />
           <TermsButterbar />
           {statusbarVisible && <WiredPane part="statusbar" />}
-        </div>
+        </ContribShellFrame>
       </ContribWiring>
     </SidebarProvider>
   )

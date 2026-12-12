@@ -63,7 +63,8 @@ function onGatewayReady(
     apply: false,
     profile: launchProfile,
     activeConnection: activeConn,
-    background: activeConn && !launchIsActive
+    background: activeConn && !launchIsActive,
+    connectionId
   })
 
   // Host-scoped multiplexed connections also report served sibling profiles'
@@ -75,11 +76,16 @@ function onGatewayReady(
     for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
       const normalized = normalizeProfileKey(profile)
       reported.add(normalized)
-      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
+      ingestBackendSkin(profileSkin, {
+        apply: false,
+        profile: normalized,
+        background: normalized !== activeProfile,
+        connectionId
+      })
     }
 
     // The list is complete: a profile it leaves out went back to the stock skin.
-    retainBackendProfileSkins(reported)
+    retainBackendProfileSkins(reported, connectionId)
   }
 
   // Backends with the change watcher broadcast pet/cron/sessions change
@@ -153,14 +159,18 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   // profile without repainting, or replacing the skins of, the active one.
   const skin = payload as HermesSkin | undefined
   const wireProfile = skin?.profile?.trim() ? normalizeProfileKey(skin.profile) : null
+  const connectionId = event.connectionId?.trim() || activeGatewayConnectionId()
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
       const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
-      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive })
+      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
+    } else if (event.connectionId?.trim()) {
+      // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
+      ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
-    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null })
+    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })
   }
 }
 

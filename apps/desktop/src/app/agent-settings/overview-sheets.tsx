@@ -1,10 +1,23 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useId, useState } from 'react'
+import {
+  memo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -30,19 +43,54 @@ import { useConfigFieldSave } from './use-config-field-save'
 interface SheetFrameProps {
   children: ReactNode
   description: string
+  headerExtra?: ReactNode
+  initialFocusRef?: RefObject<HTMLElement | null>
   onClose: () => void
+  /** Return true when Escape was consumed (e.g. clearing an active search query) so the sheet stays open. */
+  onEscapeConsume?: () => boolean
   title: string
 }
 
 /** The shared 640px slide-over: it covers the Overview, a close button sits top-right, and its
  *  blocks follow the same 524px column inside the panel. */
-function SheetFrame({ children, description, onClose, title }: SheetFrameProps) {
+function SheetFrame({
+  children,
+  description,
+  headerExtra,
+  initialFocusRef,
+  onClose,
+  onEscapeConsume,
+  title
+}: SheetFrameProps) {
   const { t } = useI18n()
   useRootAttribute('data-agent-sheet', true)
 
   return (
     <Sheet onOpenChange={open => !open && onClose()} open>
-      <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
+      <SheetContent
+        className="agent-sheet"
+        data-page-surface=""
+        onEscapeKeyDown={
+          onEscapeConsume
+            ? event => {
+                if (onEscapeConsume()) {
+                  event.preventDefault()
+                }
+              }
+            : undefined
+        }
+        onOpenAutoFocus={
+          initialFocusRef
+            ? event => {
+                if (initialFocusRef.current) {
+                  event.preventDefault()
+                  initialFocusRef.current.focus()
+                }
+              }
+            : undefined
+        }
+        showCloseButton={false}
+      >
         <div className="agent-sheet-toprow">
           <SheetCloseButton
             aria-label={t.common.close}
@@ -51,10 +99,11 @@ function SheetFrame({ children, description, onClose, title }: SheetFrameProps) 
             srLabel={t.common.close}
           />
         </div>
-        <header className="agent-sheet-header">
+        <header className="agent-sheet-header" data-has-extra={headerExtra ? '' : undefined}>
           <SheetTitle className="agent-sheet-title">{title}</SheetTitle>
           <p className="agent-sheet-description">{description}</p>
         </header>
+        {headerExtra}
         <div className="agent-sheet-body">{children}</div>
       </SheetContent>
     </Sheet>
@@ -106,29 +155,66 @@ interface ChoiceOption {
 
 interface ChoiceSheetProps {
   description: string
+  emptySearchLabel?: string
   extraLinks?: readonly { href: string; label: string }[]
   moreHref?: string
   onClose: () => void
   onSelect: (value: string) => Promise<unknown>
   options: readonly ChoiceOption[]
+  searchPlaceholder?: string
   title: string
   value: string
 }
+
+interface ChoiceOptionRowProps {
+  name: string
+  onChoose: (value: string) => void
+  option: ChoiceOption
+  selected: boolean
+}
+
+const ChoiceOptionRow = memo(function ChoiceOptionRow({ name, onChoose, option, selected }: ChoiceOptionRowProps) {
+  return (
+    <label className="agent-choice-option" data-selected={selected ? '' : undefined}>
+      <input
+        checked={selected}
+        className="sr-only"
+        name={name}
+        onChange={() => onChoose(option.value)}
+        type="radio"
+        value={option.value}
+      />
+      <span className="agent-choice-text">
+        <span className="agent-choice-title">{option.label}</span>
+        {option.description && <span className="agent-choice-description">{option.description}</span>}
+      </span>
+      <span aria-hidden className="agent-choice-radio">
+        {selected && <Codicon name="check" />}
+      </span>
+    </label>
+  )
+})
 
 /** One option per row; picking one saves at once, and a failed write puts the previous choice back
  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
 export function ChoiceSheet({
   description,
+  emptySearchLabel,
   extraLinks,
   moreHref,
   onClose,
   onSelect,
   options,
+  searchPlaceholder,
   title,
   value
 }: ChoiceSheetProps) {
   const copy = useAgentOverviewCopy()
   const name = useId()
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLFieldSetElement>(null)
+  const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [selected, setSelected] = useState(value)
   const [pending, setPending] = useState<null | typeof selected>(null)
   const [error, setError] = useState(false)
@@ -139,19 +225,24 @@ export function ChoiceSheet({
     }
   }, [saving, value])
 
-  async function choose(next: string) {
-    if (saving || next === selected) {
+  const chooseStateRef = useRef({ onSelect, saving, selected })
+  chooseStateRef.current = { onSelect, saving, selected }
+
+  const choose = useCallback(async (next: string) => {
+    const state = chooseStateRef.current
+
+    if (state.saving || next === state.selected) {
       return
     }
 
-    const previous = selected
+    const previous = state.selected
     setSelected(next)
     setSaving(true)
     setError(false)
     setPending(null)
 
     try {
-      await onSelect(next)
+      await state.onSelect(next)
     } catch {
       setSelected(previous)
       setPending(next)
@@ -159,10 +250,86 @@ export function ChoiceSheet({
     } finally {
       setSaving(false)
     }
-  }
+  }, [])
+
+  const handleChoose = useCallback(
+    (next: string) => {
+      void choose(next)
+    },
+    [choose]
+  )
+
+  const indexedOptions = useMemo(
+    () =>
+      searchPlaceholder
+        ? options.map(option => ({
+            option,
+            searchText: `${option.label} ${option.description ?? ''}`.toLowerCase()
+          }))
+        : null,
+    [options, searchPlaceholder]
+  )
+
+  const visibleOptions = useMemo(() => {
+    if (!indexedOptions) {
+      return options
+    }
+
+    const trimmed = deferredQuery.trim().toLowerCase()
+
+    if (!trimmed) {
+      return options
+    }
+
+    const tokens = trimmed.split(/\s+/)
+
+    return indexedOptions.filter(entry => tokens.every(token => entry.searchText.includes(token))).map(entry => entry.option)
+  }, [deferredQuery, indexedOptions, options])
+
+  const handleSearchKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown') {
+      const firstRadio = listRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:not(:disabled)')
+
+      if (firstRadio) {
+        event.preventDefault()
+        firstRadio.focus()
+      }
+    }
+  }, [])
+
+  const consumeEscape = useCallback(() => {
+    if (!query) {
+      return false
+    }
+
+    setQuery('')
+    searchInputRef.current?.focus()
+
+    return true
+  }, [query])
+
+  const searchBar = searchPlaceholder ? (
+    <div className="agent-sheet-search">
+      <SearchField
+        inputRef={searchInputRef}
+        onChange={setQuery}
+        onKeyDown={handleSearchKeyDown}
+        placeholder={searchPlaceholder}
+        value={query}
+        variant="box"
+      />
+    </div>
+  ) : undefined
 
   return (
-    <SheetFrame description={description} onClose={onClose} title={title}>
+    <SheetFrame
+      description={description}
+      headerExtra={searchBar}
+      initialFocusRef={searchPlaceholder ? searchInputRef : undefined}
+      onClose={onClose}
+      onEscapeConsume={searchPlaceholder ? consumeEscape : undefined}
+      title={title}
+    >
       {error && (
         <SheetError
           message={copy.sheetCouldNotSave}
@@ -170,28 +337,23 @@ export function ChoiceSheet({
           retryLabel={copy.tryAgain}
         />
       )}
-      <div className="agent-sheet-card" role="radiogroup">
-        {options.map(option => (
-          <label className="agent-choice-option" data-selected={selected === option.value ? '' : undefined} key={option.value}>
-            <input
-              checked={selected === option.value}
-              className="sr-only"
-              disabled={saving}
+      <fieldset className="agent-sheet-card" disabled={saving} ref={listRef} role="radiogroup">
+        {visibleOptions.length > 0 ? (
+          visibleOptions.map(option => (
+            <ChoiceOptionRow
+              key={option.value}
               name={name}
-              onChange={() => void choose(option.value)}
-              type="radio"
-              value={option.value}
+              onChoose={handleChoose}
+              option={option}
+              selected={selected === option.value}
             />
-            <span className="agent-choice-text">
-              <span className="agent-choice-title">{option.label}</span>
-              {option.description && <span className="agent-choice-description">{option.description}</span>}
-            </span>
-            <span aria-hidden className="agent-choice-radio">
-              {selected === option.value && <Codicon name="check" />}
-            </span>
-          </label>
-        ))}
-      </div>
+          ))
+        ) : (
+          <p className="agent-sheet-search-empty" role="status">
+            {emptySearchLabel ?? copy.noItems}
+          </p>
+        )}
+      </fieldset>
       {extraLinks?.map(link => (
         <SheetMoreLink href={link.href} key={link.href} label={link.label} />
       ))}
@@ -398,14 +560,18 @@ export function ModelSheet({
   })
   const currentModel = asText(getNested(config.data ?? {}, 'model.default') || getNested(config.data ?? {}, 'model'))
   const currentProvider = asText(getNested(config.data ?? {}, 'model.provider'))
-  const options =
-    models.data?.providers.flatMap(provider =>
-      (provider.models ?? []).map(model => ({
-        description: provider.name,
-        label: model,
-        value: `${provider.slug}\u0000${model}`
-      }))
-    ) ?? []
+  const providers = models.data?.providers
+  const options = useMemo(
+    () =>
+      providers?.flatMap(provider =>
+        (provider.models ?? []).map(model => ({
+          description: provider.name,
+          label: model,
+          value: `${provider.slug}\u0000${model}`
+        }))
+      ) ?? [],
+    [providers]
+  )
 
   async function choose(value: string) {
     const [provider, model] = value.split('\u0000')
@@ -464,11 +630,13 @@ export function ModelSheet({
   return (
     <ChoiceSheet
       description={copy.sheetModelDescription}
+      emptySearchLabel={t.modelPicker.noModels}
       extraLinks={modelSubpageLinks}
       moreHref={agentSettingsFullHref(owner, 'model')}
       onClose={onClose}
       onSelect={choose}
       options={options}
+      searchPlaceholder={t.modelPicker.search}
       title={copy.aiModel}
       value={`${currentProvider}\u0000${currentModel}`}
     />

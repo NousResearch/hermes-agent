@@ -147,6 +147,17 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # Realtime-voice supervisor consult flags (stamped by gateway/run_voice.py and
+    # gateway/run_turn_persistence.py, read by the adapter delivery path). Real fields, not ad-hoc
+    # attributes: a plugin ``pre_gateway_dispatch`` rewrite goes through ``dataclasses.replace``
+    # and must carry them.
+    # The turn is the voice model's restated task, not user words. Unless mirrored, its reply
+    # stays in the voice channel, so the bound text channel shows no typing indicator for it.
+    voice_consult: bool = False
+    voice_text_mirror: bool = False  # consult reply also posts to the bound text channel
+    # The voice model spoke the reply (its own summary): adapters neither read it aloud again
+    # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
+    voice_reply_consumed: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -154,6 +165,9 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # A drained admission's admitting raw message, for its adapter's per-row reply scope
+    # (``session_ingress._adapter_turn``); process-local, None for any row without one.
+    _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
@@ -174,6 +188,12 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    # The runner's private-reply verdict on the turn a synthetic or chain-opening event stands for
+    # (``base_delivery_ledger.reply_is_private``); None asks the adapter. An init field, so a copy
+    # (``dataclasses.replace``) keeps it.
+    _reply_private: Optional[bool] = field(default=None, kw_only=True, repr=False, compare=False)
+    # Restart recovery skips this turn (``GatewayBusySessionMixin._rotate_durable_active_turn``).
+    _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
@@ -302,6 +322,24 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
+        self._absorb_voice_consult(other)
+
+    def _absorb_voice_consult(self, other: "MessageEvent") -> None:
+        """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.
+        It still completes the consult (``voice_consult``: the voice model speaks the summary) and
+        still posts its reply as text (``voice_text_mirror``), so the typed half's answer never
+        vanishes into voice-only delivery."""
+        if self.voice_consult != other.voice_consult:
+            self.voice_consult = self.voice_text_mirror = True
+        else:
+            self.voice_text_mirror = self.voice_text_mirror or other.voice_text_mirror
+
+    def forget_pending_stt(self) -> None:
+        """Drop the transcript the gateway derived from this event's voice notes (the event changed,
+        so it is rebuilt). The echo ledger is kept, or the notes echo twice."""
+        for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     def sender_id(self) -> Optional[str]:
         """Who sent this input: ``user_id``, else the source's (a shared observed-group source has

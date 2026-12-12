@@ -26,6 +26,7 @@ import os
 import sys
 import threading
 import types
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -140,6 +141,28 @@ class RemotePluginContext:
         return self._runtime.spawn(coro, name=name)
 
 
+@dataclass
+class _ApiRevision:
+    revision: str
+    app: Any
+    modules: dict
+
+
+@dataclass
+class _ApiCache:
+    # A validation can finish after its caller timed out. Only a request promotes it.
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active: Optional[_ApiRevision] = None
+    previous: Optional[_ApiRevision] = None
+    candidate: Optional[_ApiRevision] = None
+
+
+def _take_api_modules(params: dict) -> dict:
+    from hermes_cli.web_server_plugin_remount import api_module_names
+    names = api_module_names(str(params["plugin"]), params["dashboard_dir"])
+    return {name: sys.modules.pop(name) for name in names if name in sys.modules}
+
+
 class HostRuntime:
     """Reference tables, the asyncio loop for async plugin code, and the request handler."""
 
@@ -151,7 +174,7 @@ class HostRuntime:
         self.unload_callbacks: dict[str, list[Callable[[], Any]]] = {}
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
-        self.asgi_apps: dict[str, Any] = {}
+        self.asgi_apps: dict[str, _ApiCache] = {}
         self.profiles: dict[str, dict[str, Any]] = {}
         self.instance_modules: dict[str, Any] = {}
         self.stopped = threading.Event()
@@ -363,25 +386,75 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         return encode(self._run(target(*args, **kwargs)))
 
-    def op_asgi(self, params: dict[str, Any]) -> Any:
-        """Serve one dashboard API request with the plugin's FastAPI ``router`` (loaded once)."""
+    def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
+        """Stage validated updates separately until a request carries the new revision.
+        Delayed requests can still use the previous app without republishing it."""
+        key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
+        revision = str(params.get("revision") or "")
+        cache = self.asgi_apps.get(key) or self.asgi_apps.setdefault(key, _ApiCache())
+        active = cache.active
+        if active and (not revision or revision == active.revision):
+            return active.app
+        with cache.lock:
+            active = cache.active
+            if active and (not revision or revision == active.revision):
+                return active.app
+            candidate = cache.candidate
+            if not candidate or candidate.revision != revision:
+                if not strict and cache.previous and cache.previous.revision == revision:
+                    return cache.previous.app
+                try:
+                    candidate = self._stage_asgi_app(params, revision)
+                except Exception:
+                    if not active or strict:
+                        raise
+                    logger.warning("Updated dashboard api %s failed to load; keeping previous app", key, exc_info=True)
+                    return active.app
+            if strict:
+                cache.candidate = candidate
+            else:
+                _take_api_modules(params)
+                sys.modules.update(candidate.modules)
+                cache.previous, cache.active, cache.candidate = active, candidate, None
+            return candidate.app
+
+    def _stage_asgi_app(self, params: dict, revision: str) -> _ApiRevision:
+        """Keep candidate modules off the active import path until promotion."""
+        previous = _take_api_modules(params)
+        try:
+            app = self._import_asgi_app(params)
+        finally:
+            modules = _take_api_modules(params)
+            sys.modules.update(previous)
+        return _ApiRevision(revision, app, modules)
+
+    def _import_asgi_app(self, params: dict[str, Any]) -> Any:
+        """Import the API file afresh and wrap its router."""
+        from fastapi import FastAPI
         api_path = Path(str(params["dashboard_dir"])) / str(params["api_file"])
-        app = self.asgi_apps.get(str(api_path))
-        if app is None:
-            from fastapi import FastAPI
-            module_name = f"hermes_dashboard_plugin_{params['plugin']}"
-            spec = importlib.util.spec_from_file_location(module_name, api_path)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"cannot load dashboard api {api_path}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[module_name] = module
-            spec.loader.exec_module(module)
-            router = getattr(module, "router", None)
-            if router is None:
-                raise AttributeError(f"dashboard api {api_path.name} has no 'router'")
-            app = FastAPI()
-            app.include_router(router)
-            self.asgi_apps[str(api_path)] = app
+        module_name = f"hermes_dashboard_plugin_{params['plugin']}"
+        spec = importlib.util.spec_from_file_location(module_name, api_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load dashboard api {api_path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+        router = getattr(module, "router", None)
+        if router is None:
+            raise AttributeError(f"dashboard api {api_path.name} has no 'router'")
+        app = FastAPI()
+        app.include_router(router)
+        return app
+
+    def op_asgi_load(self, params: dict[str, Any]) -> Any:
+        """Load the plugin's dashboard API at ``revision`` now, raising when it does not import: the
+        dashboard asks before it reports an update as live. A failure leaves the loaded app serving."""
+        self._asgi_app(params, strict=True)
+        return encode(True)
+
+    def op_asgi(self, params: dict[str, Any]) -> Any:
+        """Serve one dashboard API request with the plugin's FastAPI ``router``."""
+        app = self._asgi_app(params)
 
         async def request() -> dict[str, Any]:
             import httpx
@@ -478,7 +551,7 @@ class HostRuntime:
 
 _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
     "hello": HostRuntime.op_hello, "load": HostRuntime.op_load, "load_instance": HostRuntime.op_load_instance,
-    "asgi": HostRuntime.op_asgi, "profile_call": HostRuntime.op_profile_call,
+    "asgi": HostRuntime.op_asgi, "asgi_load": HostRuntime.op_asgi_load, "profile_call": HostRuntime.op_profile_call,
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,
     "obj_setattr": HostRuntime.op_obj_setattr, "unload": HostRuntime.op_unload,

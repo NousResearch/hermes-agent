@@ -72,20 +72,56 @@ def pr_diff(*pathspec: str) -> str:
     return result.stdout.decode("utf-8", "surrogateescape")
 
 
-def numbered_added_lines(diff: str) -> list[str]:
+def pr_renames(*pathspec: str) -> dict[str, str]:
+    """Map ``old_path -> new_path`` for files git rename detection identifies in the PR."""
+    commits = f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}"
+    result = subprocess.run(("git", "diff", "-M", "--name-status", "-z", commits, "--", *pathspec),
+                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
+    tokens = result.stdout.decode("utf-8", "surrogateescape").split("\0")
+    renames: dict[str, str] = {}
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        if not status:
+            i += 1
+        elif status.startswith(("R", "C")) and i + 2 < len(tokens):
+            if status.startswith("R"):
+                renames[tokens[i + 1]] = tokens[i + 2]
+            i += 3
+        else:
+            i += 2
+    return renames
+
+
+def _diff_path(header: str) -> str:
+    """Path from a ``diff --git a/<p> b/<p>`` header (both halves equal under ``--no-renames``)."""
+    rest = header.removeprefix("diff --git ")
+    if rest.startswith('"'):
+        parts = rest.split('" "')
+        if len(parts) == 2:
+            raw = parts[1].rstrip('"').removeprefix("b/")
+            return raw
+    half = rest.split(" b/", 1)
+    return half[1] if len(half) == 2 else rest
+
+
+def numbered_added_lines(diff: str, renames: dict[str, str] | None = None) -> list[str]:
     """``grep -n '^+'`` over the diff, less the lines the PR only moved.
 
     The diff has no rename detection, so a moved file is all removed lines at its old path and all
     added lines at its new one. An added line is left out when the diff also removes a line with
-    the same text from a file of the same name, once per removed line. A copy whose source keeps
-    the line, a second copy of a moved file, and text taken from a file of another name are still
-    judged.
+    the same text from a file of the same name (or from an old path git ``-M`` identified as
+    renamed to this file), once per removed line. A copy whose source keeps the line, a second
+    copy of a moved file, and text taken from an unrelated file are still judged.
     """
+    rename_map = renames or {}
     lines = diff.split("\n")
     keys, name = [], ""
     for line in lines:
         if line.startswith("diff --git "):
-            name = line.rsplit("/", 1)[-1].rstrip('"')
+            path = _diff_path(line)
+            target = rename_map.get(path, path)
+            name = target.rsplit("/", 1)[-1].rstrip('"')
         keys.append((name, line[1:]))
     removed = Counter(key for key, line in zip(keys, lines) if line.startswith("-"))
     added = []
@@ -99,8 +135,8 @@ def numbered_added_lines(diff: str) -> list[str]:
     return added
 
 
-def critical_findings(diff: str) -> str:
-    added = numbered_added_lines(diff)
+def critical_findings(diff: str, renames: dict[str, str] | None = None) -> str:
+    added = numbered_added_lines(diff, renames=renames)
     findings = ""
     for indicator in INDICATORS:
         hits = [line for line in added if all(p.search(line) for p in indicator.patterns)]
@@ -131,7 +167,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("scan", choices=("patterns", "dependency-bounds"))
     args = parser.parse_args(argv)
     if args.scan == "patterns":
-        report = critical_findings(pr_diff(".", *LOCKFILE_EXCLUDES))
+        report = critical_findings(
+            pr_diff(".", *LOCKFILE_EXCLUDES),
+            renames=pr_renames(".", *LOCKFILE_EXCLUDES),
+        )
         report_name = "supply-chain-findings.md"
     else:
         report = "\n".join(unbounded_dependencies(pr_diff("pyproject.toml")))

@@ -332,6 +332,18 @@ export function lastTextPartText(message: ChatMessage): string {
   return ''
 }
 
+/**
+ * The durable backend rows a bubble shows: its own row (the first it folds) and the row each text
+ * part came from. A folded assistant bubble spans several rows, and two reads of one transcript can
+ * fold a turn at different rows (a history page cut by its row limit), so a bubble is identified by
+ * any row it shows, never by its first row alone.
+ */
+export function messageRowIds(message: ChatMessage): number[] {
+  const ids = [message.rowId, ...message.parts.map(part => (part.type === 'text' ? part.sourceRowId : undefined))]
+
+  return ids.filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+}
+
 export function chatMessageText(message: ChatMessage): string {
   return partsText(message.parts)
 }

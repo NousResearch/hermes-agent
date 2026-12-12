@@ -210,6 +210,9 @@ def _serve_with(monkeypatch, handler):
         return resp
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    # Served tests populate the process-wide payload memo directly; reset it so the download
+    # served here never answers a later test's lookups in another (per-test tmp_path) home.
+    monkeypatch.setattr(pc, "_live_payload_memo", None, raising=False)
 
 
 def _serve(monkeypatch, doc: dict):
@@ -509,3 +512,83 @@ def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypa
     os.utime(cache, (expired, expired))
     assert pc.load_catalog_cached() is None
     assert pc.live_cache_signature() is None
+
+
+@pytest.fixture
+def _shared_live_fetch(monkeypatch, tmp_path):
+    """Two homes with separate (initially missing) live-catalog caches, a controllable clock, and a
+    counted download. The shared payload memo is reset so nothing leaks between tests."""
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(pc.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(pc, "_live_payload_memo", None, raising=False)
+    homes = {"a": tmp_path / "a", "b": tmp_path / "b", "c": tmp_path / "c"}
+    current = {"home": "a"}
+    monkeypatch.setattr(pc, "_live_cache_path",
+                        lambda: homes[current["home"]] / "cache" / "plugin-catalog.json")
+    downloads = {"count": 0}
+
+    def counted_download(*_a, **_k):
+        downloads["count"] += 1
+        return json.dumps({"entries": [_entry("shared")], "removed": []}).encode()
+
+    monkeypatch.setattr(pc, "_download_live_catalog", counted_download)
+    return clock, homes, current, downloads
+
+
+def test_one_download_serves_every_home_in_the_process(_shared_live_fetch, monkeypatch):
+    """A multiplex gateway start runs the catalog pass once per served profile. Within one TTL
+    window the first home's fetch must serve every other home — one download, N local copies —
+    and every copy carries the FETCH time, so they all go stale together (one download per
+    window, not one per home per window)."""
+    clock, homes, current, downloads = _shared_live_fetch
+    payload = pc.fetch_live_catalog()
+    assert payload is not None and downloads["count"] == 1
+    fetched_at = clock["now"]
+
+    clock["now"] += pc.LIVE_CATALOG_TTL_SECONDS / 2  # a's copy is still fresh; b has none
+    current["home"] = "b"
+    assert pc.fetch_live_catalog() == payload
+    assert downloads["count"] == 1  # served from the shared payload, not the network
+    b_cache = homes["b"] / "cache" / "plugin-catalog.json"
+    assert json.loads(b_cache.read_text(encoding="utf-8-sig")) == payload
+    assert b_cache.stat().st_mtime == pytest.approx(fetched_at)
+
+    clock["now"] = fetched_at + pc.LIVE_CATALOG_TTL_SECONDS + 1  # the window ends for everyone at once
+    current["home"] = "c"
+    assert pc.fetch_live_catalog() is not None
+    assert downloads["count"] == 2
+
+
+def test_force_refresh_updates_the_shared_copy(_shared_live_fetch):
+    """``force`` bypasses the memo (a real refresh) and the refreshed payload becomes the one
+    the other homes are served."""
+    _clock, _homes, current, downloads = _shared_live_fetch
+    pc.fetch_live_catalog()
+    assert downloads["count"] == 1
+
+    pc.fetch_live_catalog(force=True)
+    assert downloads["count"] == 2
+
+    current["home"] = "b"
+    assert pc.fetch_live_catalog() is not None
+    assert downloads["count"] == 2
+
+
+def test_update_invalidation_drops_the_shared_payload(_shared_live_fetch, monkeypatch):
+    """#119340 on the shared copy too: `hermes update` deletes every home's live cache, and the
+    process-wide memo fetched before the bump must go down with it — otherwise the next lookup
+    re-serves the pre-update document from memory and recreates the invalidated cache."""
+    _clock, homes, current, downloads = _shared_live_fetch
+    payload = pc.fetch_live_catalog()
+    assert payload is not None and downloads["count"] == 1  # memo and home-a copy populated
+
+    def unreachable(*_a, **_k):
+        raise OSError("catalog host unreachable")
+
+    monkeypatch.setattr(pc, "_download_live_catalog", unreachable)  # network dies
+    pc.invalidate_live_cache_for_home(homes[current["home"]])       # the update invalidation runs
+
+    assert pc.fetch_live_catalog() is None  # nothing left to serve: in-tree takes over
+    assert downloads["count"] == 1  # no second download was possible — and none was served
+    assert not (homes[current["home"]] / "cache" / "plugin-catalog.json").exists()

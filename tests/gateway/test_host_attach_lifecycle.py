@@ -152,6 +152,31 @@ def test_host_gateway_refuses_when_it_will_not_serve_the_profile(tmp_path, monke
     assert asyncio.run(gateway_run._host_attach_or_none(replace=False)) is False
 
 
+def test_a_transient_refusal_exits_with_the_code_a_supervisor_retries(tmp_path, monkeypatch, owner_pid,
+                                                                      capsys):
+    """The start-time check can meet a verdict the CLI guard never saw; a transient one exits 75.
+
+    ``gateway run`` asks the host owner twice. A start that passed the first check because no record
+    existed yet can lose the host lock moments later to a gateway that has not published its served
+    set: that refusal ends once the owner answers, so exit 1 is neither the retry code the CLI guard
+    uses for the same verdict nor the parking one.
+    """
+    from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
+
+    owner_home = tmp_path / "root"
+    _publish(owner_pid, owner_home, ("default", "other"))
+    monkeypatch.setattr(gateway_run, "get_hermes_home", lambda: owner_home / "profiles" / "other")
+    monkeypatch.setattr(host_attach, "ATTACH_CHANNEL_WAIT_S", 0.0)
+    monkeypatch.setattr("gateway.control_socket.identify_gateway", lambda *a, **k: None)
+    monkeypatch.setattr("gateway.control_socket.rescan_gateway_profiles", lambda *a, **k: None)
+
+    with pytest.raises(SystemExit) as refused:
+        asyncio.run(gateway_run._host_attach_or_none(replace=False))
+
+    assert refused.value.code == GATEWAY_SERVICE_RESTART_EXIT_CODE
+    assert "has not published its served set yet" in capsys.readouterr().out
+
+
 def test_a_standalone_owner_is_the_per_profile_topology_not_a_refusal(tmp_path, monkeypatch, owner_pid, caplog):
     """The owner answers ``multiplex: False``: it is a per-profile gateway, not a multiplexer that
     excluded us. Refusing here (exit 78 → launchd parks the unit) took every other profile's

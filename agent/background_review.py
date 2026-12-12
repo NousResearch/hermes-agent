@@ -1244,7 +1244,7 @@ def _review_tool_whitelist(
     # self-improvement loop — the model never loaded SKILL.md the way the read-before-write guard requires,
     # so almost no patch landed. This is a DISPATCH-side change only: the advertised ``tools[]`` stays
     # byte-identical to the parent's, so prompt-cache parity is untouched. read_file registers the read with
-    # the read-before-write guard (tools/file_tools.py), so a read_file → skill_manage(patch) sequence now
+    # the read-before-write guard (tools/builtin/files/tool.py), so a read_file → skill_manage(patch) sequence now
     # succeeds. Write tools (write_file/patch/terminal) stay denied — autonomous maintenance must go through
     # skill_manage's validation, and the deny message below names that substitute so one denial redirects
     # the model instead of a storm.

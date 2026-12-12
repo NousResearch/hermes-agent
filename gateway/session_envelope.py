@@ -36,6 +36,10 @@ _WHATSAPP_NATIVE_KEYS = frozenset({'video', 'audio', 'sticker', 'location', 'con
                                    'reaction', 'poll', 'pollUpdate'})
 _WHATSAPP_NATIVE_MAX_BYTES = 16 * 1024
 _MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames')
+# A Grok Voice hand-off (``gateway/run_voice.py``): the queued turn must still hand its answer back to
+# the voice model, and stay out of the text channel unless mirrored. Written only when set, so every
+# other admission keeps its fingerprint.
+_VOICE_FIELDS = ('voice_consult', 'voice_text_mirror')
 
 
 def _native_metadata(event):
@@ -170,6 +174,9 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
         _refuse(event, 'invalid_params', 'reply_expected')
+    for name in _VOICE_FIELDS:
+        if type(getattr(event, name)) is not bool:
+            _refuse(event, 'invalid_params', name)
     skill = event.auto_skill
     if not (skill is None or isinstance(skill, str)
             or isinstance(skill, list) and all(isinstance(item, str) for item in skill)):
@@ -289,6 +296,7 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                               if getattr(event, name) is not None})
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
+    envelope['event'].update({name: True for name in _VOICE_FIELDS if getattr(event, name) is True})
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
     # COMMAND that passed admission is path text (``/Users/x is broken``): replay it as text.

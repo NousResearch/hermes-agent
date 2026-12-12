@@ -71,6 +71,13 @@ class GatewayPluginRewireMixin:
 
         def _on_reloaded(_keys) -> None:
             _schedule_rewire()
+            if loop is None or loop.is_closed():
+                return
+            # A reloaded platform plugin whose code changed (an update) gets its adapter rebuilt from the
+            # new module; the build print carries the plugin's code revision, so untouched ones stay up.
+            if callable(reconcile := getattr(self, "_schedule_platform_reconcile", None)):
+                loop.call_soon_threadsafe(reconcile, profile_name, "plugin-reloaded",
+                                          context=contextvars.Context())
 
         unsub_loaded = manager.on_plugin_loaded(_on_loaded)
         on_reloaded = getattr(manager, "on_plugins_reloaded", None)
@@ -115,9 +122,11 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     """Control-socket ``reload-plugins``: force re-discovery under the requested home's scope so a plugin
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
-    Answer: ``{"reloaded", "home", "plugins", "activations", "adapters_rewired"}``. Runs on the socket executor thread
-    (discovery is blocking); the count is read on the loop AFTER the re-wire callback (FIFO), so a
-    truthful "active now" reaches the caller."""
+    A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
+    module before the answer goes out (:func:`_settle_platforms`).
+    Answer: ``{"reloaded", "home", "plugins", "activations", "adapters_rewired", "platforms_restarted",
+    "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
+    on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
 
     def _handler(params: Optional[dict] = None) -> dict:
         from hermes_constants import get_hermes_home, hermes_home_key
@@ -138,6 +147,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
                 profile_name = None
         scope = (_profile_runtime_scope(requested, hydrate_secrets=False) if profile_name
                  else contextlib.nullcontext())
+        before = _on_loop(loop, _live_adapters(runner, profile_name), 5.0) or {}
         with scope:
             discover_plugins(force=True)
             manager = get_plugin_manager()
@@ -146,12 +156,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
-        try:
-            rewired = asyncio.run_coroutine_threadsafe(_count_adapters(runner, profile_name), loop).result(timeout=5.0)
-        except Exception:
-            rewired = None
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                "adapters_rewired": rewired}
+                **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
 
@@ -353,8 +359,44 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
 
 
-async def _count_adapters(runner: Any, profile_name: Optional[str]) -> int:
-    """Live adapters for the profile; scheduled after the loaded-event callback, so they are re-wired."""
+# The reload answer waits this long for an updated platform's adapter to be rebuilt; a longer drain (the
+# retiring adapter's turns finishing) keeps running and the answer says ``platforms_pending``.
+_PLATFORM_SETTLE_WAIT_S = 10.0
+
+
+def _on_loop(loop: asyncio.AbstractEventLoop, coro: Any, timeout: float) -> Any:
+    """``coro``'s result from the gateway loop, None when it raised or did not finish in ``timeout``
+    (it is left running: a reconcile is never cancelled halfway)."""
+    try:
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=timeout)
+    except Exception:
+        logger.debug("reload-plugins: the gateway loop did not answer within %.0fs", timeout, exc_info=True)
+        return None
+
+
+def _settle_platforms(runner: Any, loop: asyncio.AbstractEventLoop, profile_name: Optional[str],
+                      before: dict) -> dict:
+    """After the forced re-discovery: reconcile the profile's platforms so an updated platform
+    plugin's adapter is drained and rebuilt from its new code now, and report it. ``adapters_rewired``:
+    live adapters (read after the re-wire callback); ``platforms_restarted``: platforms whose adapter
+    object was replaced since ``before``, whichever reconcile (this one or the reloaded-event's) did
+    it; ``platforms_pending``: the reconcile did not finish within the wait and is still applying."""
+    reconcile = getattr(runner, "reconcile_profile_platforms", None)
+    pending = False
+    if callable(reconcile):
+        receipt = _on_loop(loop, reconcile(profile_name, reason="reload-plugins"), _PLATFORM_SETTLE_WAIT_S)
+        pending = receipt is None or bool(receipt.get("pending"))
+    after = _on_loop(loop, _live_adapters(runner, profile_name), 5.0)
+    if after is None:
+        return {"adapters_rewired": None, "platforms_restarted": [], "platforms_pending": pending}
+    restarted = sorted(str(getattr(platform, "value", platform)) for platform, adapter in after.items()
+                       if platform in before and before[platform] is not adapter)
+    return {"adapters_rewired": len(after), "platforms_restarted": restarted, "platforms_pending": pending}
+
+
+async def _live_adapters(runner: Any, profile_name: Optional[str]) -> dict:
+    """The profile's live adapters by platform, read on the loop: scheduled after the loaded-event
+    callback, so they are re-wired."""
     if profile_name is None:
-        return len(getattr(runner, "adapters", None) or {})
-    return len((getattr(runner, "_profile_adapters", None) or {}).get(profile_name) or {})
+        return dict(getattr(runner, "adapters", None) or {})
+    return dict((getattr(runner, "_profile_adapters", None) or {}).get(profile_name) or {})

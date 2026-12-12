@@ -128,6 +128,34 @@ def test_submit_replaces_an_abandoned_claims_held_submission(status):
     assert "notesForCertification" not in cli.updated
 
 
+def test_submit_keeps_a_draft_another_outstanding_claim_still_owns():
+    # The draft is uploaded before the tests finish: an outstanding claim's draft may still
+    # publish, so a later attempt's upload must not replace it.
+    from scripts.releases.store import StoreError, submit
+
+    cli = _Cli("PendingCommit", claim_tag="rc.1-v1.2.3")
+    with pytest.raises(StoreError, match="rc.1-v1.2.3, which is still outstanding"):
+        submit("verified/Store-next.msixbundle", product_id="9NTEST", claim_tag="rc.1-v1.2.4",
+               is_outstanding=lambda claim_tag: claim_tag == "rc.1-v1.2.3", run=cli)
+    assert cli.names() == ["msstore submission get 9NTEST"]
+    # Once that claim is published or abandoned, its draft is replaced as before.
+    cli = _Cli("PendingCommit", claim_tag="rc.1-v1.2.3")
+    submit("verified/Store-next.msixbundle", product_id="9NTEST", claim_tag="rc.1-v1.2.4",
+           is_outstanding=lambda claim_tag: False, run=cli)
+    assert "msstore submission delete 9NTEST --no-confirm" in cli.names()
+
+
+def test_is_outstanding_reads_the_claim_marker_and_final_tag(monkeypatch):
+    from scripts.releases import store
+
+    remote = {"refs/tags/rc.1-v1.2.3": "a" * 40}
+    monkeypatch.setattr(store, "_cli_run", lambda argv: "".join(
+        f"{remote[ref]}\t{ref}\n" for ref in argv[4:] if ref in remote))
+    assert store._is_outstanding("rc.1-v1.2.3")
+    remote["refs/tags/v1.2.3"] = "b" * 40
+    assert not store._is_outstanding("rc.1-v1.2.3")
+
+
 @pytest.mark.parametrize("status,mode,owner,marked_claim", [
     ("Release", "Manual", "rc.1-v0.21.5", None),
     ("Release", "Manual", "rc.1-v0.21.5", "rc.9-v0.21.5"),

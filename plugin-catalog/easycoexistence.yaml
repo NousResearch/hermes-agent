@@ -1,0 +1,18 @@
+name: easycoexistence
+title: easyCoexistence
+repo: https://github.com/tone-lotto/easycoexistence-agent-plugin
+sha: 87f31343ec4190635c1ef7bc52a4b41d2d5810ef
+version: "1.0.0"
+description: "One hosted MCP server for a business's channels on their official APIs: WhatsApp Business app numbers in Coexistence, Instagram, Facebook Pages, TikTok, YouTube, Google Business Profile, Telegram, Discord and more. Connection health, messages, comments and reviews, approved templates, posts and scheduling, and automations. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only, no keys in the package. Browser sign-in (OAuth with dynamic client registration and PKCE) needs one extra command after install: hermes mcp add easycoexistence --url https://easycoexistence.com/api/mcp --auth oauth. Disclosure — hosted-only connector; every tool call goes to easycoexistence.com and, through it, to each network's official API; write tools send messages, publish posts and change automations on your real business accounts, and the package marks the server untrusted so Hermes asks before each call and refuses them in unattended runs; needs an easyCoexistence account (paid plan with a 3-day trial); the tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: easyCoexistence
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/tone-lotto/easycoexistence-agent-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

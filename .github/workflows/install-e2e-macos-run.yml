@@ -24,6 +24,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
+        type: string
+        default: ''
       install-method:
         description: 'How OLD gets installed. Supported: installer-script, installer-script+desktop (curl | bash one-liner, optionally with --include-desktop) and desktop-installer@latest (the published Hermes-Setup.dmg).'
         required: true
@@ -70,11 +74,24 @@ on:
         required: false
         type: string
         default: arm64
+      inputs-artifact:
+        description: "Artifact holding Hermes-Setup.dmg fetched once for the run (install-e2e.yml prepare-inputs). Empty or missing: the leg downloads dmg-url itself."
+        required: false
+        type: string
+        default: ''
+      pm-fetch-artifact:
+        description: "Artifact holding the pinned chromium and cua-driver archives (install-e2e.yml prepare-inputs). An OLD -> HEAD leg puts them in the PM fetch cache, so HEAD's post-update default-tool install unpacks them without a download. Empty or missing: HEAD downloads them."
+        required: false
+        type: string
+        default: ''
       timeout-minutes:
         description: 'Job timeout. App-update legs do a full Electron build.'
         required: false
         type: number
-        default: 60
+        # The slowest green leg (from v2026.8.18: its installer waits out a 600 s Playwright
+        # timeout, then HEAD's default tools) took 26 min; the leg's own --pass-timeout (28 min)
+        # and --budget (38 min) end a hung or retried leg first.
+        default: 46
 
 permissions:
   contents: read
@@ -96,25 +113,74 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
+      # The leg's own timers (--budget) must fire before the job timeout, and setup runs on the
+      # job's clock first: the leg gets what is left, less 3 min for the evidence upload.
+      - name: Start the leg's job clock
+        shell: bash
+        run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
+
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to.
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit || github.sha }}
+          ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
           fetch-depth: 0
 
+      # Restore-only: install-e2e.yml's prepare-inputs saves this store once per OS per run, so
+      # a leg on a healthy cache makes no network call here. Bounded and tried twice: on a cache
+      # miss over a dead network this step used to run 40-59 min (rc.2-v1.0.2) and take the job
+      # timeout with it.
       - name: Set up driver tools only
+        id: tools
         uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           toolchain: all
           packages: ffmpeg
-          cache: false
+          save-tools-cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Set up driver tools only (second try)
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        with:
+          toolchain: all
+          packages: ffmpeg
+          save-tools-cache: false
           cache-python: false
           cache-node: false
 
       - name: Install locked chat driver dependencies
         shell: bash
+        timeout-minutes: 8
         run: just js-install-tests
+
+      - name: Fetch the run's shared leg inputs
+        if: inputs.inputs-artifact != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.inputs-artifact }}
+          path: ${{ runner.temp }}/e2e-inputs
+
+      # Only OLD -> HEAD legs: there the default tools are a side effect of the update (on
+      # Blacksmith macOS their downloads hit 75 s connect timeouts, 7-11 min per leg in run
+      # 48685515261). HEAD -> NEXT legs keep the fresh install's real download. The archives are
+      # pm.store's fetch-<sha256>/<file> entries; the driver copies them into the product's own
+      # store, <HERMES_HOME>/tools (never this job's HERMES_RUNTIME_DIR, which the product does not
+      # see), after each pass resets its work root. PM rehashes, unpacks and verifies as usual.
+      - name: Fetch HEAD's pre-downloaded default tools
+        if: inputs.pm-fetch-artifact != '' && inputs.update-ref == 'HEAD'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.pm-fetch-artifact }}
+          path: ${{ runner.temp }}/pm-fetch
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record
@@ -126,6 +192,11 @@ jobs:
       # gateway.pid records; on macOS that fingerprint is psutil's, as gateway.status reads it.
       - name: Install the leg retry's dependency
         shell: bash
+        timeout-minutes: 5
+        env:
+          # A dead index fails in about a minute instead of uv's default 30 s x 3 per request.
+          UV_HTTP_TIMEOUT: '20'
+          UV_HTTP_RETRIES: '5'
         run: |
           set -euo pipefail
           uv="$(command -v uv || find "$HERMES_RUNTIME_DIR" -maxdepth 2 -name uv -type f | head -1)"
@@ -144,7 +215,12 @@ jobs:
         run: |
           set -euo pipefail
           work="$HERMES_E2E_WORKROOT"
-          python3 tests/install/e2e-assets/leg_retry.py \
+          dmg_url='${{ inputs.dmg-url }}'
+          shared="$RUNNER_TEMP/e2e-inputs/Hermes-Setup.dmg"
+          if [ "$dmg_url" = https://hermes-assets.nousresearch.com/Hermes-Setup.dmg ] && [ -s "$shared" ]; then
+            dmg_url="file://$shared"
+          fi
+          python3 tests/install/e2e-assets/leg_retry.py --pass-timeout 1680 --budget 2280 --job-deadline "$LEG_JOB_DEADLINE" \
             --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
             --gateway-home "$work/home/.hermes" --archive "$work=$work-attempt-1" \
             --phase stage --phase install --phase update -- \
@@ -152,10 +228,11 @@ jobs:
             --update-method '${{ inputs.update-method }}' \
             --install-ref '${{ inputs.install-ref }}' \
             --update-ref '${{ inputs.update-ref }}' \
-            --dmg-url '${{ inputs.dmg-url }}'
+            --dmg-url "$dmg_url"
         env:
           HERMES_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
           HERMES_E2E_WORKROOT: ${{ runner.temp }}/hermes-macos-desktop-e2e
+          HERMES_E2E_PM_FETCH_DIR: ${{ runner.temp }}/pm-fetch
 
       # Only the classifier's receipt (tests/install/KNOWN_FAILURES.md) turns
       # a failed update into a non-red known-failure cell in the report.

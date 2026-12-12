@@ -33,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not re-register gateway service against the bundled runtime",
     )
+    migrate_p.add_argument(
+        "--repair-dangling-shims",
+        action="store_true",
+        help=argparse.SUPPRESS,  # internal: retry stale source CLI launchers only (needs --yes --keep-checkout)
+    )
     migrate_p.add_argument("-y", "--yes", action="store_true", help="Non-interactive confirmation")
     migrate_p.add_argument("--dry-run", action="store_true", help="Inspect without changing anything")
 

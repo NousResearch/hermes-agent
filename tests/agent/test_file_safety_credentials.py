@@ -106,7 +106,7 @@ def test_search_tool_blocks_direct_auth_store_path(fake_home, monkeypatch, store
     """Searching a credential file directly must not invoke the search backend."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
     from tools import terminal_tool
 
     auth = _create(fake_home, store_name)
@@ -134,7 +134,7 @@ def test_read_file_tool_blocks_quarantined_auth_store(fake_home):
     """The read-file entry point refuses the quarantined credential copy."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
 
     corrupt = _create(fake_home, "auth.json.corrupt")
     corrupt.write_text("READ_CORRUPT_AUTH_SECRET", encoding="utf-8")
@@ -149,9 +149,9 @@ def test_search_tool_filters_credential_results(fake_home, tmp_path, monkeypatch
     """Directory searches omit credential and MCP-token result entries."""
     import json
 
-    from tools.file_operations import SearchResult
-    from tools.file_operations_common import SearchMatch
-    import tools.file_tools as ft
+    from tools.builtin.files.operations import SearchResult
+    from tools.builtin.files.models import SearchMatch
+    import tools.builtin.files.tool as ft
     from tools import terminal_tool
 
     auth = _create(fake_home, "auth.json")

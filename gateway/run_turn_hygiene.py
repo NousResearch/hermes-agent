@@ -12,6 +12,7 @@ import queue
 import threading
 import time
 from agent.i18n import t
+from agent.prepared_compaction import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -732,6 +733,10 @@ class GatewayTurnHygieneMixin:
                 # A plugin engine rebinds the SessionDB the agent bound it with, which the agent's close() closes.
                 _bind_hyg_state(context_engine_session_db(_hyg_agent, _hyg_session_db), session_entry.session_id,
                                 **context_engine_persistence(_bind_hyg_state, _hyg_session_db))
+            # The cached live agent is evicted below: hand its prepared summary (compression.prepare_ahead)
+            # to this compaction instead of paying for a second one and discarding the first.
+            from gateway.run import _cached_agent_for_hygiene
+            hand_over(_cached_agent_for_hygiene(self, session_key), _hyg_agent)
             # Never finalize on close() — that would end the live gateway session row.
             _hyg_agent._end_session_on_close = False
             _hyg_agent._print_fn = lambda *a, **kw: None
@@ -779,6 +784,8 @@ class GatewayTurnHygieneMixin:
             # Evict the cached agent so the next turn rebuilds its system prompt.
             self._evict_cached_agent(session_key)
             if not attempt.cleanup_deferred:
+                # A prepared summary this compaction took over but never used ends as the evicted agent's would.
+                release_for_agent(_hyg_agent)
                 await self._cleanup_agent_resources_off_loop(_hyg_agent, context="session hygiene")
 
     async def _hmwa_run_session_hygiene(

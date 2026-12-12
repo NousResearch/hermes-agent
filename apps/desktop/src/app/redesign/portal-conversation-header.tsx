@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
@@ -14,6 +15,7 @@ import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-
 import {
   $layoutTree,
   $narrowViewport,
+  $paneVisible,
   activateTreePane,
   closeTabPane
 } from '@/components/pane-shell/tree/store'
@@ -46,7 +48,7 @@ import {
   PortalPanelNewTabButton,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
-import { classifyPortalZone, isConversationPane } from './portal-zone-stripless'
+import { classifyPortalZone, isConversationPane, isPageTabPane } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
   const portal = usePortalShell()
@@ -246,11 +248,54 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
+  const pageTab = simplePageTabChrome({ active: options.active, advanced, minimized: node.minimized, portal, strip })
+
+  if (pageTab) {
+    return pageTab
+  }
+
   return {
     conversationBar: false,
     conversationHeader: null,
     stripVisible: strip
   }
+}
+
+/** Simple mode's one on-screen door to the right sidebar is the chat column's toggle; a page or a
+ *  plugin workspace standing in a chat's place (its own zone, or a tab in the chat's) carries it
+ *  too, at the end of its strip or, stripless, on the same floating band. */
+function simplePageTabChrome(zone: {
+  active: string
+  advanced: boolean
+  minimized?: boolean
+  portal: boolean
+  strip: boolean
+}): ReturnType<ZoneHeaderHook> | null {
+  if (!zone.portal || zone.advanced || zone.minimized || !isPageTabPane(zone.active)) {
+    return null
+  }
+
+  // The chat bar's slot, not the strip's trailing end: a narrow touch window swaps the strip for
+  // the compact tab picker, which draws no trailing chrome.
+  return zone.strip
+    ? {
+        conversationBar: true,
+        conversationHeader: (
+          <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
+            <PortalSidePanelToggle />
+          </div>
+        ),
+        stripVisible: true
+      }
+    : {
+        conversationBar: false,
+        conversationHeader: (
+          <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
+            <PortalSimplePanelToggle />
+          </div>
+        ),
+        stripVisible: false
+      }
 }
 
 /** Simple mode's floating header strip: the chat list's own show/hide control (always present, so
@@ -259,15 +304,11 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
  *  the same control is that sheet's one button (HADESK-318, HADESK-602). */
 function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
-  const { t } = useI18n()
-  const { right } = useSidebarEdges()
   const page = useStore($workspaceIsPage)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
   }
-
-  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
@@ -277,21 +318,32 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
         id={simpleChatChipHostId(groupId)}
       />
       <PortalChatsToggle variant="simple" />
-      <Tip label={label} placement="toolbar">
-        <button
-          aria-expanded={right.expanded}
-          aria-label={label}
-          aria-pressed={right.open}
-          className="portal-simple-panel-toggle [-webkit-app-region:no-drag]"
-          data-active={right.open || undefined}
-          onClick={() => right.toggle()}
-          onPointerDown={event => event.stopPropagation()}
-          type="button"
-        >
-          <TitlebarIcon name="layout-sidebar-right" />
-        </button>
-      </Tip>
+      <PortalSimplePanelToggle />
     </div>
+  )
+}
+
+/** Simple mode's 32px right-sidebar toggle, at the trailing edge of its floating band. */
+function PortalSimplePanelToggle() {
+  const { t } = useI18n()
+  const { right } = useSidebarEdges()
+  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+
+  return (
+    <Tip label={label} placement="toolbar">
+      <button
+        aria-expanded={right.expanded}
+        aria-label={label}
+        aria-pressed={right.open}
+        className="portal-simple-panel-toggle [-webkit-app-region:no-drag]"
+        data-active={right.open || undefined}
+        onClick={() => right.toggle()}
+        onPointerDown={event => event.stopPropagation()}
+        type="button"
+      >
+        <TitlebarIcon name="layout-sidebar-right" />
+      </button>
+    </Tip>
   )
 }
 
@@ -492,12 +544,15 @@ export function PortalSidePanelToggle() {
   )
 }
 
-/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
+/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). It carries the
+ *  Terminal toggle the classic bottom bar had: the redesign's status bar leaves the terminal to the
+ *  side panel's `+` menu, and a phone gets neither the bar nor that menu (HADESK-665). */
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { right } = useSidebarEdges()
   const compact = useStore($widthClass) === 'compact'
+  const terminalOpen = useStore($paneVisible('terminal'))
   const hud = canUseHud()
 
   return (
@@ -521,6 +576,11 @@ function PortalViewMenu() {
           <Codicon name="layout-sidebar-right" />
           <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => toggleTerminalPane()}>
+          <Codicon name="terminal" />
+          <span className="flex-1">{t.sidebar.terminal}</span>
+          {terminalOpen && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}
         {!compact && (

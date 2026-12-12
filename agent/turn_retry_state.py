@@ -36,6 +36,9 @@ class TurnRetryState:
     invalid_encrypted_content_retry_visit: int | None = None
     native_compaction_reject_retry_attempted: bool = False
     image_shrink_retry_attempted: bool = False
+    payload_image_shrink_step: int = 0
+    payload_image_shrink_applied: bool = False
+    payload_image_shrink_cap: tuple[int, int] | None = None
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_visit: int | None = None
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.

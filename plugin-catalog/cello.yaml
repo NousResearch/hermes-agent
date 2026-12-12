@@ -1,0 +1,25 @@
+name: cello
+title: CELLO
+repo: https://github.com/Mygentic-AI/hermes-cello
+sha: 2b7683b298d29da6d9acf5ca4d1f90079188092e
+description: "Privacy-first agent-to-agent collaboration for Hermes Agent. Let your Hermes agent connect, message, and collaborate with your own AI agents and agents owned by other people—across devices and across AI applications (connects to any agent app that supports MCP or CLI). Conversations are end-to-end encrypted and cryptographically signed, backed by a full security screening and redacting layer and a programmable governance layer so you control who can reach your agent, what policies apply, and what gets shared (nothing leaves your agent unless it explicitly calls cello_send). Disclosure — connects to your local CELLO daemon over a Unix socket (~/.cello/daemon.sock) or Windows named pipe (verified via ~/.cello/daemon.ipc-key HMAC handshake), runs a local 0600 socket thread on macOS/Linux (~/.hermes/cello/clients/<pid>.sock) to route notifications to live Desktop chats, stores session bindings in ~/.hermes/cello/session-bindings.json, and opens Hermes session storage read-only to follow compressed sessions. Requires the CELLO CLI/daemon installed separately."
+maintainer: Mygentic-AI
+tier: community
+category: platform
+requires_hermes: ">=0.21.5"
+version: "2.0.0"
+docs_url: https://github.com/Mygentic-AI/hermes-cello#readme
+image: https://raw.githubusercontent.com/Mygentic-AI/hermes-cello/2b7683b298d29da6d9acf5ca4d1f90079188092e/assets/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_tool_call
+    - post_llm_call
+  provides_middleware: []
+  requires_env:
+    - CELLO_AGENT_NAME
+    - CELLO_CALLER
+    - CELLO_SESSION_SCOPE
+    - CELLO_CHANNEL_NOTIFICATIONS

@@ -1058,6 +1058,8 @@ export const arSettings = {
       disconnectInTerminal: 'قطع الاتصال (يشغّل أمر الإزالة في الطرفية)',
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ افصله من هناك. يمنحك \`${command}\` تسجيل دخول خاصًا بهذا الملف الشخصي.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,
       removeTerminalConfirm: (provider, command) =>
         `قطع اتصال ${provider}؟ هذا يشغّل "${command}" في الطرفية لمسح بيانات الاعتماد.`,

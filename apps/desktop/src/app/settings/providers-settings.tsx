@@ -511,6 +511,25 @@ function ProviderAccountFooter({
   )
 }
 
+/** Whether the backend's `_oauth_provider_disconnect_hint` lands on its inherited rung. That ladder
+ *  names an external-flow login (the `anthropic` card aside) or an env-var key first, so a row can
+ *  read as inherited and still carry a different, correct hint the row must keep. */
+function readsAsInheritedLogin(provider: OAuthProvider): boolean {
+  if (provider.flow === 'external' && provider.id !== 'anthropic') {
+    return false
+  }
+
+  if (provider.status?.source === 'env_var') {
+    return false
+  }
+
+  return Boolean(provider.status?.inherited)
+}
+
+/** The sign-in that gives the current profile a login of its own, worded as the backend's
+ *  inherited-login hint words it; the row keeps the command and says the rest in the UI language. */
+const inheritedLoginCommand = (providerId: string) => `hermes -p <profile> auth add ${providerId}`
+
 function ConnectedProviderRow({
   disconnecting,
   onOpenKeys,
@@ -532,16 +551,21 @@ function ConnectedProviderRow({
   const canRunInTerminal = useCanRunInTerminal()
   const connectedEmail = connectedAccountEmail(provider)
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
-  // Hermes can clear this provider's creds via the API.
-  const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
+  // Hermes can clear this provider's creds via the API — except a login the default profile owns,
+  // which is never deleted from here whatever the backend says: that would sign out every profile.
+  const canDisconnect = (provider.disconnectable ?? provider.flow !== 'external') && !provider.status?.inherited
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
   // command we can run in the embedded terminal (Electron shell only).
   const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal
-  // An API-key-configured account is managed on the Keys page; an inherited
-  // login belongs to the default profile and must never be deleted from here.
+  // An API-key-configured account is managed on the Keys page.
   const keyConfigured = provider.status?.source === 'env_var'
-  // Only fall back to a static hint when the backend supplies none.
+  // A login the default profile owns is named by the backend as English prose; the row says it in
+  // the UI language instead. Otherwise the backend's own hint, then a static one when it sends none.
+  const inheritedHint = readsAsInheritedLogin(provider)
+    ? copy.removeInherited(title, inheritedLoginCommand(provider.id))
+    : null
   const hint =
+    inheritedHint ||
     provider.disconnect_hint?.trim() ||
     (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
   const showHint = !canDisconnect && !terminalDisconnect

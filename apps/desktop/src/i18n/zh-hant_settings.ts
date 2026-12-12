@@ -1654,6 +1654,8 @@ export const zhHantSettings = {
       connectAnother: '連結其他提供方',
       otherProviders: '其他提供方',
       removeConfirm: provider => `移除 ${provider}？`,
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設設定檔中，請在那裡中斷連線。執行 \`${command}\` 可為本設定檔單獨登入。`,
       removeKeyManaged: provider => `${provider} 由 API 金鑰設定。請從 API Keys 中移除。`,
       removedTitle: '帳號已移除',
       removedMessage: provider => `${provider} 已移除。`,

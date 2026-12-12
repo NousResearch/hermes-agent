@@ -58,7 +58,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getEmbedHostOrigin: () => ipcRenderer.invoke('hermes:embed-host:origin'),
   // Registry-scoped backend resolution: { connectionId, profile } → descriptor.
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
-  getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
+  getProfileRoutes: (profiles, connectionId) =>
+    ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>

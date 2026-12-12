@@ -152,8 +152,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return _relay("no credentials")
+        # ElevenLabs keys this ``model_id``, not ``model``: the same key the relay path reads.
         return direct(STT_WIRE_ELEVENLABS, env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL),
-                      api_key, section.get("model") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
+                      api_key, section.get("model_id") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
     if provider == "deepinfra":
         api_key = tt._resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")
         if not api_key:
@@ -199,9 +200,16 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             speed = float(oai.get("speed", speed_default))
         except (TypeError, ValueError):
             speed = 1.0
+        instructions = tts_tool_openai.openai_tts_instructions(oai, model)
+        # A compatible server may stream PCM at another rate; the renderer plays it at this one
+        # unless the response reports its own, as the server's streaming path does.
+        rate = str(oai.get("pcm_sample_rate", "")).strip()
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
-                       voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
-                       extra_body=tts_tool_openai._openai_extra_body(oai),
+                       pcm_sample_rate=int(rate) if rate.isdigit() and int(rate) > 0 else None,
+                       voice=oai.get("voice") or tts_tool_openai.default_openai_voice(
+                           model, base_url, is_managed=is_managed and not config_base), speed=speed,
+                       extra_body={**tts_tool_openai._openai_extra_body(oai),
+                                   **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)
     if provider == "elevenlabs":
         api_key = tts._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
@@ -252,9 +260,11 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
                 out[key] = _relay("resolution error")
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
+    # `streaming_conversation` is the same wire for Voice Chat, gated by voice.streaming_stt.
     from speech.transcription.streaming import streaming_available
     try:
         out["stt"]["streaming"] = streaming_available()
+        out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
     return out

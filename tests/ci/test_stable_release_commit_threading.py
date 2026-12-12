@@ -25,7 +25,12 @@ CLAIM_ADMITTING = frozenset({
 SKIP_COMMIT_THREADING = frozenset({"stable-release.yml", *CLAIM_ADMITTING})
 
 # Checkouts that deliberately follow the controller (default-branch) tree, with the reason.
-CONTROLLER_CHECKOUTS: dict[tuple[str, str], str] = {}
+CONTROLLER_CHECKOUTS: dict[tuple[str, str], str] = {
+    ("install-e2e.yml", "pick-releases[1]"): (
+        "the baseline picker is support policy, not code under test: a rerun of an older"
+        " candidate must sample the same supported releases (v1.0.0 floor) as a fresh run"
+    ),
+}
 
 
 def load(name: str) -> dict:

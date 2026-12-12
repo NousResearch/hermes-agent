@@ -312,7 +312,7 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
-        from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
+        from hermes_cli.status_report import build_status_fields, status_lines, status_sections
         session_meta = {}
         if self._session_db:
             with contextlib.suppress(Exception):
@@ -370,7 +370,7 @@ class CLISessionMixin:
             if value:
                 lines.append(t("cli.shared.label_value", label=label, value=value))
         lines.extend(status_lines(fields, "created", "last_activity", "tokens", "agent_running"))
-        lines.extend(egress_status_lines())
+        lines.extend(status_sections(fields["provider"]))
         self._console_print("\n".join(lines), highlight=False, markup=False)
 
     def _list_recent_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -566,6 +566,9 @@ class CLISessionMixin:
         old_session_id = self.session_id
         _boundary_snapshot = None
         if self.agent:
+            # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
+            from agent.prepared_compaction import forget_for_agent
+            forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
                 # rotation) so /new never blocks on the LLM-bound call.

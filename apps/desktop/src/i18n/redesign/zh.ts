@@ -59,7 +59,7 @@ export const zhRedesign: RedesignOverlay = {
       liveEndedConnectionLost: '实时语音对话连接已断开。',
       liveEndedClosed: '实时语音对话已被服务端关闭。',
       liveDelegationFailed: '无法将请求交给智能体',
-      liveUnavailable: reason => `GPT-Live 语音对话不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音对话不可用：${reason}。已改用语音转文字。`
     },
     native: {
       inputBody: '智能体正在等待你的回应。',
@@ -731,6 +731,9 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngine: '语音对话引擎',
     voiceEngineChained: '语音转文字 + 智能体语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给智能体）',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',

@@ -312,3 +312,21 @@ class TestNormalizeLocalModel:
                 )
         finally:
             os.unlink(audio_file)
+
+
+class TestExtractTranscriptText:
+    """Gateways that double-encode the ASR body (Bifrost) nest the real ``{text, usage}`` object
+    as a JSON *string* inside the outer ``text``; the user must get the words, not the JSON."""
+
+    def test_double_encoded_body_unwraps_to_the_words(self):
+        import json
+
+        from speech.transcription.cloud import _extract_transcript_text
+        inner = json.dumps({"text": "So I just tried it, impressed.", "usage": {"type": "duration", "seconds": 14}})
+        assert _extract_transcript_text({"text": inner, "extra_fields": {}}) == "So I just tried it, impressed."
+        assert _extract_transcript_text(json.dumps({"text": json.dumps({"text": inner})})) == (
+            "So I just tried it, impressed.")
+
+    def test_dictated_json_without_a_text_field_stays_literal(self):
+        from speech.transcription.cloud import _extract_transcript_text
+        assert _extract_transcript_text('{"a":1}') == '{"a":1}'

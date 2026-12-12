@@ -74,6 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
+from hermes_cli.gateway_ld_library_path import durable_ld_library_path
 from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
@@ -2869,9 +2870,8 @@ def _ld_library_path_line(system: bool, target_home_dir: str | None = None) -> s
 
     The installed unit is the fallback source: the unit is regenerated and compared on every
     start/restart/status, and a shell without the export (ssh, cron, ``sudo`` strips ``LD_*``)
-    must not be able to "repair" the line away."""
-    raw = os.environ.get("LD_LIBRARY_PATH", "") or _installed_unit_ld_library_path(system)
-    components = [p for p in raw.split(":") if p]
+    must not be able to "repair" the line away; AppImage FUSE mount dirs are dropped from both."""
+    components = durable_ld_library_path(os.environ.get("LD_LIBRARY_PATH", ""), lambda: _installed_unit_ld_library_path(system))
     if target_home_dir is not None:
         components = [_remap_path_for_user(p, target_home_dir) for p in components]
     return _systemd_env_line("LD_LIBRARY_PATH", ":".join(components)) if components else ""

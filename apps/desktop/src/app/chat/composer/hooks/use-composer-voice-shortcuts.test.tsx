@@ -61,13 +61,17 @@ vi.mock('@/lib/tts-lease', () => ({
   syncTtsLease: vi.fn(async () => undefined)
 }))
 vi.mock('@/lib/wake-indicator', () => ({ clearWakeIndicator: vi.fn(), syncWakeIndicatorWithVoice: vi.fn() }))
-vi.mock('@/lib/voice-live', () => ({ toLiveHistory: vi.fn(() => []) }))
+vi.mock('@/lib/voice-live', () => ({
+  isLiveEngineMode: (mode: string) => ['gpt-live', 'grok-live', 'gemini-live'].includes(mode)
+}))
+vi.mock('./use-voice-live-prewarm', () => ({ chatLiveHistory: vi.fn(() => []) }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/store/voice-live', async () => {
   const { atom } = await import('nanostores')
 
   return {
     $voiceLiveStatus: atom(null),
+    engineStatusFor: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
     selectedVoiceChatMode: vi.fn(() => 'chained')
   }
@@ -101,7 +105,6 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     disabled,
     focusInput: vi.fn(),
     insertText: vi.fn(),
-    maxRecordingSeconds: 60,
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,

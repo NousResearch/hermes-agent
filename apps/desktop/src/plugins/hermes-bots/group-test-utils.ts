@@ -490,9 +490,21 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
     await import('@/components/ui/dropdown-menu')
   const icons = await import('@/lib/icons')
+  const combo = await import('@/lib/keybinds/combo')
+  const ime = await import('@/lib/ime')
+  const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
+  const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
+  const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
 
   return {
     Textarea,
+    haptic: () => undefined,
+    isEditableTarget: combo.isEditableTarget,
+    isImeComposing: ime.isImeComposing,
+    OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
+    DictationStrip: PortalDictationStrip,
+    useActiveComposerClaim,
+    useSurfaceDictation,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,

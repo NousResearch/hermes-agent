@@ -42,6 +42,7 @@ import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-req
 import {
   $botChatScopes,
   $sessionTiles,
+  frontMainIfSelected,
   runtimeSessionOwner,
   type SessionTile,
   storedSessionIdForRuntimeId
@@ -52,7 +53,7 @@ import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/
 import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
-import { appViewForPath, isOverlayView, sessionRoute } from '../../routes'
+import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
 
 import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
@@ -549,8 +550,19 @@ export function useDesktopIntegrations({
       // rejects reserved kinds and unsafe paths.
       const path = pathFromHermesDeepLink(payload.kind, payload.name || '', payload.params || {})
 
-      if (path) {
-        navigate(path)
+      if (!path) {
+        return
+      }
+
+      navigate(path)
+
+      // A link to the chat main already holds changes no route, so the navigate above leaves a
+      // tab parked in front of it (a Bot Chat, another chat) and the click looks dead. Front the
+      // main pane the way openSession does for a roster click (#125899).
+      const sessionId = routeSessionId(path)
+
+      if (sessionId) {
+        frontMainIfSelected(sessionId)
       }
     })
 

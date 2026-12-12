@@ -1324,6 +1324,64 @@ def test_windows_legs_are_planned_from_the_published_old_before_any_build(
     assert none["baseline"] == "none" and json.loads(none["windows"]) == {"include": []}
 
 
+def test_an_old_without_the_update_drain_plans_no_windows_leg(tmp_path, r2_server, https_origin, monkeypatch):
+    """v1.0.0-v1.0.2 cannot update in-app while its gateway runs (#168133), and the swap runs OLD's code:
+    the planner reads OLD's release tree and plans no leg, so no runner installs that OLD."""
+    from scripts.releases import stable
+
+    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
+    baseline = _local_baseline(https_origin.base)
+    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
+    trees = {}
+
+    def output(argv):
+        if argv[:2] == ["git", "ls-tree"]:
+            assert argv[-1] == stable.UPDATE_DRAIN_MODULE and argv[3] == baseline["commit"]
+            return trees[argv[3]]
+        return json.dumps({"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False})
+
+    monkeypatch.setattr(stable, "output", output)
+    summary = tmp_path / "summary.md"
+    env = {**_transitions_env(tmp_path, https_origin.base, "win32-bundle", url, digest),
+           "GITHUB_STEP_SUMMARY": str(summary)}
+    trees[baseline["commit"]] = ""
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "not-applicable" and json.loads(planned["windows"]) == {"include": []}
+    assert summary.read_text(encoding="utf-8") == (
+        f"Windows signed-package acceptance skipped: OLD {baseline['tag']} lacks the update drain (#168133); "
+        "v1.0.0-v1.0.2 cannot update in-app while its gateway runs\n")
+    (tmp_path / "output").unlink()
+    trees[baseline["commit"]] = stable.UPDATE_DRAIN_MODULE
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "published"
+    assert [row["arch"] for row in json.loads(planned["windows"])["include"]] == ["x64", "arm64"]
+
+
+def test_a_not_applicable_windows_arm_reads_as_skipped_never_as_a_pass():
+    """The gate excuses the skipped arm only on the planner's not-applicable output and only while
+    it really was skipped; and a skipped leg is no passed leg of the platform for auto-waive."""
+    from scripts.releases import waiver
+    from scripts.releases.stable import require_gate
+
+    required = ["windows-baseline", "windows-packaged", "windows-packaged-wait"]
+    skipped = {"windows-packaged": {"result": "skipped"}, "windows-packaged-wait": {"result": "skipped"}}
+    not_applicable = {"result": "success", "outputs": {"baseline": "not-applicable"}}
+    require_gate({**skipped, "windows-baseline": not_applicable}, required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match=r"windows-packaged=success \(expected skipped\)"):
+        require_gate({**skipped, "windows-baseline": not_applicable, "windows-packaged": {"result": "success"}},
+                     required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match="windows-packaged=skipped"):
+        require_gate({**skipped, "windows-baseline": {"result": "failure", "outputs": {"baseline": "not-applicable"}}},
+                     required, lanes=lane_set.NAMES)
+    leg = ("Windows signed-package acceptance ({arch}, windows-{arch}, v1.0.2, HermesBundled, {arch}, 395ef8d12c... "
+           "/ Windows packaged bundle (open-app-update)")
+    jobs = {leg.format(arch="x64"): "skipped", leg.format(arch="arm64"): "failure"}
+    assert waiver.emptied("windows-packaged", jobs) == ("windows",)
+    assert "windows-packaged" in waiver.auto_waive(jobs)[1]
+
+
 def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks(
         tmp_path, r2_server, https_origin, monkeypatch):
     from scripts.releases import stable

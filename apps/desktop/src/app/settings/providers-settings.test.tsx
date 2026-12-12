@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
+import { I18nProvider } from '@/i18n'
 import { $confirmRequest } from '@/store/confirm'
 import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
@@ -243,28 +244,75 @@ describe('ProvidersSettings', () => {
     }
   })
 
-  it('says an inherited login belongs to the default profile and signs in here instead of deleting it', async () => {
+  it('says an inherited login belongs to the default profile in the UI language and signs in here instead of deleting it', async () => {
     $settingsScopeOverride.set('beta')
-    const hint = 'Signed in through the default profile; disconnect it there.'
+    // The backend names the reason as English prose; the row must not show that string verbatim.
+    const backendHint =
+      'Signed in through the default profile; disconnect it there. `hermes -p <profile> auth add nous` gives this profile a login of its own.'
+    // `disconnectable` stays at the fixture's `true`: the row itself must refuse to delete the
+    // default profile's login, whatever a backend says.
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('nous', true, {
-          disconnect_hint: hint,
-          disconnectable: false,
+          disconnect_hint: backendHint,
           status: { inherited: true, logged_in: true }
         })
       ]
     })
 
     try {
-      await renderProvidersSettings()
+      await act(async () => {
+        render(
+          <I18nProvider configClient={null} initialLocale="zh">
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          </I18nProvider>
+        )
+      })
 
-      expect((await screen.findAllByText(hint)).length).toBeGreaterThan(0)
+      const localized =
+        'Nous Portal 的登录保存在默认配置文件中，请在那里断开连接。运行 `hermes -p <profile> auth add nous` 可为本配置文件单独登录。'
+      expect(await screen.findByText(localized)).toBeTruthy()
+      expect(screen.queryByText(backendHint)).toBeNull()
       // The default profile owns that login: no destructive action may be offered here.
-      expect(screen.queryByRole('button', { name: 'Remove Nous Portal' })).toBeNull()
+      expect(screen.queryByRole('button', { name: '移除 Nous Portal' })).toBeNull()
 
       fireEvent.click(screen.getByText('Nous Portal'))
       expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it("keeps the backend's own hint for an external-flow login that also reads as inherited", async () => {
+    // The backend's hint ladder names an external login before an inherited one, so this row's
+    // remedy is its CLI, not the default profile — the inherited copy must not replace it.
+    $settingsScopeOverride.set('beta')
+    const backendHint = "Managed by that provider's CLI; remove it there."
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('qwen-oauth', true, {
+          cli_command: 'hermes model',
+          disconnect_hint: backendHint,
+          disconnectable: false,
+          flow: 'external',
+          name: 'Qwen (via Qwen CLI)',
+          status: { inherited: true, logged_in: true }
+        })
+      ]
+    })
+
+    try {
+      await act(async () => {
+        render(
+          <I18nProvider configClient={null} initialLocale="zh">
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          </I18nProvider>
+        )
+      })
+
+      expect(await screen.findByText(backendHint)).toBeTruthy()
+      expect(screen.queryByText(/的登录保存在默认配置文件中/)).toBeNull()
+      expect(screen.queryByRole('button', { name: '移除 Qwen Code' })).toBeNull()
     } finally {
       $settingsScopeOverride.set(null)
     }

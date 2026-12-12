@@ -1340,6 +1340,8 @@ export const jaOverrides = {
       connectAnother: '別のプロバイダーを接続',
       otherProviders: 'その他のプロバイダー',
       removeConfirm: provider => `${provider} を削除しますか？`,
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトのプロファイル経由でログインしています。そこで切断してください。\`${command}\` を実行すると、このプロファイル専用のログインになります。`,
       removeKeyManaged: provider => `${provider} は API キーで設定されています。API Keys から削除してください。`,
       removedTitle: 'アカウントを削除しました',
       removedMessage: provider => `${provider} を削除しました。`,

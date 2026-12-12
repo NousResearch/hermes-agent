@@ -1421,6 +1421,8 @@ export const ruOverrides = {
       disconnectInTerminal: 'Отключить (выполнит команду удаления в терминале)',
       removeConfirm: provider => `Удалить ${provider}?`,
       removeExternalGeneric: provider => `${provider} управляется собственным CLI — удалите его там.`,
+      removeInherited: (provider, command) =>
+        `Вход в ${provider} выполнен через профиль по умолчанию — отключите его там. \`${command}\` даст этому профилю собственный вход.`,
       removeKeyManaged: provider => `${provider} настроен по API-ключу. Удалите его в разделе API-ключи.`,
       removeTerminalConfirm: (provider, command) =>
         `Отключить ${provider}? В терминале будет выполнена команда "${command}" для сброса учётных данных.`,

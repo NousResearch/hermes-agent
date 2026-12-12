@@ -372,7 +372,9 @@ describe('createMediaProtocolHandler', () => {
 
     expect(response.status).toBe(200)
     expect(fetchRemote).toHaveBeenCalledOnce()
-    expect((fetchRemote.mock.calls[0]?.[1] as Headers | undefined)?.get('authorization')).toBe('Bearer native-access-token')
+    expect((fetchRemote.mock.calls[0]?.[1] as Headers | undefined)?.get('authorization')).toBe(
+      'Bearer native-access-token'
+    )
     expect(fetchRemote.mock.calls[0]?.[2]).toBe('HEAD')
     expect(deps.fetchRemoteWithCookies).not.toHaveBeenCalled()
   })
@@ -444,8 +446,9 @@ describe('createMediaProtocolHandler', () => {
     const unregister = registerRemoteGatewayTickets(baseUrl, endpoint, { mint })
 
     try {
-      const fetchRemote = vi.fn(async (_url: string, _headers: Headers, method: 'GET' | 'HEAD') =>
-        new Response(method === 'HEAD' ? null : 'bytes', { status: method === 'HEAD' ? 200 : 206 })
+      const fetchRemote = vi.fn(
+        async (_url: string, _headers: Headers, method: 'GET' | 'HEAD') =>
+          new Response(method === 'HEAD' ? null : 'bytes', { status: method === 'HEAD' ? 200 : 206 })
       )
       const deps = dependencies({
         fetchRemote,
@@ -454,9 +457,7 @@ describe('createMediaProtocolHandler', () => {
       const handler = createMediaProtocolHandler(deps)
 
       const head = await handler(request('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4', {}, 'HEAD'))
-      const range = await handler(
-        request('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4', { Range: 'bytes=0-1023' })
-      )
+      const range = await handler(request('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4', { Range: 'bytes=0-1023' }))
 
       expect(head.status).toBe(200)
       expect(range.status).toBe(206)

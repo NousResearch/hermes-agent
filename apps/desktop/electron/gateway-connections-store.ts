@@ -459,7 +459,9 @@ function rebaseDisconnectedCloudMachines(
 ): CloudMachineLink[] {
   const baseKeys = new Set((base || []).map(disconnectedKey))
   const nextKeys = new Set((next || []).map(disconnectedKey))
-  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const kept = (disk || []).filter(
+    item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item)))
+  )
   const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
 
   return normalizeDisconnectedCloudMachines([...kept, ...added])

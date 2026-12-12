@@ -251,8 +251,10 @@ function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
   return unique
 }
 
-const number = (value: unknown, fallback = 0): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
-const optionalNumber = (value: unknown): null | number => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+const number = (value: unknown, fallback = 0): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback
+const optionalNumber = (value: unknown): null | number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null
 const optionalString = (value: unknown): null | string => (typeof value === 'string' ? value : null)
 const optionalTitleSource = (value: unknown): SessionInfo['title_source'] =>
   value === 'user' || value === 'llm' || value === 'derived' ? value : undefined

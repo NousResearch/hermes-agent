@@ -122,12 +122,18 @@ def test_inspection_of_partial_clone_never_fetches_bundle_commit(
 
 def test_offline_git_env_layers_guards_over_inherited_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HERMES_TEST_INHERITED", "kept")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "never")
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "1")
     monkeypatch.setenv("GIT_NO_LAZY_FETCH", "0")
 
     env = git_safety._offline_git_env()
 
     assert env["HERMES_TEST_INHERITED"] == "kept"
+    for key in ("PATH", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+        assert env[key] == os.environ[key]
     assert env["GIT_NO_LAZY_FETCH"] == "1"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["GIT_ALLOW_PROTOCOL"] == "none"

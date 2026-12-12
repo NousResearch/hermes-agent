@@ -176,12 +176,17 @@ def _offline_git_env() -> dict[str, str]:
     immediate error, and ``GIT_ALLOW_PROTOCOL`` set to no real protocol makes any transport
     (including an older git's lazy fetch) fail at once without connecting.
     """
-    return {
-        **os.environ,
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_ALLOW_PROTOCOL": "none",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
+    from terminal_backends.local import build_subprocess_env
+
+    return build_subprocess_env(
+        scrub_secrets=False,
+        inherit_profile_home=False,
+        extra={
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
 
 
 def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple[int, str]:

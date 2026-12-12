@@ -108,6 +108,15 @@ def _get_session_db() -> Optional[Any]:
 _META_PREFIX = "heartbeat:"
 _CLAIM_LOCK = threading.Lock()  # every driver of a session's heartbeat runs in its owning gateway process
 
+#: Revision row bumped by every heartbeat write, so the idle sweep can skip the prefix walk
+#: (#168783): reading one row instead of parsing every ``heartbeat:*`` row. The sweep ran every
+#: 5 s (``POLL_SECONDS``) and cost 2.99 % of an idle gateway's CPU.
+_HEARTBEAT_REVISION_KEY = "heartbeats_revision:v1"
+
+#: ``(id(db), revision, ids)`` -- keyed by the store, because a multiplexed gateway serves several
+#: profiles from this one module and each profile has its own ``state_meta``.
+_active_ids_memo: Optional[tuple[int, str, set[str]]] = None
+
 
 def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     db = _get_session_db() if session_id else None
@@ -130,6 +139,17 @@ def store_active_heartbeat_ids(db: Any) -> Optional[set[str]]:
     """Session IDs of ACTIVE ``heartbeat:*`` rows in *db*; None when a row cannot be parsed (unknown, so
     the caller keeps its full sweep). ``clear``/``pause`` keep their rows (status ``cleared``/``paused``),
     so key existence alone is not "active". Read errors propagate: "unavailable" is the caller's call."""
+    global _active_ids_memo
+    try:
+        raw_revision = db.state_meta.get(_HEARTBEAT_REVISION_KEY)
+        # A store with no revision row yet answers "" and caches: the first write bumps it, which
+        # invalidates the memo like any other move. A read that RAISED tells us nothing, so sweep.
+        revision: Optional[str] = "" if raw_revision is None else str(raw_revision)
+    except Exception:  # health: allow BLE001 -- an unreadable revision must never hide a heartbeat
+        revision = None
+    memo = _active_ids_memo
+    if revision is not None and memo is not None and memo[0] == id(db) and memo[1] == revision:
+        return set(memo[2])
     active: set[str] = set()
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
@@ -137,6 +157,8 @@ def store_active_heartbeat_ids(db: Any) -> Optional[set[str]]:
                 active.add(entry.key[len(_META_PREFIX):])
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None
+    if revision is not None:
+        _active_ids_memo = (id(db), revision, set(active))
     return active
 
 
@@ -155,6 +177,8 @@ def save_heartbeat(session_id: str, state: HeartbeatState) -> None:
         return
     try:
         db.state_meta.set(_META_PREFIX + session_id, state.to_json())
+        # One extra row write per heartbeat save; it is what lets the 5 s sweep skip the scan.
+        db.state_meta.set(_HEARTBEAT_REVISION_KEY, str(time.time_ns()))
     except Exception as exc:
         logger.debug("HeartbeatManager: set_meta failed: %s", exc)
 

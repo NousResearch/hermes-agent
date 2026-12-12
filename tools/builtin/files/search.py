@@ -22,6 +22,7 @@ import pm
 from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import (
     _IS_WINDOWS,
+    _bash_safe_path,
     _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
@@ -586,6 +587,18 @@ class Searcher:
         self.shell = shell
         self._rg_modified_capability: dict[str, Optional[str]] = {}
 
+    def _normalize_glob(self, pattern: str) -> str:
+        """Keep paired literal escapes on Windows, including inside a path glob."""
+        if not (_IS_WINDOWS and self.shell.host_fs):
+            return pattern
+        # * and ? cannot be literal Windows filename characters. A backslash
+        # before either starts a component, as does one before a class (\[ab]).
+        return re.sub(
+            r"\\\[[^\\/]*\\\]|\\\([^\\/]*\\\)|\\\{[^\\/]*\\\}|\\",
+            lambda match: "/" if match[0] == "\\" else match[0],
+            pattern,
+        )
+
     def search(self, pattern: str, path: str = ".", target: str = "content",
                file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,
                output_mode: str = "content", context: int = 0,
@@ -988,7 +1001,7 @@ class Searcher:
             return None
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
-        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
+        glob_expr = f" --glob {self.shell.quote(file_glob, translate_path=False)}" if file_glob else ""
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -1022,7 +1035,9 @@ class Searcher:
         if not rg_executable:
             return None
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
-        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
+        if file_glob:
+            file_glob = self._normalize_glob(file_glob)
+        glob_expr = f" --glob {self.shell.quote(file_glob, translate_path=False)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
@@ -1158,7 +1173,7 @@ class Searcher:
             return [], None
 
         escaped_path = self.shell.quote(path)
-        escaped_pattern = self.shell.quote(pattern)
+        escaped_pattern = self.shell.quote(pattern, translate_path=False)
         q_roots = [escaped_path]
         hidden_prune = self._hidden_prune_expr(q_roots)
         cmd = (
@@ -1203,8 +1218,7 @@ class Searcher:
         """Search for files by name (glob-like) across one or more roots: rg --files,
         else a bounded find. ``order``: "discovery" (fast, bounded) or "modified"
         (exact global newest-first; needs rg 14+ or GNU find)."""
-        search_pattern = pattern if (not pattern.startswith('**/') and '/' not in pattern) \
-            else pattern.split('/')[-1]
+        search_pattern = self._normalize_glob(pattern).rsplit("/", 1)[-1]
         roots = [path] if isinstance(path, str) else path
         if not roots:
             return SearchResult(error="File search requires at least one search root in 'path'.")
@@ -1268,7 +1282,7 @@ class Searcher:
         )
         base = (f"find -H {' '.join(q_roots)}{protected_prune}{hidden_prune} "
                 f"\\( -type f -o \\( -type d{root_exemptions} \\) \\) "
-                f"! -name '.*' -name {self.shell.quote(search_pattern)}")
+                f"! -name '.*' -name {self.shell.quote(search_pattern, translate_path=False)}")
         # find's stderr is not piped into sort/head, so ``find: '<dir>': Permission
         # denied`` lines reach the merged output without using up result rows.
         if order == "modified":
@@ -1341,7 +1355,7 @@ class Searcher:
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
-        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern)}"
+        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern, translate_path=False)}"
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
@@ -1409,6 +1423,8 @@ class Searcher:
     def _search_content(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int) -> SearchResult:
         """Content search: rg, else grep; attaches zero-match steering hints."""
+        if file_glob:
+            file_glob = self._normalize_glob(file_glob)
         used_rg = self.shell.has_command('rg')
         if used_rg:
             result = self._search_with_rg(pattern, path, file_glob, limit, offset, output_mode, context,
@@ -1478,7 +1494,7 @@ class Searcher:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
-            cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
+            cmd_parts.extend(["--glob", self.shell.quote(file_glob, translate_path=False)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
@@ -1534,7 +1550,7 @@ class Searcher:
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:
-            parts.extend(["--include", self.shell.quote(file_glob)])
+            parts.extend(["--include", self.shell.quote(file_glob, translate_path=False)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Shared by ordinary recursion and find -exec's pruned search.
@@ -1550,7 +1566,9 @@ class Searcher:
         # grep applies --exclude-dir='.*' to the command-line root too (GNU grep: to
         # every component of it), so a search rooted under a hidden dir such as
         # ~/.hermes returns nothing (#18473); find's -prune only sees descendants.
-        if protected_paths or self._root_under_hidden_dir(path):
+        # grep --include matches basenames only. Let find match Windows path globs.
+        path_glob = _IS_WINDOWS and self.shell.host_fs and file_glob and "/" in file_glob
+        if protected_paths or self._root_under_hidden_dir(path) or path_glob:
             return self._search_with_grep_pruned(
                 pattern, path, file_glob, limit, offset, output_mode, context, protected_paths)
         # -H forces filenames; -E matches rg regex behavior; --exclude-dir='.*'
@@ -1582,11 +1600,23 @@ class Searcher:
         # it ``find <link> -type f`` tests the link itself and hands grep nothing, so a
         # symlinked root answered a confident ``total_count: 0`` on every platform (#116270).
         find_parts = ["find", "-H", q_root]
+        path_glob = _IS_WINDOWS and self.shell.host_fs and file_glob and "/" in file_glob
+        if path_glob and "**" not in file_glob.split("/"):
+            # find -path lets * and ? consume slashes. A fixed-depth glob cannot.
+            find_parts.extend(["-maxdepth", str(file_glob.count("/") + 1)])
         if protected_paths:
             find_parts.extend([self._prune_expr(protected_paths), "-o"])
         find_parts.extend([self._hidden_prune_expr([q_root]), "-o", "-type f"])
-        if file_glob:
-            find_parts.extend(["-name", self.shell.quote(file_glob)])
+        if path_glob:
+            root, = _find_literal_path_expressions([_bash_safe_path(path or ".").rstrip("/")])
+            directory, name = file_glob.rsplit("/", 1)
+            # Match the basename separately so **/ also admits zero directories.
+            if directory.rsplit("/", 1)[-1] == "**":
+                find_parts.extend(["-name", self.shell.quote(name, translate_path=False)])
+                file_glob = directory
+            find_parts.extend(["-path", self.shell.quote(f"{root}/{file_glob}", translate_path=False)])
+        elif file_glob:
+            find_parts.extend(["-name", self.shell.quote(file_glob, translate_path=False)])
         # stderr stays attached (``_exec`` merges it into stdout): find's
         # ``Permission denied`` lines must reach the parser so an unreadable
         # subtree beside a readable match is reported, not silently dropped.

@@ -416,11 +416,13 @@ export function focusedReviewOrigin(): { cwd: null | string; target: string } {
 /** Open Review for a request: `requester` is the asking chat's composer target ('main' or
  *  'tile:<id>', e.g. the agent's focus_pane call), or null when no chat asked (the tour, the tree
  *  bringing the pane back), which means the focused chat. A pane pinned to a tile keeps its pin
- *  unless that tile is the one asking, so another chat's agent never swaps the diff on screen. */
+ *  unless that tile is the one asking, so another chat's agent never swaps the diff on screen. A
+ *  pin to a tile that has since closed is no pin: its composer is gone, so Review follows the
+ *  asking (or focused) chat instead of shipping to nothing. */
 export function openReviewFor(requester: null | string): void {
   const pinnedCwd = $reviewScopeCwd.get()
 
-  if (pinnedCwd && requester !== $reviewScopeTarget.get()) {
+  if (pinnedCwd && requester !== $reviewScopeTarget.get() && pinStillOpen($reviewScopeTarget.get())) {
     openReview(pinnedCwd, $reviewScopeTarget.get())
 
     return
@@ -429,6 +431,13 @@ export function openReviewFor(requester: null | string): void {
   const origin = requester ? reviewOriginForTarget(requester) : focusedReviewOrigin()
 
   openReview(origin.cwd, origin.target)
+}
+
+/** The pane's chat is still open: the main chat always is; a tile only while it has a tile. */
+function pinStillOpen(target: string): boolean {
+  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
+
+  return !tile || $sessionTiles.get().some(candidate => candidate.storedSessionId === tile)
 }
 
 /** A named chat's repo and composer: a tile with a known folder, else the main chat (the same

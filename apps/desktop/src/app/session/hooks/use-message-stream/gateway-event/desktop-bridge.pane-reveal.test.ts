@@ -63,4 +63,17 @@ describe('focus_pane review from a split tile', () => {
     expect($reviewScopeCwd.get()).toBe('/repo-b')
     expect($reviewScopeTarget.get()).toBe('tile:chat-b')
   })
+
+  // Closing the pinned tile drops its composer: the next request must not keep Review on that
+  // closed chat's repo, where "Ask the agent to open PR" would post to nothing.
+  it('drops a pin to a tile that has closed and opens Review for the asking chat', () => {
+    openReview('/repo-b', 'tile:chat-b')
+    $sessionTiles.set([])
+    $layoutTree.set(group(['workspace'], { id: 'g-main' }))
+
+    reveal('rt-a', true)
+
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewScopeTarget.get()).toBe('main')
+  })
 })

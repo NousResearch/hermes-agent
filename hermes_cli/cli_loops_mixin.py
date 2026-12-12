@@ -874,7 +874,10 @@ class CLILoopsMixin:
             pass
         if getattr(self, "_last_turn_interrupted", False):
             if not mgr.is_active():
-                return  # already paused on the user: an interrupted reply is no blocker check
+                # Already paused on the user: an interrupted reply is no blocker check, and an
+                # interrupted verify turn is a failed one (the next check is scheduled).
+                _print_decision_message(mgr.abandon_blocker_verify())
+                return
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
             except Exception as exc:
@@ -886,10 +889,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
-        if getattr(self, "_last_turn_failed", False):
-            return
-        last_response = self._last_assistant_response_text()
+        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
+            if not mgr.is_active():
+                _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
         _active_deleg = 0
         try:

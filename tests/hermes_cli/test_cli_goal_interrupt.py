@@ -120,3 +120,27 @@ class TestHealthyTurnStillRuns:
 
         assert cli._pending_input.empty()
         assert mgr.state.status == "done"
+
+
+class TestBlockerVerifyTurnEnds:
+
+    @pytest.mark.parametrize("ending", ["interrupted", "failed", "empty"])
+    def test_a_verify_turn_that_does_not_report_is_a_failed_check_and_rearms(self, hermes_home, ending):
+        """The CLI skips judging an interrupted, failed or empty turn; for a queued blocker verify turn
+        that must still settle the check (one failed check, next one scheduled), not leave it pending."""
+        sid = f"sid-verify-{uuid.uuid4().hex}"
+        cli, mgr = _make_cli_with_goal(sid)
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in", False, None, False)):
+            mgr.evaluate_after_turn("Please sign in.")
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True
+        cli._last_turn_interrupted = ending == "interrupted"
+        cli._last_turn_failed = ending == "failed"
+        cli.conversation_history = [{"role": "assistant", "content": "" if ending == "empty" else "partial"}]
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            cli._maybe_continue_goal_after_turn()
+        judge.assert_not_called()
+        from hermes_cli.goals import GoalManager
+        state = GoalManager(session_id=sid).state
+        assert not state.blocker_verify_pending and state.blocker_checks == 1
+        assert state.next_blocker_check_at > 0 and state.paused_reason.startswith("waiting on you: ")

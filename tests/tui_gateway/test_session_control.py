@@ -231,6 +231,21 @@ class TestStructuredRead:
         assert _control(server, sid)["revision"] != before["revision"]
 
 class TestDispatcherBackedMutations:
+    def test_a_goal_waiting_on_the_user_reads_with_a_verdict_every_desktop_accepts(self, server, session):
+        """Desktop's snapshot parser rejects an unknown ``last_verdict`` and with it the whole update; a
+        needs-user pause goes out as a block, its waiting-on-you state in ``paused_reason``."""
+        from hermes_cli.goals import GoalManager
+
+        sid, key, _ = session
+        mgr = GoalManager(key)
+        mgr.set("drive the chat apps over VNC")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in over VNC", False, None, False)):
+            mgr.evaluate_after_turn("Please sign in over VNC first.")
+
+        goal = _control(server, sid)["goal"]
+        assert goal["last_verdict"] in {"blocked", "continue", "done", "skipped", "wait"}  # Desktop's GOAL_VERDICTS
+        assert goal["status"] == "paused" and goal["paused_reason"].startswith("waiting on you: ")
+
     def test_goal_pause_resume_clear_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session
         _save_goal(key, status="active", turns_used=8)

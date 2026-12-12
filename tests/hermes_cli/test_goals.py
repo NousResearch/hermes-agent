@@ -1004,6 +1004,66 @@ class TestBlockedVerdict:
         line = GoalManager(session_id="held-sid").status_line()
         assert "/goal resume to continue" in line and "waiting on you" not in line
 
+    def test_a_verify_turn_that_never_reports_is_a_failed_check_and_the_next_is_scheduled(self, hermes_home):
+        """A failed or interrupted verify turn (or one a restart lost) must not wedge the checks: the
+        surface's abandon, or the turn's deadline passing, counts one failed check and re-arms the next."""
+        from hermes_cli.goals.manager import GoalManager
+
+        mgr = self._paused_on_user("lost-verify-sid")
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True
+        mgr.abandon_blocker_verify()                     # the CLI saw the verify turn fail
+        mgr = GoalManager(session_id="lost-verify-sid")
+        assert mgr.state.blocker_checks == 1 and not mgr.state.blocker_verify_pending
+        assert mgr.state.next_blocker_check_at > 0 and mgr.awaiting_user()
+
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True
+        mgr = GoalManager(session_id="lost-verify-sid")  # restart: the verify turn never reported
+        mgr.state.next_blocker_check_at = 1.0           # ... and its deadline passed
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            missed = mgr.start_blocker_verify()
+        judge.assert_not_called()
+        assert missed["should_continue"] is False
+        mgr = GoalManager(session_id="lost-verify-sid")
+        assert mgr.state.blocker_checks == 2 and mgr.state.next_blocker_check_at > time.time()
+
+    def test_a_cleared_verify_turn_on_the_last_turn_of_budget_does_not_overrun_it(self, hermes_home):
+        from hermes_cli.goals.manager import GoalManager
+
+        mgr = GoalManager(session_id="budget-verify-sid")
+        mgr.set("drive the three chat apps over VNC", max_turns=2)
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in", False, None, False)):
+            mgr.evaluate_after_turn("Please sign in over VNC.")
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True       # turn 2 of 2
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "signed in", False, None, False)):
+            decision = mgr.evaluate_after_turn("I checked: the sign-in succeeds.", count_reply_misses=False)
+        assert decision["should_continue"] is False and not decision["continuation_prompt"]
+        assert mgr.state.status == "paused" and mgr.state.turns_used == 2
+
+    @pytest.mark.parametrize("other_writer", ["pause", "clear", "replace"])
+    def test_a_blocker_check_never_overwrites_a_goal_changed_while_it_ran(self, hermes_home, other_writer):
+        """Another viewer pausing, clearing or replacing the goal while the check's judge waits wins: the
+        stale result is not saved and no continuation is queued."""
+        from hermes_cli.goals.manager import GoalManager, load_goal
+
+        mgr = self._paused_on_user("stale-check-sid")
+
+        def judge_while_another_viewer_acts(*_a, **_k):
+            other = GoalManager(session_id="stale-check-sid")
+            {"pause": lambda: other.pause(reason="user-paused"), "clear": other.clear,
+             "replace": lambda: other.set("a different goal")}[other_writer]()
+            return ("done", "signed in", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge_while_another_viewer_acts):
+            decision = mgr.evaluate_after_turn("I signed in.")
+        assert decision["should_continue"] is False and not decision["continuation_prompt"]
+        stored = load_goal("stale-check-sid")
+        expected = {"pause": ("paused", "user-paused"), "clear": ("cleared", stored.goal),
+                    "replace": ("active", "a different goal")}[other_writer]
+        assert (stored.status, stored.paused_reason if other_writer == "pause" else stored.goal) == expected
+
     def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):
         """A judge pause holds until /goal resume (a later user message never re-judges a paused
         goal), so the persistent status line must name the command — ahead of the judge's reason,

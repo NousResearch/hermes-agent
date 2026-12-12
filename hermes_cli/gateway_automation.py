@@ -153,6 +153,10 @@ class GatewayGoalManager(_Remote):
         decision = self._rpc("start_blocker_verify")
         return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
+    def abandon_blocker_verify(self):
+        decision = self._rpc("abandon_blocker_verify")
+        return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
+
     def is_waiting(self):
         """Barrier check (and lazy clear) where the barrier lives: the pid / process session is the
         gateway's. A state with no barrier answers locally, so the idle poll costs no round trip."""

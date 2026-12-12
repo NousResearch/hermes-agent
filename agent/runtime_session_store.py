@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from hermes_dir_acl import make_user_dir
+from persistence.core.errors import StoreContention
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,21 @@ class WorkerRPCRefused(WorkerPersistenceError):
 
 class WorkerOwnerUnavailable(WorkerPersistenceError):
     """Gateway discovery failed before a worker RPC request was sent."""
+
+
+class WorkerStoreContention(StoreContention, WorkerPersistenceError):
+    """The owner answered, but its store was locked behind another writer; wait and re-probe.
+
+    Multiple-inherited exactly like ``StoreReplaced``: a ``WorkerPersistenceError`` for every
+    worker-side catch, and a :class:`persistence.core.errors.StoreContention` so the shared
+    classifiers defer instead of killing the turn — ``storage_errors.is_lock_contention`` matches
+    it by type (the turn-lease refresher's "hit a SQLite lock; will retry" branch), and
+    ``acquire_turn_lease_waiting`` waits out an admission behind it. The outcome is known (the
+    owner refused before committing) and the journal's pending entry is still exactly what must
+    land, so the store re-probes this failure like ``WorkerRPCRefused`` instead of latching it
+    (run 1031: the flattened ``storage_unavailable`` latched sticky here and hard-interrupted
+    live turns during a transient compression commit).
+    """
 
 
 class WorkerReceiptTimeout(TimeoutError):
@@ -247,7 +263,15 @@ class WorkerRPC:
                 self._drop()
                 raise
             if 'error' in response:
-                raise WorkerPersistenceError(response['error'].get('message', 'persistence_failed'))
+                error = response['error']
+                message = error.get('message', 'persistence_failed')
+                # The storage catch-all answers every storage failure with 5001
+                # 'storage_unavailable'; a busy writer's refusal carries the distinct
+                # data.reason 'storage_contention' so this store re-probes it (the owner is
+                # alive and nothing was committed) instead of latching a dead-store failure.
+                if (error.get('data') or {}).get('reason') == 'storage_contention':
+                    raise WorkerStoreContention(message)
+                raise WorkerPersistenceError(message)
             if method in ('worker.register', 'worker.adopt') and params.get('pid') == os.getpid():
                 global _worker_process
                 _worker_process = True
@@ -270,7 +294,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     One class is not sticky: a refusal raised before the request left the process
     (``WorkerRPCRefused``) never reached the owner, so the next call from a thread that can
     run the RPC re-probes the pending entry instead of the refusal killing the worker for the
-    rest of the turn (#139029).
+    rest of the turn (#139029). Neither is a busy-writer refusal (``WorkerStoreContention``):
+    the owner is alive, committed nothing, and the same entry can be re-probed once the writer
+    moves on — latching it killed live turns behind a transient compression commit (run 1031).
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
@@ -366,9 +392,16 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             raise WorkerPersistenceError('permission_denied')
 
     def _record_failure(self, exc):
-        """Remember why writes stopped and whether a later call may re-probe (exc or its message)."""
+        """Remember why writes stopped and whether a later call may re-probe (exc or its message).
+
+        Retryable: a refusal that never left this process (``WorkerRPCRefused``, #139029) and a
+        busy-writer refusal the owner answered (``is_lock_contention``, run 1031). Both leave the
+        journal's pending entry exactly as the next thing that must land, with a known
+        not-committed outcome, so a later call re-probes it instead of carrying the failure.
+        """
         self.failure = str(exc)
-        self._failure_retryable = isinstance(exc, WorkerRPCRefused)
+        from storage_errors import is_lock_contention
+        self._failure_retryable = isinstance(exc, WorkerRPCRefused) or is_lock_contention(exc)
 
     def _raise_if_failed(self):
         """Stop every later write on a failure, except one the store can re-derive (see class doc).

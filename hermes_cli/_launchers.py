@@ -15,6 +15,7 @@ from contextlib import suppress
 import json
 import os
 import shlex
+import stat
 import sys
 from pathlib import Path
 
@@ -677,9 +678,13 @@ def _mint_shell_launcher(name: str, out_dir: Path, python_exe: Path, script: str
 
 def _owns_launcher(target: Path, root: Path) -> bool:
     """Recognize our old source/venv launchers, never a mere mention in a comment."""
-    if target.is_symlink():
-        return target.resolve().is_relative_to(root)
     try:
+        # A system wrapper can dispatch to this install without being ours to replace.
+        info = target.lstat()
+        if hasattr(os, "geteuid") and os.geteuid() not in (0, info.st_uid):
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            return target.resolve().is_relative_to(root)
         tokens = shlex.split(target.read_text(encoding="utf-8-sig"), comments=True)
     except (OSError, UnicodeError, ValueError):
         return False

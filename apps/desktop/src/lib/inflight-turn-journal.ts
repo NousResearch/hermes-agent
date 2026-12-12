@@ -4,10 +4,7 @@ import {
   chatMessageText,
   normalizeWs as normalizedText
 } from '@/lib/chat-messages'
-import {
-  withoutCoveredAssistantPrefix,
-  withoutPageTruncatedCoveredPrefix
-} from '@/lib/chat-messages/coverage'
+import { withoutCoveredAssistantPrefix, withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { scheduleStreamWork } from '@/lib/stream-work-clock'
 
@@ -260,8 +257,7 @@ function isValidSnapshotPart(part: unknown): boolean {
 
   if (candidate.type === 'text' || candidate.type === 'reasoning') {
     return (
-      typeof candidate.text === 'string' &&
-      (candidate.parentId === undefined || typeof candidate.parentId === 'string')
+      typeof candidate.text === 'string' && (candidate.parentId === undefined || typeof candidate.parentId === 'string')
     )
   }
 
@@ -439,9 +435,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
 
   if (part.type === 'tool-call') {
     const completedAt =
-      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
-        ? { completedAt: part.completedAt }
-        : {}
+      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt) ? { completedAt: part.completedAt } : {}
 
     // Tool payloads can contain multi-megabyte command output. Recovery only
     // needs invocation identity, timing, and failure state; args/results are
@@ -944,11 +938,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
 
   const projectionIndex = baseMessages.findLastIndex(
     (message, index) =>
-      index >= start &&
-      index < end &&
-      message.role === 'assistant' &&
-      !message.interim &&
-      isLiveProjectionRow(message)
+      index >= start && index < end && message.role === 'assistant' && !message.interim && isLiveProjectionRow(message)
   )
 
   if (projectionIndex < 0) {
@@ -959,11 +949,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
     return {
       applied: true,
       caughtUp: false,
-      messages: [
-        ...baseMessages.slice(0, end),
-        ...withoutBaseIds(remainder, baseMessages),
-        ...baseMessages.slice(end)
-      ],
+      messages: [...baseMessages.slice(0, end), ...withoutBaseIds(remainder, baseMessages), ...baseMessages.slice(end)],
       // Only a running turn keeps a stream target; recovered metadata retains
       // the journal independently until durable completion is observed.
       streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
@@ -1093,7 +1079,12 @@ function isNewerUncoveredTool(
   const ownTime = partOwnTimestamp(part) ?? messageTime
   const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
 
-  return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
+  return (
+    !alreadyCommitted &&
+    newestCommittedTimestamp !== undefined &&
+    ownTime !== undefined &&
+    ownTime >= newestCommittedTimestamp
+  )
 }
 
 function isPartStale(
@@ -1279,7 +1270,9 @@ function mergePageTruncatedTurn(
   const turnAssistants =
     lastPromptIndex < 0
       ? committedAssistants
-      : baseMessages.slice(lastPromptIndex + 1).filter(message => message.role === 'assistant' && isCommittedRow(message))
+      : baseMessages
+          .slice(lastPromptIndex + 1)
+          .filter(message => message.role === 'assistant' && isCommittedRow(message))
 
   if (hasCompletedCommittedReply(turnAssistants)) {
     return { ...noop, caughtUp: true }
@@ -1334,7 +1327,12 @@ function mergeUnmatchedTail(
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
-  options: { keepPending?: boolean; promptPredatesPage?: boolean; sameActiveTurn?: boolean; turnStartedAt?: null | number } = {}
+  options: {
+    keepPending?: boolean
+    promptPredatesPage?: boolean
+    sameActiveTurn?: boolean
+    turnStartedAt?: null | number
+  } = {}
 ): InFlightRecoveryResult {
   const noop: InFlightRecoveryResult = {
     applied: false,
@@ -1598,7 +1596,10 @@ export function journalFallbackAnchors(
   const tailAssistants = tail.slice(tailUserIndex + 1)
   const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
 
-  if (!hasCommittedPromptRow(baseMessages) && withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null) {
+  if (
+    !hasCommittedPromptRow(baseMessages) &&
+    withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null
+  ) {
     return empty
   }
 

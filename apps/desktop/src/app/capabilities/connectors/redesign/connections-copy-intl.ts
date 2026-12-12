@@ -101,7 +101,8 @@ export const ja: ConnectionsCopy = {
     close: '閉じる',
     findCategory: 'カテゴリを検索',
     noResultsBody: 'このフィルターに一致するものはありません。クリアするとすべてのアプリが表示されます。',
-    noResultsQuery: query => `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
+    noResultsQuery: query =>
+      `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
     noResultsTitle: '一致する接続がありません',
     resultCount: count => `${count} 件の接続`,
     searchCategory: name => `${name} を検索`,
@@ -123,7 +124,8 @@ export const ja: ConnectionsCopy = {
     account: name => `${name} アカウント`,
     chooseMainModel: 'メインモデルを選ぶ',
     descriptions: { chatgpt: 'ChatGPT Plus または Pro プランのモデルを使えます' },
-    disconnectBody: name => `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
+    disconnectBody: name =>
+      `このマシンでこのエージェントに保存された ${name} アカウントをすべてサインアウトし、そのモデルはモデルピッカーから外れます。このエージェントの ${name} ログインを共有するエージェントも使えなくなります。いつでも再接続できます。`,
     models: 'モデル',
     modelsBody: name => `${name} のモデルはモデルピッカーにあります。チャットごとに選ぶか、メインモデルに設定できます。`
   },
@@ -146,9 +148,11 @@ export const ja: ConnectionsCopy = {
     accounts: 'アカウント',
     addAnAccount: '＋ アカウントを追加',
     addAnotherAccount: '＋ 別のアカウントを追加',
-    availableLocalSubtitle: 'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
+    availableLocalSubtitle:
+      'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
     availableLocalTitle: 'このエージェントで利用可能',
-    availableSubtitle: 'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
+    availableSubtitle:
+      'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
     availableToAgents: 'エージェントで利用可能',
     cancelConnection: '接続をキャンセル',
     changeAfterConnect: '接続後に変更できます。',
@@ -162,8 +166,7 @@ export const ja: ConnectionsCopy = {
       write: '作成と編集'
     },
     finishSignIn: 'サインインを完了',
-    finishSignInBody: app =>
-      `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
+    finishSignInBody: app => `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
     notConnected: '未接続',
     permissionsTooltip: app =>
       `${app} が各ツールを読み取り・書き込み・破壊的のどれにするかを決めます。オンにするものはあなたが選びます。`,
@@ -262,7 +265,6 @@ export const ja: ConnectionsCopy = {
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
   }
 }
-
 
 export const zh: ConnectionsCopy = {
   badges: { destructive: '破坏性', off: '已关闭', read: '读取', write: '写入' },
@@ -387,7 +389,8 @@ export const zh: ConnectionsCopy = {
     account: name => `${name} 账号`,
     chooseMainModel: '选择主模型',
     descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
-    disconnectBody: name => `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
+    disconnectBody: name =>
+      `这会在此机器上登出此智能体保存的所有 ${name} 账户，其模型将从模型选择器中移除。共享此智能体 ${name} 登录的其他智能体也会失去它。你可以随时重新连接。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型选择器中。可为任意对话选择，或设为主模型。`
   },
@@ -428,8 +431,7 @@ export const zh: ConnectionsCopy = {
     finishSignIn: '完成登录',
     finishSignInBody: app => `在浏览器中的 ${app} 页面批准访问，然后回到这里。`,
     notConnected: '未连接',
-    permissionsTooltip: app =>
-      `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
+    permissionsTooltip: app => `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
     previewAll: count => `预览全部 ${count} 个`,
     removeAccountBody: app => `智能体将无法再使用此 ${app} 账户。其他账户仍保持连接。`,
     removeAccountTitle: alias => `移除“${alias}”？`,
@@ -509,8 +511,7 @@ export const zh: ConnectionsCopy = {
     noResultsTitle: '没有匹配的工具',
     off: '已关闭',
     on: '已开启',
-    pageSummary: (on, total, app) =>
-      `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
+    pageSummary: (on, total, app) => `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '权限',
     searchAppTools: app => `搜索 ${app} 工具`,
@@ -524,7 +525,6 @@ export const zh: ConnectionsCopy = {
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
   }
 }
-
 
 export const zhHant: ConnectionsCopy = {
   badges: { destructive: '破壞性', off: '已關閉', read: '讀取', write: '寫入' },
@@ -649,7 +649,8 @@ export const zhHant: ConnectionsCopy = {
     account: name => `${name} 帳號`,
     chooseMainModel: '選擇主要模型',
     descriptions: { chatgpt: '使用你的 ChatGPT Plus 或 Pro 方案中的模型' },
-    disconnectBody: name => `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
+    disconnectBody: name =>
+      `這會在此機器上登出此代理儲存的所有 ${name} 帳戶，其模型將從模型選擇器中移除。共用此代理 ${name} 登入的其他代理也會失去它。你可以隨時重新連線。`,
     models: '模型',
     modelsBody: name => `${name} 模型已在模型選擇器中。可為任何對話選擇，或設為主要模型。`
   },
@@ -690,8 +691,7 @@ export const zhHant: ConnectionsCopy = {
     finishSignIn: '完成登入',
     finishSignInBody: app => `在瀏覽器中的 ${app} 頁面核准存取，然後回到這裡。`,
     notConnected: '未連線',
-    permissionsTooltip: app =>
-      `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
+    permissionsTooltip: app => `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
     previewAll: count => `預覽全部 ${count} 個`,
     removeAccountBody: app => `智慧代理將無法再使用此 ${app} 帳戶。其他帳戶仍保持連線。`,
     removeAccountTitle: alias => `移除「${alias}」？`,
@@ -771,8 +771,7 @@ export const zhHant: ConnectionsCopy = {
     noResultsTitle: '沒有符合的工具',
     off: '已關閉',
     on: '已開啟',
-    pageSummary: (on, total, app) =>
-      `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
+    pageSummary: (on, total, app) => `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '權限',
     searchAppTools: app => `搜尋 ${app} 工具`,
@@ -786,7 +785,6 @@ export const zhHant: ConnectionsCopy = {
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
   }
 }
-
 
 function ruPlural(count: number, one: string, few: string, many: string): string {
   const mod10 = count % 10
@@ -802,7 +800,6 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 
   return many
 }
-
 
 export const ru: ConnectionsCopy = {
   badges: { destructive: 'Разрушительное', off: 'Выключено', read: 'Чтение', write: 'Запись' },
@@ -824,8 +821,7 @@ export const ru: ConnectionsCopy = {
     refreshTools: 'Обновить список инструментов',
     remove: 'Удалить',
     rename: 'Переименовать',
-    toolsOff: count =>
-      `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
+    toolsOff: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
     toolsOn: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} включено`,
     toolsSomeOn: (on, total) => `${on} из ${total} инструментов включено`,
     waiting: 'Ожидание входа'
@@ -906,14 +902,12 @@ export const ru: ConnectionsCopy = {
     close: 'Закрыть',
     findCategory: 'Найти категорию',
     noResultsBody: 'Ничего не соответствует этим фильтрам. Очистите их, чтобы увидеть все приложения.',
-    noResultsQuery: query =>
-      `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
+    noResultsQuery: query => `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
     noResultsTitle: 'Нет подходящих подключений',
     resultCount: count => `${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     searchCategory: name => `Поиск ${name}`,
     selectedCount: count => `Выбрано: ${count}`,
-    showConnections: count =>
-      `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
+    showConnections: count => `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     status: 'Статус',
     statusAny: 'Все',
     statusChipLabel: 'Статус',
@@ -930,7 +924,8 @@ export const ru: ConnectionsCopy = {
     account: name => `Аккаунт ${name}`,
     chooseMainModel: 'Выбрать основную модель',
     descriptions: { chatgpt: 'Модели из вашего плана ChatGPT Plus или Pro' },
-    disconnectBody: name => `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
+    disconnectBody: name =>
+      `Это выполнит выход из всех аккаунтов ${name}, сохранённых для этого агента на этой машине, и их модели пропадут из выбора модели. Агенты, которые используют вход ${name} этого агента, тоже его потеряют. Подключиться снова можно в любой момент.`,
     models: 'Модели',
     modelsBody: name => `Модели ${name} есть в выборе модели. Выберите одну для любого чата или сделайте основной.`
   },
@@ -953,9 +948,11 @@ export const ru: ConnectionsCopy = {
     accounts: 'Аккаунты',
     addAnAccount: '+ Добавить аккаунт',
     addAnotherAccount: '+ Добавить другой аккаунт',
-    availableLocalSubtitle: 'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
+    availableLocalSubtitle:
+      'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
     availableLocalTitle: 'Доступно этому агенту',
-    availableSubtitle: 'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
+    availableSubtitle:
+      'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
     availableToAgents: 'Доступно агентам',
     cancelConnection: 'Отменить подключение',
     changeAfterConnect: 'Их можно изменить после подключения.',
@@ -1024,8 +1021,10 @@ export const ru: ConnectionsCopy = {
     disconnected: name => `${name} отключено.`,
     removed: name => `${name} удалено.`,
     renamed: name => `Переименовано в ${name}.`,
-    toolsOff: count => `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
-    toolsOn: count => `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
+    toolsOff: count =>
+      `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
+    toolsOn: count =>
+      `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
   },
   toolFilters: {
     all: 'Все',
@@ -1059,8 +1058,7 @@ export const ru: ConnectionsCopy = {
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
     searchPlaceholder: 'Поиск инструментов',
-    showTools: count =>
-      `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
+    showTools: count => `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
     subtitle: name => `Выберите, что может делать ${name}.`,
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
@@ -1069,7 +1067,6 @@ export const ru: ConnectionsCopy = {
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
   }
 }
-
 
 export const ar: ConnectionsCopy = {
   badges: { destructive: 'تدميرية', off: 'متوقفة', read: 'قراءة', write: 'كتابة' },
@@ -1194,7 +1191,8 @@ export const ar: ConnectionsCopy = {
     account: name => `حساب ${name}`,
     chooseMainModel: 'اختيار النموذج الرئيسي',
     descriptions: { chatgpt: 'استخدم النماذج المتاحة في خطة ChatGPT Plus أو Pro لديك' },
-    disconnectBody: name => `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
+    disconnectBody: name =>
+      `سيؤدي هذا إلى تسجيل الخروج من كل حسابات ${name} المحفوظة لهذا الوكيل على هذا الجهاز، وستُزال نماذجها من منتقي النماذج. الوكلاء الذين يشاركون تسجيل دخول ${name} لهذا الوكيل سيفقدونه أيضًا. يمكنك الاتصال مجددًا في أي وقت.`,
     models: 'النماذج',
     modelsBody: name => `نماذج ${name} متاحة في منتقي النماذج. اختر واحدًا لأي محادثة أو اجعله نموذجك الرئيسي.`
   },
@@ -1235,11 +1233,9 @@ export const ar: ConnectionsCopy = {
     finishSignIn: 'إكمال تسجيل الدخول',
     finishSignInBody: app => `وافق على الوصول في صفحة ${app} في متصفحك، ثم عد إلى هنا.`,
     notConnected: 'غير متصل',
-    permissionsTooltip: app =>
-      `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
+    permissionsTooltip: app => `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
     previewAll: count => `معاينة الكل (${count})`,
-    removeAccountBody: app =>
-      `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
+    removeAccountBody: app => `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
     removeAccountTitle: alias => `إزالة «${alias}»؟`,
     removeFailed: alias => `تعذّرت إزالة «${alias}». تحقق من اتصالك و`,
     removedSuccess: alias => `تمت إزالة «${alias}» بنجاح`,
@@ -1317,8 +1313,7 @@ export const ar: ConnectionsCopy = {
     noResultsTitle: 'لا أدوات مطابقة',
     off: 'متوقفة',
     on: 'مفعّلة',
-    pageSummary: (on, total, app) =>
-      `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
+    pageSummary: (on, total, app) => `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
     pageTitle: app => `أدوات ${app}`,
     permissionChipLabel: 'الإذن',
     searchAppTools: app => `ابحث في أدوات ${app}`,
@@ -1332,4 +1327,3 @@ export const ar: ConnectionsCopy = {
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }
 }
-

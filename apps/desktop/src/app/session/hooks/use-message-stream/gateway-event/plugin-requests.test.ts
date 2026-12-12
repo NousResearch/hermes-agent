@@ -158,7 +158,7 @@ describe('plugin.request routing', () => {
     disposers.forEach(dispose => dispose())
   })
 
-  it("acts for the chat of the gateway the window switched to, the one its REST calls go to", async () => {
+  it('acts for the chat of the gateway the window switched to, the one its REST calls go to', async () => {
     const disposers: (() => void)[] = []
     const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
     pen.onRequest('canvas.run', request => (request.windowServesProfile ? 'acted' : request.decline()))

@@ -11,8 +11,18 @@ import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isLiveEngineMode, LIVE_ENGINE_MODES, type LiveEngineMode, type VoiceChatMode } from '@/lib/voice-live'
 import { notifyError } from '@/store/notifications'
+import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
-import { $voiceLiveStatus, configuredVoiceChatMode, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
+import {
+  $voiceLiveStatus,
+  configuredVoiceChatMode,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode,
+  setVoiceChatMode
+} from '@/store/voice-live'
+
+// GPT-Live runs on the ChatGPT subscription through this sign-in, or on an OpenAI API key.
+const CHATGPT_SIGN_IN_PROVIDER = 'openai-codex'
 
 type ComposerCopy = Translations['composer']
 
@@ -44,6 +54,17 @@ const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; 
   })
 }
 
+/** Start the ChatGPT sign-in; once its flow closes, re-read readiness so GPT-Live enables. */
+function signInForGptLive(): void {
+  startManualProviderOAuth(CHATGPT_SIGN_IN_PROVIDER)
+  const stop = $desktopOnboarding.listen(state => {
+    if (!state.requested) {
+      stop()
+      void refreshVoiceLiveStatus().catch(() => undefined)
+    }
+  })
+}
+
 export function engineShortName(c: ComposerCopy, mode: Exclude<VoiceChatMode, 'auto'>): string {
   return isLiveEngineMode(mode) ? ENGINE_COPY[mode](c).short : c.voiceEngineChainedShort
 }
@@ -60,7 +81,8 @@ function isVoiceChatMode(value: string): value is VoiceChatMode {
  * Radio rows, not a toggle: the user is choosing between named things and the
  * checked row tells them which one the next press starts; the Auto row names
  * the engine it resolves to. A live row without its key is disabled, with a
- * Settings row naming the missing keys. Rendered inside whichever menu the
+ * Settings row naming the missing keys (GPT-Live's row starts the ChatGPT
+ * sign-in instead). Rendered inside whichever menu the
  * layout has room for (the folded voice menu, or the chevron on the start
  * button), so the same rows appear in both. Hidden while the backend has not
  * answered, so we never offer a switch it would refuse.

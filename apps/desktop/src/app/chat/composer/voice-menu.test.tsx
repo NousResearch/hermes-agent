@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
+import { closeManualOnboarding } from '@/store/onboarding'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
@@ -30,6 +31,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  closeManualOnboarding()
   $routeRequest.set(null)
   $voiceLiveStatus.set(null)
   $wakeWord.set(BASE_WAKE)
@@ -128,9 +130,9 @@ describe('VoiceEngineRows engine family', () => {
     $voiceLiveStatus.set({
       available: true,
       engines: {
-        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Laomedeia' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
-        'grok-live': { available: true, model: 'grok-voice-latest', reason: null, voice: 'eve' }
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Laomedeia' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
       },
       greeting: true,
       mode: 'grok-live',

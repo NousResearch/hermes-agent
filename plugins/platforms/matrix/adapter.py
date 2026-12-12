@@ -97,7 +97,7 @@ from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, downloa
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
-from plugins.platforms.matrix import echo_guard as _echo_guard, mautrix_compat as _mc
+from plugins.platforms.matrix import ask_ledger as _ask_ledger, echo_guard as _echo_guard, mautrix_compat as _mc
 
 logger = logging.getLogger(__name__)
 
@@ -2079,12 +2079,11 @@ class MatrixAdapter(BasePlatformAdapter):
         logger.debug(
             "Matrix: callback fired — event %s from %s in %s", getattr(event, "event_id", "?"), sender, room_id)
         if self._is_self_sender(sender):
+            await _ask_ledger.learn_own_ask_root(self, event, room_id)  # t_05dbe1d3: out-of-band ask roots ride the echo
             return
-        # Bridge/system identities must never reach the pairing flow (echo loop once paired).
-        # Ignore own messages (case-insensitive; also drops when our own user_id hasn't been resolved yet —
-        # see _is_self_sender docstring and issue #15763).
-        # Once a bridge user is paired, every outbound message it relays would loop back as an authorized
-        # user message (the "hall of mirrors" in #15763).
+        # Own messages are ignored (case-insensitive; also drops while our user_id is unresolved —
+        # see _is_self_sender and #15763). Bridge/system identities must never reach the pairing flow
+        # either: once paired, every relayed outbound loops back as authorized (the #15763 mirrors).
         if self._is_system_or_bridge_sender(sender):
             logger.debug("Matrix: ignoring system/bridge sender %s in %s", sender, room_id)
             return

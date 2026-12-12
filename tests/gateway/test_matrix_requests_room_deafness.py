@@ -223,3 +223,133 @@ class TestBlastRadius:
         assert adapter._voice_may_park(REQ_ROOM, "", voice, {}, False) is False
         # same voice elsewhere still parks (bare mention may follow)
         assert adapter._voice_may_park(OTHER_ROOM, "", voice, {}, False) is True
+
+
+def _echo(event_id: str, *, sender: str = BOT, room: str = REQ_ROOM, content: dict | None = None):
+    """A /sync timeline echo of an event (mautrix delivers our own account's
+    out-of-band sends back through this same handler)."""
+    return SimpleNamespace(room_id=room, sender=sender, event_id=event_id,
+                           content=content if content is not None else _text("What: approval? Why: test."))
+
+
+def _arm(tmp_path, monkeypatch, **extra):
+    monkeypatch.delenv("MATRIX_REQUESTS_ROOM_ID", raising=False)
+    monkeypatch.setattr("plugins.platforms.matrix.echo_guard.get_hermes_home", lambda: tmp_path)
+    extra.setdefault("allowed_users", AUTHORITY)
+    return _make_ctx_adapter(requests_room_id=REQ_ROOM, **extra)
+
+
+class TestScriptRootedAskThreads:
+    """t_05dbe1d3: requests_send.py files an ask with the SAME Matrix account as the
+    adapter but straight against the client API, so the root never passes through the
+    send path and its thread id never enters ``_threads``. The authority's plain
+    thread reply was then dropped silently (live loss: event $Ma75i7K3_EfQhMMse8Q51M4nGG846fLpROHa-63SdaM,
+    2026-12-11 23:11:02 UTC). Fix contract: the /sync echo of an own-account message
+    in the requests room marks its thread identity in the participation tracker, so
+    ``_requests_room_may_hear`` hears the authority in threads this ACCOUNT speaks in.
+    """
+
+    @pytest.mark.asyncio
+    async def test_own_root_echo_learns_thread_membership(self, tmp_path, monkeypatch):
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$scriptroot"))
+        assert "$scriptroot" in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_authority_plain_reply_in_script_rooted_thread_delivered(self, tmp_path, monkeypatch):
+        """The incident replayed: script-rooted thread, authority answers plainly (no
+        MSC3952 mention) — the verdict must reach the session, not die at the gate."""
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$scriptroot"))
+        result = await _ctx(adapter, REQ_ROOM, AUTHORITY, "go", _text("go"), _thread_relates("$scriptroot"))
+        assert result is not None
+        assert result[0] == "go"
+
+    @pytest.mark.asyncio
+    async def test_agent_plain_reply_in_script_rooted_thread_stays_deaf(self, tmp_path, monkeypatch):
+        """Anti-loop contract holds even after the root is learned: thread membership
+        never widens WHO is audible — only the authority arm decides that."""
+        adapter = _arm(tmp_path, monkeypatch, allowed_users=f"{AUTHORITY},{AGENT}")
+        await adapter._on_room_message(_echo("$scriptroot"))
+        assert await _ctx(adapter, REQ_ROOM, AGENT, "ping", _text("ping"),
+                          _thread_relates("$scriptroot")) is None
+
+    @pytest.mark.asyncio
+    async def test_agent_mention_in_script_rooted_thread_stays_deaf(self, tmp_path, monkeypatch):
+        adapter = _arm(tmp_path, monkeypatch, allowed_users=f"{AUTHORITY},{AGENT}")
+        await adapter._on_room_message(_echo("$scriptroot"))
+        content = _text("hey @bot", mentions_self=True)
+        assert await _ctx(adapter, REQ_ROOM, AGENT, content["body"], content,
+                          _thread_relates("$scriptroot")) is None
+
+    @pytest.mark.asyncio
+    async def test_foreign_root_echo_not_learned(self, tmp_path, monkeypatch):
+        """Another agent's root is not our thread; learning it would route the
+        authority's verdict to the wrong seat."""
+        adapter = _arm(tmp_path, monkeypatch, allowed_users=f"{AUTHORITY},{AGENT}")
+        adapter._is_allowed_matrix_room_event = AsyncMock(return_value=True)
+        await adapter._on_room_message(_echo("$foreignroot", sender=AGENT))
+        assert "$foreignroot" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_own_echo_in_other_room_not_learned(self, tmp_path, monkeypatch):
+        """Blast radius: only the requests room learns; legacy rooms keep their exact
+        require_mention semantics (an out-of-band send there must not open a free lane)."""
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$otherroot", room=OTHER_ROOM))
+        assert "$otherroot" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_deafness_off_skips_learning(self, tmp_path, monkeypatch):
+        """requests_room_deafness=false restores fully legacy behavior — including no
+        new thread marks from own echoes."""
+        adapter = _arm(tmp_path, monkeypatch, requests_room_deafness=False)
+        await adapter._on_room_message(_echo("$scriptroot"))
+        assert "$scriptroot" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_own_reaction_echo_not_learned(self, tmp_path, monkeypatch):
+        reaction = {"msgtype": "m.reaction", "body": "\u2753",
+                    "m.relates_to": {"rel_type": "m.annotation", "event_id": "$asked", "key": "\u2753"}}
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$re", content=reaction))
+        assert "$re" not in adapter._threads and "$asked" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_own_edit_echo_not_learned(self, tmp_path, monkeypatch):
+        edit = {"msgtype": "m.text", "body": "* fixed", "m.formatted_body": "* fixed",
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig"}}
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$edit", content=edit))
+        assert "$edit" not in adapter._threads and "$orig" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_own_thread_reply_echo_marks_root_not_reply(self, tmp_path, monkeypatch):
+        reply = {"msgtype": "m.text", "body": "note",
+                 "m.relates_to": {"rel_type": "m.thread", "event_id": "$r0", "is_falling_back": True},
+                 "m.in_reply_to": {"event_id": "$r0"}}
+        adapter = _arm(tmp_path, monkeypatch)
+        await adapter._on_room_message(_echo("$reply1", content=reply))
+        assert "$r0" in adapter._threads and "$reply1" not in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_stale_own_echo_learns_despite_startup_grace(self, tmp_path, monkeypatch):
+        """Restart-resume: the ask root sent while the gateway was down arrives as
+        backfill older than the startup grace window — it must still be learned
+        (learning runs before the grace filter, so a restarted adapter keeps the
+        hearing contract for asks that predate it)."""
+        adapter = _arm(tmp_path, monkeypatch)
+        adapter._startup_ts = 2_000_000_000.0
+        stale = _echo("$oldroot")
+        stale.origin_server_ts = 1_000_000_000_000  # ms, ~31 years before "startup"
+        await adapter._on_room_message(stale)
+        assert "$oldroot" in adapter._threads
+
+    @pytest.mark.asyncio
+    async def test_unresolved_user_id_does_not_learn(self, tmp_path, monkeypatch):
+        """_is_self_sender fails closed (claims every sender is us) while our own MXID
+        is unresolved; the learner must never guess ownership from that signal."""
+        adapter = _arm(tmp_path, monkeypatch)
+        adapter._user_id = ""
+        await adapter._on_room_message(_echo("$any"))
+        assert "$any" not in adapter._threads

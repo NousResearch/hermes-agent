@@ -111,6 +111,8 @@ export const arDiagnostics = {
       speechKeyRejected: p => `تعذّر نطق الردود: رفض ${p} المفتاح. أصلحه من الإعدادات > الصوت.`,
       speechProviderUnknown: 'مزوّد الصوت',
       recordingFailed: 'فشل التسجيل',
+      retryTranscription: 'إعادة المحاولة',
+      saveRecording: 'حفظ التسجيل',
       sayStopToEnd: phrase => `قل "${phrase}" لإنهاء المحادثة الصوتية.`,
       transcriptionFailed: 'فشل التفريغ النصي',
       transcriptionUnavailable: 'التفريغ النصي غير متاح.',

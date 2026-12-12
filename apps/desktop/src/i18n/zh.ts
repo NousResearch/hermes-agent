@@ -337,6 +337,8 @@ export const zhOverrides = {
       speechKeyRejected: p => `无法朗读回复：${p} 拒绝了密钥。请在 设置 > 语音 中修复。`,
       speechProviderUnknown: '语音服务商',
       recordingFailed: '语音录制失败',
+      retryTranscription: '重试',
+      saveRecording: '保存录音',
       sayStopToEnd: phrase => `说“${phrase}”即可结束语音对话。`,
       transcriptionFailed: '语音转写失败',
       transcriptionUnavailable: '语音转写暂不可用。',

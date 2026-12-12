@@ -91,6 +91,8 @@ export const zhHantDiagnostics = {
       speechKeyRejected: p => `無法朗讀回覆：${p} 拒絕了金鑰。請在 設定 > 語音 中修復。`,
       speechProviderUnknown: '語音服務商',
       recordingFailed: '語音錄製失敗',
+      retryTranscription: '重試',
+      saveRecording: '儲存錄音',
       sayStopToEnd: phrase => `說「${phrase}」即可結束語音對話。`,
       transcriptionFailed: '語音轉寫失敗',
       transcriptionUnavailable: '語音轉寫暫不可用。',

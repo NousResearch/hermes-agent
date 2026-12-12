@@ -2586,6 +2586,8 @@
     "notifications.voice.promptApproval",
     "notifications.voice.promptChoices",
     "notifications.voice.recordingFailed",
+    "notifications.voice.retryTranscription",
+    "notifications.voice.saveRecording",
     "notifications.voice.sayStopToEnd",
     "notifications.voice.speechFailed",
     "notifications.voice.speechKeyRejected",

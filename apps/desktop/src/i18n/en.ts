@@ -510,6 +510,8 @@ export const en: Translations = {
       speechKeyRejected: p => `Can't speak replies: ${p} rejected the key. Fix it in Settings > Voice.`,
       speechProviderUnknown: 'the voice provider',
       recordingFailed: 'Voice recording failed',
+      retryTranscription: 'Retry',
+      saveRecording: 'Save recording',
       sayStopToEnd: phrase => `Say "${phrase}" to end the voice chat.`,
       transcriptionFailed: 'Voice transcription failed',
       transcriptionUnavailable: 'Voice transcription is not available yet.',

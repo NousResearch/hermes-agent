@@ -548,6 +548,8 @@ export const deOverrides = {
       speechKeyRejected: p => `Antworten können nicht gesprochen werden: ${p} hat den Schlüssel abgelehnt. Behebe das unter Einstellungen > Stimme.`,
       speechProviderUnknown: 'der Sprachanbieter',
       recordingFailed: 'Sprachaufnahme fehlgeschlagen',
+      retryTranscription: 'Erneut versuchen',
+      saveRecording: 'Aufnahme speichern',
       sayStopToEnd: phrase => `Sagen Sie „${phrase}“, um den Sprachchat zu beenden.`,
       transcriptionFailed: 'Sprachtranskription fehlgeschlagen',
       transcriptionUnavailable: 'Sprachtranskription ist noch nicht verfügbar.',

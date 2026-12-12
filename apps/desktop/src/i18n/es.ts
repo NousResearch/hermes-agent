@@ -551,6 +551,8 @@ export const esOverrides = {
       speechKeyRejected: p => `No se pueden leer las respuestas: ${p} rechazó la clave. Corrígelo en Ajustes > Voz.`,
       speechProviderUnknown: 'el proveedor de voz',
       recordingFailed: 'Falló la grabación de voz',
+      retryTranscription: 'Reintentar',
+      saveRecording: 'Guardar grabación',
       sayStopToEnd: phrase => `Di "${phrase}" para terminar el chat de voz.`,
       transcriptionFailed: 'Falló la transcripción de voz',
       transcriptionUnavailable: 'La transcripción de voz aún no está disponible.',

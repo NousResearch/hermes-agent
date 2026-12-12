@@ -233,6 +233,8 @@ export const ruOverrides = {
       speechKeyRejected: p => `Не удаётся озвучить ответы: ${p} отклонил ключ. Исправьте в Настройки > Голос.`,
       speechProviderUnknown: 'голосовой провайдер',
       recordingFailed: 'Не удалось записать голос',
+      retryTranscription: 'Повторить',
+      saveRecording: 'Сохранить запись',
       sayStopToEnd: phrase => `Скажите «${phrase}», чтобы закончить голосовой чат.`,
       transcriptionFailed: 'Не удалось расшифровать речь',
       transcriptionUnavailable: 'Расшифровка речи пока недоступна.',

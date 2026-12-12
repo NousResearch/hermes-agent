@@ -548,6 +548,8 @@ export const frOverrides = {
       speechKeyRejected: p => `Impossible de lire les réponses : ${p} a refusé la clé. Corrigez-la dans Réglages > Voix.`,
       speechProviderUnknown: 'le fournisseur vocal',
       recordingFailed: "Échec de l'enregistrement vocal",
+      retryTranscription: 'Réessayer',
+      saveRecording: "Sauvegarder l'audio",
       sayStopToEnd: phrase => `Dites « ${phrase} » pour terminer la conversation vocale.`,
       transcriptionFailed: 'Échec de la transcription vocale',
       transcriptionUnavailable: "La transcription vocale n'est pas encore disponible.",

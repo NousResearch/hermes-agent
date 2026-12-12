@@ -436,7 +436,7 @@ function logErrorToDesktopLog(error: unknown, fallback: string): void {
 export function notifyError(
   error: unknown,
   fallback: string,
-  options: { action?: NotificationAction; id?: string } = {}
+  options: { action?: NotificationAction; id?: string; persistent?: boolean; secondaryAction?: NotificationAction } = {}
 ): string {
   // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
   // Webapp's typed): the toast is that prompt, never a second one beside it.
@@ -460,7 +460,9 @@ export function notifyError(
       kind: 'error',
       title: fallback,
       message: readable.message,
-      detail: readable.detail
+      detail: readable.detail,
+      persistent: options.persistent,
+      secondaryAction: options.secondaryAction
     },
     category
   )

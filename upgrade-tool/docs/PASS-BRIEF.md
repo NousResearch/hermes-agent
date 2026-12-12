@@ -71,6 +71,15 @@ target release, which passes exist and which slots each has.
   `home.chmod(rel, machine.created_mode())` (`0o666 & ~machine.umask`; pass the requested bits
   when the release creates with others); one the release chmods gets that mode. The fresh
   lineages were built with umask 022. Test with an injected umask other than 022 too.
+- WRITE POLICY FACTS: where the release decides how to write from its surroundings (no chmod in a
+  container or in managed mode), copy its test and feed it `machine.hermes_env("HERMES_...")`
+  (Hermes's own switches only, as set for the tool) and `machine.host_file(name)` (the entries of
+  `machine.HOST_FILES`); a marker file inside the home is installation data. Injected machines
+  have neither, so test both outcomes.
+- HOLDS PER TARGET: a pass module's `HOLDS` is a tuple (every target) or a dict
+  `{target: (Hold, ...)}` when what the release cannot convert changes with its reader.
+- A HELD HOME IS BYTE-IDENTICAL: no diagnostic copy, no partial write, even where the release
+  would leave one; the hold's message names the file.
 - WAITS: where the release sleeps between retries of a transient error, call
   `machine.pause(seconds)`; never `time.sleep` (the default machine does not wait).
 - The pass repeats to its fixed point as repeated runs of the release would (the framework does

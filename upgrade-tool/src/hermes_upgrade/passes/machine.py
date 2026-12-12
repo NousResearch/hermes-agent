@@ -88,6 +88,35 @@ def _no_pause(seconds: float) -> None:
     return None
 
 
+# Host files outside the installation that a release reads when it decides HOW to write (its
+# container test before a chmod). Named here so that no pass carries a host path.
+HOST_FILES = {"docker-marker": "/.dockerenv", "init-cgroup": "/proc/1/cgroup"}
+
+
+def _host_file(name: str) -> bytes | None:
+    try:
+        return Path(HOST_FILES[name]).read_bytes()
+    except OSError:
+        return None
+
+
+def _hermes_env(name: str) -> str | None:
+    if not name.startswith("HERMES_"):
+        raise ValueError(f"not a Hermes switch: {name}")
+    return os.environ.get(name)
+
+
+def _no_env(name: str) -> str | None:
+    if not name.startswith("HERMES_"):
+        raise ValueError(f"not a Hermes switch: {name}")
+    return None
+
+
+def _no_host_file(name: str) -> bytes | None:
+    HOST_FILES[name]
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Machine:
     """Host observations plus injectable generators. Family is the sys.platform spelling."""
@@ -110,6 +139,11 @@ class Machine:
     umask: int = 0o022
     # The release's own waits between retries of a transient error. The default does not wait.
     pause: Callable[[float], None] = _no_pause
+    # Hermes's own `HERMES_*` switches as set for the tool, only where the release consults one
+    # while it converts or writes (its chmod opt-outs, managed mode). Never a path or a secret.
+    hermes_env: Callable[[str], str | None] = _no_env
+    # Content of a HOST_FILES entry, `None` when absent or unreadable.
+    host_file: Callable[[str], bytes | None] = _no_host_file
 
     def created_mode(self, requested: int = 0o666) -> int:
         """Mode of a file the release creates with ``requested`` bits and no later chmod."""
@@ -136,4 +170,6 @@ class Machine:
                 os.getpid(),
                 _umask(),
                 time.sleep,
+                _hermes_env,
+                _host_file,
             )

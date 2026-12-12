@@ -350,8 +350,10 @@ Rules for steps:
    copied from the target release's own code; and the machine facts that release reads when it
    converts (the local time zone, the clock or fresh random ids exactly where the release stamps
    or generates one, the OS user, the hostname, the platform and its path rules). Where the
-   release takes one scan instant for a whole pass, so does the step. Nothing else enters: not
-   the shell environment of the tool, not a reconstructed past launch.
+   release takes one scan instant for a whole pass, so does the step. The same holds for what
+   the release consults when it decides how to write: its container test and its own `HERMES_*`
+   switches (the chmod opt-outs, managed mode), read as they are set for the tool. Nothing else
+   enters: no other part of the tool's shell environment, not a reconstructed past launch.
 4. **Scoped.** Touch only paths named in the migration's research spec.
 5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay;
    a file outside the installation only through a declared external (section 4.7).

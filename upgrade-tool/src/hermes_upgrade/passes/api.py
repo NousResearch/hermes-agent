@@ -469,7 +469,11 @@ class Registry:
         return tuple(self._step(target, n) for n in self._coverage(target).implemented_passes)
 
     def holds(self, target: str) -> tuple[Hold, ...]:
-        return tuple(h for n in self._coverage(target).implemented_passes for h in self._holds.get(n, ()))
+        found: list[Hold] = []
+        for name in self._coverage(target).implemented_passes:
+            declared = self._holds.get(name, ())
+            found.extend(declared.get(target, ()) if isinstance(declared, dict) else declared)
+        return tuple(found)
 
     def _coverage(self, target: str) -> Coverage:
         ready, absent, found, missing = [], [], [], []

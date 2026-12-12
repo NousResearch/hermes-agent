@@ -18,8 +18,11 @@ def _build() -> Registry:
         if not isinstance(module.BINDING, Binding):
             raise UpgradeError(f"{name}: invalid BINDING")
         bindings[name] = module.BINDING
+        # A tuple applies at every target; a mapping gives the holds of each target (the damage a
+        # release cannot convert changes with its reader).
         guards[name] = getattr(module, "HOLDS", ())
-        if not isinstance(guards[name], tuple) or not all(isinstance(h, Hold) for h in guards[name]):
+        per_target = guards[name].values() if isinstance(guards[name], dict) else (guards[name],)
+        if not all(isinstance(hs, tuple) and all(isinstance(h, Hold) for h in hs) for hs in per_target):
             raise UpgradeError(f"{name}: invalid HOLDS")
         allowed = {(s.routine, s.since) for seq in plan.PLANS.values() for s in seq.get(name, ())}
         if not isinstance(module.VARIANTS, tuple):

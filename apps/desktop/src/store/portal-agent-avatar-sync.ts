@@ -183,20 +183,18 @@ async function fetchServerAvatarPhoto(
   return undefined
 }
 
-export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Promise<void> {
+const allAvatarsSyncInFlight = new Map<string, Promise<void>>()
+
+async function applyServerRowToLocal(
+  owner: PortalAgentOwner,
+  row: ProfilesListRow,
+  startEpoch: number
+): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
   const key = portalAgentAvatarKey(profile, connectionId)
-  const startEpoch = appearanceWriteEpoch.get(key) ?? 0
-  let row: null | ProfilesListRow
 
-  try {
-    row = await readServerRow(owner)
-  } catch {
-    return
-  }
-
-  if (!row || (appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
+  if ((appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
     return
   }
 
@@ -240,6 +238,84 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
   if (patch.index !== undefined || patch.inverted !== undefined || patch.image !== undefined || 'color' in patch) {
     setPortalAgentAvatar(profile, patch, connectionId)
   }
+}
+
+export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Promise<void> {
+  const profile = ownerProfile(owner)
+  const connectionId = ownerConnection(owner)
+  const key = portalAgentAvatarKey(profile, connectionId)
+  const startEpoch = appearanceWriteEpoch.get(key) ?? 0
+  let row: null | ProfilesListRow
+
+  try {
+    row = await readServerRow(owner)
+  } catch {
+    return
+  }
+
+  if (!row) {
+    return
+  }
+
+  await applyServerRowToLocal(owner, row, startEpoch)
+}
+
+/** Hydrate every profile's custom artwork/appearance from one `profiles.list` call on boot and
+ *  gateway reconnect so in-memory `$portalAgentPhotos` never stays empty after reload/restart (#166319). */
+export function syncAllProfileAvatarsFromGateway(options?: {
+  connectionId?: null | string
+  profile?: null | string
+}): Promise<void> {
+  const connectionId = ownerConnection({ connectionId: options?.connectionId, profile: options?.profile ?? 'default' })
+  const flightKey = connectionId ?? 'local'
+  const existing = allAvatarsSyncInFlight.get(flightKey)
+
+  if (existing) {
+    return existing
+  }
+
+  const owner: PortalAgentOwner = {
+    connectionId,
+    profile: options?.profile?.trim() || 'default'
+  }
+
+  const flight = (async () => {
+    let result: ProfilesListResult
+
+    try {
+      result = await requestOnOwner<ProfilesListResult>(owner, 'profiles.list', {
+        include_sessions: false
+      })
+    } catch {
+      return
+    }
+
+    const profiles = Array.isArray(result?.profiles) ? result.profiles : []
+    const tasks: Array<Promise<void>> = []
+
+    for (const row of profiles) {
+      const name = typeof row?.name === 'string' ? row.name.trim() : ''
+
+      if (!name) {
+        continue
+      }
+
+      const rowOwner: PortalAgentOwner = { connectionId, profile: name }
+      const key = portalAgentAvatarKey(name, connectionId)
+      const startEpoch = appearanceWriteEpoch.get(key) ?? 0
+      tasks.push(applyServerRowToLocal(rowOwner, row, startEpoch))
+    }
+
+    await Promise.allSettled(tasks)
+  })().finally(() => {
+    if (allAvatarsSyncInFlight.get(flightKey) === flight) {
+      allAvatarsSyncInFlight.delete(flightKey)
+    }
+  })
+
+  allAvatarsSyncInFlight.set(flightKey, flight)
+
+  return flight
 }
 
 interface LocalAppearanceFlags {

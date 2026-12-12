@@ -33,6 +33,7 @@ interface VoiceRecorderOptions {
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
 interface Dictation {
+  /** stop() has begun for this take. */
   stopping?: boolean
   owner: ResolvedOwner
   warmup: Promise<void>
@@ -100,7 +101,12 @@ export function useVoiceRecorder({
     clearTimers()
     const dictation = dictationRef.current
 
-    if (!dictation || dictation.stopping) { return }
+    // One stop per take: a second one (the recording limit next to a manual stop, a double press
+    // in one render) gets null from the already-inactive recorder and would finish the take early.
+    if (!dictation || dictation.stopping) {
+      return
+    }
+
     dictation.stopping = true
     const result = await handle.stop()
     const live = () => dictation !== null && dictationRef.current === dictation

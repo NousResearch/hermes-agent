@@ -359,3 +359,41 @@ def test_tombstones_past_the_retry_horizon_are_reclaimed_by_the_prune_pass(store
     replay, _ = admit_session_input(holder, epoch=epoch, **young)
     assert replay['admission_id'] == young_id and replay['status'] == 'terminal'
     assert admission_result(store, young_id)['result']['final_response'] == 'reply young'
+
+
+def test_orphaned_results_without_an_owner_are_reclaimed_and_owned_ones_are_spared(store):
+    """A terminal-result row whose owning admission is UNREACHABLE - no ``session_admissions`` row
+    AND no ``gateway.terminal_admission.v1.*`` tombstone - accrues in ``state_meta`` without bound,
+    because the owner-iterating reclaim reaches a result only THROUGH its tombstone. The
+    absence-keyed sweep reclaims it, while sparing BOTH a live admission (the retry buffer for a
+    running session) and a retired admission whose tombstone is still inside the 7-day horizon (the
+    byte-exact retry reply that horizon exists to hold)."""
+    import json
+    import time
+    from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX
+    holder = store.holder()
+    orphan_id, retired_id = '0' * 32, '1' * 32
+    holder._execute_write(lambda c: c.executemany(
+        'INSERT INTO state_meta(key,value) VALUES(?,?)',
+        [(RESULT_PREFIX + orphan_id, '{"result": {"final_response": "orphan"}}'),
+         (RESULT_PREFIX + retired_id, '{"result": {"final_response": "retired"}}'),
+         (ADMISSION_PREFIX + retired_id, json.dumps(
+             {'admission_id': retired_id, 'principal_id': 'api', 'target_session_id': 's',
+              'request_id': 'r', 'retired_at': time.time()}))]))
+    # A LIVE admission's result must be spared (the running session's retry buffer).
+    epoch = begin_runtime_epoch(holder, instance_id='owner')
+    create_session(holder, 'live', 'api_server')
+    admit_session_input(holder, epoch=epoch, principal_id='api', session_id='live', request_id='r', payload={'text': 'x'})
+    row = claim_session_input(holder, epoch=epoch, session_id='live')
+    retain_result(store, epoch=epoch, row=row, result={'result': {'final_response': 'live', 'messages': []}})
+    live_key = RESULT_PREFIX + row['admission_id']
+
+    def result_keys():
+        with holder._read_ctx() as c:
+            return {k for (k,) in c.execute('SELECT key FROM state_meta WHERE key GLOB ?', (RESULT_PREFIX + '*',))}
+    assert {RESULT_PREFIX + orphan_id, RESULT_PREFIX + retired_id, live_key} <= result_keys()
+    store.maintenance.prune_sessions(older_than_days=90, media_root=MEDIA_ROOT)
+    after = result_keys()
+    assert RESULT_PREFIX + orphan_id not in after, 'the orphaned result (no admission, no tombstone) was not reclaimed'
+    assert RESULT_PREFIX + retired_id in after, 'a retired-within-horizon result was wrongly reclaimed'
+    assert live_key in after, 'a live admission result was wrongly reclaimed'

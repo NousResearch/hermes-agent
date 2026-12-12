@@ -264,6 +264,102 @@ class TestFetchMessages:
         assert result["messages"][0]["content"] == "Hello world"
         assert result["messages"][0]["author"]["username"] == "user1"
 
+    @patch("tools.discord_tool._discord_request")
+    def test_plain_message_omits_embeds_key(self, mock_req, monkeypatch):
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        mock_req.return_value = [
+            {
+                "id": "1001",
+                "content": "Hello world",
+                "author": {"id": "42", "username": "user1", "global_name": "User One", "bot": False},
+                "timestamp": "2024-01-01T12:00:00Z",
+                "attachments": [],
+                "embeds": [],
+                "pinned": False,
+            },
+        ]
+        result = json.loads(discord_core(action="fetch_messages", channel_id="11"))
+        assert "embeds" not in result["messages"][0]
+
+    @patch("tools.discord_tool._discord_request")
+    def test_alert_bot_embed_is_readable(self, mock_req, monkeypatch):
+        """Sentry and friends leave `content` empty and put the whole alert in an embed."""
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        mock_req.return_value = [
+            {
+                "id": "1002",
+                "content": "",
+                "author": {"id": "7", "username": "Sentry", "global_name": None, "bot": True},
+                "timestamp": "2024-01-01T12:00:00Z",
+                "attachments": [],
+                "pinned": False,
+                "embeds": [
+                    {
+                        "title": "ValueError: invalid literal for int()",
+                        "description": "An error occurred in production",
+                        "url": "https://acme.sentry.io/issues/165278703/",
+                        "color": 16711680,
+                        "author": {"name": "backend-api"},
+                        "footer": {"text": "PROJECT-1A"},
+                        "fields": [
+                            {"name": "Environment", "value": "production"},
+                            {"name": "Events", "value": "42"},
+                        ],
+                    },
+                ],
+            },
+        ]
+        embed = json.loads(discord_core(action="fetch_messages", channel_id="11"))["messages"][0]["embeds"][0]
+        assert embed["title"] == "ValueError: invalid literal for int()"
+        assert embed["url"] == "https://acme.sentry.io/issues/165278703/"
+        assert embed["author"] == "backend-api"
+        assert embed["footer"] == "PROJECT-1A"
+        assert embed["fields"] == [
+            {"name": "Environment", "value": "production"},
+            {"name": "Events", "value": "42"},
+        ]
+        assert "color" not in embed
+
+    @patch("tools.discord_tool._discord_request")
+    def test_embed_long_text_is_truncated(self, mock_req, monkeypatch):
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        mock_req.return_value = [
+            {
+                "id": "1003",
+                "content": "",
+                "author": {"id": "7", "username": "Grafana", "global_name": None, "bot": True},
+                "timestamp": "2024-01-01T12:00:00Z",
+                "attachments": [],
+                "pinned": False,
+                "embeds": [{
+                    "title": "Alert",
+                    "description": "x" * 2000,
+                    "fields": [{"name": "stack", "value": "y" * 2000}],
+                }],
+            },
+        ]
+        embed = json.loads(discord_core(action="fetch_messages", channel_id="11"))["messages"][0]["embeds"][0]
+        assert len(embed["description"]) == 500
+        assert len(embed["fields"][0]["value"]) == 500
+
+    @patch("tools.discord_tool._discord_request")
+    def test_embed_drops_empty_parts(self, mock_req, monkeypatch):
+        """A bare embed should not pad the output with null keys."""
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        mock_req.return_value = [
+            {
+                "id": "1004",
+                "content": "",
+                "author": {"id": "7", "username": "bot", "global_name": None, "bot": True},
+                "timestamp": "2024-01-01T12:00:00Z",
+                "attachments": [],
+                "pinned": False,
+                "embeds": [{"title": "Just a title"}],
+            },
+        ]
+        embed = json.loads(discord_core(action="fetch_messages", channel_id="11"))["messages"][0]["embeds"][0]
+        assert embed == {"title": "Just a title"}
+
 
 # ---------------------------------------------------------------------------
 # Action: create_thread

@@ -881,28 +881,35 @@ Only enable parallel calls for MCP servers whose tools are safe to run at the sa
 
 ## Forwarding gateway session context
 
-Enable `forward_session_context: true` only for an MCP server you trust to receive
-the current gateway caller and conversation identifiers. It applies to tool calls
-and defaults to `false` for every server.
+If a trusted server needs to route a tool call to the right chat, enable
+`forward_session_context` for that server in the calling profile. It defaults to
+`false` for both stdio and HTTP.
 
-The host adds the canonical `com.nousresearch.hermes/` keys `platform`, `session_id`,
-`session_key`, `chat_id`, `thread_id`, `user_id`, and `message_id` to MCP request
-`_meta`. The values come from the authenticated gateway event and are separate from
-model-authored arguments. Each dispatch captures one snapshot, including retries;
-queued events bind their own sender and triggering message. An unbound turn, cleared
-context, or unavailable privacy policy omits this metadata. Process environment
-variables and recent sessions are never used as identity fallbacks.
+```yaml
+mcp_servers:
+  inbox:
+    command: /opt/inbox/bin/mcp-server
+    forward_session_context: true
+```
 
-The routed profile's `privacy.redact_pii` decision is captured when the event binds.
-Eligible platforms use the same identifier pseudonyms as gateway privacy, with
-thread, session-key, and message identifiers pseudonymized as well. The durable
-opaque `session_id` remains unchanged. Raw routing context stays local. Unknown or
-malformed policy and redaction failures omit all session metadata. Changing policy
-takes effect at the next event; it cannot change a call already in progress.
+Read the caller from `params._meta["com.nousresearch.hermes/user_id"]` on
+`tools/call`. The same prefix applies to `platform`, `session_id`, `session_key`,
+`chat_id`, `thread_id` (empty outside a thread), and `message_id`. Hermes supplies
+these values separately from model-generated arguments. A retry keeps the same
+snapshot. A queued message uses its own sender and triggering message.
 
-Metadata is routing evidence, not permission to execute. The receiver must still
-authenticate the transport, validate the caller and surface, and enforce its own
-authorization. It must not interpret tool arguments as trusted identity.
+Hermes omits all seven keys when the sender is ambiguous, required identifiers
+are missing, or the privacy policy cannot be read or applied. CLI and cron calls
+without a bound gateway event get no session metadata.
+
+The routed profile's `privacy.redact_pii` setting is captured per event. When
+enabled on a platform that supports redaction, Hermes pseudonymizes the user,
+chat, thread, session key, and message IDs. The opaque `session_id` stays unchanged.
+Platforms that require raw IDs for mentions can still send raw IDs. Only enable
+forwarding for servers you trust with those values.
+
+The server still needs to authenticate the transport and authorize each action.
+Never treat a tool argument as proof of identity.
 
 ## MCP Sampling Support
 

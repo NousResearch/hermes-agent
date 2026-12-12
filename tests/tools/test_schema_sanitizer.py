@@ -630,3 +630,99 @@ def test_registered_tool_schemas_stay_inside_llama_cpp_repetition_limit():
                 if isinstance(val, int) and val >= 2000:
                     offenders.append((name, key, val))
     assert not offenders, offenders
+
+
+def test_strip_nullable_unions_without_hint_drops_preexisting_nullable_in_schema_positions_only():
+    """When keep_nullable_hint=False, pre-existing OpenAPI nullable booleans (injected by earlier
+    Stage 1/2 sanitization) are stripped across all Draft-07/2020-12 schema positions (including
+    tuple-form ``items``, ``additionalItems``, schema-valued ``dependencies``, and ``contentSchema``)
+    while preserving property names called ``nullable``, array-valued ``dependencies``, and literal
+    instance data inside ``default`` / ``const`` / ``examples``."""
+    from tools.schema_sanitizer import strip_nullable_unions
+
+    literal_payload = {"nullable": True, "anyOf": [{"type": "string"}, {"type": "null"}]}
+    schema = {
+        "type": "object",
+        "properties": {
+            "pre_stripped": {"type": "string", "nullable": True},
+            "union_field": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "nullable": {"type": "boolean", "nullable": False},
+            "tuple_arr": {
+                "type": "array",
+                "items": [
+                    {"type": "string", "nullable": True},
+                    {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                ],
+                "additionalItems": {"type": "boolean", "nullable": True},
+            },
+            "closed_tuple": {
+                "type": "array",
+                "items": [{"type": "string", "nullable": True}],
+                "additionalItems": False,
+            },
+            "json_str": {
+                "type": "string",
+                "contentMediaType": "application/json",
+                "contentSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tag": {"type": "string", "nullable": True},
+                    },
+                },
+            },
+            "dep_obj": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "string"},
+                    "y": {"type": "string"},
+                    "nullable": {"type": "boolean"},
+                },
+                "dependencies": {
+                    "x": {"properties": {"z": {"type": "string", "nullable": True}}},
+                    "y": ["x", "nullable"],
+                    "nullable": ["x"],
+                },
+            },
+            "cfg": {
+                "type": "object",
+                "default": copy.deepcopy(literal_payload),
+                "const": copy.deepcopy(literal_payload),
+                "examples": [copy.deepcopy(literal_payload)],
+                "properties": {
+                    "nested": {"type": "string", "nullable": True},
+                },
+            },
+        },
+        "required": ["nullable"],
+    }
+    snapshot = copy.deepcopy(schema)
+
+    # Literal instance data with union-shaped dicts must stay untouched even when keeping hints.
+    with_hint = strip_nullable_unions(schema, keep_nullable_hint=True)
+    assert with_hint["properties"]["cfg"]["default"] == literal_payload
+    assert with_hint["properties"]["cfg"]["const"] == literal_payload
+    assert with_hint["properties"]["cfg"]["examples"] == [literal_payload]
+
+    out = strip_nullable_unions(schema, keep_nullable_hint=False)
+    assert schema == snapshot  # input never mutated
+    props = out["properties"]
+    assert props["pre_stripped"] == {"type": "string"}
+    assert props["union_field"] == {"type": "integer"}
+    # Parameter named "nullable" stays, while its own schema-position boolean nullable is stripped.
+    assert props["nullable"] == {"type": "boolean"}
+    assert out["required"] == ["nullable"]
+    assert props["tuple_arr"]["items"] == [{"type": "string"}, {"type": "integer"}]
+    assert props["tuple_arr"]["additionalItems"] == {"type": "boolean"}
+    assert props["closed_tuple"]["items"] == [{"type": "string"}]
+    assert props["closed_tuple"]["additionalItems"] is False
+    assert props["json_str"]["contentSchema"]["properties"]["tag"] == {"type": "string"}
+    assert props["dep_obj"]["dependencies"] == {
+        "x": {"properties": {"z": {"type": "string"}}},
+        "y": ["x", "nullable"],
+        "nullable": ["x"],
+    }
+    assert props["cfg"]["default"] == literal_payload
+    assert props["cfg"]["const"] == literal_payload
+    assert props["cfg"]["examples"] == [literal_payload]
+    assert props["cfg"]["properties"]["nested"] == {"type": "string"}
+

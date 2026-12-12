@@ -1,0 +1,19 @@
+name: ioconnex
+title: IOConnex
+repo: https://github.com/Anon2052/ioconnex-hermes-plugins
+sha: 7a70ea0ecbbb1f2a8ded8f72111bf876db1b6ab0
+subdir: ioconnex
+description: "Web search and page fetch, document-to-Markdown conversion (PDF, OCR, spreadsheets), live price checking, and agent-trust evidence through IOConnex's four hosted MCP servers, in one vendor plugin with one MCP server per service. Agent Plugins v1 package (plugin.json + mcp.json + four workflow skills), configuration only. Disclosure — every tool call goes to IOConnex's hosted servers (*.ioconnex.dev): search queries and fetched URLs to search.ioconnex.dev; documents to convert.ioconnex.dev base64-encoded and processed there, so users should not convert documents they are unwilling to transmit to a third-party service; product queries and URLs to prices.ioconnex.dev, where prices are read from public store pages at call time and can change before purchase; and credentials, consent records, address bindings, and outcome reports users create are stored by trust.ioconnex.dev so other parties can verify them. The tool sets are served by those servers at runtime, not covered by the pinned sha. Agent Trust produces verification evidence (signed attestations anyone can check); it does not certify that any agent is trustworthy. No account or API key: free tiers cover 50 calls per IP per month on Search, Document Converter, and Price Tracker; Agent Trust verification and lookup tools are free and paid writes get 10 free calls per IP per month. Beyond that, calls cost $0.005-$0.03 USDC via x402 on Search/Converter/Price Tracker and under $0.10 per Agent Trust paid write (Base, Solana, Arbitrum, Polygon) — the live price is always in the server's 402 challenge, an unpaid exhausted call returns the challenge with no result and never a silent bill, and paying requires an x402-capable wallet Hermes does not provide. The package marks every server untrusted, so Hermes asks before any tool a server does not mark read-only (including Agent Trust writes: issuing credentials, capturing consent, binding or revoking addresses, reporting outcomes) and refuses them in unattended runs. Users choose which services to enable with hermes tools."
+maintainer: Anon2052
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Anon2052/ioconnex-hermes-plugins/tree/main/ioconnex#readme
+version: "1.1.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

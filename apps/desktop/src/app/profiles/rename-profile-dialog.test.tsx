@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { renameProfile } from '@/hermes'
+import { renameProfile, setProfileDisplayName } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
 import {
@@ -15,6 +15,7 @@ import {
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { migrateTilesForProfile } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { RenameProfileDialog } from './rename-profile-dialog'
 
@@ -27,6 +28,7 @@ import { RenameProfileDialog } from './rename-profile-dialog'
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(null)
   $hiddenSidebarAgents.set([])
   $portalNonExplicitShelfSessions.set({})
   $portalProjectSessions.set({})
@@ -34,7 +36,8 @@ afterEach(() => {
 
 vi.mock('@/hermes', () => ({
   renameProfile: vi.fn(async () => ({ name: 'renamed', ok: true, path: '/x' })),
-  setApiRequestProfile: vi.fn()
+  setApiRequestProfile: vi.fn(),
+  setProfileDisplayName: vi.fn(async () => ({ display_name: 'Selena', name: 'selena', ok: true, path: '/x' }))
 }))
 
 vi.mock('@/store/gateway', async importOriginal => {
@@ -91,6 +94,68 @@ it('does not retire gateways when validation rejects the submit', async () => {
   await waitFor(() => expect(screen.getByText('Name is required.')).toBeTruthy())
   expect(retireLocalProfileGateways).not.toHaveBeenCalled()
   expect(renameProfile).not.toHaveBeenCalled()
+})
+
+it('opens a named agent on the name people read in the redesign and saves only that label', async () => {
+  $shellChoice.set(true)
+  const owner = { connectionId: 'local', profile: 'giles' }
+  const onRenamed = vi.fn()
+
+  render(
+    <RenameProfileDialog currentName="giles" displayName="Rupert Giles" onClose={vi.fn()} onRenamed={onRenamed} open owner={owner} />
+  )
+
+  const field = screen.getByLabelText(/display name/i) as HTMLInputElement
+  expect(field.value).toBe('Rupert Giles')
+  fireEvent.change(field, { target: { value: 'Giles' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() => expect(setProfileDisplayName).toHaveBeenCalledWith('giles', 'Giles', owner))
+  // The id did not move: no teardown, no cache migration, and the caller keeps the same id.
+  expect(renameProfile).not.toHaveBeenCalled()
+  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
+  await waitFor(() => expect(onRenamed).toHaveBeenCalledWith('giles'))
+})
+
+it('keeps the id rename one click away from the display-name mode', async () => {
+  $shellChoice.set(true)
+
+  render(<RenameProfileDialog currentName="giles" displayName="Rupert Giles" onClose={vi.fn()} open />)
+
+  fireEvent.click(screen.getByRole('button', { name: /change the id instead/i }))
+  const idField = screen.getByLabelText(/new name/i) as HTMLInputElement
+  expect(idField.value).toBe('giles')
+  fireEvent.change(idField, { target: { value: 'librarian' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('giles', 'librarian'))
+  expect(setProfileDisplayName).not.toHaveBeenCalled()
+  expect(retireLocalProfileGateways).toHaveBeenCalledWith('giles')
+})
+
+it('lets an agent without a label switch to a display name without touching the id', async () => {
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open />)
+
+  fireEvent.click(screen.getByRole('button', { name: /change the display name instead/i }))
+  fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Sélena Kyle' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() => expect(setProfileDisplayName).toHaveBeenCalledWith('selena', 'Sélena Kyle'))
+  expect(renameProfile).not.toHaveBeenCalled()
+  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+})
+
+it('shows a failed display-name save in the dialog', async () => {
+  $shellChoice.set(true)
+  vi.mocked(setProfileDisplayName).mockRejectedValueOnce(new Error('Display name too long (65 chars, max 64).'))
+
+  render(<RenameProfileDialog currentName="giles" displayName="Giles" onClose={vi.fn()} open />)
+
+  fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'x'.repeat(65) } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+
+  await waitFor(() => expect(screen.getByText('Display name too long (65 chars, max 64).')).toBeTruthy())
 })
 
 it('moves a remote hidden preference and rekeys Portal project/shelf state without changing the same-named local agent', async () => {

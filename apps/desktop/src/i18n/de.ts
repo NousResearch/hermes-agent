@@ -3644,6 +3644,10 @@ export const deOverrides = {
       'Legt einen Anzeigenamen fest, der in der ganzen App angezeigt wird. Die interne Profil-ID bleibt "default".',
     displayNameLabel: 'Anzeigename',
     newNameLabel: 'Neuer Name',
+    displayNameNamedDesc:
+      'Legt den Namen fest, der in der ganzen App angezeigt wird. Die ID, ihr Ordner und ihre Skripte bleiben unverändert.',
+    displayNameInstead: 'Stattdessen den Anzeigenamen ändern',
+    renameIdInstead: 'Stattdessen die ID ändern',
     renaming: 'Wird umbenannt...',
     created: 'Profil erstellt',
     renamed: 'Profil umbenannt',

@@ -3632,6 +3632,10 @@ export const esOverrides = {
       'Define un nombre visible que se muestra en toda la app. El ID interno del perfil sigue siendo "default".',
     displayNameLabel: 'Nombre visible',
     newNameLabel: 'Nombre nuevo',
+    displayNameNamedDesc:
+      'Define el nombre que se muestra en toda la aplicación. El ID, su carpeta y sus scripts no cambian.',
+    displayNameInstead: 'Cambiar el nombre visible en su lugar',
+    renameIdInstead: 'Cambiar el ID en su lugar',
     renaming: 'Renombrando...',
     created: 'Perfil creado',
     renamed: 'Perfil renombrado',

@@ -1129,23 +1129,66 @@ async def open_profile_terminal_endpoint(name: str):
     return {"ok": True, "command": command}
 
 
+def _sync_bot_title(name: str, title: str) -> None:
+    """Move a Bot Mode title along with a display-name edit. The roster, sidebar and agent page
+    show ``ui_meta['hermes-bots'].title`` over ``display_name``, so on a titled agent a display
+    name alone changes nothing the user sees. Goes through the ui_meta CAS writer (lock and
+    revision bump) that the Bots editor saves through, so an editor holding the old revision
+    re-reads instead of overwriting the new title."""
+    from hermes_cli import profiles as profiles_mod
+    from tui_gateway import server as gateway_server
+    configure = gateway_server._methods["profiles.configure"]
+    for _attempt in range(3):
+        raw: dict = profiles_mod._load_yaml_dict(profiles_mod.get_profile_dir(name) / "profile.yaml") or {}
+        ui_meta, revisions = raw.get("ui_meta"), raw.get("_ui_meta_revisions")
+        bots = ui_meta.get("hermes-bots") if isinstance(ui_meta, dict) else None
+        if not isinstance(bots, dict) or not str(bots.get("title") or "").strip() or bots["title"] == title:
+            return
+        revision = revisions.get("hermes-bots", 0) if isinstance(revisions, dict) else 0
+        reply = configure(None, {
+            "name": name, "ui_meta": {"hermes-bots": {**bots, "title": title}},
+            "ui_meta_expected_revisions": {"hermes-bots": revision if isinstance(revision, int) else 0}})
+        applied = (reply.get("result") or {}).get("applied") or {}
+        if applied.get("ui_meta"):
+            return
+        if not applied.get("ui_meta_conflicts"):
+            break
+    raise RuntimeError(f"Display name saved, but the Bot Mode title of '{name}' could not be updated.")
+
+
+def _set_display_name(name: str, display_name: str) -> dict:
+    """Presentation-only label for any profile: the id, directory and wrapper scripts stay put."""
+    from hermes_cli import profiles as profiles_mod
+    canonical = profiles_mod.normalize_profile_name(name)
+    cleaned = profiles_mod.set_profile_display_name(canonical, display_name)
+    if cleaned:
+        _sync_bot_title(canonical, cleaned)
+    return {"ok": True, "name": canonical, "display_name": cleaned,
+            "path": str(profiles_mod.get_profile_dir(canonical))}
+
+
 @router.patch("/api/profiles/{name}")
 async def rename_profile_endpoint(name: str, body: ProfileRename):
     from hermes_cli import profiles as profiles_mod
-    with _profile_errors("PATCH /api/profiles/%s failed", name,
-                         bad_request=(ValueError, FileExistsError)):
-        # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
-        # provider re-key its state and regenerates the wrapper script.
-        path = await run_in_threadpool(profiles_mod.rename_profile, name, body.new_name)
-    # For the default profile the rename lands as a presentation-only display_name; the
-    # canonical id ("default") is always returned so callers keying on `name` stay correct.
+    new_name = (body.new_name or "").strip()
+    if body.display_name is None and not new_name:
+        raise HTTPException(status_code=400, detail="new_name or display_name required")
     try:
         is_default = profiles_mod.normalize_profile_name(name) == "default"
     except ValueError:
         is_default = False
-    if is_default:
-        return {"ok": True, "name": "default", "display_name": body.new_name.strip(), "path": str(path)}
-    return {"ok": True, "name": profiles_mod.normalize_profile_name(body.new_name), "path": str(path)}
+    # The default profile's home IS the installation root, so its "rename" is a display name; the
+    # canonical id ("default") is always returned so callers keying on `name` stay correct.
+    if body.display_name is not None or is_default:
+        label = new_name if body.display_name is None else body.display_name
+        with _profile_errors("PATCH /api/profiles/%s display_name failed", name):
+            return await run_in_threadpool(_set_display_name, name, label)
+    with _profile_errors("PATCH /api/profiles/%s failed", name,
+                         bad_request=(ValueError, FileExistsError)):
+        # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
+        # provider re-key its state and regenerates the wrapper script.
+        path = await run_in_threadpool(profiles_mod.rename_profile, name, new_name)
+    return {"ok": True, "name": profiles_mod.normalize_profile_name(new_name), "path": str(path)}
 
 
 @router.delete("/api/profiles/{name}")

@@ -3647,6 +3647,10 @@ export const frOverrides = {
       "Définit le nom affiché dans toute l'application. L'identifiant interne du profil reste « default ».",
     displayNameLabel: "Nom d'affichage",
     newNameLabel: 'Nouveau nom',
+    displayNameNamedDesc:
+      "Définit le nom affiché dans toute l'application. L'ID, son dossier et ses scripts restent inchangés.",
+    displayNameInstead: "Modifier plutôt le nom d'affichage",
+    renameIdInstead: "Modifier plutôt l'ID",
     renaming: 'Renommage...',
     created: 'Profil créé',
     renamed: 'Profil renommé',

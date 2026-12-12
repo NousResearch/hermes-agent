@@ -333,7 +333,9 @@ def _repair_missing_ws_orphan_reaps() -> None:
 # _own_live_lease_ids vouches for every resident record, so a lease claimed on turn 1 fenced Telegram, the
 # dashboard and message_agent out of that chat until the app quit (#146735). The next turn re-claims it
 # through _admit_prompt_turn; a surface that took the chat meanwhile then refuses it, as exclusivity requires.
-_IDLE_LEASE_RELEASE_S = 600.0
+# How long an idle Desktop chat keeps its active-session lease. 0 releases as soon as the chat is idle, which
+# makes switching devices on one chat immediate; the in-flight exemptions in ``_session_lease_is_idle`` still hold.
+_IDLE_LEASE_RELEASE_S = max(0.0, env_float("HERMES_TUI_IDLE_LEASE_RELEASE_S", 600.0))
 
 
 def _session_lease_is_idle(sid: str, session: dict, now: float) -> bool:

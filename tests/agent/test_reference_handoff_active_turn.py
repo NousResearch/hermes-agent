@@ -10,6 +10,8 @@ the already-completed work.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from agent.context_compressor import (
@@ -19,7 +21,7 @@ from agent.context_compressor import (
 )
 from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
 from session_rules.turns import (
-    history_before_user_originated_turn, is_compaction_summary_message, retryable_user_text,
+    history_before_user_originated_turn, is_compaction_summary_message, notification_event_key, retryable_user_text,
     split_user_originated_turn, user_originated_turn_view,
 )
 from agent.conversation_loop import (
@@ -27,6 +29,7 @@ from agent.conversation_loop import (
 )
 from session_rules.turns import repair_message_sequence
 from agent.turn_context import reanchor_current_turn_user_idx
+from agent.turn_preflight import _should_skip_after_preflight
 
 
 def _standalone_handoff(task: str = "finish the already-done refactor") -> dict:
@@ -199,6 +202,16 @@ class TestReferenceHandoffWouldDriveNextModelCall:
 
 
 class TestSkipGuardRestoresRealUser:
+    def test_answered_notification_does_not_restart_the_turn(self):
+        wake = "The export is ready."
+        event = {"role": "user", "content": wake, "display_kind": "internal_notification", "timestamp": 10}
+        agent = SimpleNamespace(
+            _turn_received_provider_response=True, _turn_notification_key=notification_event_key(event, wake)
+        )
+        messages = [_merged_assistant_carrier(), event.copy()]
+        assert _should_skip_after_preflight(agent, messages, wake)
+        assert len(messages) == 2
+
     def test_restores_pending_user_then_allows_continue(self):
         messages = [
             {

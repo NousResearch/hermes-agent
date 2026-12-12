@@ -61,6 +61,21 @@ def test_fresh_thread_is_seeded_with_prior_turns_but_not_the_current_one(monkeyp
     assert len([m for (m, _) in client.requests if m == "thread/start"]) == 1
 
 
+def test_fresh_thread_preserves_input_text_stored_in_content(monkeypatch):
+    client = _FakeClient()
+    monkeypatch.setattr(sess_mod, "CodexAppServerClient", lambda **kw: client)
+    agent = _agent()
+    history = [
+        {"role": "user", "content": [{"type": "input_text", "content": "My dog is called Shadow."}]},
+        {"role": "user", "content": "What is my dog called?"},
+    ]
+    codex_runtime._ensure_codex_session(agent, history)
+    agent._codex_session.ensure_started()
+
+    (start_params,) = [params for method, params in client.requests if method == "thread/start"]
+    assert "My dog is called Shadow." in start_params["developerInstructions"]
+
+
 def test_resumed_thread_gets_no_seed_but_a_failed_resume_fallback_does(monkeypatch):
     """thread/resume already holds the conversation; the fresh thread started after a failed resume does not."""
     client = _FakeClient()

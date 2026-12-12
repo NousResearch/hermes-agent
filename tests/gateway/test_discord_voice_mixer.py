@@ -9,7 +9,7 @@ integration (install on join, play routing, ack) is tested with the standard
 
 import os
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -157,7 +157,7 @@ class TestPlayInVoiceChannelMixerPath:
 
         fake_pcm = b"\x00" * vm.FRAME_SIZE
         with patch.object(vm, "decode_to_pcm", return_value=fake_pcm):
-            assert await adapter.play_in_voice_channel(111, "/tmp/x.mp3") is True
+            assert await adapter.play_in_voice_channel(111, "x.mp3") is True
 
         assert order == ["pause", "play_speech", "resume"]
         vc.play.assert_not_called()
@@ -185,7 +185,7 @@ class TestPlayInVoiceChannelMixerPath:
 
         fake_pcm = b"\x00" * vm.FRAME_SIZE
         with patch.object(vm, "decode_to_pcm", return_value=fake_pcm):
-            assert await adapter.play_in_voice_channel(111, "/tmp/x.mp3") is True
+            assert await adapter.play_in_voice_channel(111, "x.mp3") is True
 
         receiver.pause.assert_called_once()
         receiver.resume.assert_called_once()

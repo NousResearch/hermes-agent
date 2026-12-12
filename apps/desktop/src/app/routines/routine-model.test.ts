@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow } from '@/hermes'
 
 import {
   deliveryTargets,
@@ -135,7 +135,7 @@ describe('run limit', () => {
 })
 
 describe('run chips', () => {
-  const run = (patch: Partial<SessionInfo>) => ({ ended_at: 10, id: 'r', source: 'cron', ...patch }) as SessionInfo
+  const run = (patch: Partial<CronRunRow>) => ({ ended_at: 10, id: 'r', source: 'cron', ...patch }) as CronRunRow
 
   it('shows a live run as running and the newest attempt’s recorded outcome, never a guessed success', () => {
     const subject = job({ latest_execution: { delivery_outcome: 'failed', id: 'exec-2', status: 'completed' } })

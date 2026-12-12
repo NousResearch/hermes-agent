@@ -299,21 +299,85 @@ def declared_route_efforts(
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
+def _with_toggle_level(levels: tuple[str, ...]) -> tuple[str, ...]:
+    """``levels`` with the Thinking-off switch prepended when the source omits it.
+
+    Mirrors :func:`declared_route_efforts`: ``none`` is handled by the server before
+    a template/wire sees an effort, so a declared list without it still disables.
+    """
+    return levels if not levels or "none" in levels else ("none", *levels)
+
+
+def catalog_route_efforts(
+    provider: Optional[str], model: Optional[str],
+    config: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
+    """models.dev ``reasoning_options`` for this route's own provider entry, or ``()``.
+
+    The cache Hermes already maintains for context/pricing also publishes, per
+    provider route, the effort vocabulary that route serves (``hy4`` on
+    opencode-go: ``[none, high]``). Reading it here — below the user's explicit
+    declaration, above the generic fallback — means the entry clamp and the
+    menus stop offering (wire: ``ultra``, or any level the route never listed)
+    for catalogued routes, with no per-model config to maintain. Values are
+    normalized onto the wire vocabulary, so a catalogued ``ultra``/``default``
+    never becomes a wire level.
+
+    Routing aggregators are deliberately excluded: their live ``/v1/models``
+    catalog is the authority for what the route accepts, and their profiles
+    already clamp on the send path from it (OpenRouter's
+    ``supported_efforts``/``mandatory``). Forwarding a static catalog snapshot
+    for those routes would hide levels the aggregator demonstrably translates
+    and honors (#90412, #85246). Flat resellers (opencode-go/opencode) are NOT
+    routing aggregators — the predicate already excludes them — so their own
+    catalog entries apply. Nous Portal is absent from models.dev entirely, so
+    it resolves to ``()`` here and keeps its live-catalog behavior untouched.
+
+    Cache-only (``allow_network=False``): this runs on the per-request hot
+    path and in picker payloads, so a cold/absent cache simply yields ``()``
+    (the generic vocabulary) until the background refresh lands — never a
+    blocking fetch, never a broken menu.
+    """
+    model_id = str(model or "").strip()
+    provider_id = str(provider or "").strip()
+    if not model_id or not provider_id or provider_id.lower() == "custom":
+        return ()
+    try:
+        from hermes_cli.providers import is_routing_aggregator
+
+        if is_routing_aggregator(provider_id):
+            return ()
+        from agent.models_dev import get_model_capabilities
+
+        caps = get_model_capabilities(provider_id, model_id, allow_network=False, config=config)
+    except Exception:  # a menu/request must never break on a catalog read
+        logging.getLogger(__name__).debug(
+            "models.dev reasoning_efforts lookup failed for %s/%s", provider_id, model_id, exc_info=True)
+        return ()
+    if caps is None or not caps.reasoning_efforts:
+        return ()
+    levels = _normalize_declared_efforts(caps.reasoning_efforts)
+    return _with_toggle_level(levels)
+
+
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
-    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
-    then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
-    read this one answer, so a menu never offers a level the wire would remap."""
+    else the managed local catalog's chat-template list, else the models.dev catalog entry for
+    this route; ``()`` when none names any (the route then takes the generic vocabulary). The
+    entry clamp and the Desktop/``/reasoning`` level menus read this one answer, so a menu never
+    offers a level the wire would remap."""
     declared = declared_route_efforts(provider, model, base_url, config)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else ()
+    if local:
+        return ("none", *local)
+    return catalog_route_efforts(provider, model, config)
 
 
 def offered_effort_levels(

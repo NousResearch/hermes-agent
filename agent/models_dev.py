@@ -70,6 +70,11 @@ class ModelInfo:
     release_date: str = ""
     status: str = ""          # "alpha", "beta", "deprecated", or ""
     interleaved: Any = False  # True or {"field": "reasoning_content"}
+    # Raw effort values from this route's ``reasoning_options`` effort entry
+    # (e.g. ``("none", "high")``); ``()`` when the catalog names no effort
+    # vocabulary (toggle/budget-only, absent). Kept raw — wire normalization
+    # is ``agent.reasoning_effort``'s job.
+    reasoning_efforts: tuple[str, ...] = ()
     def has_cost_data(self) -> bool:
         return self.cost_input > 0 or self.cost_output > 0
     def supports_vision(self) -> bool:
@@ -107,6 +112,12 @@ class ModelCapabilities:
     context_window: int = 200000
     max_output_tokens: Optional[int] = None
     model_family: str = ""
+    # Raw ``reasoning_options`` effort values as published for this provider's
+    # own route (e.g. ``["none", "high"]``); ``()`` when the catalog names no
+    # effort vocabulary (toggle/budget-only, absent, unknown model). Kept raw:
+    # wire normalization is ``agent.reasoning_effort``'s job, this layer only
+    # carries the catalog's claim.
+    reasoning_efforts: tuple[str, ...] = ()
 
 
 # Hermes provider names → models.dev provider IDs
@@ -660,6 +671,40 @@ def _extract_context(entry: dict[str, Any]) -> Optional[int]:
     return _extract_limit(entry, "context")
 
 
+def _extract_reasoning_efforts(entry: Any) -> tuple[str, ...]:
+    """Raw effort values from a catalog entry's ``reasoning_options`` effort entry.
+
+    models.dev publishes per-route reasoning controls as a list of typed options:
+    ``{"type": "effort", "values": [...]}``, ``{"type": "toggle"}`` (on/off only)
+    and ``{"type": "budget_tokens", ...}`` (Anthropic-style budgets). Only the
+    effort entry names a wire vocabulary; toggle/budget-only entries carry no
+    effort levels and yield ``()`` so callers stay fail-open. Values are kept
+    raw (lowercased/deduped, order as published): dropping names outside the
+    wire vocabulary (``ultra``, ``default``) is ``agent.reasoning_effort``'s
+    normalization job, this layer only carries the catalog's claim.
+    """
+    options = _dict_or_empty(entry).get("reasoning_options")
+    if not isinstance(options, list):
+        return ()
+    for option in options:
+        if not isinstance(option, dict) or option.get("type") != "effort":
+            continue
+        values = option.get("values")
+        if not isinstance(values, list):
+            return ()
+        seen: set[str] = set()
+        levels: list[str] = []
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            level = value.strip().lower()
+            if level and level not in seen:
+                seen.add(level)
+                levels.append(level)
+        return tuple(levels)
+    return ()
+
+
 def lookup_models_dev_context(provider: str, model: str, *, allow_network: bool = False) -> Optional[int]:
     """Context window in tokens for provider+model, or None if not found. An EXPLICIT ``model_overrides``
     entry wins over the catalog; ``_default`` fills the gap only when the catalog has no answer (the
@@ -1074,6 +1119,7 @@ def get_model_capabilities(
         context_window=_extract_limit(raw, "context") or 200000,
         max_output_tokens=_extract_limit(raw, "output"),
         model_family=raw.get("family", "") or "",
+        reasoning_efforts=_extract_reasoning_efforts(raw),
     )
 
 
@@ -1134,6 +1180,7 @@ def _parse_model_info(model_id: str, raw: dict[str, Any], provider_id: str) -> M
         cost_cache_read=_cost("cache_read"), cost_cache_write=_cost("cache_write"),
         knowledge_cutoff=raw.get("knowledge", "") or "", release_date=raw.get("release_date", "") or "",
         status=raw.get("status", "") or "", interleaved=raw.get("interleaved", False),
+        reasoning_efforts=_extract_reasoning_efforts(raw),
     )
 
 

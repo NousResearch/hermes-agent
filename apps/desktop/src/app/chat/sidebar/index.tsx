@@ -320,6 +320,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onTriggerCronJob: (jobId: string) => Promise<void>
 }
 
+// health: allow FUNC_LINES -- sidebar gains one data-sidebar-selection-scope attribute line (shift-click range scope, see selection.ts)
 export function ChatSidebar({
   currentView: routeView,
   onNavigate,
@@ -1478,6 +1479,9 @@ export function ChatSidebar({
         'border-(--sidebar-edge-border) bg-(--ui-sidebar-surface-background) opacity-100'
       )}
       collapsible="none"
+      // One shift-click range scope per sidebar instance (visibleSidebarRowKeys reads
+      // the visible row order from this subtree's DOM, see selection.ts).
+      data-sidebar-selection-scope=""
       data-tip-region=""
       data-tour="sessions-sidebar"
     >

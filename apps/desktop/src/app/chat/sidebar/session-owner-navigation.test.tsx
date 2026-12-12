@@ -66,7 +66,14 @@ afterEach(() => {
 describe.each([false, true])('session row navigation, redesign=%s', redesign => {
   it('carries an uncached remote search result into a new sessions tab', () => {
     mountRow(redesign)
-    fireEvent.click(screen.getByText(remote.title!), { ctrlKey: true })
+    const row = screen.getByText(remote.title!)
+
+    // Both shells share the gesture now: ⌘/⌃ belongs to multi-selection,
+    // middle-click opens a tab (the portal row adopted the classic remap).
+    fireEvent.mouseDown(row, { button: 1 })
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(row, { button: 1 })
+
     expect($sessions.get()).toEqual([])
     expect($sessionTiles.get()).toMatchObject([{ storedSessionId: remote.id, workspaceMode: 'sessions', ownerRoute: owner }])
   })

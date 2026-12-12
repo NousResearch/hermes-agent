@@ -511,6 +511,23 @@ test('a 404 answered while the gateway was replaced does not block the replaceme
   expect(h.listings()).toBe(2)
 })
 
+test('two overlapping checks after a restart both list the new gateway', async () => {
+  let routeMissing = true
+  const h = harness({ listingError: () => (routeMissing ? httpStatusError(404, '{"detail":"Not Found"}') : null) })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  await pollFiveMinutes(h, row)
+
+  routeMissing = false
+  h.gatewayInstance.value = 'gateway-2'
+  h.clock.ms += 61_000
+
+  await expect(Promise.all([h.machines.shouldDeferRoster(row), h.machines.shouldDeferRoster(row)])).resolves.toEqual([
+    false,
+    false
+  ])
+})
+
 test('a 404 is asked again after ten minutes when the gateway restarted unseen', async () => {
   let routeMissing = true
   const h = harness({ listingError: () => (routeMissing ? httpStatusError(404, '{"detail":"Not Found"}') : null) })

@@ -393,6 +393,26 @@ def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
+def _quoted_reply_context(msg: dict[str, Any]) -> dict[str, Optional[str]]:
+    """``reply_to_*`` fields from a quote-reply's ``quotedMessageMetadata``, so the gateway's
+    generic reply pointer tells the agent which message the user quoted. The snapshot's
+    ``sender`` is a display name, not a resource name, so ``reply_to_is_own_message`` stays unset.
+    Malformed or blank fields are dropped."""
+    meta = msg.get("quotedMessageMetadata")
+    meta = meta if isinstance(meta, dict) else {}
+    snapshot = meta.get("quotedMessageSnapshot")
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+
+    def _clean(value: Any) -> Optional[str]:
+        return value.strip() or None if isinstance(value, str) else None
+
+    return {
+        "reply_to_message_id": _clean(meta.get("name")),
+        "reply_to_text": _clean(snapshot.get("text")),
+        "reply_to_author_name": _clean(snapshot.get("sender")),
+    }
+
+
 class GoogleChatAdapter(BasePlatformAdapter):
     """Google Chat bot adapter: Pub/Sub pull (or HTTP callbacks) + Chat REST API. Env vars
     are documented in gateway/config.py (GOOGLE_CHAT_PROJECT_ID, GOOGLE_CHAT_SUBSCRIPTION_NAME,
@@ -1020,7 +1040,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         )
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
-            media_urls=media_urls, media_types=media_types,
+            media_urls=media_urls, media_types=media_types, **_quoted_reply_context(msg),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:

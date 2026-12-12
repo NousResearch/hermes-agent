@@ -160,6 +160,9 @@ export interface PluginContext {
    *  `plugin_api.py` — profile-aware, namespace-scoped by construction. Use
    *  `host.request` for gateway JSON-RPC. */
   rest: <T>(path: string, opts?: PluginRestOptions) => Promise<T>
+  /** What `rest` options this host honours. Older hosts ignore unknown options, so check
+   *  `ctx.restFeatures?.scope` before passing `opts.scope`. */
+  readonly restFeatures: Readonly<{ scope: true }>
   /** Live twin of `rest`: a WebSocket to this plugin's own namespace
    *  ('/events'), JSON frames to `onMessage`, auto-reconnect, disposer
    *  returned. Resolves to a no-op on OAuth remotes — treat it as an
@@ -403,6 +406,7 @@ export function createPluginContext(
     onRequest: (name, handler) => track(registerPluginRequestHandler(pluginId, name, handler)),
     ...createPluginLifetime(track),
     rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
+    restFeatures: Object.freeze({ scope: true as const }),
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),
     os: createPluginOs(pluginId),
     pet: createPluginPet(pluginId, track),

@@ -235,6 +235,8 @@ interface PluginContext {
   registerSettingsPage: (page: PluginSettingsPage) => () => void
   /** REST to this plugin's own backend namespace (`/api/plugins/<id>`). */
   rest: <T>(path: string, opts?: PluginRestOptions) => Promise<T>
+  /** The `rest` options this host honours (`{ scope: true }`); absent on older hosts. */
+  readonly restFeatures: Readonly<{ scope: true }>
   /** Live WebSocket to this plugin's own namespace. Returns a disposer. */
   socket: (path: string, onMessage: (data: unknown) => void) => () => void
   /** Gateway event stream by type (`'*'` = all). Tracked: removed on unload/reload/disable. */
@@ -2615,7 +2617,34 @@ register(ctx) {
 
 `ctx.rest` is agent-aware and rejects path traversal (`..`) so you can never
 address another plugin's API or a core route through it. `PluginRestOptions` is
-`{ method?, body?, upload?: { filename, contentType?, bytes }, timeoutMs? }`.
+`{ method?, body?, upload?: { filename, contentType?, bytes }, timeoutMs?, scope? }`.
+
+By default a call goes to the agent the plugin is used for (the focused chat's
+owner, see `host.state.profile`), else the window's ambient scope. A plugin that
+lets the person pick a machine and profile itself (a run history for any saved
+machine, say) passes `scope: { connectionId, profile }` to send one call there
+instead. It wins over the focused agent and changes nothing else: not the active
+machine, the profile, the focused chat or the plugin socket. Both fields are
+required non-empty strings; a partial scope throws rather than quietly reaching
+another backend. Take them from `host.profileRoutes()` (`profile` is the
+source-local route name, not `targetProfile`); `'local'` pins this device even
+when a remote is primary. The call keeps your plugin's namespace and the app's
+own authenticated transport, so no URL or token reaches your code.
+
+Older hosts ignore options they don't know, so check `ctx.restFeatures?.scope`
+before offering the picker and keep the default behaviour without it:
+
+```javascript
+if (ctx.restFeatures?.scope) {
+  const route = (await host.profileRoutes()).find(r => r.connectionId === machine && r.profile === profile)
+  if (!route) throw new Error(`${profile} on ${machine} is not available — reconnect it or pick another machine`)
+  const runs = await ctx.rest('/runs', { scope: { connectionId: route.connectionId, profile: route.profile } })
+}
+```
+
+Key caches by connection and profile and drop a late reply once the selection
+has moved on. `ctx.socket` still follows the focused agent, so keep polling for a
+view that pins another scope.
 
 `ctx.socket` auto-reconnects with backoff until disposed. **It resolves to a no-op
 on OAuth remotes** (single-use WS tickets are core-managed) — treat the socket as

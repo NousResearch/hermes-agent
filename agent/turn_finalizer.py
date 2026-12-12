@@ -662,6 +662,9 @@ def _settle_leftover_steer(agent, result) -> None:
     leftover = settle_turn_end_steer(agent)
     if leftover:
         result["pending_steer"] = leftover
+        if getattr(agent, "_voice_steer_note", ""):
+            # Said aloud during a voice turn: the turn it becomes is spoken too (voice_turn_note).
+            agent._voice_aside_followup = leftover.strip()
 
 
 def finalize_turn(

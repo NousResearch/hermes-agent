@@ -117,14 +117,63 @@ def test_desktop_session_reads_open_the_store_once(route, monkeypatch, _isolate_
     except ImportError:
         pytest.skip("fastapi/starlette not installed")
     from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+    from hermes_cli.web_server_sessions import close_browse_readers, invalidate_browse_reader
     from hermes_constants import get_hermes_home
 
-    path = _seeded(get_hermes_home())
-    client = TestClient(app)
-    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    assert client.get(route).status_code == 200  # first request: app startup work out of the count
+    close_browse_readers()
+    try:
+        path = _seeded(get_hermes_home())
+        client = TestClient(app)
+        client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+        assert client.get(route).status_code == 200  # first request warms the short-TTL browse reader
 
-    opens = _count_opens(monkeypatch, path)
-    response = client.get(route)
-    assert response.status_code == 200, response.text
-    assert len(opens) == 1, opens
+        opens = _count_opens(monkeypatch, path)
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        assert len(opens) == 0, opens
+
+        invalidate_browse_reader(path)
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        assert len(opens) == 1, opens
+    finally:
+        close_browse_readers()
+
+
+def test_browse_reader_cache_is_bounded_and_expires_by_ttl(tmp_path, monkeypatch):
+    import time
+    from hermes_cli import web_server_sessions as wss
+
+    wss.close_browse_readers()
+    monkeypatch.setattr(wss, "_BROWSE_READER_MAX", 2)
+    monkeypatch.setattr(wss, "_BROWSE_READER_TTL_S", 5.0)
+    try:
+        paths = []
+        for idx in range(3):
+            home = tmp_path / f"p{idx}"
+            home.mkdir()
+            p = _seeded(home)
+            paths.append(p)
+            h = _open_session_db_at_path(p, read_only=True)
+            h.close()
+
+        # Max=2 LRU evicted p0 when p2 was opened.
+        assert wss._browse_cache_key(paths[0]) not in wss._browse_readers
+        assert wss._browse_cache_key(paths[1]) in wss._browse_readers
+        assert wss._browse_cache_key(paths[2]) in wss._browse_readers
+
+        # read_only=False invalidates any cached reader for that path.
+        rw = _open_session_db_at_path(paths[1], read_only=False)
+        rw.close()
+        assert wss._browse_cache_key(paths[1]) not in wss._browse_readers
+
+        # Idle TTL closes the remaining entry and releases OS file handles (important on Windows).
+        monkeypatch.setattr(wss, "_BROWSE_READER_TTL_S", 0.1)
+        with wss._browse_readers_lock:
+            wss._schedule_browse_reaper_locked()
+        time.sleep(0.25)
+        assert not wss._browse_readers
+
+        paths[2].unlink()
+    finally:
+        wss.close_browse_readers()

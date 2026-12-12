@@ -86,6 +86,8 @@ def restart_wait_socket_ticket(runner, method, path, query, body: bytes | None =
         names = parse_socket_ticket_batch(body, default_socket)
     except BatchTicketParseError:
         return False
+    if names is None:  # ``{}`` is the single-ticket query form, like no body.
+        return query_sockets == [GATEWAY_SOCKET]
     return bool(names) and all(name == GATEWAY_SOCKET for name in names)
 
 # The WebSocket verbs an interactive client may still call during that wait: attach to and read the

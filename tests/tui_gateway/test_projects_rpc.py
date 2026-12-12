@@ -13,7 +13,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
-from tests.fixtures.storage_holder import holder_type, raw_holder
+from tests.fixtures.storage_holder import holder_type, raw_holder, while_writer_mutex_held
 from tui_gateway import server
 
 
@@ -981,24 +981,7 @@ def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp
     launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
 
     with _serving_launch_profile(launch_home):
-        holder = _exhaust_shared_read_pool(monkeypatch)
-        held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
-
-        def hold_writer():
-            with holder._lock:
-                held.set()
-                if not read_done.wait(10):
-                    timed_out.set()
-
-        writer = threading.Thread(target=hold_writer, daemon=True)
-        writer.start()
-        try:
-            assert held.wait(10)
-            result = _call(method, call_params)
-        finally:
-            read_done.set()
-            writer.join(10)
-        assert not timed_out.is_set(), f"{method} waited for the gateway writer mutex"
+        result = while_writer_mutex_held(server._db, monkeypatch, lambda: _call(method, call_params))
         _assert_tree_session(method, result)
 
 

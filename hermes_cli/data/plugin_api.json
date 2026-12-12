@@ -220,6 +220,12 @@
       ]
     },
     {
+      "source": "developer-guide/plugins/index.md § Asking your desktop half (ctx.request_client)",
+      "entries": [
+        "hermes_cli.plugin_rpc:PluginClientRequestError"
+      ]
+    },
+    {
       "source": "user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session",
       "entries": [
         "hermes_cli.plugin_session:session_client"

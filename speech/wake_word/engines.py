@@ -48,6 +48,9 @@ class _Engine:
     #: (matched phrase, profile name) of the most recent fire. Multi-phrase engines
     #: (sherpa) set this for profile routing; single-phrase engines leave it None.
     last_match: Optional[tuple[str, str]] = None
+    #: Agents' phrases this listener will not answer to (``phrases.UnheardPhrase``: the model
+    #: cannot spell it, or another agent's claim took the keyword); wake.status/start report them.
+    unheard: tuple[Any, ...] = ()
 
     def __init__(self, cfg: dict[str, Any]):
         _ensure_dep(self.feature, cfg)
@@ -191,26 +194,39 @@ class _SherpaKwsEngine(_Engine):
             raise RuntimeError(f"sherpa KWS model not found at {d}")
 
         # Phrase set: this profile's phrase plus — with profile routing on — every other
-        # wake-enabled profile's phrase, so ONE listener can wake any profile.
-        phrase = str(ww._get(cfg, "phrase") or "hey hermes").strip()
-        phrase_map: dict[str, str] = {phrase: ww._active_profile_name()}
-        if bool(cfg.get("profile_routing", True)):
-            for prof, p in ww.enrolled_profile_phrases().items():
-                phrase_map.setdefault(p.strip(), prof)
-        phrases = list(phrase_map)
-        tokens = text2token([p.upper() for p in phrases], tokens=str(d / "tokens.txt"), tokens_type="bpe",
-                            bpe_model=str(d / "bpe.model"))
-        # sherpa keyword entries reject spaces in the @display-name; underscore them and
-        # map display → profile for match routing.
+        # wake-enabled profile's phrase, so ONE listener can wake any profile. Tokenized one
+        # phrase at a time: text2token silently skips a text the model cannot spell, so a batch
+        # paired by position handed every later phrase the next one's tokens (the wrong agent).
+        from speech.wake_word.phrases import NoHearablePhrase, UnheardPhrase, wake_display_key, wake_phrase_routes
         self._display_to_profile: dict[str, str] = {}
+        routes = wake_phrase_routes(cfg)
+        unheard: list[UnheardPhrase] = list(routes.taken)
         kw = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", prefix="hermes-kws-", delete=False,
                                          encoding="utf-8")
-        for p, toks in zip(phrases, tokens):
-            display = p.upper().replace(" ", "_")
-            self._display_to_profile[display] = phrase_map[p]
-            kw.write(" ".join(toks) + f" @{display}\n")
+        spelled: dict[str, str] = {}  # token sequence -> the agent whose phrase spells it
+        for phrase, profile in routes.routes.items():
+            toks = text2token([phrase.upper()], tokens=str(d / "tokens.txt"), tokens_type="bpe",
+                              bpe_model=str(d / "bpe.model"))
+            seq = " ".join(toks[0]) if toks and toks[0] else ""
+            if not seq or seq in spelled:
+                lost = (UnheardPhrase(phrase, profile, "taken_by", spelled[seq]) if seq
+                        else UnheardPhrase(phrase, profile, "cannot_spell"))
+                logger.warning("wake word: dropping phrase %r for agent %r: %s", phrase, profile,
+                               f"{lost.taken_by!r} already has the same keyword" if seq
+                               else "the keyword model cannot spell it")
+                unheard.append(lost)
+                continue
+            spelled[seq] = profile
+            # sherpa keyword entries reject spaces in the @display-name; map display → profile.
+            display = wake_display_key(phrase)
+            self._display_to_profile[display] = profile
+            kw.write(f"{seq} @{display}\n")
         kw.close()
         self._keywords_file = kw.name
+        self.unheard = tuple(unheard)
+        if not spelled:
+            os.unlink(kw.name)
+            raise NoHearablePhrase(unheard)
 
         # Shared 0..1 sensitivity → sherpa keywords_threshold. 0.5 lands on sherpa's
         # recommended 0.25; a stricter 0.35 missed ~12% of true positives in live TTS

@@ -76,8 +76,12 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
         "installed_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         .replace("+00:00", "Z"),
     }
+    path = target / CATALOG_SIDECAR
     try:
-        (target / CATALOG_SIDECAR).write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+        # The repo may ship this name (even as a symlink): drop the entry and create a fresh file.
+        path.unlink(missing_ok=True)
+        with path.open("x", encoding="utf-8") as f:
+            f.write(json.dumps(sidecar, indent=2) + "\n")
     except OSError as exc:
         logger.warning("Failed to write catalog sidecar in %s: %s", target, exc)
 
@@ -326,7 +330,8 @@ def refuse_incompatible_catalog_entry(entry: PluginCatalogEntry) -> None:
 def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Optional[str] = None,
                           allow_removed: bool = False, scan_decision_cb=None, python_deps: bool = True,
                           assume_deps_consent: bool = False, before_swap=None,
-                          inspected_sha: Optional[str] = None, scan_notes: Optional[list] = None) -> tuple:
+                          inspected_sha: Optional[str] = None, scan_notes: Optional[list] = None,
+                          capability_consent: Optional[dict] = None) -> tuple:
     """``_install_plugin_core`` at the catalog pin (an explicit *ref* wins) + provenance recorded on the
     install-metadata record at the sha ACTUALLY checked out (a ``--ref`` install is not at the reviewed
     pin, so ``update_available`` must say so). *inspected_sha*: the commit an install dialog showed; the
@@ -342,7 +347,7 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
         python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
-        inspected_sha=inspected_sha)
+        inspected_sha=inspected_sha, capability_consent=capability_consent)
     return target, manifest, installed_name
 
 

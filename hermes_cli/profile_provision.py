@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
+from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -448,7 +449,6 @@ def _env_over_stub(src: Path, dst: Path) -> bool:
     """Mirror .env only over the seeded comment-only stub, never over a clone's own secrets. The
     destination is read as the file it is: in a home a plugin runs elsewhere it otherwise reads as
     empty, and a clone made under a marked name would lose its keys to the launch profile's."""
-    from agent.secret_scope import load_env_file
     return bool(load_env_file(src)) and not load_env_file(dst, for_overwrite_check=True)
 
 
@@ -541,7 +541,8 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
     source signs in with. ``share_auth`` skips the copy when that is the root, so a new profile without
     its own auth.json (a ``--clone-all`` copies the source's, if it has one) reads the root's; a named source's own
     auth.json is copied instead, so its keys stay paired with its logins.
-    Returns the providers whose single-use logins were left out of a copy (read from the root instead)."""
+    Returns the providers whose single-use logins were left out of a copy (read from the root unless the
+    copy kept a pool row for them)."""
     from hermes_constants import get_hermes_home
     launch_home = get_hermes_home()
     auth_home = auth_home or launch_home

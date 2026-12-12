@@ -25,7 +25,7 @@ from persistence.authority.runtime import (
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, ProofRejected
-from session_rules.legacy_local import binding_names, same_owner
+from session_rules.legacy_local import binding_names, login_owned_by
 
 from .._authority import session_runtime
 from . import admissions_rows as rows
@@ -74,7 +74,7 @@ def _authorize_history(authority: dict[str, Any], tables: dict[str, Any], actor:
         return
     if not history_row(row, owner):
         raise ProofRejected("session", session_id)
-    if _owner_user(row, owner) and not same_owner(row["user_id"], actor.subject, owner):
+    if _owner_user(row, owner) and not login_owned_by(row, actor.subject, owner):
         raise ProofRejected("session", session_id)
     if not actor.may_create:
         raise ProofRejected("session", session_id)

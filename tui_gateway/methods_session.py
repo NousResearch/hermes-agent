@@ -121,7 +121,6 @@ def _row_of(record) -> dict | None:
 
 from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 
-
 # Hidden from human listings (kanban workers, tool integrations, one-shot runs); see INTERNAL_LISTING_SOURCES.
 _LISTING_DENY_SOURCES = frozenset(INTERNAL_LISTING_SOURCES)
 
@@ -136,15 +135,16 @@ def _auto_resume_denied_source(row: dict) -> bool:
     message rows lack a ``sessions`` row, and such a placeholder can outrank the session
     the user actually opened. Human-facing listings keep showing them (they may be a
     real session awaiting repair); only the pick-a-session-for-me paths skip them."""
-    source = (row.get("source") or "").strip().lower()
-    return source in _LISTING_DENY_SOURCES or source == "unknown"
+    return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
 
 
 def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied."""
+    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                 SessionWindow(limit=limit), compact_rows=True)
+    from persistence_assembly import open_long_read
+    with open_long_read(persistence) as reader:
+        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
+                                                SessionWindow(limit=limit), compact_rows=True)
     return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
 
 

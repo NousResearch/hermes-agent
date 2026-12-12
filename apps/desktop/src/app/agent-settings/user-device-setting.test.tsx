@@ -34,7 +34,7 @@ const registry = {
 
 const owner = { connectionId: 'box', profile: 'mara' }
 
-describe('Execution on this computer for an SSH alias', () => {
+describe('Remote execution for an SSH alias', () => {
   const setMode = vi.fn(async (agent: unknown, mode: string) => ({
     agents: { [userDeviceAgentKey(agent as typeof owner)]: mode },
     descriptor
@@ -66,7 +66,7 @@ describe('Execution on this computer for an SSH alias', () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('combobox', { name: 'Execution on this computer' }))
+      fireEvent.click(screen.getByRole('combobox', { name: 'Remote execution' }))
     })
     await act(async () => {
       fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
@@ -80,6 +80,6 @@ describe('Execution on this computer for an SSH alias', () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
 
-    expect(screen.getByRole('combobox', { name: 'Execution on this computer' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('combobox', { name: 'Remote execution' })).toHaveProperty('disabled', true)
   })
 })

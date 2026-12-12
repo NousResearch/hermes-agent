@@ -99,7 +99,7 @@ class TestCliApprovalUi:
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.
 
-        The protected agent-instruction gate (tools/file_tools.py) grants one
+        The protected agent-instruction gate (tools/builtin/files/tool.py) grants one
         operation and persists nothing, so offering "session" here makes every
         later write re-prompt and reads as a broken gate (#81887).
         """

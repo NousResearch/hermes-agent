@@ -395,7 +395,8 @@ class TestCodexAppServerAnchor:
         from agent import model_metadata
         from agent.codex_runtime import _record_codex_app_server_usage
         from agent.context_compressor import ContextCompressor
-        from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+        from agent.usage_anchor import persist_usage_anchor
+        from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
         from gateway.session_tui_reads import _idle_lookup
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))

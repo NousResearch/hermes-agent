@@ -20,7 +20,6 @@ from hermes_cli.dotenv_parser import (
     dotenv_assigned,
     dotenv_has_quoted_name as _quoted_name,
     dotenv_multiline,
-    load_dotenv_dict,
     parse_dotenv_bindings_text,
     parse_dotenv_file as _parse_dotenv_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
@@ -29,6 +28,8 @@ from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.config_env_refs import refs_read_from
+from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +124,6 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from agent.secret_scope import load_env_file
-
     return set(load_env_file(path))
 
 
@@ -271,7 +270,6 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
         local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
@@ -466,6 +464,17 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
+    """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
+    set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
+    A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
+    changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
+    os.environ.update({name: staged[name] for name in changed if name in staged})
+    for name in changed - staged.keys():
+        os.environ.pop(name, None)
+    return sum(name in before or name in dotenv_names for name in changed)
+
+
 def disown_launch_value(name: str) -> None:
     """Hand *name* to ``.env``: a save, a removal, or a reload that reads it there ends its launch claim,
     even when the value matches what the process was launched with — or deleting the line later would
@@ -495,6 +504,12 @@ def environ_before_dotenv(name: str) -> str | None:
         return _dotenv_lookup_env(None).get(name)
 
 
+def environ_before_dotenv_all() -> dict[str, str]:
+    """:func:`environ_before_dotenv` for every name at once, as a copy."""
+    with _DOTENV_LOCK:
+        return _dotenv_lookup_env(None)
+
+
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from the checkout's *project_env* in a process started
     for *home* now, read-only, with the names in *removed* gone from *home*'s ``.env``: the process's own
@@ -521,21 +536,45 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
             if value is not None and (override or name not in lookup_env)}
 
 
-def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
+def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                        lookup_env: dict[str, str] | None = None,
                         live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
-    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
-    ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
-    same rules against the process's own environment (this process's dotenv output peeled back), each
-    layer seeing the one before. External secret sources and the project ``.env`` are not included.
-    *lookup_env* replaces that environment: another profile's file must not resolve against this one's.
-    With it, *live_names* marks the names that read the process's own environment instead: a line naming one
-    sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
-    load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
-    saw it: an embedding host mirrors the active turn's profile into the live env's."""
+    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the layers of
+    :func:`resolve_home_dotenv_layers`, the managed one over the home's."""
+    own, managed = resolve_home_dotenv_layers(home, include_managed=include_managed, process_home=process_home,
+                                              lookup_env=lookup_env, live_names=live_names)
+    return {**own, **managed}
+
+
+def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                               lookup_env: dict[str, str] | None = None,
+                               live_names: Callable[[str], bool] | None = None,
+                               ) -> tuple[dict[str, str], dict[str, str]]:
+    """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
+    read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
+    layer seeing the home's. External secret sources and the project ``.env`` are not included.
+
+    A home whose profile a plugin runs elsewhere has no layer of its own (its ``.env`` is that backend's), as in
+    the load. *include_managed=False* leaves the managed layer out, for a check about the profile's own file.
+
+    ``${VAR}`` falls back to *lookup_env* when given (*process_home* is then not asked). Otherwise, for this
+    process's own home (*process_home*, by default ``is_process_home``) it falls back to the process environment
+    with this process's dotenv output peeled back; for any other home only to the process-global names
+    (``is_global_env``) and ``HERMES_HOME=home``, never the launch profile's secrets.
+
+    *live_names* applies only with *lookup_env*: it marks the names that read the process's own environment
+    instead. A line naming one sees its live value, set or unset, and one a line assigns takes what the live
+    resolution gives it (what a load published), which later lines then see. ``HERMES_HOME`` then reads *home*
+    in the lookup and in the live expansion alike, as the load of *home* saw it: an embedding host mirrors the
+    active turn's profile into the live env's."""
     from hermes_cli import managed_scope
 
-    managed_dir = managed_scope.get_managed_dir()
-    layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
+    home = Path(home)
+    managed_dir = managed_scope.get_managed_dir() if include_managed else None
+    own_path = None if _home_runs_elsewhere(home) else home / ".env"
+    managed_path = managed_dir / ".env" if managed_dir is not None else None
+    if own_path is None and managed_path is None:
+        return {}, {}
     live_env = None
     if lookup_env is not None:
         lookup_env = dict(lookup_env)
@@ -545,63 +584,29 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
             lookup_env = {k: v for k, v in lookup_env.items() if not live_names(k)}
             lookup_env.update((k, v) for k, v in live_env.items() if live_names(k))
             live_env["HERMES_HOME"] = lookup_env["HERMES_HOME"] = str(home)
-    else:
+    elif (is_process_home(home) if process_home is None else process_home):
         with _DOTENV_LOCK:
             lookup_env = _dotenv_lookup_env(None)
-    out: dict[str, str] = {}
-    for path in layers:
+    else:
+        lookup_env = global_env_snapshot(home)
+
+    def layer(path: Path | None) -> dict[str, str]:
+        if path is None:
+            return {}
         try:
             assignments = _parse_dotenv_file(path)
         except OSError:
-            continue
+            return {}
+        values: dict[str, str] = {}
         resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
                                                live_names=live_names)
         for name, value in resolved.items():
             if value is not None:
-                lookup_env[name] = out[name] = value
-    return out
+                lookup_env[name] = values[name] = value
+        return values
 
-
-def profile_dotenv_lookup(home: Path) -> dict[str, str]:
-    """Isolated ``${VAR}`` fallback mapping for *home* (peeled launch env vs process-global-only)."""
-    home_path = Path(home)
-    from agent.secret_scope import global_env_snapshot, is_process_home
-
-    if is_process_home(home_path):
-        with _DOTENV_LOCK:
-            return _dotenv_lookup_env(None)
-    return global_env_snapshot(home_path)
-
-
-def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[str, str]:
-    """Read-only resolved dotenv dict for *home* with launch-vs-satellite ``${VAR}`` isolation.
-
-    * Respects ``profiles_run_elsewhere``: skips *home*'s own ``.env`` for a home run elsewhere
-      (still reads the host's admin-managed ``.env`` when *include_managed=True*, matching
-      ``_bootstrap_env`` and ``build_profile_secret_scope``).
-    * For this process's launch home, ``${VAR}`` falls back to the peeled launch environment.
-    * For any other (routed/satellite) home, ``${VAR}`` falls back only to process-global vars
-      (``is_global_env``) plus ``HERMES_HOME=str(home)``, never the launch profile's secrets.
-    * Set *include_managed=False* for single-file checks (e.g. per-profile channel credential
-      collision detection) where an admin-managed ``.env`` overlay should not be attributed to
-      the profile's own file.
-    """
-    home_path = Path(home)
-    runs_elsewhere = _home_runs_elsewhere(home_path)
-    if runs_elsewhere and not include_managed:
-        return {}
-    lookup = profile_dotenv_lookup(home_path)
-
-    if runs_elsewhere:
-        from hermes_cli import managed_scope
-
-        managed_dir = managed_scope.get_managed_dir()
-        if managed_dir is None:
-            return {}
-        return load_dotenv_dict(managed_dir / ".env", lookup_env=lookup, override=True)
-    if include_managed:
-        return resolve_home_dotenv(home_path, lookup_env=lookup)
-    return load_dotenv_dict(home_path / ".env", lookup_env=lookup, override=True)
+    own = layer(own_path)
+    return own, layer(managed_path)
 
 
 def _release_bridge_claim(name: str) -> None:
@@ -1074,18 +1079,27 @@ def load_hermes_dotenv(
     return loaded
 
 
-def _reapply_terminal_config_bridge(home_path: Path) -> None:
+def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None = None) -> None:
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
-    semantics can't drift between sites."""
+    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
+    config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
+    ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
+    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
+    cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
         from hermes_cli.config import apply_terminal_config_to_env
 
-        apply_terminal_config_to_env(env=None)
+        with refs_read_from(os.environ if env is None else env):
+            apply_terminal_config_to_env(env=env)
     except Exception:
         pass
+    if env is not None and cwd is not None:
+        env["TERMINAL_CWD"] = cwd
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:
@@ -1127,8 +1141,6 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from agent.secret_scope import load_env_file
-
         owned_by_dotenv = set(load_env_file(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:
         owned_by_dotenv = set(_MANAGED_DOTENV_KEYS)

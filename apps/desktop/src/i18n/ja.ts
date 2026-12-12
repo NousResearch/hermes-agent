@@ -9,6 +9,7 @@ import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
+import { jaDesktopHalf } from './ja_desktop_half'
 import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
@@ -192,6 +193,7 @@ export const jaOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT には ELEVENLABS_API_KEY が必要です。',
+      noSttProvider: 'このエージェントで使える音声認識プロバイダーがありません。設定 → 音声 で選んでください。',
       elevenLabsRejectedKey: 'ElevenLabs が API キーを拒否しました (401)。',
       diskFull: 'ディスク容量不足です — 空きを作ってからもう一度お試しください。',
       gatewayAuthFailed: 'ゲートウェイ認証に失敗しました — API_SERVER_KEY を確認してください。',
@@ -809,6 +811,7 @@ export const jaOverrides = {
         autoTts: '応答を読み上げる'
       },
       stt: {
+        language: '話す言語',
         enabled: '音声認識',
         provider: '音声認識プロバイダー',
         local: {
@@ -969,6 +972,7 @@ export const jaOverrides = {
         autoTts: 'アシスタントの応答を自動で読み上げます。'
       },
       stt: {
+        language: '話す言語です。すべての文字起こしプロバイダーにヒントとして送られます（en、es など）。空欄ならプロバイダーが自動検出します。',
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',
         elevenlabs: {
           languageCode: '任意の ISO-639-3 言語コードです。空欄なら ElevenLabs が自動検出します。'
@@ -994,6 +998,7 @@ export const jaOverrides = {
         'システムトレイを利用できないため、通常どおり最小化・終了します。再試行するには一度オフにしてからオンにしてください。',
       none: 'なし',
       noneParen: '(なし)',
+      builtinEngine: '内蔵',
       builtinOnly: '内蔵のみ',
       notSet: '未設定',
       commaSeparated: 'カンマ区切りの値',
@@ -1377,6 +1382,9 @@ export const jaOverrides = {
       nousAuthDoneTitle: 'Nous Portal に接続しました',
       nousAuthDoneMessage: 'サブスクリプションのバックエンドが有効になりました。',
       nousAuthFailed: 'Nous Portal のサインインが完了しませんでした',
+      oauthAuthDoneTitle: provider => `${provider} に接続しました`,
+      oauthAuthDoneMessage: 'サインインが完了しました。このバックエンドを使用できます。',
+      oauthAuthFailed: provider => `${provider} のサインインが完了しませんでした`,
       noApiKeyRequired: 'API キーは不要です。',
       postSetupHint: step =>
         `このバックエンドは一度だけインストールが必要です (${step})。このマシン上で実行され、数分かかる場合があります。`,
@@ -1466,7 +1474,7 @@ export const jaOverrides = {
     remotePluginHint:
       'プラグインを管理するには、このプロファイルをそのゲートウェイで開いてください。プラグインのインストールには接続中のゲートウェイを使用します。',
     showAllToolsets: (count: number) => `全 ${count} 件を表示`,
-    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll },
+    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll, ...jaDesktopHalf },
     hub: {
       search: '検索',
       searching: '検索中…',
@@ -1737,9 +1745,24 @@ export const jaOverrides = {
     noSkillActivity: 'スキルのアクティビティはまだありません。',
     actions: count => `${count} アクション`,
     maintenance: {
-      debugShareConfirm: 'デバッグレポートを公開ペーストにアップロードしますか？',
+      debugShare: 'デバッグ共有',
+      debugShareDesc: '完全なログを含むデバッグバンドルを Nous チームに非公開で送信します（公開ペーストではありません。14 日後に自動削除）',
+      debugShareConfirm: 'デバッグレポートを Nous チームに非公開で送信しますか？',
       debugShareConfirmDesc:
-        'サマリーを公開ペーストサービスにアップロードします：Hermes・Python・OS のバージョン、接続中のプラットフォームとツールセットの名前、設定キー名（値は含みません）、警告/エラーの件数。ログ行やメッセージ本文は含まれません。ペーストは 6 時間後に自動削除されます。paste.rs に接続できない場合は代替の dpaste.com が使われ、1 日間公開されたままとなり、早期に削除できません。'
+        'デバッグバンドルを公開ペーストではなく Nous の内部ストレージにアップロードします。システム情報（OS、Python と Hermes のバージョン、プロバイダー、設定済みの API キーの種類。キーそのものは含みません）と、エージェント/Hermes サービス/デスクトップの完全なログ（各最大 512 KB。更新ログがあればそれも含む）が含まれ、会話の内容、ツールの出力、ファイルパスが含まれている可能性があります。シークレットはアップロード前に伏せ字にされます。閲覧できるのは Nous のスタッフと許可された Discord モデレーターのみで、14 日後に自動削除されます。',
+      debugShareSend: 'Nous に送信',
+      debugShareRunning: 'Nous に送信中...',
+      debugShareSent: 'Nous チームに非公開で送信しました',
+      debugShareSentDesc: 'このリンクを開けるのは Nous のスタッフのみです。サポートスレッドでリンクまたは参照 ID を共有してください。バンドルは 14 日後に自動削除されます。',
+      debugShareViewLink: 'スタッフ用リンク',
+      debugShareReference: '参照 ID',
+      debugShareFailed: 'デバッグ共有に失敗しました',
+      debugShareBackendTooOld:
+        '送信されていません：接続先の Hermes が古いため、非公開のデバッグ共有に対応していません。そのマシンで Hermes を更新してから、もう一度お試しください。',
+      copyLink: 'リンクをコピー',
+      linkCopied: 'リンクをコピーしました',
+      copyId: 'ID をコピー',
+      idCopied: '参照 ID をコピーしました'
     }
   },
 
@@ -2133,6 +2156,7 @@ export const jaOverrides = {
     failedDelete: 'プロファイルの削除に失敗しました',
     failedCopy: 'セットアップコマンドのコピーに失敗しました',
     failedLoadSoul: 'SOUL.md の読み込みに失敗しました',
+    unfinishedDelete: '削除が完了していません',
     failedSaveSoul: 'SOUL.md の保存に失敗しました',
     failedCreate: 'プロファイルの作成に失敗しました',
     failedRename: 'プロファイルの名前変更に失敗しました'
@@ -3242,6 +3266,7 @@ export const jaOverrides = {
     },
     statusbar: {
       unknown: '不明',
+      moreProjects: 'その他のプロジェクト',
       restart: '再起動',
       update: '更新',
       updateInProgress: '更新中',
@@ -3394,6 +3419,8 @@ export const jaOverrides = {
       'このターミナルが動作していたゲートウェイは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     addToChat: 'チャットに追加'
@@ -3561,6 +3588,16 @@ export const jaOverrides = {
     mcpSetup: {
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
+      updateTitle: 'MCP サーバーを更新',
+      updated: server => `${server} を更新しました`,
+      disableTitle: 'MCP サーバーを無効化',
+      removeTitle: 'MCP サーバーを削除',
+      updateAction: '更新',
+      disableAction: '無効化',
+      removeAction: '削除',
+      disabled: server => `${server} を無効化しました`,
+      removed: server => `${server} を削除しました`,
+      launchPrevious: target => `変更前: ${target}`,
       launchEnv: keys => `環境変数: ${keys}`,
       launchCwd: dir => `作業ディレクトリ: ${dir}`
     },
@@ -3592,6 +3629,14 @@ export const jaOverrides = {
       showEarlier: '以前のメッセージを表示',
       showNewer: '新しいメッセージを表示',
       loadingResponse: 'Hermes が応答を読み込み中',
+      waitingForModel: model => `${model} を待機中`,
+      waitingForResponse: '応答を待機中',
+      waitingFirstToken: model => `${model} の初回トークンを待機中`,
+      waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
+      waitingSlowResponse: '通常より時間がかかっています',
+      stillThinking: '思考を継続中',
+      reviewingToolOutput: 'ツールの出力を確認中',
+      continuingWithModel: model => `${model} で継続中`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'

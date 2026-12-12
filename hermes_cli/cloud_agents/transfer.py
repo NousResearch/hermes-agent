@@ -285,16 +285,25 @@ def copy_archive(dashboard: AgentDashboard, archive: Path, on_fraction: Callable
     return size, upload_id
 
 
+_RERUN_ONLY = "Run the same import again; it may restore them."  # the import's closing line when nothing else failed
+
+
 def failure_text(lines: list[str]) -> str:
     """What went wrong, from an action's log: the import's own list of files it could not restore
-    when it printed one, else the last lines."""
+    (up to the blank line that ends it) when it printed one, else the last lines; plus that running
+    the same action again may finish an import whose only missing files may come with its second run,
+    which the import says in its closing line (the log's last non-empty line) and nowhere else."""
     start = next((i for i, line in enumerate(lines) if line.strip().startswith("Warnings (")
                   and "skipped):" in line), -1)
-    if start >= 0:
-        listed = [line.strip() for line in lines[start + 1:]
-                  if line[:1].isspace() and line.strip() and not line.strip().startswith("Target:")]
-        return "\n".join([lines[start].strip(), *listed[:5]])
-    return "\n".join(lines[-3:])
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+    text = ([lines[start].strip(), *[line.strip() for line in lines[start + 1:end] if line[:1].isspace()][:5]]
+            if start >= 0 else lines[-3:])
+    last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    if last == _RERUN_ONLY:
+        # Neutral: an undo (``undo()``) reads its log through here too, and the transfer is what it reverses.
+        text.append("Run it again: this run installed memory provider plugins, and the next run may restore "
+                    "these files.")
+    return "\n".join(text)
 
 
 def wait_for_action(dashboard: AgentDashboard, name: str, progress: Progress, *,

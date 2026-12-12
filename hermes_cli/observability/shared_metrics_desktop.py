@@ -229,9 +229,10 @@ def _action_rows(actions: Any) -> list[tuple[str, dict[str, str]]]:
     ]
 
 
-def _frame_rows(frames: Any, visible_ms: Any) -> list[tuple[str, dict[str, str], int]]:
+def _frame_rows(frames: Any, visible_ms: Any, desktop_os: Any) -> list[tuple[str, dict[str, str], int]]:
     visible = contract.desktop_active_minutes_bucket(visible_ms)
-    return [(DESKTOP_LONG_FRAMES_MARK, row["dimensions"], row["amount"]) for row in long_frame_rows(frames, visible)]
+    return [(DESKTOP_LONG_FRAMES_MARK, row["dimensions"], row["amount"])
+            for row in long_frame_rows(frames, visible, desktop_os)]
 
 
 def _daily_rollup(usage_day: str, oldest: str, marks: list[tuple[str, dict[str, str], int]], resource: dict[str, str]):
@@ -275,10 +276,10 @@ def record_desktop_daily(*, day: Any, modes: Any, actions: Any, bot_count: Any) 
         (mark, data, 1) for mark, data in _mode_rows(modes, bot_count) + _action_rows(actions)])
 
 
-def record_desktop_long_frames(*, day: Any, frames: Any, visible_ms: Any) -> bool:
-    """One finished Desktop day's long-frame histogram (uncapped counts) with its visible time, latched
-    apart from the daily report so either can land without the other."""
-    return _record_day(LONG_FRAMES_REPORT_STATE_KEY, day, lambda: _frame_rows(frames, visible_ms))
+def record_desktop_long_frames(*, day: Any, frames: Any, visible_ms: Any, desktop_os: Any = None) -> bool:
+    """One finished Desktop day's long-frame histogram (uncapped counts) with its visible time and the OS the
+    window ran on, latched apart from the daily report so either can land without the other."""
+    return _record_day(LONG_FRAMES_REPORT_STATE_KEY, day, lambda: _frame_rows(frames, visible_ms, desktop_os))
 
 
 def _mix(first: int, second: int, names: tuple[str, str]) -> str:

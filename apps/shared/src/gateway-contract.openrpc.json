@@ -11859,6 +11859,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "terminal_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Backend"
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -14683,6 +14695,78 @@
             "default": null,
             "title": "Tools"
           },
+          "tool_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Count"
+          },
+          "tools_listing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools Listing"
+          },
+          "server_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Server Instructions"
+          },
+          "update": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update"
+          },
+          "disabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disabled"
+          },
+          "removed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removed"
+          },
           "hint": {
             "anyOf": [
               {
@@ -15094,9 +15178,11 @@
         "enum": [
           "authorize",
           "connect",
+          "disable",
           "enable",
           "install",
-          "reconnect"
+          "reconnect",
+          "remove"
         ],
         "title": "ConnectionTargetAction",
         "type": "string"
@@ -15190,6 +15276,18 @@
             ],
             "default": null,
             "title": "Cwd"
+          },
+          "previous_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Target"
           }
         },
         "required": [
@@ -30151,6 +30249,55 @@
         "title": "PluginActivation",
         "type": "object"
       },
+      "PluginCapabilityConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "hash"
+        ],
+        "title": "PluginCapabilityConsent",
+        "type": "object"
+      },
+      "PluginCapabilityDisclosure": {
+        "additionalProperties": false,
+        "properties": {
+          "declared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Declared",
+            "type": "array"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "descriptions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Descriptions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "declared",
+          "hash",
+          "descriptions"
+        ],
+        "title": "PluginCapabilityDisclosure",
+        "type": "object"
+      },
       "PluginCardDirectivePayload": {
         "additionalProperties": false,
         "properties": {
@@ -30467,6 +30614,66 @@
           "name"
         ],
         "title": "PluginLiveSkill",
+        "type": "object"
+      },
+      "PluginRequestParams": {
+        "additionalProperties": false,
+        "description": "``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own\ndesktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask\nits own half); ``payload`` is the plugin's own JSON.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "plugin": {
+            "title": "Plugin",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "payload": {
+            "default": null,
+            "title": "Payload"
+          }
+        },
+        "required": [
+          "session_id",
+          "plugin",
+          "name"
+        ],
+        "title": "PluginRequestParams",
+        "type": "object"
+      },
+      "PluginRequestResult": {
+        "additionalProperties": false,
+        "description": "``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,\nor the handler threw).",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "value": {
+            "default": null,
+            "title": "Value"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PluginRequestResult",
         "type": "object"
       },
       "PluginRestartTarget": {
@@ -30973,6 +31180,17 @@
             "default": null,
             "title": "Inspected Sha"
           },
+          "capability_consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityConsent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "accept_capabilities": {
             "anyOf": [
               {
@@ -31210,6 +31428,17 @@
             ],
             "default": null,
             "title": "Python Dependencies"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityDisclosure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "known_issues": {
             "anyOf": [
@@ -45293,6 +45522,23 @@
             "default": 0,
             "title": "Visible Ms",
             "type": "number"
+          },
+          "desktop_os": {
+            "anyOf": [
+              {
+                "enum": [
+                  "linux",
+                  "macos",
+                  "windows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Os"
           }
         },
         "required": [
@@ -52629,6 +52875,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
           }
         },
         "title": "WakeStartParams",
@@ -52636,7 +52894,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -52714,6 +52972,30 @@
             "default": null,
             "title": "Enabled Persisted"
           },
+          "persist_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist Error"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
+          },
           "capture": {
             "anyOf": [
               {
@@ -52749,6 +53031,21 @@
             ],
             "default": null,
             "title": "Frame Length"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -52870,6 +53167,21 @@
           "frame_length": {
             "title": "Frame Length",
             "type": "integer"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -52951,6 +53263,43 @@
           "disabled_persisted"
         ],
         "title": "WakeStopResult",
+        "type": "object"
+      },
+      "WakeUnheardPhrase": {
+        "additionalProperties": false,
+        "description": "``speech/wake_word/phrases.py::UnheardPhrase`` \u2014 an agent's wake phrase the listener will\nnot answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or\n``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword).",
+        "properties": {
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Taken By"
+          }
+        },
+        "required": [
+          "phrase",
+          "profile",
+          "reason"
+        ],
+        "title": "WakeUnheardPhrase",
         "type": "object"
       },
       "WorkerExecution": {
@@ -54423,6 +54772,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ValueResult"
+        }
+      }
+    },
+    {
+      "name": "plugin.request",
+      "summary": "A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PluginRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PluginRequestResult"
         }
       }
     },

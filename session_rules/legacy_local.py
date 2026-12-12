@@ -169,7 +169,10 @@ def login_owned_by(row, subject, rule: Optional[OwnerRule]) -> bool:
     user_id = row.get('user_id')
     if not isinstance(user_id, str) or not subject:
         return False
-    return same_owner(user_id, subject, rule)
+    return same_owner(user_id, subject, rule) or (
+        # A ``gui`` row a dashboard socket created names its Nous sign-in (#148004): the host owner's.
+        rule is not None and subject == rule.host_subject and row.get('source') == 'gui'
+        and 'nous' in rule.login_providers and user_id.startswith('nous:') and bool(user_id[5:].strip()))
 
 
 def validate_legacy_row(own_profile, row, *, subject=None, rule: Optional[OwnerRule] = None):

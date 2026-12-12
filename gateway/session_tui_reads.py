@@ -201,7 +201,8 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     from agent.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
     from agent.tool_snapshot import pinned_tool_defs
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, anchored_reading
+    from agent.usage_anchor import anchored_reading
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
@@ -280,7 +281,7 @@ def _saved_window(row, model: str, configured_url: str) -> int:
     endpoint's own ``/models`` decides its window). The saved endpoint must match *configured_url* (the
     route config names now, not the saved one :func:`_idle_route` reuses), so a ``base_url`` edit never
     inherits the previous server's window; an unknown current endpoint keeps no saved window."""
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
     window = ran.get('context_length')
     saved_url = str(ran.get('base_url') or '').rstrip('/')
@@ -313,7 +314,7 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     """``(provider, base_url)`` the next turn calls: the endpoint the session's last API call ran on (the
     runtime resolver chose it, mirrors and env included) while the session's model and provider are still
     the ones it ran, else the route *config* names (a switch not sent on yet)."""
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
     provider = str(model_cfg.get('provider') or '')
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}

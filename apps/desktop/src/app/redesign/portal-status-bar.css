@@ -47,7 +47,8 @@
     content: '';
   }
 
-  :root[data-shell='portal'] [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open'])) {
+  :root[data-shell='portal']
+    [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open']), :has([aria-expanded='true'])) {
     opacity: 1;
   }
 }
@@ -126,6 +127,13 @@
    brand ink so the waiting update still stands out among the primary-ink chips. */
 :root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > .text-primary {
   color: var(--portal-text-brand);
+}
+
+/* Approvals off (commands run without asking) keeps the classic bar's signal: the warning ink on a tint
+   of it over the chip fill, the treatment Simple mode's "Approvals off" chip under the composer wears. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > .approval-mode-off {
+  background: color-mix(in srgb, var(--portal-status-attention) 14%, var(--portal-status-chip-fill));
+  color: var(--portal-status-attention);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow, wherever it was moved. */

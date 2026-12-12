@@ -703,6 +703,7 @@ def restore_local_automation(authority, ref, row):
     from gateway.session_detached import route_entry
     entry = route_entry(authority, live.route)
     event = MessageEvent(text=row['payload']['text'], source=live.source, internal=True,
+        allow_gateway_control=False,  # a producer's text, as restore_native's automation branch
         message_id=descriptor['identity'], metadata={'gateway_session_key': live.route,
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))

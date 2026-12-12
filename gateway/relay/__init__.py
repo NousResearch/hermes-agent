@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
-from hermes_cli.urllib_security import open_credentialed_url
+from hermes_cli.urllib_security import open_tls_or_loopback_url
 
 logger = logging.getLogger("gateway.relay")
 
@@ -271,7 +271,7 @@ def relay_display_name() -> Optional[str]:
     connector stores null and attribution falls back to the instance's linked-owner identity, else skips the
     prefix.
     """
-    value = os.environ.get("GATEWAY_RELAY_DISPLAY_NAME", "").strip()
+    value = _env_or_cfg("GATEWAY_RELAY_DISPLAY_NAME", "relay_display_name")
     if not value:
         try:
             from hermes_cli.skin_engine import get_active_skin  # late import: boot-safe
@@ -315,7 +315,7 @@ def _json_post(url: str, token: str, body: dict, timeout: float):
             "Accept": "application/json",
         },
     )
-    return open_credentialed_url(req, timeout=timeout)
+    return open_tls_or_loopback_url(req, timeout=timeout)
 
 
 def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
@@ -572,7 +572,8 @@ def self_provision_relay() -> bool:
 
 def relay_provision_pending() -> bool:
     """A relay is configured but this process holds no per-gateway secret yet."""
-    if not relay_url():
+    from hermes_cli.pool_claim import is_pool_unclaimed
+    if is_pool_unclaimed() or not relay_url():
         return False
     existing_id, existing_secret = relay_connection_auth()
     return not (existing_id and existing_secret)
@@ -582,6 +583,9 @@ def _self_provision() -> str:
     """``self_provision_relay`` with the outcome kept: provisioned / skipped (nothing to
     do) / refused (the connector said no, with a reason) / failed (anything else)."""
     global _last_provision_problem
+    from hermes_cli.pool_claim import is_pool_unclaimed
+    if is_pool_unclaimed():
+        return _SKIPPED
     dial_url = relay_url()
     if not dial_url:
         return _SKIPPED
@@ -590,6 +594,13 @@ def _self_provision() -> str:
     if existing_id and existing_secret:
         logger.info("relay self-provision skipped: GATEWAY_RELAY_SECRET already set")
         return _SKIPPED
+
+    try:
+        provision_url = _provision_url(dial_url)
+    except ValueError as exc:
+        logger.warning("relay self-provision skipped: GATEWAY_RELAY_URL %s", exc)
+        _last_provision_problem = f"GATEWAY_RELAY_URL {exc}"
+        return _FAILED
 
     try:
         access_token = _resolve_relay_identity_token()
@@ -614,7 +625,7 @@ def _self_provision() -> str:
     instance_id = relay_instance_id()
     wake_url = relay_wake_url()
     provisioned, refused, result, last_error = _provision_each_platform(
-        identities, provision_url=_provision_url(dial_url), access_token=access_token,
+        identities, provision_url=provision_url, access_token=access_token,
         gateway_id=gateway_id, gateway_endpoint=endpoint, route_keys=route_keys,
         instance_id=instance_id, wake_url=wake_url, display_name=relay_display_name(),
     )
@@ -792,7 +803,11 @@ def send_relay_policy() -> bool:
         logger.warning("relay policy declaration failed to build token (%s); connector keeps prior policy", exc)
         return False
 
-    policy_url = _connector_url(dial_url, "/relay/policy")
+    try:
+        policy_url = _connector_url(dial_url, "/relay/policy")
+    except ValueError as exc:
+        logger.warning("relay policy not declared: GATEWAY_RELAY_URL %s", exc)
+        return False
     any_declared = False
     for platform, _bot_id in relay_platform_identities():
         policy = relay_relevance_policy(platform)

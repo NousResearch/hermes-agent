@@ -90,16 +90,18 @@ export function overlayStyle({
     }
   }
 
-  const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
-
   // The redesign's right sheet gets its top padding from CSS: the band inset normally, and the
   // 34px self-drawn window-control bar under [data-window-controls-end] (portal-shell.css). The
-  // global/developer rails take space outside this overlay's layout root.
+  // global/developer rails take space outside this overlay's layout root. Its viewport cap is in
+  // screen px, so Webapp zoom > 100% divides it by the UI scale like the left sheet's.
   if (portal) {
-    return { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', width }
+    return {
+      maxWidth: 'var(--portal-sheet-end-max-width, 100%)',
+      width: `min(${overlayWidth ?? '18rem'}, calc(85vw / var(--browser-ui-scale, 1)))`
+    }
   }
 
-  return { paddingTop: underBand ? titlebarHeight : controlsTop, width }
+  return { paddingTop: underBand ? titlebarHeight : controlsTop, width: `min(${overlayWidth ?? '18rem'}, 85vw)` }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap

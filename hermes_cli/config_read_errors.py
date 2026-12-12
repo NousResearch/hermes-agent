@@ -150,10 +150,18 @@ class FailedConfigRead(dict):
     A dict subclass so the refusal survives the load→mutate→save round trip at every call site.
     ``fallback`` is ``"defaults"`` when nothing of the user's file survived (no last-known-good)."""
 
-    def __init__(self, data: Any = (), *, error: BaseException, fallback: str | None = None):
+    def __init__(
+        self,
+        data: Any = (),
+        *,
+        error: BaseException,
+        fallback: str | None = None,
+        cache_key: Optional[tuple[Any, ...]] = None,
+    ):
         super().__init__(data)
         self.read_error = error
         self.fallback = fallback
+        self.cache_key = cache_key
 
 
 class EmptyConfigRead(dict):

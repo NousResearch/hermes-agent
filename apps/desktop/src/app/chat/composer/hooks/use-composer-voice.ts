@@ -312,6 +312,45 @@ export function useComposerVoice({
   // fail and the conversation never starts listening.
   const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
 
+  /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
+   *  decided in the same state batch so the other engine never sees a frame of
+   *  `enabled`. A live mode selected without its API key configured on the
+   *  gateway falls back to chained with a notice rather than a dead button.
+   *  Every start reads the CURRENT setting: "Call again" after a live call
+   *  ends goes through here too, so an engine picked in between is the one
+   *  that connects (and bills), never the call that just ended. */
+  const activateConversation = useCallback(() => {
+    const status = $voiceLiveStatus.get()
+    const mode = selectedVoiceChatMode(status)
+    let liveMode: null | LiveEngineMode = null
+
+    if (isLiveEngineMode(mode)) {
+      const provider = engineStatusFor(status, mode)
+      const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+      if (provider?.available) {
+        liveMode = mode
+      } else {
+        notify({
+          id: 'voice-live-unavailable',
+          kind: 'warning',
+          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
+          ...(signIn && {
+            action: {
+              label: t.composer.voiceEngineSignIn(signIn.account),
+              onClick: () => signInForLiveEngine(signIn.provider)
+            }
+          })
+        })
+      }
+    }
+
+    autoRefusedRef.current = []
+    setActiveLiveMode(liveMode)
+    setVoiceConversationActive(true)
+    recordFeatureUse('voice_conversation')
+  }, [t])
+
   const chainedConversation = useVoiceConversation({
     activeToolLabel,
     busy,
@@ -439,7 +478,7 @@ export function useComposerVoice({
     onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
-    onReconnect: () => setVoiceConversationActive(true),
+    onReconnect: activateConversation,
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
@@ -453,42 +492,6 @@ export function useComposerVoice({
   })
 
   const conversation = liveEngineActive ? liveConversation : chainedConversation
-
-  /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
-   *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. A live mode selected without its API key configured on the
-   *  gateway falls back to chained with a notice rather than a dead button. */
-  const activateConversation = useCallback(() => {
-    const status = $voiceLiveStatus.get()
-    const mode = selectedVoiceChatMode(status)
-    let liveMode: null | LiveEngineMode = null
-
-    if (isLiveEngineMode(mode)) {
-      const provider = engineStatusFor(status, mode)
-      const signIn = LIVE_ENGINE_SIGN_IN[mode]
-
-      if (provider?.available) {
-        liveMode = mode
-      } else {
-        notify({
-          id: 'voice-live-unavailable',
-          kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
-          ...(signIn && {
-            action: {
-              label: t.composer.voiceEngineSignIn(signIn.account),
-              onClick: () => signInForLiveEngine(signIn.provider)
-            }
-          })
-        })
-      }
-    }
-
-    autoRefusedRef.current = []
-    setActiveLiveMode(liveMode)
-    setVoiceConversationActive(true)
-    recordFeatureUse('voice_conversation')
-  }, [t])
 
   useEffect(() => {
     if (!voiceConversationActive) {

@@ -7,7 +7,7 @@ files:
 | File | What |
 |---|---|
 | `public/img/og/docs.png` | the site-wide card (`SITE_CARD` in `src/lib/og-card.ts`) |
-| `public/img/og/docs.mp4` | the 5 s loop every page shares as `og:video` |
+| `public/img/og/docs.mp4` | a 5 s loop of the card, for posting natively; not linked as `og:video`, which embeds would show in place of the page card |
 | `og/assets/page-bg.png` | the per-page background; `src/app/og/[...slug]/route.tsx` sets the title, section and description over it with `next/og` |
 
 Re-render after changing `card.html` (needs Python 3, playwright-core, a Chromium and ffmpeg):

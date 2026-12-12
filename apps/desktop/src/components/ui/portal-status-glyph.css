@@ -45,8 +45,11 @@
   background: var(--portal-sidebar-amber);
 }
 
+/* A finished chat stays flagged until it is opened. The success dot and its halo read past the
+   quieter project dot beside it, and the green can never be mistaken for the amber needs-input mark. */
 .portal-indicator-dot--unread {
-  background: var(--portal-text-primary);
+  background: var(--portal-status-online);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--portal-status-online) 24%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

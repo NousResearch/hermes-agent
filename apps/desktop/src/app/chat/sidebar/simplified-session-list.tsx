@@ -689,6 +689,7 @@ function StoredSessionRow({
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-session-state={dotState}
       data-working={liveTurn ? 'true' : undefined}
       onClick={event =>
         activateSessionRow({ event, navigate, onResumeSession: props.onResumeSession, row, surface })

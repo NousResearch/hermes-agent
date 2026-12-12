@@ -563,10 +563,10 @@ describe('context meter beside an agentless breakdown', () => {
     total: 110
   }
 
-  async function contextItem(sessionUsage: UsageStats) {
+  async function contextItem(sessionUsage: UsageStats, globalUsage: UsageStats = measured) {
     setStatusbarItemVisible('context-usage', true)
     setActiveSessionId('s1')
-    $currentUsage.set(measured)
+    $currentUsage.set(globalUsage)
     $sessionStates.set({ s1: { ...createClientSessionState(), usage: sessionUsage } as never })
 
     const requestGateway = vi.fn(async (method: string) =>
@@ -624,6 +624,15 @@ describe('context meter beside an agentless breakdown', () => {
     const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
 
     expect(item?.label).not.toBe(usageContextLabel(measured))
+  })
+
+  it('names the empty meter so a fresh chat still shows the readout (HADESK-708)', async () => {
+    const empty: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
+    const item = await contextItem(empty, empty)
+
+    // The redesign's bar drops waiting chips; the meter must therefore say what
+    // it is before the first turn reports numbers, not vanish.
+    expect(item?.label).toBe('Context usage')
   })
 })
 

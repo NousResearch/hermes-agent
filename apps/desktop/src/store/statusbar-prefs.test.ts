@@ -88,6 +88,33 @@ describe('statusbar hidden items', () => {
 
     expect(reloaded.$statusbarHiddenIds.get()).toContain('approval-mode')
   })
+
+  it('surfaces the context-usage readout for installs that hid it under the v2 defaults (HADESK-708)', async () => {
+    window.localStorage.setItem(
+      'hermes.desktop.statusbarHidden.v2',
+      JSON.stringify(['context-usage', 'cron', 'cache-hit-rate'])
+    )
+
+    const { $statusbarHiddenIds } = await loadStore()
+
+    // The meter was hidden by default and users could not find it after the
+    // redesign; the update brings it back without touching any other choice.
+    expect($statusbarHiddenIds.get()).toEqual(['cron', 'cache-hit-rate'])
+  })
+
+  it('ships the context-usage readout visible on a fresh install and still persists hiding it', async () => {
+    const first = await loadStore()
+
+    expect(first.STATUSBAR_HIDDEN_BY_DEFAULT).not.toContain('context-usage')
+    expect(first.$statusbarHiddenIds.get()).not.toContain('context-usage')
+
+    first.setStatusbarItemVisible('context-usage', false)
+
+    vi.resetModules()
+    const reloaded = await loadStore()
+
+    expect(reloaded.$statusbarHiddenIds.get()).toContain('context-usage')
+  })
 })
 
 describe('statusbar item order', () => {
@@ -176,7 +203,7 @@ describe('statusbar item order', () => {
     const { isSharedPreferenceKey } = await import('@/lib/ui-preferences/keys')
     const { $statusbarOrder } = await loadStore()
 
-    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v2')).toBe(true)
+    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v3')).toBe(true)
     expect(isSharedPreferenceKey(ORDER_KEY)).toBe(true)
 
     const moved = JSON.stringify(['approval-mode', 'workspace-cwd'])

@@ -2,8 +2,8 @@
  * What Hermes is doing right now, in words a voice can use: the live engines get a quiet status
  * note ("Status (do not read out): the task is still running, …; latest: searching the web for …")
  * to answer "how's it going?" from, and a "finished" note once the task is over, and
- * chained Voice Chat speaks a short cached line per tool kind ("Searching the web.") during a
- * long tool run.
+ * chained Voice Chat speaks a short cached line per tool kind ("Still researching, looking through
+ * sources now.") during a long tool run.
  */
 
 /** The tool Hermes is running (the newest unfinished tool call of the turn). */

@@ -13,9 +13,10 @@ interface VoiceAcknowledgementOptions {
   activeTool: () => null | string
   copy: () => Record<VoiceAckKind, string>
   hasReplyText: () => boolean
-  /** The progress lines said while a long tool runs, by kind. */
-  progressCopy: () => Record<VoiceProgressKind, string>
-  /** The line confirming words that joined the running turn ("Got it."). */
+  /** The progress lines said while a long tool runs, by kind: its first line and the one that
+   *  follows it, so the same words are never said twice in a row. */
+  progressCopy: () => Record<VoiceProgressKind, readonly [string, string]>
+  /** The line confirming words that joined the running turn ("Got it, adding that."). */
   steerCopy: () => string
   speak: (text: string) => Promise<unknown>
 }
@@ -42,7 +43,7 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
       hasReplyText: () => optionsRef.current.hasReplyText(),
       onPhase: phase => $phase.set(phase),
       speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind]),
-      speakProgress: kind => optionsRef.current.speak(optionsRef.current.progressCopy()[kind]),
+      speakProgress: (kind, later) => optionsRef.current.speak(optionsRef.current.progressCopy()[kind][later ? 1 : 0]),
       speakSteer: () => optionsRef.current.speak(optionsRef.current.steerCopy())
     })
 

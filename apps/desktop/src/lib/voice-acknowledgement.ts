@@ -7,12 +7,14 @@
  * (lib/voice-ack-cache.ts), so the line sounds as the gate fires.
  *
  * After a spoken acknowledgement, a tool that keeps running gets a progress
- * line for its kind ("Searching the web.", lib/voice-progress.ts) once it has
- * run VOICE_PROGRESS_TOOL_MS, and a turn that stays quiet VOICE_PROGRESS_QUIET_MS
- * (short tools with the model thinking between them) gets one for the newest
- * tool, at most one line per VOICE_PROGRESS_EVERY_MS, until reply text arrives.
- * A barge stops the watch; words that join the running turn (`steered`) get a
- * short "Got it." and resume it.
+ * line for its kind ("Still researching, looking through sources now.",
+ * lib/voice-progress.ts) once it has run VOICE_PROGRESS_TOOL_MS, and a turn that
+ * stays quiet VOICE_PROGRESS_QUIET_MS (short tools with the model thinking
+ * between them) gets one for the newest tool, at most one line per
+ * VOICE_PROGRESS_EVERY_MS, until reply text arrives. A kind has two lines, so two
+ * in a row are never the same words. A barge stops the watch; words that join
+ * the running turn (`steered`) get a short "Got it, adding that." and resume it,
+ * unless its reply is already speaking: the line would cut the reply.
  */
 
 import { type VoiceProgressKind, voiceProgressKind } from './voice-progress'
@@ -56,8 +58,9 @@ export interface VoiceAckGateOptions {
   onPhase?: (phase: VoiceAckPhase) => void
   /** Speak the line; resolves when it finished (or was cut), rejects when it failed. */
   speak: (kind: VoiceAckKind) => Promise<unknown>
-  /** Speak a progress line, same contract as `speak`. */
-  speakProgress: (kind: VoiceProgressKind) => Promise<unknown>
+  /** Speak a progress line, same contract as `speak`. `later`: the kind's second line, said when
+   *  the last progress line was this kind's first. */
+  speakProgress: (kind: VoiceProgressKind, later: boolean) => Promise<unknown>
   /** Speak the short line that confirms words joined the running turn ("Got it."). */
   speakSteer: () => Promise<unknown>
 }
@@ -98,6 +101,8 @@ export function createVoiceAckGate({
   // When the last line (ack, progress, steer) was said, and the newest tool seen this turn.
   let lastLineAt = 0
   let lastTool: null | string = null
+  // The last progress line said: its kind and whether it was the kind's second line.
+  let lastLine: null | { kind: VoiceProgressKind; later: boolean } = null
   let progressPlaying = false
   let silent = false
 
@@ -173,7 +178,10 @@ export function createVoiceAckGate({
       (lastProgressAt === 0 || now - lastProgressAt >= VOICE_PROGRESS_EVERY_MS)
     ) {
       lastProgressAt = now
-      fireLine(() => speakProgress(voiceProgressKind(tool ?? lastTool)))
+      const kind = voiceProgressKind(tool ?? lastTool)
+      const line = { kind, later: lastLine?.kind === kind && !lastLine.later }
+      lastLine = line
+      fireLine(() => speakProgress(line.kind, line.later))
     }
 
     return true
@@ -217,6 +225,7 @@ export function createVoiceAckGate({
       armedAt = performance.now()
       progressTool = null
       lastTool = null
+      lastLine = null
       lastProgressAt = 0
       silent = quiet
       setPhase(quiet ? 'skipped' : 'armed')
@@ -233,7 +242,8 @@ export function createVoiceAckGate({
       }
     },
     steered: () => {
-      if (silent || phase === 'idle') {
+      // Reply text already exists: it is speaking (or about to), and a line now would cut it off.
+      if (silent || phase === 'idle' || hasReplyText()) {
         return
       }
 

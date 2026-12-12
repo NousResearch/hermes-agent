@@ -43,10 +43,14 @@ vi.mock('@/i18n', () => ({
           ackDefault: 'One moment.',
           ackSteer: 'Got it.',
           ackWeb: 'Checking that now.',
-          progressCode: 'Running a command.',
+          progressCode: 'Still on it, working through the details now.',
+          progressCodeLater: 'Still working, putting it all together.',
           progressDefault: 'Still working on it.',
-          progressRead: 'Reading that page.',
-          progressSearch: 'Searching the web.'
+          progressDefaultLater: 'Still on it, this one takes a little while.',
+          progressRead: 'Still researching, reading through the details now.',
+          progressReadLater: 'Still reading, pulling out what matters.',
+          progressSearch: 'Still researching, looking through sources now.',
+          progressSearchLater: 'Still researching, comparing what I found.'
         }
       }
     }

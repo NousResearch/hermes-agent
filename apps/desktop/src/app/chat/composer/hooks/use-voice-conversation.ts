@@ -283,15 +283,16 @@ export function useVoiceConversation({
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
 
-  const progressCopy = () => ({
-    code: voiceCopy.progressCode,
-    default: voiceCopy.progressDefault,
-    read: voiceCopy.progressRead,
-    search: voiceCopy.progressSearch
-  })
+  const progressCopy = () =>
+    ({
+      code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
+      default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
+      read: [voiceCopy.progressRead, voiceCopy.progressReadLater],
+      search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
+    }) as const
 
   // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
-  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()), voiceCopy.ackSteer]
+  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()).flat(), voiceCopy.ackSteer]
 
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,

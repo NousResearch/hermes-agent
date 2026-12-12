@@ -15,7 +15,7 @@ import type { VoiceProgressKind } from './voice-progress'
 let tool: null | string
 let replyText: boolean
 let speak: ReturnType<typeof vi.fn<(kind: VoiceAckKind) => Promise<unknown>>>
-let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind) => Promise<unknown>>>
+let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind, later: boolean) => Promise<unknown>>>
 let speakSteer: ReturnType<typeof vi.fn<() => Promise<unknown>>>
 
 function gate() {
@@ -27,7 +27,7 @@ beforeEach(() => {
   tool = null
   replyText = false
   speak = vi.fn(async (_kind: VoiceAckKind) => true)
-  speakProgress = vi.fn(async (_kind: VoiceProgressKind) => true)
+  speakProgress = vi.fn(async (_kind: VoiceProgressKind, _later: boolean) => true)
   speakSteer = vi.fn(async () => true)
 })
 
@@ -102,14 +102,14 @@ describe('voice acknowledgement', () => {
     await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS - 400)
     expect(speakProgress).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(400)
-    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search')
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search', false)
 
     // The next tool is long too, but the last line was under 10 s ago.
     tool = 'web_extract'
     await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_EVERY_MS - 600)
     expect(speakProgress).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(700)
-    expect(speakProgress).toHaveBeenLastCalledWith('read')
+    expect(speakProgress).toHaveBeenLastCalledWith('read', false)
 
     // The user barged in: nothing more this turn.
     ack.stopWatching()
@@ -133,7 +133,7 @@ describe('voice acknowledgement', () => {
     }
 
     // 15 s in, no single tool ran 4 s: the quiet alone earns the line, for the newest tool.
-    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search')
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search', false)
     await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_QUIET_MS - 4_000)
     expect(speakProgress).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(4_200)
@@ -153,7 +153,38 @@ describe('voice acknowledgement', () => {
     expect(speakSteer).toHaveBeenCalledOnce()
 
     await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS + 200)
-    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('read')
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('read', false)
+  })
+
+  it('consecutive progress lines are never the same line, even for the same kind of tool', async () => {
+    // Chained e-bike run: research ran as two long execute_code calls and both got "Running a command."
+    const ack = gate()
+    ack.arm()
+    tool = 'execute_code'
+    await vi.advanceTimersByTimeAsync(200)
+
+    for (let line = 0; line < 3; line++) {
+      await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_EVERY_MS + 100)
+    }
+
+    const lines = speakProgress.mock.calls.map(call => call.join('|'))
+    expect(lines.length).toBeGreaterThanOrEqual(3)
+    lines.slice(1).forEach((line, index) => expect(line).not.toBe(lines[index]))
+  })
+
+  it('words that join the turn after its reply started speaking get no line over the reply', async () => {
+    // Chained e-bike run: "Got it." cut the reply after its first words ("My pick, got it.").
+    const ack = gate()
+    ack.arm()
+    tool = 'web_search'
+    await vi.advanceTimersByTimeAsync(200)
+    replyText = true
+    ack.stopWatching()
+    ack.steered()
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_QUIET_MS * 2)
+
+    expect(speakSteer).not.toHaveBeenCalled()
+    expect(speakProgress).not.toHaveBeenCalled()
   })
 
   it('a steer in a conversation that does not read replies aloud stays silent', async () => {

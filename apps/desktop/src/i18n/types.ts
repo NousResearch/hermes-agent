@@ -526,10 +526,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       promptApproval: (what: string) => string
       promptChoices: (list: string) => string
       fullAnswerInChat: string
+      /** Progress lines: plain words for where the task is, never a tool's name. Each kind has a
+       *  second line (`…Later`) for the next one, so the same words never come twice in a row. */
       progressCode: string
+      progressCodeLater: string
       progressDefault: string
+      progressDefaultLater: string
       progressRead: string
+      progressReadLater: string
       progressSearch: string
+      progressSearchLater: string
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string

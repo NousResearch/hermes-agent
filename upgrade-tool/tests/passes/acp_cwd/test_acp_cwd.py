@@ -145,6 +145,32 @@ def test_later_evidence_vetoes_even_unsettled_row(tmp_path: Path) -> None:
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+def test_refused_update_reports_one_ended_slot_and_can_be_retried(tmp_path: Path) -> None:
+    target = "1.0.2"
+    root = harness.stage(f"fresh-{target}", target, tmp_path)
+    _prepare(root, target)
+    path = root / "state.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute("""CREATE TRIGGER test_refusal BEFORE UPDATE OF cwd ON sessions BEGIN
+            SELECT RAISE(FAIL, 'refuse ACP promotion'); END""")
+    only = Registry({target: {PASS: plan.PLANS[target][PASS]}}, plan.PASSES, {PASS: BINDING}, VARIANTS)
+    migration = api.Migration("1.0.1", target, only.steps(target))
+    for _ in range(2):
+        installation = discover(root)
+        result = run(
+            installation, [migration], reporter=Mock(spec=api.Reporter), evidence=detect(installation),
+        )
+        assert result.completed == 1
+        (entry,) = result.owed
+        assert entry.kind == "damaged" and "sessions-acp-cwd" in entry.message
+        assert "IntegrityError" in entry.message and "refuse ACP promotion" not in entry.message
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        assert db.execute("SELECT cwd FROM sessions WHERE id='acp-repair'").fetchone() == (None,)
+        db.execute("DROP TRIGGER test_refusal")
+    assert execute(root, target) == [False]
+    assert execute(root, target) == [True]
+
+
 def test_recovers_cwd_and_trigger_effect_after_commit_intent(tmp_path: Path) -> None:
     target = "1.0.2"
     root = harness.stage(f"fresh-{target}", target, tmp_path)

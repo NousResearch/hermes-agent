@@ -287,7 +287,8 @@ class DiscordMediaMixin:
                             _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
                             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
                             if aiohttp_session is None:
-                                aiohttp_session = _aiohttp.ClientSession(**_sess_kw)
+                                from utils.url_safety import create_ssrf_safe_aiohttp_session
+                                aiohttp_session = create_ssrf_safe_aiohttp_session(_req_kw, **_sess_kw)
                             status, data, headers = await _read_url_image_with_redirect_guard(
                                 aiohttp_session, image_url,
                                 timeout=_aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
@@ -500,8 +501,9 @@ class DiscordMediaMixin:
             if not channel:
                 return SendResult(success=False, error=f"Channel {chat_id} not found")
             from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="DISCORD_PROXY"))
-            async with aiohttp.ClientSession(**_sess_kw) as session:
+            async with create_ssrf_safe_aiohttp_session(_req_kw, **_sess_kw) as session:
                 status, data, headers = await _read_url_image_with_redirect_guard(
                     session, url, timeout=aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
                 )

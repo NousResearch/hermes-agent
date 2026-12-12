@@ -195,6 +195,10 @@ def tail_log(
         print("(Logs are created when Hermes runs — try 'hermes chat' first)")
         sys.exit(1)
 
+    if num_lines < 1:
+        print(f"Invalid --lines/-n value: {num_lines!r}. Use a positive number of lines (default: 50).")
+        sys.exit(1)
+
     since_dt = None
     if since:
         since_dt = _parse_since(since)

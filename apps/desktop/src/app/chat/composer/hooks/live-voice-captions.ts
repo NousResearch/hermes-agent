@@ -10,7 +10,9 @@
  *   filed, however the voice rephrased it. Handed something mid-sentence, the voice finishes its
  *   own sentence first.
  * - A backchannel ("Uh-huh", "Sounds great!" while the user is still talking) is not a line: a
- *   voice line that began inside an utterance the user then went on talking in is dropped.
+ *   voice line that began inside an utterance the user then went on talking in is dropped, and so
+ *   are the few words the voice had just said when the user talks on ("Mm-hm." before its "I'll
+ *   compare the forecasts.").
  * - A reply the user cut off keeps only the words they heard (`voiceCut`).
  * - Each line is bound to the chat on screen, and to where that chat stood, when it starts
  *   (`begin`), and filed once over, in the order the lines were said.
@@ -57,6 +59,8 @@ const UNANSWERED_HOLD_MS = 15_000
 const SAID_SETTLE_MS = 1_200
 /** Quiet after the user's last words before their utterance is over (GPT-Live closes one at 1.5 s). */
 const HEARD_SETTLE_MS = 1_600
+/** At most this many words said before the user talks on are an interjection, not a reply. */
+const BACKCHANNEL_WORDS = 3
 
 const WORD_RE = /[\p{L}\p{N}]/u
 const SENTENCE_END_RE = /[.!?。！？]["'”’)\]]*(?:\s|$)/u
@@ -95,6 +99,13 @@ export class LiveVoiceCaptions {
 
     // The user went on talking over what the voice began saying inside this utterance.
     if (WORD_RE.test(fragment.text)) {
+      const said = this.said
+
+      if (said && !said.relayed && fragment.startMs > said.startMs && said.text.trim().split(/\s+/).length <= BACKCHANNEL_WORDS) {
+        this.clearTimer('saidTimer')
+        this.said = null
+      }
+
       for (const line of [this.said, ...this.queue]) {
         if (line?.kind === 'said' && line.overlaps === key && fragment.startMs > line.startMs) {
           line.backchannel = true

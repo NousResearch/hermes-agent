@@ -115,4 +115,61 @@ describe('mergeCompressedTranscript', () => {
       'a long streamed reply#6'
     ])
   })
+
+  it('matches a kept turn with its rotated copy after a reload, where the copy has a new row id', () => {
+    // A reloaded chat holds the parent's rows; a rotating /compress answers with the child's copies.
+    const previous = [
+      row('p1', 'user', 'old prompt', 100, 1),
+      row('p2', 'assistant', 'old reply', 101, 2),
+      row('p3', 'user', 'kept prompt', 200, 3),
+      row('p4', 'assistant', 'kept reply', 201, 4)
+    ]
+
+    const compressed = [
+      row('c1', 'user', '[CONTEXT COMPACTION] summary', 300, 10),
+      row('c2', 'user', 'kept prompt', 200, 11),
+      row('c3', 'assistant', 'kept reply', 201, 12)
+    ]
+
+    expect(mergeCompressedTranscript(compressed, previous).map(label)).toEqual([
+      'old prompt#1',
+      'old reply#2',
+      '[CONTEXT COMPACTION] summary#10',
+      'kept prompt#11',
+      'kept reply#12'
+    ])
+  })
+
+  it('keeps a live bubble whose narration repeats the kept bubble but whose tool call it lacks', () => {
+    const call = (id: string) => ({ type: 'tool-call', toolCallId: id, toolName: 'terminal', args: {}, argsText: '{}' })
+
+    const kept: ChatMessage = {
+      id: 'c2',
+      role: 'assistant',
+      parts: [{ type: 'text', text: 'Let me check' }, call('call_1')],
+      timestamp: 500.1,
+      rowId: 11
+    } as ChatMessage
+
+    const second: ChatMessage = {
+      id: 'live-2',
+      role: 'assistant',
+      parts: [{ type: 'text', text: 'Let me check' }, call('call_2')],
+      timestamp: 520
+    } as ChatMessage
+
+    const previous = [
+      row('live-user', 'user', 'run it', 500),
+      { ...kept, id: 'live-1', rowId: undefined, timestamp: 500.3 } as ChatMessage,
+      second
+    ]
+
+    const compressed = [row('c1', 'user', 'run it', 500, 10), kept]
+
+    expect(mergeCompressedTranscript(compressed, previous).map(label)).toEqual([
+      'run it#10',
+      'Let me check+tool:call_1#11',
+      'Let me check+tool:call_2'
+    ])
+  })
 })

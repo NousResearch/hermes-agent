@@ -45,3 +45,22 @@ def test_a_fresh_home_defaults_to_auto(tmp_path):
         from hermes_cli.config import load_config
 
         assert voice_chat_mode(load_config()["voice"]) == "auto"
+
+
+def test_an_unstamped_existing_config_keeps_chained(tmp_path, monkeypatch):
+    """A config.yaml a targeted writer made (no _config_version) gets only the legacy-key steps;
+    58 is one of them, so such a home is not moved onto a billed live engine either."""
+    from pathlib import Path
+
+    from hermes_cli.config import migrate_config
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("voice:\n  auto_tts: true\n", encoding="utf-8")
+
+    migrate_config(interactive=False, quiet=True)
+
+    voice = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["voice"]
+    assert (voice["voice_chat_mode"], voice["auto_tts"]) == ("chained", True)

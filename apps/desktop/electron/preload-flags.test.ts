@@ -2,6 +2,8 @@ import { expect, it, vi } from 'vitest'
 
 const host = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
+  on: vi.fn(),
+  removeListener: vi.fn(),
   send: vi.fn<(channel: string, line: string) => void>(),
   sendSync: vi.fn((channel: string): unknown =>
     channel === 'hermes:feature-flags' ? { localModels: true, assumeFreshInstall: true } : {}
@@ -10,7 +12,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: host.exposeInMainWorld },
-  ipcRenderer: { send: host.send, sendSync: host.sendSync },
+  ipcRenderer: { on: host.on, removeListener: host.removeListener, send: host.send, sendSync: host.sendSync },
   webFrame: {},
   webUtils: {}
 }))

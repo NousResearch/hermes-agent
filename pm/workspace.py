@@ -1083,8 +1083,10 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     only a plugin brings is not core's to pin, and one a plugin moved above core's pin stays
     where the plugin needs it. Path, git and URL sources follow core's manifest already.
     When the seed's generation recorded the core lock it was built from, only a pin core moved
-    since then counts, so a plugin holding a package below core's pin keeps it. A fork the
-    installing *python* never selects is skipped: ``-P`` unpins the name in every fork.
+    since then counts, so a plugin holding a package below core's pin keeps it. Without that
+    record nobody knows whether core moved the pin, so it is only an upper bound: the package
+    moves as far toward core's pin as the plugins allow (#157146). A fork the installing
+    *python* never selects is skipped: ``-P`` unpins the name in every fork.
     """
     import tomllib
 
@@ -1117,7 +1119,8 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
         if all(version > pinned for pinned in prior):
             # A name core forks by platform carries each fork's markers, or the exact pins clash.
             joined = " or ".join(f"({marker})" for marker in markers)
-            upgrades.append(f"{name}=={version}" + (f"; {joined}" if joined else ""))
+            operator = "<=" if built_from is None else "=="
+            upgrades.append(f"{name}{operator}{version}" + (f"; {joined}" if joined else ""))
     return upgrades
 
 

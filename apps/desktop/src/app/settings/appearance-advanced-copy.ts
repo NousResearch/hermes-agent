@@ -8,6 +8,7 @@ export interface AppearanceAdvancedCopy {
   interfaceScale: Row
   chatFont: Row
   textDirection: Row
+  promptPin: Row
   toolCalls: Row
   hideCodeDiffs: Row
   linkPreviews: Row
@@ -28,6 +29,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
     chatFont: ['Chat font', 'Swap in a readability face such as OpenDyslexic.'],
     textDirection: ['Text direction', 'Auto follows each paragraph’s first letter. Code stays left-to-right.'],
+    promptPin: ['Pin user messages while scrolling', 'Keep the current question at the top while you scroll through its reply.'],
     toolCalls: ['Tool calls', 'Simple hides raw payloads; Technical shows full input and output.'],
     hideCodeDiffs: ['Hide code diffs', 'Show file edits as a one-line summary of lines added and removed.'],
     linkPreviews: ['Link previews', 'Rich embeds from sites like YouTube and X.'],
@@ -52,6 +54,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
       'Sens du texte',
       'Auto suit la première lettre de chaque paragraphe. Le code reste de gauche à droite.'
     ],
+    promptPin: ['Épingler les messages pendant le défilement', 'Garder la question en haut pendant la lecture de la réponse.'],
     toolCalls: [
       'Appels d’outils',
       'Simple masque les données brutes ; Technique montre l’entrée et la sortie complètes.'
@@ -79,6 +82,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     ],
     chatFont: ['Chatschrift', 'Eine gut lesbare Schrift wie OpenDyslexic verwenden.'],
     textDirection: ['Textrichtung', 'Auto folgt dem ersten Buchstaben jedes Absatzes. Code bleibt links nach rechts.'],
+    promptPin: ['Nutzernachrichten beim Scrollen anheften', 'Die aktuelle Frage beim Scrollen durch die Antwort oben anzeigen.'],
     toolCalls: ['Tool-Aufrufe', 'Einfach blendet Rohdaten aus; Technisch zeigt Ein- und Ausgabe vollständig.'],
     hideCodeDiffs: [
       'Code-Diffs ausblenden',
@@ -103,6 +107,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
       'Dirección del texto',
       'Auto sigue la primera letra de cada párrafo. El código va de izquierda a derecha.'
     ],
+    promptPin: ['Fijar los mensajes al desplazarse', 'Mantén la pregunta actual arriba mientras lees la respuesta.'],
     toolCalls: [
       'Llamadas a herramientas',
       'Simple oculta los datos sin procesar; Técnico muestra entrada y salida completas.'
@@ -127,6 +132,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['画面の拡大率', 'メニューと操作部品のサイズです。Ctrl/Cmd と + / − でも変更できます。'],
     chatFont: ['チャットのフォント', 'OpenDyslexic など読みやすいフォントに切り替えます。'],
     textDirection: ['文字の方向', '自動では段落の最初の文字に従います。コードは常に左から右です。'],
+    promptPin: ['スクロール中にユーザーのメッセージを固定', '回答をスクロールしている間、質問を画面上部に表示します。'],
     toolCalls: ['ツール呼び出し', 'シンプルは生データを隠し、テクニカルは入出力をすべて表示します。'],
     hideCodeDiffs: ['コードの差分を隠す', 'ファイル編集を追加・削除行数の1行の要約で表示します。'],
     linkPreviews: ['リンクのプレビュー', 'YouTube や X などのサイトの埋め込み表示です。'],
@@ -145,6 +151,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['界面缩放', '调整菜单和控件的大小。也可使用 Ctrl/Cmd 加 + 和 −。'],
     chatFont: ['对话字体', '换用 OpenDyslexic 等易读字体。'],
     textDirection: ['文字方向', '自动会依据每段的第一个字母。代码始终从左到右。'],
+    promptPin: ['滚动时置顶用户消息', '阅读回复时，将当前问题固定在对话顶部。'],
     toolCalls: ['工具调用', '简洁模式隐藏原始数据；技术模式显示完整的输入和输出。'],
     hideCodeDiffs: ['隐藏代码差异', '将文件编辑显示为新增和删除行数的一行摘要。'],
     linkPreviews: ['链接预览', '来自 YouTube、X 等网站的富媒体嵌入。'],
@@ -163,6 +170,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['介面縮放', '調整選單與控制項的大小。也可使用 Ctrl/Cmd 加 + 與 −。'],
     chatFont: ['對話字型', '換用 OpenDyslexic 等易讀字型。'],
     textDirection: ['文字方向', '自動會依據每段的第一個字母。程式碼一律由左至右。'],
+    promptPin: ['捲動時置頂使用者訊息', '閱讀回覆時，將目前的問題固定在對話頂端。'],
     toolCalls: ['工具呼叫', '簡潔模式隱藏原始資料；技術模式顯示完整的輸入與輸出。'],
     hideCodeDiffs: ['隱藏程式碼差異', '將檔案編輯顯示為新增與刪除行數的一行摘要。'],
     linkPreviews: ['連結預覽', '來自 YouTube、X 等網站的豐富內嵌內容。'],
@@ -181,6 +189,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['Масштаб интерфейса', 'Размер меню и элементов управления. Ctrl/Cmd + и − тоже работают.'],
     chatFont: ['Шрифт чата', 'Удобочитаемый шрифт, например OpenDyslexic.'],
     textDirection: ['Направление текста', 'Авто следует первой букве абзаца. Код всегда слева направо.'],
+    promptPin: ['Закреплять сообщения при прокрутке', 'Оставлять текущий вопрос вверху при прокрутке ответа.'],
     toolCalls: ['Вызовы инструментов', 'Простой скрывает сырые данные; технический показывает ввод и вывод полностью.'],
     hideCodeDiffs: ['Скрывать диффы кода', 'Правки файлов — одной строкой с числом добавленных и удалённых строк.'],
     linkPreviews: ['Превью ссылок', 'Встраивания с сайтов вроде YouTube и X.'],
@@ -199,6 +208,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     interfaceScale: ['حجم الواجهة', 'يضبط حجم القوائم وعناصر التحكم. يعمل أيضًا Ctrl/Cmd مع + و −.'],
     chatFont: ['خط المحادثة', 'استخدم خطًا سهل القراءة مثل OpenDyslexic.'],
     textDirection: ['اتجاه النص', 'تلقائي يتبع أول حرف في كل فقرة. تبقى الشيفرة من اليسار إلى اليمين.'],
+    promptPin: ['تثبيت رسائل المستخدم عند التمرير', 'أبقِ السؤال الحالي في الأعلى أثناء تمرير الرد.'],
     toolCalls: ['استدعاءات الأدوات', 'البسيط يخفي البيانات الخام؛ التقني يعرض المدخلات والمخرجات كاملة.'],
     hideCodeDiffs: ['إخفاء فروق الشيفرة', 'يعرض تعديلات الملفات كملخص من سطر واحد للأسطر المضافة والمحذوفة.'],
     linkPreviews: ['معاينات الروابط', 'تضمينات غنية من مواقع مثل YouTube وX.'],

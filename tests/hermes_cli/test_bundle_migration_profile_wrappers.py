@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shlex
 import stat
-import sys
 
 import pytest
 
@@ -18,7 +17,7 @@ from tests.hermes_cli.bundle_migration_test_support import (
     _seed_hermes_home,
 )
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX profile wrappers")
+pytestmark = pytest.mark.platforms("posix")
 
 
 def _generated(exe: Path, profile: str) -> str:

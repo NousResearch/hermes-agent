@@ -3152,7 +3152,7 @@ export function useSessionActions({
 
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds)
+      tombstoneSessions(archivedIds, archived)
       beginSessionMutation(archivedIds)
       $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
 

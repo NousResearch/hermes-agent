@@ -517,50 +517,12 @@ export function removePortalProjectSessionRow(
   return removeSupplementalPortalRows(owner, sessionId, isProjectCurrent) || removed
 }
 
-/** The agents the Portal caches hold rows for, read off their cache keys (`agentSidebarKey`, plus
- *  `::<projectId>` on the per-project caches). */
-function cachedPortalOwners(): AgentSidebarOwner[] {
-  const ownerKeys = new Set<string>([
-    ...Object.keys($portalNonExplicitShelfSessions.get()),
-    ...Object.keys($portalNoProjectPreviewSessions.get()),
-    ...Object.values($portalCarriedSessions.get()).map(entry => entry.agent)
-  ])
-
-  for (const key of [...Object.keys($portalProjectSessions.get()), ...Object.keys($portalLocalProjectSessions.get())]) {
-    const end = key.indexOf(']::')
-
-    if (end > 0) {
-      ownerKeys.add(key.slice(0, end + 1))
-    }
-  }
-
-  const owners: AgentSidebarOwner[] = []
-
-  for (const key of ownerKeys) {
-    const parsed: unknown = JSON.parse(key)
-
-    if (Array.isArray(parsed) && typeof parsed[1] === 'string') {
-      owners.push({ connectionId: typeof parsed[0] === 'string' ? parsed[0] : null, profile: parsed[1] })
-    }
-  }
-
-  return owners
-}
-
-/** Drop chats the backend no longer lists from every agent's Portal caches. A delete or archive
- *  tombstone only HIDES their cached copies; once projects.tree prunes it, any copy still cached
- *  (a project page, a shelf, a preview) is back in the sidebar until the next refetch replaces it
- *  (HADESK-744). Tombstones are keyed by id alone, so this sweeps the same scope they hid. */
-export function evictPortalSessionRowsEverywhere(sessionIds: readonly string[]): void {
-  if (!sessionIds.length) {
-    return
-  }
-
-  const owners = cachedPortalOwners()
-
-  for (const sessionId of sessionIds) {
-    for (const owner of owners) {
-      removePortalProjectSessionRow(owner, sessionId)
-    }
+/** Drop settled removals from their own agent's Portal caches. A delete or archive tombstone only
+ *  HIDES the cached copies (a project page, a shelf, a preview); once projects.tree prunes it, a
+ *  copy still cached is back in the sidebar until the next refetch replaces it (HADESK-744). Only
+ *  the removing agent's copies go: another agent may hold a different chat with the same id. */
+export function evictRemovedPortalRows(removals: ReadonlyArray<readonly [string, AgentSidebarOwner]>): void {
+  for (const [sessionId, owner] of removals) {
+    removePortalProjectSessionRow(owner, sessionId)
   }
 }

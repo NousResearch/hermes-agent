@@ -1535,17 +1535,27 @@ describe('tombstone pruning', () => {
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
   })
 
-  it('drops a removed chat from cached Portal pages when its tombstone is pruned, so it never flashes back (HADESK-744)', async () => {
+  it('drops a removed chat from its own agent’s cached Portal pages when the tombstone is pruned, so it never flashes back (HADESK-744)', async () => {
     const { $portalProjectSessions, portalProjectCacheKey } = await import('./portal-projects')
-    const owner = { connectionId: null, profile: 'default' }
-    const key = portalProjectCacheKey(owner, 'p_atlas')
-    const row = (id: string) => ({ id, started_at: 1, title: id }) as SessionInfo
-
-    // An expanded project page cached the chat before the user archived it.
-    $portalProjectSessions.set({
-      [key]: { failed: false, loading: false, sessionCount: 2, sessionIds: ['sess-1', 'sess-2'], sessions: [row('sess-1'), row('sess-2')] }
+    const key = portalProjectCacheKey({ connectionId: null, profile: 'default' }, 'p_atlas')
+    const twinKey = portalProjectCacheKey({ connectionId: 'lab', profile: 'default' }, 'p_lab')
+    const row = (id: string, connection_id?: string) =>
+      ({ connection_id, id, profile: 'default', started_at: 1, title: id }) as SessionInfo
+    const page = (rows: SessionInfo[]) => ({
+      failed: false,
+      loading: false,
+      sessionCount: rows.length,
+      sessionIds: rows.map(item => item.id),
+      sessions: rows
     })
-    tombstoneSessions(['sess-1'])
+
+    // An expanded project page cached the chat before the user archived it; another machine's agent
+    // holds a different chat under the same id.
+    $portalProjectSessions.set({
+      [key]: page([row('sess-1'), row('sess-2')]),
+      [twinKey]: page([row('sess-1', 'lab')])
+    })
+    tombstoneSessions(['sess-1'], row('sess-1'))
     beginSessionMutation(['sess-1'])
     endSessionMutation(['sess-1'])
 
@@ -1553,11 +1563,12 @@ describe('tombstone pruning', () => {
     openGatewayReturning([])
     await refreshProjectTree()
 
-    const entry = $portalProjectSessions.get()[key]
+    const cache = $portalProjectSessions.get()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
-    expect(entry?.sessions?.map(session => session.id)).toEqual(['sess-2'])
-    expect(entry?.sessionIds).toEqual(['sess-2'])
+    expect(cache[key]?.sessions?.map(session => session.id)).toEqual(['sess-2'])
+    expect(cache[key]?.sessionIds).toEqual(['sess-2'])
+    expect(cache[twinKey]?.sessions?.map(session => session.id)).toEqual(['sess-1'])
     $portalProjectSessions.set({})
   })
 

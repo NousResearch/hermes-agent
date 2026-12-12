@@ -80,8 +80,14 @@ function writeStored(turns: VoiceSpokenTurns, added: ReadonlyArray<readonly [str
     unsaved = {}
   } catch {
     for (const [key, line] of added) {
-      unsaved[key] = [...(unsaved[key] ?? []), line]
+      unsaved[key] = [...(unsaved[key] ?? []), line].slice(-MAX_LINES_PER_TURN)
     }
+
+    // Bounded like storage: the newest turns only, while storage stays full.
+    const newest = Object.keys(unsaved)
+      .sort((a, b) => (unsaved[b]!.at(-1)?.at ?? 0) - (unsaved[a]!.at(-1)?.at ?? 0))
+      .slice(0, MAX_TURNS)
+    unsaved = Object.fromEntries(newest.map(key => [key, unsaved[key]!]))
   }
 }
 

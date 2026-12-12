@@ -182,6 +182,24 @@ describe('voice spoken lines across windows when storage is full', () => {
   })
 })
 
+describe('voice spoken lines while storage stays full', () => {
+  it('keeps only the newest lines per turn in memory', () => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+
+    for (let index = 0; index < 40; index += 1) {
+      recordVoiceSpokenLine('chat::long', `progress ${index}`, 'work', { at: index })
+    }
+
+    const lines = voiceSpokenLinesFor($voiceSpokenLines.get(), 'chat::long')
+    setItem.mockRestore()
+
+    expect(lines).toHaveLength(24)
+    expect(lines[0]?.text).toBe('progress 16')
+  })
+})
+
 describe('voice spoken lines are kept per chat', () => {
   it("a branch's new line stays out of the parent that shares its prompt", () => {
     // Branching copies the prompt rows with their submission ids into the child.

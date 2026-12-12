@@ -854,9 +854,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     elif mode == "choose":
         entry = pool.choose(model=model, as_called=as_called, **where)
     elif mode == "prepare":
-        with pool._lock:
-            available, _ = pool._available_entries(refresh=True, model=model)
-            entry = pool._strategy_pick(available) if available else None
+        entry = pool.prepare_pick(model=model)
     else:
         entry = pool.peek(model=model, **where)
     if entry is None:
@@ -996,10 +994,20 @@ def auxiliary_mixed_auth(provider: str, pool: Optional[CredentialPool], *, base_
         _get_model_config(), provider), api_key=api_key, has_api_key=bool(usable_key), from_main=from_main, model=model)
 
 
-def refresh_bound_aux_oauth(row_id: str, failed_key: str) -> str:
-    pool = oauth_credential_pool(load_pool("kilocode"), AUTH_TYPE_OAUTH, credential_id=row_id)
+def refresh_bound_aux_oauth(provider: str, row_id: str, failed_key: str) -> str:
+    pool = oauth_credential_pool(load_pool(provider), AUTH_TYPE_OAUTH, credential_id=row_id)
     row = pool.try_refresh_matching(credential_id=row_id, api_key_hint=failed_key) if pool else None
     return row.access_token if row else ""
+
+
+def oauth_provider_labels(provider: str) -> tuple[str, str]:
+    """(display name, first env var) of a provider profile, for error text."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    display = (profile.display_name or profile.name) if profile else provider
+    env_var = profile.env_vars[0] if profile and profile.env_vars else "API key"
+    return display, env_var
 
 
 def mixed_auth_cache_stamp(pool: Optional[CredentialPool]) -> tuple:
@@ -1041,8 +1049,9 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
             if base_override and resolve_api_key_provider_credentials(provider).get("api_key"):
                 return _explicit_api_key_provider(provider, PROVIDER_REGISTRY[provider], requested_provider,
                                                   model_cfg, "", base_override, target_model)
-            raise AuthError(f"No usable {provider} credentials. Run `hermes auth add {provider} --type oauth` "
-                            "or configure KILOCODE_API_KEY.", provider=provider, code="oauth_unavailable")
+            display, env_var = oauth_provider_labels(provider)
+            raise AuthError(f"No usable {display} credentials. Run `hermes auth add {provider} --type oauth` "
+                            f"or configure {env_var}.", provider=provider, code="oauth_unavailable")
         return None
     pool, entry = picked.pool, picked.entry
     if credential_pool_matches_provider(pool, provider, base_url=_pool_entry_base_url(entry)):
@@ -1156,7 +1165,8 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
         if explicit_api_key:
             mode, _ = mixed_auth_selection(provider, load_pool(provider), base_url=explicit_base_url, api_key=explicit_api_key)
             if mode != "api_key":
-                raise AuthError("Do not pass a Kilo OAuth bearer as an API key.", provider=provider, code="oauth_unsafe_override")
+                display = profile.display_name or profile.name
+                raise AuthError(f"Do not pass a {display} OAuth bearer as an API key.", provider=provider, code="oauth_unsafe_override")
     resolver = _EXPLICIT_RESOLVERS.get(provider)
     if resolver is not None:
         return resolver(requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
@@ -1166,7 +1176,8 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
     runtime = _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
                                         explicit_api_key, explicit_base_url, target_model)
     if profile and profile.oauth_base_url and not runtime.get("api_key"):
-        raise AuthError(f"Configure KILOCODE_API_KEY to use {provider} with a custom endpoint.",
+        env_var = profile.env_vars[0] if profile.env_vars else "API key"
+        raise AuthError(f"Configure {env_var} to use {profile.display_name or profile.name} with a custom endpoint.",
                         provider=provider, code="missing_api_key")
     return runtime
 

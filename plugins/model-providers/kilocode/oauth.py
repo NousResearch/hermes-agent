@@ -236,7 +236,7 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
         if not matches:
             return {"removed": 0, "revoked": None}
         pools[PROVIDER] = [row for row in rows if row not in matches]
-        auth._save_auth_store(store, strict_fsync=True)
+        auth._save_auth_store(store)
     if mode == "sign_out":
         return {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": None}
     revoked = True
@@ -339,8 +339,6 @@ def _gateway_client_type():
     from openai import AsyncOpenAI, OpenAI
 
     class GatewayClient(OpenAI):
-        HERMES_KILO_OAUTH = True
-
         @staticmethod
         def HERMES_ASYNC_CLIENT(sync_client):
             from agent.auxiliary_async_rebuild import configured_default_headers

@@ -506,6 +506,12 @@ class CredentialPoolSelectionMixin:
             return min(available, key=lambda e: e.request_count)
         return available[0]
 
+    def prepare_pick(self, *, model: Optional[str] = None) -> Optional[PooledCredential]:
+        """The strategy pick among available entries after refreshing expiring rows, without recording a use."""
+        with self._lock:
+            available, _ = self._available_entries(refresh=True, model=model)
+            return self._strategy_pick(available) if available else None
+
     def _record_pick(self, entry: PooledCredential, available: list[PooledCredential], *, count: bool = True) -> PooledCredential:
         from agent.credential_pool import STRATEGY_ROUND_ROBIN
         # Count the selection under every strategy: the counter is ``least_used``'s baseline. A pool

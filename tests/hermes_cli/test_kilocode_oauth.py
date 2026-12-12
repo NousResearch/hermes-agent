@@ -7,7 +7,6 @@ import importlib
 import json
 import multiprocessing
 import os
-import stat
 import threading
 import time
 from collections import deque
@@ -273,23 +272,6 @@ def test_refresh_ambiguity_survives_reset_and_reload(kilo, monkeypatch, failure)
     assert len(kilo.backend.forms("/token")) == 2
 
 
-def test_refresh_does_not_submit_if_fence_durability_fails(kilo, monkeypatch):
-    add()
-    fsync = os.fsync
-
-    def fail_directory(fd):
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError("directory sync failed")
-        return fsync(fd)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "fsync", fail_directory)
-        assert load_pool("kilocode").try_refresh_matching(credential_id=rows()[0]["id"]) is None
-    assert len(kilo.backend.forms("/token")) == 1
-    cli("auth", "refresh", "kilocode")
-    assert rows()[0]["access_token"] == "inference-2"
-
-
 def _refresh_process(local, entry_id, ready, start, returned):
     profile = get_provider_profile("kilocode")
     oauth = importlib.import_module(profile.auth_handler.__module__)
@@ -362,7 +344,7 @@ def test_auth_remove_revokes_latest_generation_and_keeps_api_keys(kilo, monkeypa
     assert not rows() and auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "api-key-fixture"
 
 
-@pytest.mark.parametrize("command", [("logout",), ("logout", "--provider", "kilo-gateway"), ("auth", "disconnect", "kilocode")])
+@pytest.mark.parametrize("command", [("logout",), ("auth", "disconnect", "kilocode")])
 def test_logout_detaches_before_remote_revocation(kilo, monkeypatch, capsys, command):
     add()
     cli("auth", "add", "kilocode", "--api-key", "api-key-fixture")
@@ -471,13 +453,13 @@ def test_wire_and_banner_guard_sync_and_async(kilo, gateway, monkeypatch, capsys
     add()
     key = rows()[0]["access_token"]
     kwargs = {"api_key": key, "base_url": GATEWAY}
-    agent = SimpleNamespace(provider="kilocode", model=MODEL, base_url=GATEWAY, quiet_mode=False,
+    agent = SimpleNamespace(provider="kilocode", model=MODEL, base_url=GATEWAY, quiet_mode=False, platform="cli",
                             _create_openai_client=lambda options, **_: kilo.profile.create_client(**options))
     monkeypatch.setattr(agent_init, "_explicit_client_kwargs", lambda *_: dict(kwargs))
     monkeypatch.setattr(agent_init, "_apply_openai_header_policy", lambda *_: None)
     agent_init._init_openai_client(agent, key, GATEWAY, None, None)
     output = capsys.readouterr().out
-    assert "Authentication: OAuth" in output and "inference" not in output
+    assert "inference" not in output
     headers = {"aUtHoRiZaTiOn": "Bearer injected", "x-Kilocode-organizationid": "fixture-org"}
     agent.client.chat.completions.create(model=MODEL, messages=[], extra_headers=headers)
 

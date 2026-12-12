@@ -60,7 +60,40 @@ def profile_pool_rows(provider: str, rows: Any, *, inherited: bool = False) -> l
     return list(rows)
 
 
+def profile_pool_dict(pool: dict[str, Any], merged: dict[str, Any]) -> dict[str, Any]:
+    """Filter a merged pool dict (local rows win) the way :func:`profile_pool_rows` filters one slice."""
+    return {key: profile_pool_rows(key, rows, inherited=not (isinstance(pool.get(key), list) and pool.get(key)))
+            for key, rows in merged.items()}
+
+
+def oauth_pool_api_key(provider_id: str, usable_secret: Callable[[str, Any, str], Any]) -> tuple[str, str]:
+    """First usable API-key row of a mixed-auth pool, or ("", "") — OAuth rows never become API keys."""
+    from hermes_cli.auth import read_credential_pool
+
+    source = f"credential_pool:{provider_id}"
+    for row in read_credential_pool(provider_id):
+        if isinstance(row, dict) and row.get("auth_type") == "api_key":
+            if val := usable_secret(provider_id, row.get("access_token"), source):
+                return val, source
+    return "", ""
+
+
+def dispatch_oauth_logout(target: str, args: Any) -> bool:
+    """Hand logout to the plugin handler of a mixed-auth (``oauth_base_url``) profile; False when none applies."""
+    from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(target)
+    if not profile or not profile.oauth_base_url:
+        return False
+    if dispatch_plugin_auth("logout", args, profile.name):
+        return True
+    raise SystemExit(f"{profile.name} did not handle logout; no credentials were changed.")
+
+
 def managed_oauth_status(provider: str, status: dict[str, Any]) -> dict[str, Any]:
+    if status.get("logged_in"):
+        return status
     from agent.credential_pool import PooledCredential
     from hermes_cli.auth import read_credential_pool
     from providers import get_provider_profile
@@ -158,6 +191,27 @@ def strict_lease_candidate(
     return (entry, rotate) if lease else None
 
 
+def oauth_entry_leasable(entry: PooledCredential, strict: bool) -> bool:
+    """Whether an OAuth row may be leased: a hydrated bearer, available under the strict fence."""
+    if entry.auth_type != "oauth":
+        return True
+    if not (entry.access_token or "").strip():
+        return False
+    return strict_refresh_availability(entry, strict, time.time(), False)[0]
+
+
+def strict_recheck_available(
+    pool: CredentialPool, available: list[PooledCredential], rows: dict[str, PooledCredential] | None,
+) -> list[PooledCredential]:
+    """Adopt the rows the store holds now and drop any a peer's rotation made unusable."""
+    if rows is None:
+        return available
+    stored = strict_lease_rows(pool)
+    return [row for entry in available
+            if (row := strict_lease_row(pool, entry, stored, adopt=True)) is not None
+            and strict_refresh_availability(row, True, time.time(), False)[0]]
+
+
 def refresh_for_lease(pool: CredentialPool, entry: PooledCredential, now: float, strict: bool) -> PooledCredential | None:
     rotated = pool._refresh_entry(entry, force=False)
     if rotated is not None or not strict or entry.auth_type != "oauth":
@@ -197,7 +251,7 @@ def refresh_fenced_row(
 
     def commit(updated: PooledCredential) -> PooledCredential:
         rows[index] = updated.to_dict()
-        auth._save_auth_store(store, strict_fsync=True)
+        auth._save_auth_store(store)
         pool._replace_entry(entry, updated)
         return updated
 
@@ -240,10 +294,10 @@ def refresh_fenced_row(
     try:
         commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: posting}))
     except OSError:
-        # Directory fsync can fail after rename. No request has been sent.
+        # The fence write failed. No request has been sent.
         rows[index] = original
         with contextlib.suppress(OSError):
-            auth._save_auth_store(store, strict_fsync=True)
+            auth._save_auth_store(store)
         logger.warning("%s: could not durably fence OAuth refresh; no token was submitted.", pool.provider)
         return None
 

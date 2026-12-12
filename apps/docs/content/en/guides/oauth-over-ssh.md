@@ -40,6 +40,7 @@ Hermes prints the exact port it bound to on the `Waiting for callback on ...` li
 | `openai-codex` (ChatGPT Plus/Pro) | n/a (default device code); `1455` with `--browser` / `auth.codex_login_flow: browser` | Only for the opt-in browser PKCE flow, when Hermes is remote |
 | `minimax`, `nous-portal` | n/a | No — device code flow |
 | `openrouter` (`hermes auth add openrouter --type oauth`) | OS-assigned, local only | No — over SSH Hermes switches to OpenRouter's headless flow and asks you to paste the code shown in the browser |
+| `kilocode` (`hermes auth add kilocode --type oauth`) | OS-assigned, local only | No — over SSH Hermes uses the device-code flow |
 
 If your provider isn't in the table, you don't need a tunnel.
 

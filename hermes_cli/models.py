@@ -1408,6 +1408,22 @@ def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
     return _merge_unique(live, curated, key=_model_dedup_key) if curated else live
 
 
+def _kimi_coding_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
+    """Kimi (Coding Plan / Moonshot) live list — authoritative for the configured endpoint.
+
+    One provider serves two disjoint platforms depending on the configured base URL: the
+    Kimi Code subscription endpoint (``api.kimi.com/coding/v1``) and the Moonshot open
+    platform (``api.moonshot.cn|ai/v1``). Their model IDs do not overlap in naming
+    (``k3``/``k3.1-pro`` vs ``kimi-k3``/``kimi-k2.7-code``), so the curated catalog mixes
+    rows from both and roughly half of it is unreachable for any given account — a
+    subscription key against the coding endpoint gets 401 on the Moonshot-only rows and
+    vice versa. The live ``/models`` response is the only list that matches what the
+    configured endpoint actually serves, so it is returned unmerged; on any miss ``None``
+    falls through to the curated placeholder, same as other api-key providers.
+    """
+    return _api_key_provider_live(normalized, force_refresh)
+
+
 def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
     from hermes_cli.runtime_provider import anthropic_catalog_route
     route = anthropic_catalog_route(_get_model_config_dict())
@@ -1512,6 +1528,8 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "nous": _nous_catalog,
     "stepfun": _stepfun_catalog,
     "gmi": _api_key_provider_live,
+    "kimi-coding": _kimi_coding_catalog,
+    "kimi-coding-cn": _kimi_coding_catalog,
     "anthropic": _anthropic_catalog,
     "ai-gateway": lambda normalized, force_refresh: _fetch_ai_gateway_models() or None,
     # DeepInfra's generic /models mixes chat, image, video, speech and embedding models; the tagged

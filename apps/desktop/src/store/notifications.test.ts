@@ -157,6 +157,15 @@ test('code-skew 503 unwraps to a restart-required summary, not raw IPC JSON', ()
   expect($backendRestartRequest.get()).toBe(before + 1)
 })
 
+test('a detail that quotes something is shown whole, unescaped', () => {
+  notifyError(
+    new Error('502: {"detail":"Voice could not start: the vendor said \\"Invalid API key\\" (401)."}'),
+    'Could not start voice chat'
+  )
+
+  expect(lastMessage()).toBe('Voice could not start: the vendor said "Invalid API key" (401).')
+})
+
 // RT-39: an edit/restore aimed above a compaction boundary is refused by the owner with
 // invalid_params on target_message_id and a `compacted:` detail. The toast says so in plain words.
 test('a rewind refused for a compacted target says the message was summarized', () => {

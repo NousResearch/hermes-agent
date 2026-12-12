@@ -7,7 +7,9 @@ the assertions are on what would actually be sent to OpenAI / xAI / Google.
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -285,6 +287,57 @@ def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_sock
     assert _KEYS["elevenlabs-live"] not in json.dumps(result)
 
 
+# Each vendor's real answer to a bad key (ElevenLabs' body as captured from a live 401).
+_KEY_REFUSALS = {
+    "gpt-live": (401, {"error": {"message": "Incorrect API key provided.", "code": "invalid_api_key"}},
+                 "OpenAI", "Incorrect API key provided.", "OPENAI_API_KEY"),
+    "grok-live": (400, {"code": "Client specified an invalid argument", "error": "Incorrect API key provided."},
+                  "xAI", "Incorrect API key provided.", "XAI_API_KEY"),
+    "gemini-live": (400, {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                                    "status": "INVALID_ARGUMENT"}},
+                    "Gemini", "API key not valid. Please pass a valid API key.", "GEMINI_API_KEY"),
+    "elevenlabs-live": (401, {"detail": {"type": "authentication_error", "code": "unauthorized",
+                                         "message": "Invalid API key", "status": "invalid_api_key"}},
+                        "ElevenLabs", "Invalid API key", "ELEVENLABS_API_KEY"),
+}
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace_it(keys, monkeypatch, engine):
+    """The call-could-not-start notice for a bad key is a sentence, never the vendor's raw JSON."""
+    status, body, vendor_name, reason, env = _KEY_REFUSALS[engine]
+
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, status, "refused", {}, io.BytesIO(json.dumps(body).encode()))
+
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", refuse)
+    keys.available = {engine}
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    message = str(err.value)
+    assert f"{vendor_name} rejected the API key ({status}: {reason})" in message
+    assert f"Replace your {vendor_name} API key ({env}) in Settings → Providers → API keys." in message
+    assert "{" not in message and '"' not in message
+
+
+def test_a_rejected_config_key_points_at_config_yaml(keys, monkeypatch):
+    """A key set in ``voice.elevenlabs_live.api_key`` is fixed there, not on the Keys page."""
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 401, "refused", {},
+                                     io.BytesIO(b'{"detail": {"message": "Invalid API key"}}'))
+
+    monkeypatch.setattr(elevenlabs_live, "open_credentialed_url", refuse)
+    keys.available = {"elevenlabs-live"}
+    _use_config(monkeypatch, {"elevenlabs_live": {"api_key": "sk_inline"}})
+
+    with pytest.raises(RuntimeError, match=r"Replace voice\.elevenlabs_live\.api_key in config\.yaml\.$"):
+        create_live_session(LiveSessionRequest(engine="elevenlabs-live"))
+
+
 @pytest.mark.parametrize("configured, expected", [(None, DEFAULT_GREETING), (True, DEFAULT_GREETING),
                                                    (False, ""), ("false", "")])
 @pytest.mark.parametrize("engine", _ENGINES)
@@ -406,9 +459,6 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 def _gpt_live_vendor(monkeypatch, chatgpt_status):
     """ChatGPT's call endpoint answers ``chatgpt_status`` with its voice-limit notice; the API
     answers with an SDP answer. Returns the URLs dialled, in order."""
-    import io
-    import urllib.error
-
     dialled = []
     notice = json.dumps({"voice_limit_message": {"description_markdown": "Voice is unavailable until usage resets."}})
 

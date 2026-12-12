@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import type { ResolvedOwner } from '@/api/client'
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
 import { DEFAULT_ENDPOINT_MAX_MS, DEFAULT_ENDPOINT_MS } from '@/lib/voice-endpointing'
 
@@ -190,11 +191,38 @@ export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
   $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
-/** Parse the dictation owner's cap, never the foreground profile's cache. */
+const DEFAULT_MAX_RECORDING_SECONDS = 120
+// The last cap each dictation owner (connection + profile) reported. A take
+// starts on it while that owner's config is re-read, so a failed read never
+// drops a known longer (or unlimited) cap back to the default.
+const knownMaxRecordingSeconds = new Map<string, number>()
+
+const recordingCapKey = (owner: ResolvedOwner) => JSON.stringify([owner.connectionId, owner.profile])
+
+/** Parse `voice.max_recording_seconds` like the CLI and TUI recorders: an
+ *  explicit number <= 0 is `0` (no cap); absent or non-numeric is 120 s. */
 export function voiceMaxRecordingSecondsFromConfig(config: ConfigPayload): number {
   const value = voiceValue(config, 'max_recording_seconds')
 
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 120
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_MAX_RECORDING_SECONDS
+  }
+
+  return value > 0 ? value : 0
+}
+
+/** Note the cap an owner's loaded config reports, and return it. */
+export function rememberVoiceMaxRecordingSeconds(owner: ResolvedOwner, config: ConfigPayload): number {
+  const seconds = voiceMaxRecordingSecondsFromConfig(config)
+
+  knownMaxRecordingSeconds.set(recordingCapKey(owner), seconds)
+
+  return seconds
+}
+
+/** The owner's last known cap (`0` = none), else the 120 s default. */
+export function knownVoiceMaxRecordingSeconds(owner: ResolvedOwner): number {
+  return knownMaxRecordingSeconds.get(recordingCapKey(owner)) ?? DEFAULT_MAX_RECORDING_SECONDS
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

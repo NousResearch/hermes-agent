@@ -1,5 +1,6 @@
 import { type MutableRefObject, useCallback, useRef, useState } from 'react'
 
+import { resolveOwnerNow } from '@/api/client'
 import { setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig, getHermesConfigDefaults } from '@/hermes'
 import { BUILTIN_PERSONALITIES, normalizePersonalityValue, personalityNamesFromConfig } from '@/lib/chat-runtime'
@@ -31,7 +32,8 @@ import {
   applyThinkingSoundFromConfig,
   applyVoiceEndpointFromConfig,
   applyVoiceSilenceMsFromConfig,
-  applyVoiceStopPhraseFromConfig
+  applyVoiceStopPhraseFromConfig,
+  rememberVoiceMaxRecordingSeconds
 } from '@/store/voice-prefs'
 import { setChatFontFamilyFromConfig } from '@/themes/chat-font'
 
@@ -71,8 +73,15 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
       const connection = $connection.get()
       const profile = $activeGatewayProfile.get()
 
+      // The ambient owner the unscoped config read below goes to.
+      const owner = resolveOwnerNow()
+
       try {
         const [config, defaults] = await Promise.all([getHermesConfig(), getHermesConfigDefaults().catch(() => ({}))])
+
+        // Keyed by owner, so it is right even when this refresh no longer publishes: a take
+        // from this owner starts on the cap even if its own config read fails.
+        rememberVoiceMaxRecordingSeconds(owner, config)
 
         const canPublish = () => profileRefreshEpochRef.current === profileRefreshEpoch && shouldPublish()
 

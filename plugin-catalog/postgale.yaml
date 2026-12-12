@@ -1,0 +1,19 @@
+name: postgale
+title: Postgale
+repo: https://github.com/postgale/postgale-mcp
+sha: 4a3f1bf21e361ec0257ddc72a288540f8af2466b
+subdir: hermes
+version: "1.1.0"
+description: "Publish and schedule social posts through Postgale's hosted MCP server (Streamable HTTP at https://postgale.com/mcp, OAuth sign-in, no keys in config): Instagram, Facebook Pages, Threads, TikTok, LinkedIn, Bluesky, Mastodon, Telegram and Discord, plus WhatsApp Business messages, with media uploads, scheduling, account connection links and a server-side human review: a person turns approval on or off for the whole workspace, or requires it only for specific accounts, API keys or AI apps, and new workspaces start with it on. Bundles the postgale workflow skill (check the connection, never invent an account, validate and confirm before anything public, report pending_approval instead of working around it). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call goes to Postgale's hosted server (postgale.com) and acts on the signed-in user's Postgale workspace; the tool set is served by that server at runtime and is not covered by the pinned sha. Publishing and scheduling tools post publicly to the user's connected social accounts; other tools reply to or moderate comments, send direct messages and WhatsApp Business messages, edit or delete posts, connect or disconnect accounts and manage webhooks. While approval applies, posts are held as pending_approval and other writes queue as actions; only a workspace owner or admin can approve them in the Postgale dashboard, and the MCP server has no approve tool. Postgale is a paid service after a 3-day trial. Sign-in is Hermes's own MCP OAuth (hermes mcp login postgale), with tokens stored by Hermes. The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs."
+maintainer: postgale
+tier: community
+category: tools
+docs_url: https://github.com/postgale/postgale-mcp/tree/4a3f1bf21e361ec0257ddc72a288540f8af2466b/hermes#readme
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

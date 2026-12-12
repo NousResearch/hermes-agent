@@ -9,7 +9,7 @@ from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage)
+                     UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -660,6 +660,7 @@ class CorrectionStatus(WireEnum):
 
 class SessionCorrectionParams(SessionParams):
     text: str
+    voice_aside: VoiceAside | None = None
 
 
 class SessionCorrectionResult(Result):

@@ -304,6 +304,33 @@ def test_gateway_drains_the_mailbox_the_tools_write_to(tmp_path, monkeypatch, su
     assert [e["id"] for e in drained["envelopes"]] == [env["id"]]
 
 
+@pytest.mark.parametrize("spelling", ["profiles/x/../w", "profiles/w/sub/.."])
+def test_a_dotdot_home_delivers_to_and_lists_every_teammate(tmp_path, monkeypatch, spelling):
+    """A ``..`` HERMES_HOME keeps its own mailbox folder, but its teammates are the whole install's,
+    as ``message_agent`` sees them: ``deliver`` and ``bot_delivery.list`` resolve a sibling profile."""
+    from bots import live_delivery as live
+    from tui_gateway import methods_bot_relay
+
+    root = tmp_path / ".hermes"
+    for name in ("w", "a", "x"):
+        (root / "profiles" / name).mkdir(parents=True)
+        (root / "profiles" / name / "config.yaml").write_text("{}\n")
+    (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
+    home = f"{root}/{spelling}"
+    monkeypatch.setenv("HERMES_HOME", home)
+    forwarded = []
+
+    def _fake_authority(target_home, params):
+        forwarded.append(target_home)
+        return {"status": "queued", "delivery_id": params["id"], "reply": ""}
+
+    monkeypatch.setattr(live, "authority_delivery", _fake_authority)
+    _result(srv._methods["bot_relay.deliver"](1, {"id": "a" * 32, "profile": "a", "message": "ping"}))
+    assert forwarded == [root / "profiles" / "a"]
+    assert _result(srv._methods["bot_delivery.list"](2, {"profile": "a"})) == {"sender": "a", "deliveries": []}
+    assert methods_bot_relay._relay_root() == Path(home)
+
+
 @pytest.mark.parametrize("status", ["queued", "settled", "failed", "ambiguous", "refused"])
 def test_deliver_dispatch_preserves_delivery_identity_and_receipt(home, monkeypatch, status):
     from bots import live_delivery as live

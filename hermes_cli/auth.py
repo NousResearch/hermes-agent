@@ -666,7 +666,7 @@ def _file_lock(
                 except (OSError, PermissionError):
                     pass
             lock_file = stack.enter_context(open_lock_file(lock_path, "r+" if msvcrt else "a+"))
-            deadline = time.monotonic() + max(1.0, timeout_seconds)
+            deadline = time.monotonic() + (0.0 if timeout_seconds <= 0 else max(1.0, timeout_seconds))
             while True:
                 try:
                     _kernel_lock(lock_file, True)

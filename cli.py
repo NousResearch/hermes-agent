@@ -43,6 +43,7 @@ from hermes_cli.cli_stream_mixin import CLIStreamMixin
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin
+from hermes_cli.cli_voice_realtime_mixin import CLIVoiceRealtimeMixin
 from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
 from hermes_cli.cli_tui_mixin import CLITuiMixin
 from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
@@ -143,9 +144,6 @@ from hermes_cli.cli_render import (
     _wrap_panel_text_keep_ws,
 )
 from hermes_cli.cli_config_load import (
-    _AUXILIARY_TASK_ENV,
-    _CWD_PLACEHOLDERS,
-    _TERMINAL_ENV_MAPPINGS,
     _init_logging_and_display_from_config,
     _load_prefill_messages,
     _mirror_config_to_env,
@@ -589,8 +587,10 @@ def _cleanup_worktree(info: dict[str, str] | None = None) -> None:
     _git_quiet(["worktree", "unlock", wt_path], repo_root, log="git worktree unlock failed (non-fatal)")
     _git_quiet(["worktree", "remove", wt_path, "--force"], repo_root, timeout=15, log="Failed to remove worktree")
     # `branch -D` runs the repository's reference-transaction hook under a plain environment.
-    from hermes_cli._subprocess_compat import noninteractive_git_env
-    _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=noninteractive_git_env())
+    from hermes_cli._subprocess_compat import workspace_git
+    if (guarded := workspace_git(repo_root)) is not None:
+        _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=guarded[1],
+                   executable=guarded[0])
     _cprint(f"\033[32m{_t('cli.worktree.cleaned_up', path=wt_path)}\033[0m")
 
 
@@ -883,14 +883,16 @@ class _ChatTurn:
     stream_callback: Optional[Any] = None
     stop_event: Optional[threading.Event] = None
     tts_normal_exit: bool = False
-    voice_prefix: str = ""
+    voice_input: bool = False
+    # The submitted user message — a realtime supervisor consult is matched by it.
+    message: Any = None
 from hermes_cli.cli_chat_turn_mixin import CLIChatTurnMixin
 
 
 _PASTE_REF_RE = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
 
 
-class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin, CLITuiMixin, CLIStatusBarMixin, CLIVoiceMixin, CLIModelSwitchMixin, CLISessionMixin, CLIStreamMixin, CLIModalMixin, CLITerminalMixin, CLIInfoMixin, CLILoopsMixin, CLIChatTurnMixin):
+class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin, CLITuiMixin, CLIStatusBarMixin, CLIVoiceMixin, CLIVoiceRealtimeMixin, CLIModelSwitchMixin, CLISessionMixin, CLIStreamMixin, CLIModalMixin, CLITerminalMixin, CLIInfoMixin, CLILoopsMixin, CLIChatTurnMixin):
     """Interactive REPL for the Hermes Agent."""
 
     # Seeded -q first message (see _should_seed_interactive); run() re-creates

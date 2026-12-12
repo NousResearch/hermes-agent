@@ -8,8 +8,7 @@ import pytest
 
 from gateway.run import GatewayRunner
 from gateway.session_automation import route_wake_identity
-from hermes_cli import goals
-
+from hermes_cli.goals import manager as goals
 KEY = "agent:main:telegram:dm:1"
 
 

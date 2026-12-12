@@ -166,6 +166,8 @@ export interface BoardMeta {
   project_profile?: null | string
   /** The recorded owner agent no longer has the project (renamed away, deleted, archived). */
   project_owner_missing?: boolean
+  /** Workers on this board comment each decision (choice, alternatives, sources). */
+  decision_log?: boolean
 }
 
 /** POST /boards/{slug}/export — the archive the backend wrote. */

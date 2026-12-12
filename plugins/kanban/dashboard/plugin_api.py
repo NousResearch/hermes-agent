@@ -1372,6 +1372,7 @@ class RenameBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     project_id: Optional[str] = None
     project_profile: Optional[str] = None  # owner of project_id (see CreateBoardBody)
+    decision_log: Optional[bool] = None
 
 
 # Board transfer exchanges filesystem PATHS, not bytes (same contract as profile export/import):
@@ -1553,7 +1554,8 @@ def rename_board(slug: str, payload: RenameBoardBody):
             project_id = ""  # clear the scope
     meta = kanban_db.write_board_metadata(
         normed, default_workdir=default_workdir, project_id=project_id,
-        project_profile=owner if project_id else None, **_board_display_kwargs(payload))
+        project_profile=owner if project_id else None, decision_log=payload.decision_log,
+        **_board_display_kwargs(payload))
     return {"board": _annotate_board_meta(meta)}
 
 

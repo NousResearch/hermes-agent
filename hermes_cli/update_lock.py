@@ -351,7 +351,10 @@ def _identity_live(pid: int, create_time: float | None, age: float, world: _Worl
 
 
 def _identity_line(pid: int | None = None) -> str:
-    ct = process_create_time(pid)
+    # Publish the same per-pid identity that release checks. Linux's boot time can
+    # shift during a clock correction, so probing again after a long completion can
+    # leave the dashboard holding a live-looking marker it no longer recognizes.
+    ct = _own_create_time() if pid is None or pid == os.getpid() else process_create_time(pid)
     return "" if ct is None else f"ct:{ct:.3f}"
 
 

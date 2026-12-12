@@ -90,6 +90,23 @@ def test_update_job_roundtrips_no_agent_flag(hermes_env):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("suffix", [".sh", ".bash"])
+def test_cron_uses_git_bash_with_system32_first(hermes_env, tmp_path, monkeypatch, real_bash, suffix):
+    """Even with a WSL launcher first on PATH, run the script by its native Windows path."""
+    from cron.scheduler_script import _run_job_script
+
+    system32 = tmp_path / "System32"
+    system32.mkdir()
+    (system32 / "bash.exe").touch()
+    monkeypatch.setenv("PATH", str(system32), prepend=";")
+    monkeypatch.setenv("HERMES_GIT_BASH_PATH", real_bash)
+    script = hermes_env / "scripts" / f"cron probe{suffix}"
+    script.write_bytes(b"[[ -n \"$BASH_VERSION\" ]] && printf 'cron works'\n")
+
+    assert _run_job_script(script.name) == (True, "cron works")
+
+
 def test_run_job_no_agent_success_returns_script_stdout(hermes_env):
     """Happy path: script exits 0 with output, delivered verbatim."""
     from cron.jobs import create_job

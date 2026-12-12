@@ -474,3 +474,34 @@ def test_a_start_beside_the_background_default_install_says_it_connects_without_
         assert "next" not in notices[0], notices
     else:
         assert "still installing plugins" in notices[0] and "next" in notices[0], notices
+
+
+def test_a_catalog_platform_that_cannot_run_here_is_not_reported(tmp_path, monkeypatch):
+    """#162043: an entry whose ``platforms`` excludes this OS or whose ``requires_hermes`` rejects this
+    version is not pending: its install would be refused, so the start-up line pointed at a dead end."""
+    import sys
+
+    from hermes_cli import catalog_platforms, plugins_manifest
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    monkeypatch.setattr(plugins_manifest, "running_hermes_version", lambda: "0.23.5")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("HF_TOKEN=a\nGITHUB_TOKEN=b\n", encoding="utf-8")
+    for name in ("HF_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    other_os = "linux" if sys.platform == "win32" else "windows"
+
+    def entry(name, **extra):
+        return entry_from_mapping({"name": name, "repo": f"https://github.com/example/{name}", "sha": "a" * 40,
+                                   "tier": "community", "category": "platform",
+                                   "capabilities": {"requires_env": ["HF_TOKEN", "GITHUB_TOKEN"]}, **extra}, "x")
+
+    catalog = [entry("athena", platforms=[other_os]), entry("too-old", requires_hermes=">=0.21.0,<0.23.0"),
+               entry("runs-here")]
+    assert all(catalog)
+
+    pending = {e.name for e in catalog_platforms.pending_entries(home, _catalog=catalog)}
+
+    assert pending == {"runs-here"}

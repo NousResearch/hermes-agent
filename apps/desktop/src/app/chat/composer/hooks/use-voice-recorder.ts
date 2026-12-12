@@ -8,7 +8,7 @@ import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
-import { voiceMaxRecordingSecondsFromConfig } from '@/store/voice-prefs'
+import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 import type { VoiceActivityState, VoiceStatus } from '../types'
@@ -63,7 +63,8 @@ export function useVoiceRecorder({
   const [partial, setPartial] = useState('')
   const startedAtRef = useRef(0)
   const intervalRef = useRef<number | null>(null)
-  const timeoutRef = useRef<number | null>(null)
+  // performance.now() when the take hits its cap; null = no cap.
+  const deadlineRef = useRef<number | null>(null)
   // The live dictation. stop() awaits its warm-up before transcribing (a cold
   // model load must not run inside the transcription request's decode
   // budget, #105955) and checks it is still the live one after every await:
@@ -77,9 +78,19 @@ export function useVoiceRecorder({
       intervalRef.current = null
     }
 
-    if (timeoutRef.current) {
-      window.clearTimeout(timeoutRef.current)
-      timeoutRef.current = null
+    deadlineRef.current = null
+  }
+
+  // One 250 ms tick drives the elapsed readout and the cap. Comparing a
+  // deadline on the tick has no setTimeout ceiling (2^31 ms), so a cap of
+  // days stays that long, and the monotonic clock ignores wall-clock jumps.
+  const tick = () => {
+    const now = performance.now()
+
+    setElapsedSeconds((now - startedAtRef.current) / 1000)
+
+    if (deadlineRef.current !== null && now >= deadlineRef.current) {
+      void stop()
     }
   }
 
@@ -219,16 +230,20 @@ export function useVoiceRecorder({
     dictationRef.current = dictation
 
     try {
-      // Bot tiles can outlive foreground profile changes, so the cap comes from
-      // the same pinned owner as STT. Read it alongside the mic, not before:
-      // a slow or unreachable backend must not delay or block the take.
-      const ownerCap = hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }).then(
-        voiceMaxRecordingSecondsFromConfig,
-        () => null
-      )
+      const ownerCap = readOwnerCap(owner)
 
       await handle.start({
-        onError: error => notifyError(error, voiceCopy.recordingFailed),
+        // useMicRecorder already closed the mic: return to idle like a failed start, or an
+        // uncapped take would sit in `recording` with no way to stop or restart it.
+        onError: error => {
+          if (dictationRef.current === dictation) {
+            clearTimers()
+            finish(dictation)
+            setVoiceStatus('idle')
+          }
+
+          notifyError(error, voiceCopy.recordingFailed)
+        },
         onPcm: stream.push,
         onPcmRate: stream.open
       })
@@ -243,32 +258,25 @@ export function useVoiceRecorder({
       // Fire-and-forget for the MIC UX — but keep the promise: stop() awaits
       // it as the readiness barrier before transcription (see above).
       dictation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, owner)
-      startedAtRef.current = Date.now()
+      startedAtRef.current = performance.now()
       setPartial('')
       setElapsedSeconds(0)
       setVoiceStatus('recording')
       recordFeatureUse('voice_dictation')
-      intervalRef.current = window.setInterval(() => setElapsedSeconds((Date.now() - startedAtRef.current) / 1000), 250)
 
-      const armCap = (seconds: number) => {
-        const cap = Math.max(1, Math.min(Math.trunc(seconds), 600))
-
-        if (timeoutRef.current) {
-          window.clearTimeout(timeoutRef.current)
-        }
-
-        timeoutRef.current = window.setTimeout(
-          () => void stop(),
-          Math.max(0, cap * 1000 - (Date.now() - startedAtRef.current))
-        )
+      // `0` = no cap: the take runs until the user stops it, as in the CLI and TUI.
+      const applyCap = (seconds: number) => {
+        deadlineRef.current = seconds > 0 ? startedAtRef.current + Math.max(1, Math.trunc(seconds)) * 1000 : null
       }
 
-      // Default cap until the owner's config answers; stop() clears the
-      // timer, so a late answer re-arms only a take that is still running.
-      armCap(voiceMaxRecordingSecondsFromConfig(null))
+      // The owner's last known cap until its config answers; the cap still
+      // counts from mic-open, and stop() clears the tick, so a late answer
+      // only retargets a take that is still running.
+      applyCap(knownVoiceMaxRecordingSeconds(owner))
+      intervalRef.current = window.setInterval(tick, 250)
       void ownerCap.then(seconds => {
-        if (seconds !== null && dictationRef.current === dictation && timeoutRef.current) {
-          armCap(seconds)
+        if (seconds !== null && dictationRef.current === dictation && intervalRef.current) {
+          applyCap(seconds)
         }
       })
     } catch (error) {
@@ -364,4 +372,15 @@ export function useVoiceRecorder({
   }
 
   return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
+}
+
+/** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from
+ *  the same pinned owner as STT, read alongside the mic: a slow or unreachable backend must not
+ *  delay or block the take. null when the read fails (the take keeps the last known cap). */
+async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
+  try {
+    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+  } catch {
+    return null
+  }
 }

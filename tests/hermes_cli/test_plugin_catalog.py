@@ -509,3 +509,86 @@ def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypa
     os.utime(cache, (expired, expired))
     assert pc.load_catalog_cached() is None
     assert pc.live_cache_signature() is None
+
+
+# ── kill-list memo (t_38098310) ──────────────────────────────────────────────
+# The plugin-load gate asks the kill list once per installed plugin (a managed worker boot asked
+# twelve times), so the resolution is memoized on the two files' stat identity. These tests are the
+# no-stale-row proof: a memo that ignored file identity would pass the first and fail the next two.
+
+def _kill_list(tmp_path, monkeypatch, *, in_tree=(), live=()):
+    """A catalog dir with ``removed.yaml`` and a HERMES_HOME cache holding a fetched copy."""
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "removed.yaml").write_text(
+        yaml.safe_dump({"removed": [{"name": n, "reason": "retired"} for n in in_tree]}))
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: catalog)
+    cache = _fresh_cache(tmp_path, monkeypatch, {
+        "generated_at": "2026-09-22T10:00:00Z", "entries": [],
+        "removed": [{"name": n, "reason": "retired upstream"} for n in live]})
+    return catalog, cache
+
+
+def _stamp(path, when_ns):
+    os.utime(path, ns=(when_ns, when_ns))
+
+
+def test_kill_list_parses_the_live_copy_once_per_file_identity(tmp_path, monkeypatch):
+    """Twelve gate checks, one parse. Re-decoding the multi-megabyte fetched copy for every
+    candidate was 0.74 s of a managed worker boot; repeats must be free, results unchanged."""
+    _kill_list(tmp_path, monkeypatch, in_tree=("in-tree-bad",), live=("live-bad",))
+    calls = []
+    real = pc._parse_live_document
+
+    def counting(text):
+        calls.append(text)
+        return real(text)
+
+    monkeypatch.setattr(pc, "_parse_live_document", counting)
+
+    first = pc.cached_removed_entries()
+    assert {e.name for e in first} == {"in-tree-bad", "live-bad"}
+    assert pc.cached_removed_entries() == first
+    assert pc.cached_removed_entries() == first
+    assert len(calls) == 1, "the cached live copy was re-read and re-parsed per candidate"
+
+
+def test_kill_list_reads_a_byte_order_marked_live_copy(tmp_path, monkeypatch):
+    """The fetched copy is third-party bytes: a BOM must not silently drop its removals."""
+    _catalog, cache = _kill_list(tmp_path, monkeypatch, live=("live-bad",))
+    cache.write_text("\ufeff" + json.dumps({"generated_at": "2026-09-22T10:00:00Z",
+                                            "entries": [],
+                                            "removed": [{"name": "live-bad",
+                                                         "reason": "retired upstream"}]}),
+                     encoding="utf-8")
+    _stamp(cache, 2_000_000_000_000_000_000)
+    assert {e.name for e in pc.cached_removed_entries()} == {"live-bad"}
+
+
+def test_kill_list_memo_follows_a_rewritten_live_cache(tmp_path, monkeypatch):
+    """``fetch_live_catalog`` landing a newer copy mid-process must be seen, not served stale."""
+    _catalog, cache = _kill_list(tmp_path, monkeypatch, live=("gone",))
+    assert {e.name for e in pc.cached_removed_entries()} == {"gone"}
+
+    cache.write_text(json.dumps({"generated_at": "2026-09-23T10:00:00Z", "entries": [],
+                                 "removed": [{"name": "gone"}, {"name": "newly-gone"}]}))
+    _stamp(cache, 2_000_000_000_000_000_000)
+    assert {e.name for e in pc.cached_removed_entries()} == {"gone", "newly-gone"}
+
+
+def test_kill_list_memo_follows_a_deleted_live_cache(tmp_path, monkeypatch):
+    """``invalidate_live_cache_for_home`` deletes the copy: its removals must leave the list."""
+    _catalog, cache = _kill_list(tmp_path, monkeypatch, in_tree=("in-tree-bad",), live=("live-bad",))
+    assert {e.name for e in pc.cached_removed_entries()} == {"in-tree-bad", "live-bad"}
+
+    cache.unlink()
+    assert {e.name for e in pc.cached_removed_entries()} == {"in-tree-bad"}
+
+
+def test_kill_list_hands_each_caller_its_own_list(tmp_path, monkeypatch):
+    """Callers sort and extend the result; the memo must not be mutated through them."""
+    _kill_list(tmp_path, monkeypatch, in_tree=("a",), live=("b",))
+    first = pc.cached_removed_entries()
+    first.clear()
+    first.append(pc.RemovedEntry(name="injected"))
+    assert {e.name for e in pc.cached_removed_entries()} == {"a", "b"}

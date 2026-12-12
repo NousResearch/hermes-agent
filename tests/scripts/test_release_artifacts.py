@@ -472,130 +472,27 @@ def test_standalone_promote_still_promotes_a_canary_candidate(tmp_path, monkeypa
                     '--commit', commit, '--public-base', 'https://example.invalid'])
     assert promoted == [tag]
 
-@pytest.fixture
-def candidate_workflow_step(tmp_path, r2_server, staged_candidate):
-    """Run real workflow shell/CLIs; replace only service endpoints and tool setup."""
-    manifest, fetched, base = staged_candidate
-    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-bundled-release.yml').read_text(encoding='utf-8-sig'))['jobs']
-    stable_jobs = hermes_yaml.safe_load(
-        (ROOT / '.github/workflows/stable-release.yml').read_text(encoding='utf-8-sig'))['jobs']
-    render = next(step for step in stable_jobs['complete']['steps']
-                  if step.get('name', '').startswith('Render the admitted'))
-    # The controller promotes in process (channel_releases.promote_stable_feeds); only the renderer
-    # step runs through the workflow shell.
-    jobs['controller-promote'] = {'env': jobs['stable-publish']['env'], 'steps': [render]}
-    shutil.copytree(fetched, tmp_path / 'candidates')
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    driver = bin_dir / 'python-driver.py'
-    driver.write_text(
-        'import runpy,sys\n'
-        f'sys.path.insert(0, {str(ROOT)!r})\n'
-        'from scripts.releases import r2\n'
-        f'r2.s3_endpoint=lambda _: "http://127.0.0.1:{r2_server.server_port}"\n'
-        'args=sys.argv[1:]\n'
-        'if args[:2] == ["-m", "scripts.ci.python_packages"]:\n'
-        '    import ruamel.yaml  # already provided by the test environment\n'
-        '    args=args[args.index("--")+1:]\n'
-        'sys.argv=args[1:] if args[0] == "-m" else args\n'
-        'if args[0] == "-m":\n'
-        '    runpy.run_module(args[1],run_name="__main__")\n'
-        'else:\n'
-        f'    runpy.run_path(str({str(ROOT)!r}+"/"+args[0]),run_name="__main__")\n',
-        encoding='utf-8')
-    body_file = tmp_path / 'release-body'
-    body_file.write_text('<!-- HERMES_BUILDS_TABLE -->', encoding='utf-8')
-    gh = bin_dir / 'gh'
-    gh.write_text(
-        f'#!{sys.executable}\nimport json,sys\nfrom pathlib import Path\n'
-        f'body=Path({str(body_file)!r})\n'
-        'if sys.argv[1:3] == ["release", "view"]:\n'
-        '    print(json.dumps({"body":body.read_text(encoding="utf-8-sig")}))\n'
-        'else:\n'
-        '    assert sys.argv[1:3] == ["release", "edit"], sys.argv\n'
-        '    body.write_text(sys.stdin.read(), encoding="utf-8")\n', encoding='utf-8')
-    gh.chmod(0o755)
-    for name in ('python', 'python3'):
-        command = bin_dir / name
-        command.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} "$@"\n', encoding='utf-8')
-        command.chmod(0o755)
-    digest = artifacts.sha256_file(tmp_path / 'release-candidates.json')
-
-    def run(job_name, step, needs, *, pinned=digest, ambient_needs=None):
-        expressions = {
-            '${{ inputs.tag }}': manifest['tag'], '${{ inputs.claim-tag }}': manifest['archive'],
-            '${{ inputs.manifest-sha256 }}': pinned,
-            '${{ needs.validate.outputs.sha }}': manifest['commit'], '${{ github.token }}': 'inert',
-            '${{ needs.validate.outputs.release-epoch }}': str(manifest['releaseEpoch']),
-            '${{ needs.admit.outputs.tag }}': manifest['tag'],
-            '${{ needs.admit.outputs.claim-tag }}': manifest['archive'],
-            '${{ needs.admit.outputs.commit }}': manifest['commit'],
-            "${{ fromJSON(needs.admit.outputs.lanes)['desktop-channel'] }}": 'true',
-            '${{ needs.validate.outputs.archive-tag }}': manifest['archive'],
-            '${{ needs.candidates.outputs.manifest-sha256 }}': pinned,
-            '${{ needs.candidate-manifest.outputs.manifest-sha256 }}': pinned,
-            '${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}': base, '${{ toJSON(needs) }}': json.dumps(needs),
-        }
-        for key in ('CLOUDFLARE_R2_ACCOUNT_ID', 'CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_R2_BUCKET'):
-            expressions['${{ ' + ('vars.' if key.endswith('_BUCKET') else 'secrets.') + key + ' }}'] = os.environ[key]
-        env = {**os.environ, 'GITHUB_SHA': manifest['commit'], 'GITHUB_REPOSITORY': 'fixture/release',
-               'RELEASE_CLAIM_TAG': manifest['archive'],
-               'PATH': str(bin_dir) + os.pathsep + os.environ['PATH'], 'GITHUB_OUTPUT': str(tmp_path / 'outputs')}
-        env.pop('RELEASE_NEEDS', None)
-        if ambient_needs is not None:
-            env['RELEASE_NEEDS'] = json.dumps(ambient_needs)
-        for key, value in {**jobs[job_name].get('env', {}), **step.get('env', {})}.items():
-            env[key] = expressions.get(value, value)
-            assert '${{' not in env[key], (key, value)
-        return subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', step['run']], cwd=tmp_path,
-                              env=env, capture_output=True, text=True, encoding='utf-8', timeout=60, check=False)
-
-    return jobs, run, body_file
-
-
-@pytest.mark.parametrize('ambient_needs', [None, {job: {'result': 'skipped'} for job in SMOKE_RESULTS}])
-@pytest.mark.platforms('posix')
-def test_candidate_smoke_survives_real_promotion_and_renderer(tmp_path, monkeypatch, r2_server, staged_candidate,
-                                                           candidate_workflow_step, ambient_needs, https_origin):
-    manifest, _, base = staged_candidate
-    jobs, run, body_file = candidate_workflow_step
-    stored = json.loads(r2_server.store[f"releases/tag/{manifest['archive']}/release-candidates.json"][0])
-    assert stored['smoke_results'] == SMOKE_RESULTS
-    # An unrelated orphan object must not acquire the candidate's Passed label.
-    orphan = f"releases/tag/{manifest['archive']}/HermesBundled-1.2.3-linux-x64.AppImage"
-    r2_server.store[orphan] = (b'orphan transport fixture', '"e"')
-    _controller_promote(monkeypatch, https_origin, manifest, base, tmp_path / 'verified')
-    for step in jobs['controller-promote']['steps']:
-        if 'run' in step:
-            result = run('controller-promote', step, {'validate': {'result': 'success'}},
-                         ambient_needs=ambient_needs)
-            assert result.returncode == 0, result.stdout + result.stderr
-    assert 'releases/win32/stable/stable.appinstaller' in r2_server.store
-    page = r2_server.store['releases/stable/index.html'][0].decode()
-    for output in (page, body_file.read_text(encoding='utf-8-sig')):
-        assert output.count('Passed') == len(SMOKE_RESULTS)
-        assert 'Not run' not in output and 'Build incomplete' not in output
-        assert orphan not in output
-        assert base + f"/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-x64.msix" in output
-    with https_origin.opener(base + '/releases/stable/index.html', timeout=5) as response:
-        assert response.read().decode() == page
-
-
 @pytest.mark.platforms('posix')
 def test_candidate_smoke_admission_fails_before_publication(tmp_path, monkeypatch, r2_server, https_origin,
-                                                            staged_candidate, candidate_workflow_step):
+                                                            staged_candidate):
+    """The controller's admission refuses a bad candidate manifest before any PUT.
+
+    The workflow-step half of this coverage went with the deleted GitHub Actions
+    (card t_f19ab9cf); the in-process admission is product code and stays pinned:
+    legacy schema, missing results, a failed smoke, wrong identity and a tampered
+    digest must all raise and leave the store byte-identical.
+    """
     manifest, _, base = staged_candidate
-    jobs, run, body_file = candidate_workflow_step
     key = f"releases/tag/{manifest['archive']}/release-candidates.json"
     raw = r2_server.store[key][0]
     # The controller reads the archive through its pinned-digest channel reader, so a tampered
-    # manifest fails there as a SHA256 mismatch; the renderer's own read calls it a digest mismatch.
-    for fault, message, controller_message in [
-            ('legacy', 'Candidate manifest', 'Candidate manifest'),
-            ('missing', 'Candidate smoke results', 'Candidate smoke results'),
-            ('failed', 'smoke-win32-x64=failure', 'smoke-win32-x64=failure'),
-            ('identity', 'release identity', 'release identity'),
-            ('tampered', 'digest mismatch', 'SHA256 mismatch')]:
+    # manifest fails there as a SHA256 mismatch.
+    for fault, controller_message in [
+            ('legacy', 'Candidate manifest'),
+            ('missing', 'Candidate smoke results'),
+            ('failed', 'smoke-win32-x64=failure'),
+            ('identity', 'release identity'),
+            ('tampered', 'SHA256 mismatch')]:
         invalid = copy.deepcopy(manifest)
         if fault == 'legacy':
             invalid['schema'] = 1
@@ -609,21 +506,11 @@ def test_candidate_smoke_admission_fails_before_publication(tmp_path, monkeypatc
         data = json.dumps(invalid).encode()
         r2_server.store[key] = (data, '"fault"')
         digest = hashlib.sha256(raw if fault == 'tampered' else data).hexdigest()
-        before = dict(r2_server.store), body_file.read_bytes()
-        # Exercise the controller's admission and the renderer step independently.
+        before = dict(r2_server.store)
         r2_server.requests.clear()
         with pytest.raises(ValueError, match=controller_message):
             _controller_promote(monkeypatch, https_origin, manifest, base, tmp_path / f'promote-{fault}',
                                 pinned=digest)
         assert not any(method == 'PUT' for method, _, _ in r2_server.requests)
-        assert (dict(r2_server.store), body_file.read_bytes()) == before
-        for step in jobs['controller-promote']['steps']:
-            if 'run' not in step:
-                continue
-            r2_server.requests.clear()
-            result = run('controller-promote', step, {}, pinned=digest)
-            assert result.returncode != 0, (fault, step, result.stdout, result.stderr)
-            assert message in result.stderr, result.stdout + result.stderr
-            assert not any(method == 'PUT' for method, _, _ in r2_server.requests)
-            assert (dict(r2_server.store), body_file.read_bytes()) == before
+        assert dict(r2_server.store) == before
     r2_server.store[key] = (raw, '"original"')

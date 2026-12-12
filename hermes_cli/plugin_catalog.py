@@ -349,9 +349,24 @@ def resolved_removed_entries() -> list[RemovedEntry]:
     return load_removed_list() + live_removed_list()
 
 
+def _identity_sig(path: Path) -> tuple:
+    """Stat identity of a file, or ``()`` when it does not exist.
+
+    Presence, content, replacement and symlink breakage all move one of these fields, which is
+    the same watch :mod:`pm.declaration_cache` keeps over plugin declarations: a change lands
+    on a new key, so a memoized row cannot be served stale.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return ()
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def cached_removed_entries() -> list[RemovedEntry]:
     """In-tree list UNION the last fetched live copy, with NO network round-trip — for the load-time and
-    ``enable`` checks that run in every process and must never block on a dead catalog host."""
+    ``enable`` checks that run in every process and must never block on a dead catalog host.
+    """
     cached = _stale_live_cache(_live_cache_path()) or {}
     return load_removed_list() + _removed_from_list(cached.get("removed"))
 
@@ -406,6 +421,45 @@ def live_fetch_recently_failed() -> bool:
     return time.time() < _live_fetch_failed_until
 
 
+_live_document_memo: dict[tuple, Any] = {}
+_LIVE_DOCUMENT_MEMO_LIMIT = 4
+_NO_DOCUMENT = object()
+
+
+def _parse_live_document(text: str) -> Any:
+    """The cached copy's JSON, or :data:`_NO_DOCUMENT` for anything that is not an object."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return _NO_DOCUMENT
+    return data if isinstance(data, dict) else _NO_DOCUMENT
+
+
+def _live_cache_document(cache: Path) -> Any:
+    """The cached live catalog, parsed once per file identity (or :data:`_NO_DOCUMENT`).
+
+    The fetched copy is a multi-megabyte document and every plugin-load gate call reached for
+    the kill list through it: a managed worker boot asked twelve times and re-read and
+    re-parsed the whole file each time (measured 2026-12-12: 0.74 s of a 3.5 s
+    ``discover_plugins()``, 82 JSON decodes). Only the *parse* is memoized, keyed on the
+    file's stat identity, so ``fetch_live_catalog`` rewriting the cache and
+    :func:`invalidate_live_cache_for_home` deleting it both land on a fresh key. The staleness
+    decision stays outside, per call, because it depends on the clock rather than the bytes.
+    """
+    key = (str(cache), _identity_sig(cache))
+    hit = _live_document_memo.get(key)
+    if hit is not None:
+        return hit
+    try:
+        parsed = _parse_live_document(cache.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, TypeError, ValueError):
+        parsed = _NO_DOCUMENT
+    if len(_live_document_memo) >= _LIVE_DOCUMENT_MEMO_LIMIT:
+        _live_document_memo.clear()
+    _live_document_memo[key] = parsed
+    return parsed
+
+
 def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
     """A previously fetched copy still beats the in-tree one when the network is down — for
     :data:`LIVE_CATALOG_MAX_STALE_SECONDS`. Past that its pins may trail the checkout's own catalog
@@ -413,14 +467,12 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
     caller falls back to in-tree; the removals are kept. A file holding any JSON value other than an
     object (only an object is ever written) counts as no cached copy."""
     try:
-        if not cache.is_file():
-            return None
-        data = json.loads(cache.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict):
+        data = _live_cache_document(cache)
+        if data is _NO_DOCUMENT:
             return None
         if time.time() - cache.stat().st_mtime > LIVE_CATALOG_MAX_STALE_SECONDS:
             data = {**data, "entries": []}
-        return data
+        return {**data}
     except Exception:
         return None
 

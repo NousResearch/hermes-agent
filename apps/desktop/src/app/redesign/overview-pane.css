@@ -39,6 +39,18 @@
     block-size: var(--portal-workspace-inset-top);
     -webkit-app-region: drag;
   }
+
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-window-top][data-window-end]:not([data-zone-header])
+    .portal-overview[data-top-drag]::before {
+    right: var(--window-controls-right, 0px);
+  }
+
+  :root[dir='rtl'][data-shell='portal']:not([data-portal-sheet])[data-window-controls-end]
+    [data-tree-group][data-window-top]:not([data-zone-header])
+    .portal-overview[data-top-drag]::before {
+    right: max(0px, calc(var(--window-controls-right, 0px) - var(--global-nav-width, 0px)));
+  }
 }
 
 /* Simple mode's headerless overview-only panel keeps its "+" (the strip that carries it is hidden):

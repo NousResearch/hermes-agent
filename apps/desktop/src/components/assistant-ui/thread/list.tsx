@@ -528,10 +528,9 @@ const SECONDARY_TITLEBAR_GAP = 'calc(var(--titlebar-height) + 0.75rem)'
 
 function SecondaryTitlebarStrip() {
   return (
-    <div
-      aria-hidden="true"
-      className="absolute inset-x-0 top-0 z-10 h-(--titlebar-height) bg-background [-webkit-app-region:drag]"
-    />
+    <div aria-hidden="true" className="absolute inset-x-0 top-0 z-10 h-(--titlebar-height) bg-background">
+      <div className="pointer-events-none absolute inset-y-0 left-0 right-[var(--window-controls-right,0px)] [-webkit-app-region:drag]" />
+    </div>
   )
 }
 

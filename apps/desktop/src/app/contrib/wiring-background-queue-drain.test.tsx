@@ -273,7 +273,8 @@ describe('ContribWiring background queue: independent remote owner', () => {
       expect(shell).not.toBeNull()
       expect(cluster).not.toBeNull()
       expect(shell.compareDocumentPosition(cluster!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(cluster!.parentElement!.lastElementChild).toBe(cluster)
+      // Must mount strictly last at the ContribWiring root (after every overlay/modal host), never inside the shell div.
+      expect(container.lastElementChild).toBe(cluster)
       expect(cluster!.className).toContain('[-webkit-app-region:no-drag]')
     } finally {
       window.hermesDesktop = prior

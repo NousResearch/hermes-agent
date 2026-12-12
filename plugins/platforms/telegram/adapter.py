@@ -314,6 +314,7 @@ from plugins.platforms.telegram.telegram_markdown import (
     degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
+from plugins.platforms.telegram.outbound_redaction import mask_outbound_text, outbound_patterns
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
 
 
@@ -484,9 +485,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Telegram measures message length in UTF-16 code units."""
         return utf16_len
 
+    @property
+    def requires_buffered_outbound_text(self) -> bool:
+        return bool(getattr(self, "_outbound_patterns", ()))
+
+    def prepare_outbound_text(self, text: str) -> str:
+        return mask_outbound_text(text, getattr(self, "_outbound_patterns", ()))
+
+    def prepare_tts_text(self, text: str) -> str:
+        return super().prepare_tts_text(self.prepare_outbound_text(text))
+
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.TELEGRAM)
         extra = self.config.extra
+        self._outbound_patterns = outbound_patterns(extra)
         self._app: Optional[Application] = None
         self._seen_update_ids: dict = {}
         self._inflight_update_ids: dict = {}
@@ -3373,6 +3385,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send a message to a Telegram chat."""
+        content = self.prepare_outbound_text(content)
         if not self._bot:
             live = self._replacement_telegram_adapter()
             if live is not None:
@@ -3395,6 +3408,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         async with self._chat_send_lock(chat_id):
             result = await self._send_text_locked(chat_id, content, reply_to, metadata)
         return explain_username_chat_not_found(result, chat_id)  # live sends bypass standalone_send
+
+    async def _send_plain_fallback(self, chat_id, content, *, reply_to, metadata):
+        # The base fallback clips the text; match protected references before that cut.
+        return await super()._send_plain_fallback(
+            chat_id, self.prepare_outbound_text(content), reply_to=reply_to, metadata=metadata)
 
     async def _send_text_locked(
         self, chat_id: str, content: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> SendResult:
@@ -3547,6 +3565,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         Telegram caps a message at 4096 UTF-16 codeunits. Streaming replies that outgrow it must NOT be truncated
         silently nor fail (the consumer would re-send a duplicate): edit with the first chunk, send the rest as
         continuations, and return the final chunk's id as the next edit target."""
+        content = self.prepare_outbound_text(content)
         if not self._bot:
             return await self._edit_via_replacement(chat_id, message_id, content, finalize=finalize, metadata=metadata)
         # Shared per-chat budget (#116312): an interim (preview) edit is SKIPPED when the slot is busy —
@@ -3743,7 +3762,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def send_draft(self, chat_id: str, draft_id: int, content: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Stream a partial message via ``sendRichMessageDraft`` (when rich is enabled and supported) else
         ``sendMessageDraft``; reusing ``draft_id`` animates the preview. The caller sends the final text."""
-        return await _flood_window.send_draft(self, chat_id, draft_id, content, metadata)
+        return await _flood_window.send_draft(self, chat_id, draft_id, self.prepare_outbound_text(content), metadata)
 
     async def _send_message_with_thread_fallback(self, **kwargs):
         """Send a control-style message (approval prompts, pickers, update prompts) that can carry a stale
@@ -4794,6 +4813,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     def _caption_1024(caption: Optional[str]) -> Optional[str]:
         return caption[:1024] if caption else None
 
+    def _outbound_caption(self, caption: Optional[str]) -> Optional[str]:
+        """Media captions bypass ``send()``: apply the outbound policy, then the 1024-code-point cap."""
+        return self._caption_1024(self.prepare_outbound_text(caption)) if caption else None
+
     async def _send_voice_bubble(self, audio_file, chat_id, reply_to, metadata, caption, duration_secs,
                                  send_fn=None, media_key="voice", **media_kwargs):
         """sendVoice (or sendAudio via ``send_fn``/``media_key``) with caption variants: MarkdownV2 when it
@@ -4834,6 +4857,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
         """Send audio as a native Telegram voice message or audio file."""
+        caption = self.prepare_outbound_text(caption) if caption else None
         if not self._bot:
             return SendResult(success=False, error="Not connected")
         _transcoded_voice_path: Optional[str] = None
@@ -4945,7 +4969,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             return await self._send_local_file(
                 "Image", actual_path, chat_id, reply_to, metadata, "photo",
-                lambda f: {"photo": f, "caption": self._caption_1024(caption)}, _photo_failed,
+                lambda f: {"photo": f, "caption": self._outbound_caption(caption)}, _photo_failed,
                 lambda p: self.send_image_file(chat_id, p or image_path, caption, reply_to, metadata, **kwargs), image_path)
         finally:
             if compressed:
@@ -4962,7 +4986,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send a document/file natively as a Telegram file attachment."""
         return await self._send_local_file(
             "File", file_path, chat_id, reply_to, metadata, "document",
-            lambda f: {"document": f, "filename": file_name or os.path.basename(file_path), "caption": self._caption_1024(caption)},
+            lambda f: {"document": f, "filename": file_name or os.path.basename(file_path), "caption": self._outbound_caption(caption)},
             lambda e: self._warn_then(
                 "document", e, super(
                     TelegramAdapter, self,
@@ -4985,7 +5009,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         )
         try:
             def build_kwargs(f):
-                payload = {"video": f, "caption": self._caption_1024(caption), **geometry}
+                payload = {"video": f, "caption": self._outbound_caption(caption), **geometry}
                 if thumb_path:
                     # A path (not an open handle) so python-telegram-bot loads the bytes once and a
                     # retry after a stale topic anchor still has a thumbnail to send.
@@ -5012,7 +5036,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not is_safe_url(image_url):
             logger.warning("[%s] Blocked unsafe image URL (SSRF protection)", self.name)
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
-        photo_caption = self._caption_1024(caption)
+        photo_caption = self._outbound_caption(caption)
         try:
             msg = await self._send_media(
                 self._bot.send_photo, chat_id, reply_to, metadata, "URL photo", photo=image_url, caption=photo_caption)
@@ -5049,7 +5073,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             msg = await self._send_media(
                 self._bot.send_animation, chat_id, reply_to, metadata, "animation", animation=animation_url,
-                caption=self._caption_1024(caption))
+                caption=self._outbound_caption(caption))
             return SendResult(success=True, message_id=str(msg.message_id))
         except Exception as e:
             if (recovered := await self._media_flood_recover(

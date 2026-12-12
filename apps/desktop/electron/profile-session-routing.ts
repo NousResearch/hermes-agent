@@ -1,3 +1,6 @@
+import type { ConnectionRegistry } from './connection-registry'
+import { connectionIdForBackendUrl } from './connection-route-identity'
+
 interface SessionListResponse {
   sessions: unknown[]
   total: number
@@ -81,12 +84,15 @@ function tagRowsWithConnection(rows: unknown[], connectionId: string): void {
  *
  * The primary backend's rows carry no `connection_id`, and the renderer stamps
  * every untagged row with the window's ACTIVE connection. That works while the
- * window is on the primary. A window pinned to another gateway (e.g. an SSH box)
- * still gets the primary's local rows merged into its all-profiles list. Left
- * untagged, a local-only profile like `laptop` is filed under the remote gateway,
- * and opening it dials a profile that does not exist there. Only fills in rows
- * that have no tag yet, and does nothing when the primary IS the pinned
- * connection (the renderer's stamp is already right). */
+ * window is on the primary AND the primary is this machine. Two cases break it:
+ * a window pinned to another gateway (e.g. an SSH box) still gets the primary's
+ * local rows merged into its all-profiles list, and a primary aggregate served
+ * by a saved remote backend (an app-global remote, or a registry primary) hands
+ * back that host's rows bare. Left untagged, a local-only profile like `laptop`
+ * is filed under the remote gateway, and another machine's chats are filed under
+ * this one. Only fills in rows that have no tag yet, and does nothing when this
+ * machine's own backend served the aggregate for a window pinned to it (the
+ * renderer's stamp is already right). */
 export function tagPrimarySessionRows(
   data: unknown,
   primaryConnectionId: null | string | undefined,
@@ -95,7 +101,14 @@ export function tagPrimarySessionRows(
   const pinned = String(pinnedConnectionId ?? '').trim()
   const owner = String(primaryConnectionId ?? '').trim() || 'local'
 
-  if (!pinned || pinned === owner) {
+  // A bare row belongs to this machine only when THIS machine's backend served
+  // the aggregate. When a saved remote backend served it (an app-global remote,
+  // or a registry primary), the rows are that host's, pinned or not: leaving
+  // them bare is what files another machine's chats under "This device" and
+  // resumes them against a backend that never stored them.
+  const servedElsewhere = pinned ? pinned !== owner : owner !== 'local'
+
+  if (!servedElsewhere) {
     return data
   }
 
@@ -1873,16 +1886,30 @@ export async function fetchAllProfilesAggregatePerProfile(
  *  primary with no registry id (`HERMES_DESKTOP_REMOTE_URL`) or an unreadable descriptor is
  *  `null`: its rows stay untagged rather than being sent to a local backend that lacks them.
  *  `resolve` must be passive, so a sidebar refresh never spawns or dials for it. */
-export async function primaryAggregateConnectionId(resolve: () => Promise<unknown>): Promise<null | string> {
+export async function primaryAggregateConnectionId(
+  resolve: () => Promise<unknown>,
+  readRegistry?: () => ConnectionRegistry
+): Promise<null | string> {
   try {
-    const descriptor = (await resolve()) as { connectionId?: unknown; mode?: unknown } | null
+    const descriptor = (await resolve()) as { baseUrl?: unknown; connectionId?: unknown; mode?: unknown } | null
     const connectionId = String(descriptor?.connectionId || '').trim()
 
     if (connectionId) {
       return connectionId
     }
 
-    return descriptor && String(descriptor.mode || 'local') === 'local' ? 'local' : null
+    if (!descriptor) {
+      return null
+    }
+
+    if (String(descriptor.mode || 'local') === 'local') {
+      return 'local'
+    }
+
+    // An app-global remote is anonymous by design, but its rows are that host's.
+    const saved = readRegistry?.()
+
+    return saved ? (connectionIdForBackendUrl(saved, descriptor.baseUrl, descriptor.mode === 'cloud' ? 'cloud' : 'remote') ?? null) : null
   } catch {
     return null
   }
@@ -1893,9 +1920,10 @@ export async function primaryAggregateConnectionId(resolve: () => Promise<unknow
 export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
-  pinnedConnectionId: string
+  pinnedConnectionId: string,
+  readRegistry?: () => ConnectionRegistry
 ): Promise<null | string> {
-  const owner = await primaryAggregateConnectionId(resolve)
+  const owner = await primaryAggregateConnectionId(resolve, readRegistry)
 
   if (owner) {
     tagPrimarySessionRows(data, owner, pinnedConnectionId)

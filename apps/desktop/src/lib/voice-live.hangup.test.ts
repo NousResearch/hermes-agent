@@ -11,7 +11,11 @@ function install() {
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
   let grantMic: (value: typeof stream) => void = () => undefined
   let answerPost: (value: unknown) => void = () => undefined
-  const createDataChannel = vi.fn(() => ({ addEventListener: () => undefined, close: () => undefined, readyState: 'connecting' }))
+  const createDataChannel = vi.fn(() => ({
+    addEventListener: () => undefined,
+    close: () => undefined,
+    readyState: 'connecting'
+  }))
   const setRemoteDescription = vi.fn(async () => undefined)
 
   const PeerConnection = class {

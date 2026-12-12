@@ -94,7 +94,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-proj-running', { ...createClientSessionState('proj-running'), busy: true })
-    publishSessionState('rt-proj-waiting', { ...createClientSessionState('proj-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-proj-waiting', {
+      ...createClientSessionState('proj-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const project = {
       createdAt: 1,
@@ -169,7 +173,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-agent-running', { ...createClientSessionState('agent-running'), busy: true })
-    publishSessionState('rt-agent-waiting', { ...createClientSessionState('agent-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-agent-waiting', {
+      ...createClientSessionState('agent-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const mountGroups = (expanded: boolean, sessions: (typeof running)[]) =>
       render(

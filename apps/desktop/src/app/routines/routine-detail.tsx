@@ -69,10 +69,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
         badge={<StatusChip status={routineStatus(job, live)} />}
         breadcrumb={
           <PageBreadcrumb
-            items={[
-              onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title },
-              { label: title }
-            ]}
+            items={[onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title }, { label: title }]}
             label={t.cron.title}
           />
         }

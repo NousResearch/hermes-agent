@@ -20,20 +20,25 @@ from tools.schema_sanitizer import resolve_local_schema_ref
 logger = logging.getLogger("model_tools")
 
 _LEAKED_TOOL_ARG_CLOSER_PATTERN = re.compile(
-    r"(?:</arg_value>>?|</parameter>)(?P<trailing_ws>\s*)$", re.IGNORECASE
+    r"</(?P<tag>arg_value|parameter)>>?(?P<trailing_ws>\s*)$", re.IGNORECASE
 )
-_TOOL_ARG_OPENING_TAG_PATTERN = re.compile(r"<\s*(?:arg_value|parameter)\b", re.IGNORECASE)
 
 
 def _strip_leaked_tool_arg_closer(value: str) -> str:
-    """Remove a trailing tool-argument closer only when it has no opener in the value."""
-    if _TOOL_ARG_OPENING_TAG_PATTERN.search(value):
-        return value
+    """Remove a trailing tool-argument closer unless its matching opener is unclosed."""
     match = _LEAKED_TOOL_ARG_CLOSER_PATTERN.search(value)
     if match is None:
         return value
+
+    tag = match.group("tag")
+    prefix = value[:match.start()]
+    opening_pattern = re.compile(rf"<\s*{tag}\b[^>]*>", re.IGNORECASE)
+    closing_pattern = re.compile(rf"</\s*{tag}\s*>", re.IGNORECASE)
+    if len(opening_pattern.findall(prefix)) > len(closing_pattern.findall(prefix)):
+        return value
+
     logger.debug("coerce_tool_args: stripped leaked trailing tool-argument closer")
-    return value[:match.start()] + match.group("trailing_ws")
+    return prefix + match.group("trailing_ws")
 
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:

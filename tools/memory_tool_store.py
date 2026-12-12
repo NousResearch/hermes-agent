@@ -395,11 +395,11 @@ class MemoryStore:
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
-            self._set_entries(target, result[0])
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            self._set_entries(target, result[0])
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:

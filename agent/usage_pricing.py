@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Dict, Literal, Optional
 
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
@@ -700,6 +701,20 @@ _CACHE_WRITE_TIER_PATHS = (
     ("30m", ("input_tokens_details", "cache_write_tokens_details", "ttl_30m_tokens")),
     ("12h", ("input_tokens_details", "cache_write_tokens_details", "ttl_12h_tokens")),
 )
+
+
+def chat_usage_from_anthropic(usage: Any) -> SimpleNamespace:
+    """Anthropic Messages usage in Chat Completions shape, as the Bedrock adapter builds it: Anthropic's
+    input_tokens EXCLUDES cache read/write tokens (OpenAI's prompt_tokens includes them), so they are added back."""
+    cache_read = _usage_field(usage, "cache_read_input_tokens")
+    cache_write = _usage_field(usage, "cache_creation_input_tokens")
+    prompt_tokens = _usage_field(usage, "input_tokens") + cache_read + cache_write
+    output_tokens = _usage_field(usage, "output_tokens")
+    return SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=output_tokens, total_tokens=prompt_tokens + output_tokens,
+        cache_read_input_tokens=cache_read, cache_creation_input_tokens=cache_write,
+        cache_creation=getattr(usage, "cache_creation", None),
+    )
 
 
 def cache_write_tiers(response_usage: Any) -> tuple[tuple[str, int], ...]:

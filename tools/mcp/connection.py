@@ -220,10 +220,10 @@ class MCPServerTask:
         self._advance_generation()
         self.session = None
 
-    def _schedule_tools_refresh(self) -> asyncio.Task:
+    def _schedule_tools_refresh(self, *, keepalive_page: Any = None) -> asyncio.Task:
         async def _run():
             try:
-                await self._refresh_tools()
+                await self._refresh_tools(keepalive_page=keepalive_page)
             except Exception:
                 logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
 
@@ -281,7 +281,9 @@ class MCPServerTask:
             if registry.get_toolset_for_tool(tool_name) == f"mcp-{self.name}":
                 _registration._deregister_mcp_tool_all_scopes(self, tool_name)
 
-    async def _refresh_tools(self):
+    async def _refresh_tools(self, *, keepalive_page: Any = None):
+        """Register the server's current tools. ``keepalive_page`` is the first ``tools/list`` page a
+        keepalive just fetched: it is not fetched again, and an unchanged list registers nothing."""
         if getattr(self, "_editor_frozen_manifest", None) is not None:
             return
         if not self._advertises_tools():
@@ -294,9 +296,12 @@ class MCPServerTask:
                 if session is None:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
-                new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
+                new_mcp_tools = await _paginate_full_list(
+                    session.list_tools, "tools", self.name, first_page=keepalive_page)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
+                return
+            if keepalive_page is not None and new_mcp_tools == self._tools:
                 return
             self._deregister_owned(
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
@@ -327,13 +332,15 @@ class MCPServerTask:
                     len(self._registered_tool_names),
                 )
 
-    async def _keepalive_probe(self) -> None:
+    async def _keepalive_probe(self) -> Any:
+        """Prove the session alive. Returns the first ``tools/list`` page when that was the probe
+        (a server without ``ping``), else ``None``."""
         session = self.session
         if session is None:
             raise RuntimeError(f"MCP server '{self.name}' has no active session")
 
         async def list_tools():
-            await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            return await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
             # Fresh per-probe sink: the response hook records this ping's HTTP status under its JSON-RPC id.
@@ -344,7 +351,7 @@ class MCPServerTask:
                     await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
                 finally:
                     _errors._TOOL_CALL_STATUSES.reset(token)
-                return
+                return None
             except Exception as exc:
                 if _is_method_not_found_error(exc):
                     if not self._advertises_tools():
@@ -358,7 +365,7 @@ class MCPServerTask:
                     # Some hosted servers time out or answer ``ping`` with a generic error while every
                     # other RPC works; latch onto ``list_tools`` only once it proves the session alive.
                     try:
-                        await list_tools()
+                        tools_page = await list_tools()
                     except Exception:
                         logger.debug("MCP server '%s': fallback list_tools failed after ping error", self.name, exc_info=True)
                         raise exc from None
@@ -368,10 +375,10 @@ class MCPServerTask:
                         self.name,
                         type(exc).__name__,
                     )
-                    return
+                    return tools_page
                 else:
                     raise
-        await list_tools()
+        return await list_tools()
 
     def _mark_session_proven(self) -> None:
         if self._session_proven:
@@ -502,7 +509,7 @@ class MCPServerTask:
                         continue
                     try:
                         async with self._rpc_lock:
-                            await self._keepalive_probe()
+                            tools_page = await self._keepalive_probe()
                     except Exception as exc:
                         root = _errors._unwrap_exception_group(exc)
                         logger.warning(
@@ -516,6 +523,10 @@ class MCPServerTask:
                         self._reconnect_event.set()
                         break
                     self._mark_session_proven()
+                    if tools_page is not None:
+                        # The probe was a tools/list. A server without a notification stream (stateless
+                        # HTTP, a gateway) cannot announce a change, so register what the list shows.
+                        self._schedule_tools_refresh(keepalive_page=tools_page)
         finally:
             await self._cancel_waiters(*waiters)
         if self._shutdown_event.is_set():
@@ -1536,14 +1547,15 @@ def sdk_httpx():
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
-                              cache_meta_out: Optional[dict] = None):
+                              cache_meta_out: Optional[dict] = None, first_page: Any = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
-    first page's SEP-2549 hints. Callers must hold the server's ``_rpc_lock``."""
+    first page's SEP-2549 hints. ``first_page`` is a first page the caller already has. Callers must
+    hold the server's ``_rpc_lock``."""
     items: list = []
     cursor = None
     for _ in range(_MCP_LIST_MAX_PAGES):
         if not cursor:
-            result = await list_method()
+            result, first_page = (await list_method() if first_page is None else first_page), None
         else:
             # mcp 2.0 takes params=PaginatedRequestParams, 1.x takes cursor=.
             import inspect

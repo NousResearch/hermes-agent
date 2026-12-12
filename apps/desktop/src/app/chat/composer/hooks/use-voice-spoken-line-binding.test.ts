@@ -166,6 +166,44 @@ describe('a call the voice answers itself', () => {
     expect(linesOf('one::s1')).toEqual(["Sure, I'll look that up."])
   })
 
+  it('a request waiting for the call\'s chat is dropped when the user opened another chat meanwhile', async () => {
+    const $chat = atom<null | string>(null)
+    let settle: (created: null | string) => void = () => undefined
+    const startChat = vi.fn(() => new Promise<null | string>(resolve => (settle = resolve)))
+    const { result } = renderHook(() => useVoiceSpokenLineBinding($chat, startChat))
+
+    result.current.beginSpokenLine()('Hi there.', 'user')
+    const submit = vi.fn()
+    const handOff = result.current.submitFromVoice(submit)
+    // The user opens chat B; the create sees the move and makes no chat.
+    act(() => chatOpened($chat, 'chat-b', 'b1'))
+    await act(async () => {
+      settle(null)
+      await handOff
+    })
+
+    expect(submit).not.toHaveBeenCalled()
+    expect(stored()).toEqual({})
+  })
+
+  it("an ended call's lines are dropped when its chat could not be created, never filed in the next call's", async () => {
+    const $chat = atom<null | string>(null)
+    let fail: () => void = () => undefined
+    const startChat = vi
+      .fn<(said: string) => Promise<null | string>>()
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('down')))))
+      .mockImplementationOnce(async () => voiceChatOpened($chat, 'second'))
+    const { result } = renderHook(() => useVoiceSpokenLineBinding($chat, startChat))
+
+    result.current.beginSpokenLine()('First call words.', 'user')
+    result.current.endSpokenLines()
+    await act(async () => fail())
+
+    await act(async () => result.current.beginSpokenLine()('Second call words.', 'user'))
+
+    expect(linesOf('second::voice-call')).toEqual(['user: Second call words.'])
+  })
+
   it("never writes the call's lines into the chat's messages", async () => {
     const $chat = atom<null | string>(null)
     const { result } = renderHook(() => useVoiceSpokenLineBinding($chat, async () => voiceChatOpened($chat, 'quiet')))

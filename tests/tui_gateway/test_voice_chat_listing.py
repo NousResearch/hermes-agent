@@ -12,7 +12,9 @@ from persistence.conversation.sessions import SessionQuery, SessionWindow, Title
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.authority import _mutation
 from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
-from persistence.sqlite.conversation._store.sessions import create_session, list_sessions_rich
+from persistence.sqlite.conversation._store.sessions import (
+    count_empty_sessions, create_session, end_session, get_session, list_sessions_rich,
+)
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 
@@ -39,7 +41,7 @@ def _rename(holder, session_id: str, payload: dict, request_id: str = "r1") -> d
     parse_mutation("rename", payload)  # the wire's own validation
     return _mutation.mutate_runtime_session(
         holder, epoch=epoch, principal_id="human", session_id=session_id, request_id=request_id,
-        expected_revision=0, operation="rename", payload=payload)[0]
+        expected_revision=get_session(holder, session_id)["runtime_revision"], operation="rename", payload=payload)[0]
 
 
 def _listed(holder) -> set[str]:
@@ -86,3 +88,26 @@ def test_voice_chat_is_only_a_true_flag_on_a_rename():
     for payload in ({"title": "x", "voice_chat": False}, {"title": "x", "voice_chat": "yes"}, {"voice_chat": True}):
         with pytest.raises(AuthorityRefusal):
             parse_mutation("rename", payload)
+
+
+def test_an_ended_voice_chat_keeps_its_name_and_is_never_swept_as_empty(db, holder):
+    _rename(holder, "voice-chat-1", {"title": "Hi there", "voice_chat": True})
+    end_session(holder, "voice-chat-1", "tui_close")
+    create_session(holder, "abandoned", "desktop")
+    end_session(holder, "abandoned", "tui_close")
+
+    # An abandoned empty chat is what the sweep takes; the voice chat is a chat the user had.
+    assert count_empty_sessions(holder) == 1
+    create_session(holder, "next-call", "desktop")
+    result = _rename(holder, "next-call", {"title": "Hi there", "voice_chat": True}, request_id="r2")
+
+    assert result["title"] == "Hi there #2"
+    assert db.sessions.get_title("voice-chat-1") == "Hi there"
+
+
+def test_a_name_the_user_chose_stays_theirs_when_the_voice_chat_flag_follows(db, holder):
+    _rename(holder, "voice-chat-1", {"title": "My owl notes"})
+    _rename(holder, "voice-chat-1", {"title": "My owl notes", "voice_chat": True}, request_id="r2")
+
+    assert db.sessions.get_title_source("voice-chat-1") is TitleSource.USER
+    assert "voice-chat-1" in _listed(holder)

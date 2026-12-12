@@ -49,7 +49,7 @@ export function LegacyRoomTitle({ availabilityLabel, countLabel, group, image, m
       </span>}
     <span className="min-w-0 truncate" title={group}>{group}</span>
     <Tip label={memberNames}>
-      <span aria-label={availabilityLabel} className={cn('shrink-0 text-xs font-normal text-(--ui-text-tertiary)', short && 'text-amber-600 dark:text-amber-300')}>
+      <span aria-label={availabilityLabel} className={cn('shrink-0 text-xs font-normal text-(--ui-text-tertiary)', short && 'text-ds-warning')}>
         {short ? availabilityLabel : countLabel}
       </span>
     </Tip>

@@ -16,6 +16,18 @@ import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE } from './combo'
 /** `composer.focus` defaults that need the surface/target gate. */
 export const isComposerFocusSoftCombo = (combo: string) => combo === '/' || combo === 'enter'
 
+/**
+ * Character a soft `composer.focus` press (`/`) should forward into the composer.
+ * Uses the event's own printable key when present rather than hardcoding `'/'`,
+ * because `comboFromEvent` falls back to physical `Slash` → `'/'` whenever an
+ * unshifted non-US layout (e.g. AZERTY `'!'`) or synthetic input (Playwright
+ * `keyboard.type('?')` with `shiftKey: false`) produces a non-token glyph on
+ * that physical key.
+ */
+export function composerFocusSoftTypeChar(event: KeyboardEvent, combo: string): string | undefined {
+  return combo === '/' ? (typeToFocusChar(event) ?? '/') : undefined
+}
+
 const ENTER_ACTIVATES = [
   'a[href]',
   'button',

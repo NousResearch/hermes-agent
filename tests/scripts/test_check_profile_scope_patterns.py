@@ -41,7 +41,7 @@ def test_child_env_from_environ_is_flagged_and_the_scoped_builder_is_not():
     ''')
     clean = textwrap.dedent('''
         import subprocess
-        from tools.environments.local import served_profile_child_env
+        from terminal_backends.local import served_profile_child_env
 
         def delivery_env(author, profile_home):
             env = served_profile_child_env(target_home=profile_home, inherit_credentials=True)

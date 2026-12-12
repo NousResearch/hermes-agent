@@ -75,7 +75,10 @@ def _safe_goal_snapshot(state) -> dict | None:
     if state.paused_reason:
         snapshot["paused_reason"] = state.paused_reason
     if state.last_verdict:
-        snapshot["last_verdict"] = state.last_verdict
+        # Desktop's snapshot parser rejects an unknown verdict (and with it the whole update), so an
+        # older Desktop would drop every goal row on ``needs_user``. It is a kind of block on the wire;
+        # the waiting-on-you state rides in ``paused_reason``, which every Desktop already reads.
+        snapshot["last_verdict"] = "blocked" if state.last_verdict == "needs_user" else state.last_verdict
     if state.last_reason:
         snapshot["last_reason"] = state.last_reason
     if barrier := _extract_wait_barrier(state):
@@ -211,8 +214,8 @@ def _goal_blocks_loop_tick(session_key: str) -> bool:
 
 
 # Slash commands whose success changes the snapshot; ``command.dispatch`` (/goal, /loop built-ins) and the
-# slash worker (/heartbeat, /subgoal) both publish after these so the Desktop card never waits for a turn.
-_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop", "subgoal"})
+# slash worker (/heartbeat, /goal add) both publish after these so the Desktop card never waits for a turn.
+_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop"})
 
 
 # Tool completions publish from the agent thread while control actions and slash commands publish from
@@ -397,9 +400,9 @@ def _execute_heartbeat_action(session_key: str, action: str) -> dict:
 
 def _manager_error_message(action: str, exc: Exception) -> str:
     prefixes = {
-        "subgoal.add": "/subgoal",
-        "subgoal.remove": "/subgoal remove",
-        "subgoal.clear": "/subgoal clear",
+        "subgoal.add": "/goal add",
+        "subgoal.remove": "/goal remove",
+        "subgoal.clear": "/goal remove all",
     }
     return f"{prefixes.get(action, action)}: {exc}"
 

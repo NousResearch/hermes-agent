@@ -1,0 +1,19 @@
+name: shruwd
+title: Shruwd
+repo: https://github.com/ilpr/shruwd-plugin
+sha: e6cd1bd408507a304e45df836a3d2761434a4808
+version: "1.0.0"
+description: "Get more customers from AI search. Shruwd is an AI search visibility tool: see where you stand in AI answers, why they leave you out and which page to change, then check whether the fix worked. It uses your own crawler logs as evidence. There's a free plan. Shruwd account needed. Hosted Streamable HTTP MCP server (https://shruwd.io/mcp) plus one workflow skill. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/); no local code, hooks or self-updater. Disclosure — every tool call goes to Shruwd's hosted MCP server at shruwd.io with the user's own Shruwd API key (SHRUWD_API_KEY, sent as a bearer header), and a Shruwd account is required; the tool set is served by that server at runtime and is not covered by the pinned sha; some tools change the user's brand setup or finding states, or start a measurement or schedule a recheck, each counted against a plan allowance, and none charges money; one tool returns a new log-ingest token to the model context and revokes the brand's earlier ones; the package marks the server untrusted, so Hermes asks before every tool the server does not annotate as read-only and those calls fail closed in cron and other unattended runs, which relies on Shruwd's own read-only annotations."
+maintainer: ilpr
+tier: community
+category: tools
+docs_url: https://shruwd.io/docs/api/mcp-server
+requires_hermes: ">=0.23.0"
+image: https://raw.githubusercontent.com/ilpr/shruwd-plugin/e6cd1bd408507a304e45df836a3d2761434a4808/assets/catalog-banner.jpg
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [SHRUWD_API_KEY]

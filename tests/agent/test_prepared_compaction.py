@@ -184,6 +184,22 @@ def test_gates_start_no_pass(setup):
     assert cc.calls == []
 
 
+def test_auto_only_defers_preparation_on_official_codex():
+    cc = _compressor()
+    agent = _agent(cc)
+    agent.codex_responses_native_compaction = "auto"
+    agent.api_mode = "codex_responses"
+    agent.provider = "openai-codex"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    agent.model = "gpt-6.3-astra"
+    assert pc.maybe_prepare(agent, _messages(30), origin="test") is None
+    agent.provider, agent.base_url = "openai", "https://api.openai.com/v1"
+    thread = pc.maybe_prepare(agent, _messages(30), origin="test")
+    assert thread is not None
+    thread.join(5.0)
+    assert cc.calls
+
+
 @pytest.mark.parametrize("agent_attrs", [
     {"platform": "cron"}, {"platform": "subagent"}, {"_delegate_depth": 1}, {"_oneshot_session": True},
 ], ids=["cron", "subagent-platform", "delegated-child", "one-shot"])
@@ -665,8 +681,8 @@ def test_turn_that_crosses_the_trigger_splices_the_summary_prepared_during_its_t
         "name": "web_search", "description": "search", "parameters": {"type": "object", "properties": {}},
     }}]
     with (
-        patch("model_tools.get_tool_definitions", return_value=tool_defs),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=tool_defs),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
@@ -706,7 +722,7 @@ def test_turn_that_crosses_the_trigger_splices_the_summary_prepared_during_its_t
         _loop_response(prompt_tokens=6000, content="done"),
     ]
     with (
-        patch("model_tools.handle_function_call", side_effect=run_tool),
+        patch("tools.calls.handle_function_call", side_effect=run_tool),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),

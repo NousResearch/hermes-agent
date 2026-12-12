@@ -351,23 +351,40 @@ class SharedMetricsStore:
 
     def record_counter_once_per_day(self, metric_name: str, dimensions: dict[str, str], resource: dict[str, str]) -> bool:
         """Count at most once per UTC day per dimension set, whatever the surface (``surface`` is
-        attribution of the first one that day). One state row per dimension set, overwritten daily."""
+        attribution of the first one that day). The latch is one state row per (dimension set, day),
+        so a write is judged only against its own day: a write queued behind another writer, or a
+        clock that jumps either way (within the local history), never counts a day twice or skips one. Rows older than the
+        local history are pruned. True when this call recorded the row; a queued write returns
+        False and lands with the next write or at exit."""
         self._validate_counter(metric_name, dimensions, resource)
-        now = _utc_now()
-        today = now.date().isoformat()
-        key = f"{_DAILY_ONCE_STATE_PREFIX}{metric_name}:" + _compact_json(
+        today = _utc_now().date()
+        base = f"{_DAILY_ONCE_STATE_PREFIX}{metric_name}:" + _compact_json(
             {k: v for k, v in dimensions.items() if k != "surface"})
-        with self._write() as connection:
-            changed = connection.execute(
-                "INSERT INTO telemetry_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE"
-                " SET value = excluded.value WHERE telemetry_state.value != excluded.value",
-                (key, today),
-            ).rowcount
-            if not changed:
-                return False
-            self._install_id(connection)
-            self._record_counter_in_transaction(connection, metric_name, dimensions, resource, today)
-        return True
+        recorded: list[bool] = []
+
+        def write(connection: sqlite3.Connection) -> None:
+            day = today.isoformat()
+            cutoff = (today - timedelta(days=_LOCAL_HISTORY_RETENTION_DAYS)).isoformat()
+            # Older builds kept one overwritten latch per dimension set: carry its day over, then drop
+            # it with the days past the local history.
+            connection.execute(
+                "INSERT OR IGNORE INTO telemetry_state(key, value)"
+                " SELECT ? || '@' || value, value FROM telemetry_state WHERE key = ?", (base, base),
+            )
+            connection.execute(
+                "DELETE FROM telemetry_state WHERE key = ? OR (key > ? AND key < ? AND value < ?)",
+                (base, f"{base}@", f"{base}@\uffff", cutoff),
+            )
+            if connection.execute(
+                "INSERT OR IGNORE INTO telemetry_state(key, value) VALUES (?, ?)", (f"{base}@{day}", day),
+            ).rowcount:
+                self._install_id(connection)
+                self._record_counter_in_transaction(connection, metric_name, dimensions, resource, day)
+                recorded.append(True)
+
+        # A store another writer holds keeps the write queued instead of losing the day's row.
+        self._write_or_defer(write)
+        return bool(recorded)
     # ---- end v5 signals ----
 
     def _latched(self, prefix: str) -> frozenset[str]:

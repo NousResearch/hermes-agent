@@ -30,6 +30,7 @@ const COMPARED_FIELDS = [
   'recovered',
   'asyncResult',
   'asyncResultKind',
+  'pluginCard',
   'id',
   'role',
   'pending',
@@ -40,6 +41,9 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // The inline resend offer and its payload: a refresh that learns or loses it
+  // changes whether the notice is actionable.
+  'failedTurnRetry',
   'hidden',
   'branchGroupId',
   'interim',
@@ -169,6 +173,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.pluginCard?.cardId !== b.pluginCard?.cardId ||
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the

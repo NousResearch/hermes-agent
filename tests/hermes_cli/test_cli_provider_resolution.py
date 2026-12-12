@@ -16,7 +16,7 @@ from hermes_cli import model_switch
 # Module isolation: _import_cli() wipes tools.* / cli / run_agent from
 # sys.modules so it can re-import cli fresh.  Without cleanup the wiped
 # modules leak into subsequent tests, breaking
-# mock patches that target "tools.file_tools._get_file_ops" etc.
+# mock patches that target "tools.builtin.files.tool._get_file_ops" etc.
 # ---------------------------------------------------------------------------
 
 def _reset_modules(prefixes: tuple[str, ...]):

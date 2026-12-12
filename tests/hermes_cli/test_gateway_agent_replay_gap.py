@@ -151,6 +151,44 @@ def test_tool_start_closes_a_prefix_whose_separator_fell_in_the_hole(agents, mon
     assert "".join(x for x in output[output.index("<tool>") + 1:] if isinstance(x, str)) == final
 
 
+def test_a_streamed_interim_lost_in_the_gap_still_shows_a_reused_final(agents, monkeypatch):
+    """The gap ate the interim's deltas: the seal's ``already_streamed`` names the server's stream, not
+    this terminal. The agent reuses that text as its answer (after a housekeeping tool), so the interim
+    is the only carrier left; it must print, and settlement must not paint it a second time."""
+    output, printed, final = [], [], "The answer is 42."
+    agent, client = agents([frame("message.delta", {"text": "The ans"}), GAP],
+                           result={"final_response": final, "completed": True, "response_reused": True},
+                           stream_delta_callback=output.append)
+    agent._print_fn = printed.append
+    original = client.rpc
+
+    async def rpc(method, **params):
+        if method == "session.resume":
+            await client.events.put(frame("message.interim", {"text": final, "already_streamed": True}))
+            await client.events.put(frame("message.complete", {"text": final, "outcome": "completed",
+                                                               "response_reused": True}))
+            return {"pending": [{"admission_id": "adm-1", "status": "started"}]}
+        return await original(method, **params)
+
+    monkeypatch.setattr(client, "rpc", rpc)
+    result = run_turn(agent, "q", 5)
+    assert result is not None and not result["failed"]
+    shown = "".join(x for x in output if isinstance(x, str)) + "".join(printed)
+    assert shown.count(final) == 1, (output, printed)
+    assert result["response_previewed"] is True  # the printed interim is the answer: no second panel
+
+
+def test_a_streamed_interim_this_terminal_showed_before_the_gap_prints_once():
+    from hermes_cli.gateway_agent import GatewayAgent, _Turn
+    agent, output, printed = object.__new__(GatewayAgent), [], []
+    agent._turn, agent.stream_delta_callback, agent.interim_assistant_callback = _Turn(SID), output.append, None
+    agent._emit_print = lambda text: printed.append(text)
+    agent._on_delta({"text": "All of it."}, None, {})
+    agent._turn.gapped = True  # the gap fell after the segment's deltas
+    agent._on_interim({"text": "All of it.", "already_streamed": True}, None, {})
+    assert output == ["All of it.", None] and printed == [] and "All of it." in agent._turn.seen
+
+
 def test_gap_completes_the_voice_stream_without_terminal_streaming(agents):
     spoken, final = [], "First sentence. Second sentence."
     agent, _ = agents([frame("message.delta", {"text": "First sentence. "}), GAP],

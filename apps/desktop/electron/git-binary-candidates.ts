@@ -11,6 +11,18 @@ export interface WindowsGitEnv {
   localAppData: string
   programFiles: string
   programFilesX86: string
+  /** A bundled (Store/MSIX) install's `<resources>/agent-payload/tools`; absent otherwise. */
+  bundledToolsDir?: string | null
+}
+
+/** The WindowsGitEnv a process environment describes, plus the bundled payload's tools dir. */
+export function windowsGitEnv(env: NodeJS.ProcessEnv, bundledToolsDir?: string | null): WindowsGitEnv {
+  return {
+    localAppData: env.LOCALAPPDATA || '',
+    programFiles: env['ProgramFiles'] || 'C:\\Program Files',
+    programFilesX86: env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+    bundledToolsDir
+  }
 }
 
 /** The dir prefix a UGit (https://github.com/ugit/UGit) install lives under. */
@@ -55,15 +67,12 @@ export function ugitGitBinaries(localAppData: string, fs: GitCandidateFs): strin
     .filter(fs.existsSync)
 }
 
-
 /**
- * Find Git installed by Hermes PM under `%LOCALAPPDATA%\hermes\tools`.
- * PM versions the tool directory, so resolve the newest available executable
- * rather than assuming a particular Git release.
+ * Every `<toolsRoot>\git-*\cmd\git.exe` on disk, newest first. PM versions
+ * the tool directory (`git-2.56.1+1-win32-x64`), so resolve the newest
+ * available executable rather than assuming a particular Git release.
  */
-export function managedGitBinaries(localAppData: string, fs: GitCandidateFs): string[] {
-  const toolsRoot = path.join(localAppData, HERMES_TOOLS_DIR)
-
+export function toolsDirGitBinaries(toolsRoot: string, fs: GitCandidateFs): string[] {
   let entries: string[]
 
   try {
@@ -79,13 +88,19 @@ export function managedGitBinaries(localAppData: string, fs: GitCandidateFs): st
     .filter(fs.existsSync)
 }
 
+/** Find Git installed by Hermes PM under `%LOCALAPPDATA%\hermes\tools`. */
+export function managedGitBinaries(localAppData: string, fs: GitCandidateFs): string[] {
+  return toolsDirGitBinaries(path.join(localAppData, HERMES_TOOLS_DIR), fs)
+}
+
 /**
- * resolveGitBinary's fixed Windows candidate list, in preference order:
- * the Hermes-bundled PortableGit first, then UGit's bundled copies, then the
- * standard Git-for-Windows locations.
+ * resolveGitBinary's fixed Windows candidate list, in preference order: the
+ * Git shipped inside a bundled (Store/MSIX) payload — the same copy the bundled
+ * CLI finds through HERMES_RUNTIME_DIR — then the Hermes-managed and PortableGit
+ * copies, then UGit's bundled copies, then the standard Git-for-Windows locations.
  */
 export function windowsGitCandidates(env: WindowsGitEnv, fs: GitCandidateFs): string[] {
-  const candidates: string[] = []
+  const candidates: string[] = env.bundledToolsDir ? toolsDirGitBinaries(env.bundledToolsDir, fs) : []
 
   if (env.localAppData) {
     candidates.push(...managedGitBinaries(env.localAppData, fs))

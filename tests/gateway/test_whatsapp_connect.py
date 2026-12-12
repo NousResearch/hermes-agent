@@ -31,10 +31,15 @@ from gateway.platforms.base import SendResult
 
 
 @pytest.fixture(autouse=True)
-def _pm_node(monkeypatch):
+def _pm_node(monkeypatch, tmp_path):
     """Stand-in for PM's Node/npm; the user's PATH copy is never picked up."""
     from plugins.platforms.whatsapp import adapter as whatsapp_adapter
+    npm = tmp_path / ("npm.cmd" if sys.platform == "win32" else "npm")
+    npm.write_text("", encoding="utf-8")
+    npm.chmod(0o755)
     monkeypatch.setattr(whatsapp_adapter, "find_node_executable", lambda name: f"/pm/{name}")
+    monkeypatch.setattr(whatsapp_adapter, "with_hermes_node_path", lambda env=None, **kwargs: dict(env or {}, PATH=str(tmp_path)))
+    monkeypatch.setattr("pm.npm_command", lambda env=None, **kwargs: (str(npm), dict(env or {}, PATH=str(tmp_path))))
 
 
 def _make_adapter():
@@ -52,6 +57,7 @@ def _make_adapter():
     adapter._bridge_log = None
     adapter._bridge_process = None
     adapter._reply_prefix = None
+    adapter._web_version_pin = None
     adapter._send_read_receipts = False
     adapter._dm_policy = adapter._group_policy = "pairing"
     adapter._allow_from = adapter._group_allow_from = set()
@@ -594,6 +600,7 @@ class TestNoCredsPreflight:
         adapter.platform = Platform.WHATSAPP
         adapter.config = MagicMock()
         adapter._bridge_port = 19877
+        adapter._web_version_pin = None
         bridge = tmp_path / "bridge.js"
         bridge.write_text("// stub", encoding="utf-8")
         adapter._bridge_script = str(bridge)

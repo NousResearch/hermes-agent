@@ -17,9 +17,9 @@ import { capabilityScoped, hermesApi, type ProfileScope, profileScoped, STARTUP_
 // side of that budget).
 const MODEL_INFO_REQUEST_TIMEOUT_MS = 5_000
 
-export function getGlobalModelInfo(profile?: null | string): Promise<ModelInfoResponse> {
+export function getGlobalModelInfo(profile?: ProfileScope): Promise<ModelInfoResponse> {
   return hermesApi<ModelInfoResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/model/info',
     timeoutMs: MODEL_INFO_REQUEST_TIMEOUT_MS
   })
@@ -35,6 +35,7 @@ export function getUsageAnalytics(days = 30, profile?: ProfileScope): Promise<An
 export function getGlobalModelOptions(
   opts?: {
     refresh?: boolean
+    pickerUsage?: boolean
     includeUnconfigured?: boolean
     explicitOnly?: boolean
   },
@@ -44,6 +45,10 @@ export function getGlobalModelOptions(
 
   if (opts?.refresh) {
     params.set('refresh', '1')
+  }
+
+  if (opts?.pickerUsage) {
+    params.set('picker_usage', '1')
   }
 
   if (opts?.includeUnconfigured) {
@@ -94,26 +99,26 @@ export function setGlobalModel(
   })
 }
 
-export function getAuxiliaryModels(profile?: null | string): Promise<AuxiliaryModelsResponse> {
+export function getAuxiliaryModels(profile?: ProfileScope): Promise<AuxiliaryModelsResponse> {
   return hermesApi<AuxiliaryModelsResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/model/auxiliary'
   })
 }
 
-export function getMoaModels(profile?: null | string): Promise<MoaConfigResponse> {
+export function getMoaModels(profile?: ProfileScope): Promise<MoaConfigResponse> {
   return hermesApi<MoaConfigResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/model/moa'
   })
 }
 
 export function saveMoaModels(
   body: MoaConfigResponse,
-  profile?: null | string
+  profile?: ProfileScope
 ): Promise<MoaConfigResponse & { ok: boolean }> {
   return hermesApi<MoaConfigResponse & { ok: boolean }>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/model/moa',
     method: 'PUT',
     body

@@ -1,0 +1,192 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { $routineSelection } from '@/app/routines/routines-store'
+import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
+import { $cronJobs } from '@/store/cron'
+import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
+import type { CronJob } from '@/types/cron'
+
+import { discoveryCopy } from './discovery-copy'
+import { NotificationBell } from './notification-tray'
+import { notificationTray } from './tray-items'
+
+const copy = discoveryCopy('en')
+
+/** One routine whose newest run finished. `last_run_silent: false` is what the scheduler records
+ *  for a run that produced output; silent ticks record true. */
+function job(overrides: Partial<CronJob> = {}): CronJob {
+  return {
+    enabled: true,
+    id: 'daily-brief',
+    last_run_at: '2026-12-02T09:00:00Z',
+    last_run_silent: false,
+    last_status: 'ok',
+    latest_execution: { delivery_outcome: 'suppressed', id: 'exec-1', status: 'completed' },
+    name: 'Daily brief',
+    profile: 'default',
+    ...overrides
+  }
+}
+
+function renderShell() {
+  return render(
+    <MemoryRouter initialEntries={['/']}>
+      <NotificationBell />
+      <Routes>
+        <Route element={<p>Routines page</p>} path="/cron" />
+        <Route element={null} path="*" />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
+const bell = () => screen.getByRole('button', { name: copy.tray.title })
+const tray = () => screen.getByRole('dialog', { name: copy.tray.title })
+
+beforeEach(() => {
+  window.localStorage.clear()
+  $traySeen.set([])
+  $trayCleared.set([])
+  $cronJobs.set([])
+  $routineSelection.set(null)
+  resetUpdateApplyState()
+  resetBackendUpdateWait()
+  $updateOverlayOpen.set(false)
+})
+
+afterEach(cleanup)
+
+describe('the routine result in the notifications tray', () => {
+  it('announces a finished, non-silent run and opens that routine, run history included', () => {
+    renderShell()
+
+    act(() => $cronJobs.set([job()]))
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+
+    fireEvent.click(bell())
+    const entry = within(tray()).getByText('Daily brief').closest('article')!
+    expect(within(entry).getByText(copy.tray.newBadge)).toBeTruthy()
+
+    fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
+
+    expect(screen.getByText('Routines page')).toBeTruthy()
+    expect($routineSelection.get()).toEqual({ id: 'daily-brief', profile: 'default' })
+  })
+
+  it('dismisses this run until a newer one, then lights the bell again', () => {
+    renderShell()
+    act(() => $cronJobs.set([job()]))
+    fireEvent.click(bell())
+
+    fireEvent.click(
+      within(within(tray()).getByText('Daily brief').closest('article')!).getByRole('button', {
+        name: copy.tray.dismiss
+      })
+    )
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+    expect(notificationTray.$listed.get().some(({ id }) => id === 'routine-result')).toBe(false)
+    fireEvent.click(bell())
+
+    // Re-reading the same snapshot (an app restart, the next poll) keeps the run dismissed.
+    act(() => $cronJobs.set([job()]))
+    expect(notificationTray.$listed.get().some(({ id }) => id === 'routine-result')).toBe(false)
+
+    act(() =>
+      $cronJobs.set([
+        job({
+          last_run_at: '2026-12-02T10:00:00Z',
+          latest_execution: { delivery_outcome: 'suppressed', id: 'exec-2', status: 'completed' }
+        })
+      ])
+    )
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+    expect(within(tray()).getByText('Daily brief')).toBeTruthy()
+  })
+
+  it.each([
+    ['a [SILENT] reply', { last_run_silent: true }],
+    ['a monitor no_change tick', { last_run_silent: true }],
+    ['a run recorded before the flag existed', { last_run_silent: undefined }]
+  ])('keeps a silent run (%s) out of the tray', (_, overrides) => {
+    renderShell()
+
+    act(() =>
+      $cronJobs.set([
+        job({
+          latest_execution: { delivery_outcome: 'suppressed', id: 'exec-silent', status: 'completed' },
+          ...overrides
+        })
+      ])
+    )
+
+    fireEvent.click(bell())
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+  })
+
+  it('leaves a result that failed to deliver to the Routines attention dot', () => {
+    renderShell()
+
+    act(() =>
+      $cronJobs.set([
+        job({
+          last_delivery_error: 'chat not found',
+          last_status: 'delivery_failed',
+          latest_execution: { delivery_outcome: 'failed', id: 'exec-undelivered', status: 'completed' }
+        })
+      ])
+    )
+
+    fireEvent.click(bell())
+    expect(within(tray()).queryByText('Daily brief')).toBeNull()
+  })
+})
+
+describe('backend update waiting card in the notifications tray', () => {
+  it('surfaces a backgrounded waiting backend update and reopens the overlay on click', () => {
+    renderShell()
+
+    act(() => {
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting…',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        actionId: 'tray-1',
+        activeWork: [{ kind: 'chat', session_id: 'local-1', title: 'Long task' }],
+        cancelError: null,
+        cancelling: false,
+        canCancel: true,
+        forcing: false,
+        owner: null,
+        ownerMode: null,
+        preflightError: null,
+        preflightInstallPending: false,
+        preflightLoading: false,
+        preflightOwner: null,
+        preflightOwnerMode: null,
+        preflightWork: [],
+        waitRemainingS: 900,
+        waitingForIdle: true
+      })
+    })
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+    const entry = within(tray()).getByText('Waiting for active work to finish').closest('article')!
+    fireEvent.click(within(entry).getByRole('button', { name: 'waiting · 1' }))
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($updateOverlayTarget.get()).toBe('backend')
+  })
+})

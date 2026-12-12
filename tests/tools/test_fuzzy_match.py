@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.fuzzy_match import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
+from tools.builtin.files.fuzzy import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
 class TestExactMatch:
@@ -92,6 +92,50 @@ class TestWhitespaceDifference:
         # "foo   +" normalized to "foo +" matches; trailing spaces consumed
         # Result: "a = XY bar"
         assert "XY" in new and "bar" in new
+
+
+class TestWrappedProse:
+    """Regression for #160567: hard wrapping must not hide a precise prose match."""
+
+    @pytest.mark.parametrize("separator", ["\n    ", "\r\n\t", " \n  \t"])
+    def test_replacement_preserves_text_outside_wrapped_span(self, separator):
+        prefix = "# Notes\r\n\r\n- \t "
+        suffix = "  \t remains unchanged.\r\n\r\nEnd.\r\n"
+        content = prefix + "Keep the original" + separator + "sentence intact." + suffix
+        out, count, _, err = fuzzy_find_and_replace(content, "Keep the original sentence intact.", "Updated sentence.")
+        assert err is None
+        assert count == 1
+        assert out.encode() == (prefix + "Updated sentence." + suffix).encode()
+
+    def test_boundary_newline_never_swallows_the_next_lines_indentation(self, tmp_path, monkeypatch):
+        """A trailing ``\\n`` in old_string on a CRLF file would collapse onto the whole
+        ``\\r\\n        `` run: the next line lost its indentation (the real patch tool)."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "a.py"
+        original = b"class A:\r\n    def a(self):\r\n        pass\r\n"
+        target.write_bytes(original)
+        json.loads(patch_tool(mode="replace", path=str(target), old_string="def a(self):\n",
+                              new_string="def b(self):\n"))
+        assert target.read_bytes() in (original, original.replace(b"def a", b"def b"))
+
+    def test_repeated_wrapped_sentences_require_explicit_replace_all(self):
+        first = "Keep the original\n    sentence intact."
+        second = "Keep the\r\n\toriginal sentence intact."
+        prefix, middle, suffix = "- ", "\n\n- ", "  tail\n"
+        content = prefix + first + middle + second + suffix
+        old = "Keep the original sentence intact."
+        out, count, strategy, err = fuzzy_find_and_replace(content, old, "Updated.")
+        assert out == content
+        assert count == 0 and strategy is None
+        assert err is not None and "Found 2 matches" in err
+
+        out, count, _, err = fuzzy_find_and_replace(content, old, "Updated.", replace_all=True)
+        assert err is None and count == 2
+        assert out == prefix + "Updated." + middle + "Updated." + suffix
 
 
 class TestIndentDifference:
@@ -480,7 +524,7 @@ class TestNewlineLiteralDrift:
 
 class TestFindClosestLines:
     def setup_method(self):
-        from tools.fuzzy_match import find_closest_lines
+        from tools.builtin.files.fuzzy import find_closest_lines
         self.find_closest_lines = find_closest_lines
 
     def test_finds_similar_line(self):
@@ -497,7 +541,7 @@ class TestFormatNoMatchHint:
     """
 
     def setup_method(self):
-        from tools.fuzzy_match import format_no_match_hint
+        from tools.builtin.files.fuzzy import format_no_match_hint
         self.fmt = format_no_match_hint
 
     def test_fires_on_could_not_find_with_match(self):
@@ -663,6 +707,34 @@ class TestEscapeNormalizedNewString:
         assert count == 1
         assert "return 2" in new
 
+    @pytest.mark.parametrize("original, old_string", [
+        (b"# Notes\r\n\r\nKeep the original\r\n  sentence intact.\r\nEnd.\r\n",
+         "Keep the original sentence intact."),  # whitespace_collapsed absorbs the CRLF
+        (b"x\nKeep the\n\toriginal sentence intact.\ny\n",
+         "Keep the original sentence intact."),  # ...and the wrap's tab
+        (b"# Notes\r\n\r\nKeep the original\r\nsentence intact.\r\nEnd.\r\n",
+         "Keep the original\nsentence intact."),  # line_trimmed: LF old_string on CRLF lines
+    ])
+    def test_literal_backslashes_survive_absorbed_whitespace(self, tmp_path, monkeypatch,
+                                                            original, old_string):
+        """A tab or CR the match absorbed (wrap whitespace, a CRLF line ending) is no
+        evidence of escape drift: ``C:\\reports\\tmp`` must land verbatim (the real patch
+        tool wrote ``C:`` + line break + ``eports``)."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "notes.md"
+        target.write_bytes(original)
+        new_string = "Use C:\\reports\\tmp for notes."
+        result = json.loads(patch_tool(mode="replace", path=str(target), old_string=old_string,
+                                       new_string=new_string))
+        assert result.get("success") is True, result
+        start = original.index(b"Keep")
+        end = original.index(b"intact.") + len(b"intact.")
+        assert target.read_bytes() == original[:start] + new_string.encode() + original[end:]
+
 
 class TestContextAwareCorrectness:
     """Strategy 9 must not silently replace half-matching (wrong) blocks."""
@@ -705,7 +777,7 @@ class TestContextAwareCorrectness:
     def test_no_match_on_large_file_is_fast(self):
         """The anchor pre-filter keeps a no-match scan from being O(file×pattern)."""
         import time
-        from tools.fuzzy_match import _strategy_context_aware
+        from tools.builtin.files.fuzzy import _strategy_context_aware
 
         big = "\n".join(f"line {i} content here" for i in range(10000))
         patt = "\n".join(f"nomatch xyzzy {i}" for i in range(40))
@@ -730,7 +802,7 @@ class TestBackslashDoublingDrift:
     """
 
     def setup_method(self):
-        from tools.fuzzy_match import fuzzy_find_and_replace
+        from tools.builtin.files.fuzzy import fuzzy_find_and_replace
         self.replace = fuzzy_find_and_replace
 
     def _make(self, n_file: int, n_args: int):

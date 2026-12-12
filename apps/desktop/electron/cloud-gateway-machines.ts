@@ -6,8 +6,9 @@
  *
  *   - LISTING: `GET /api/cloud/machines` on the local gateway, cached and fetched at most
  *     once per 60 s (a token confirmation that misses the machine may re-list once sooner);
- *     a gateway that answers 404 (an older runtime without the route) is not asked again
- *     until the local gateway is another one (restarted, updated, new endpoint);
+ *     a gateway that answers 404 (an older runtime without the route) is asked again only
+ *     once the local gateway is another one (restarted, updated, new endpoint), or every
+ *     10 min (a restart Desktop's cached descriptor has not seen yet);
  *   - BEARER: a row with `cloudAccountId` + `cloudMachineId` gets its machine pass from
  *     `POST /api/cloud/agents/{machineId}/token?account=<accountId>`, but only while that
  *     account's listing names the machine at the row's URL (the audience comes from the
@@ -87,6 +88,9 @@ interface Listing {
 }
 
 export const LISTING_MAX_AGE_MS = 60_000
+
+/** A gateway that 404'd the listing is asked again this often even when Desktop sees no new instance. */
+export const ROUTE_MISSING_RETRY_MS = 10 * 60_000
 const CONFIRM_RELIST_MS = 5_000
 const ROSTER_LISTING_WAIT_MS = 1_500
 
@@ -190,19 +194,21 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
-  /** The gateway instance whose listing route answered 404; undefined while none has. */
-  let routeMissingOn: null | string | undefined
+  /** The gateway instance whose listing route answered 404, and when; null while none has. */
+  let routeMissing: null | { at: number; on: null | string } = null
   /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
+    // Read before the call: a gateway replaced while the 404 is in flight must not inherit it.
+    const askedInstance = deps.localGatewayInstance?.() ?? Promise.resolve(null)
     flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
       .then(body => (listing = parseListing(body, now())))
       .catch(async error => {
         // A missing capability, not a transient failure: retrying cannot make an older runtime grow it.
         if (readStatusCode(error) === 404) {
-          routeMissingOn = (await deps.localGatewayInstance?.()) ?? null
+          routeMissing = { at: now(), on: await askedInstance.catch(() => null) }
           deps.log?.('[cloud] local gateway has no machine listing (an older runtime); not asking it again')
 
           return listing
@@ -229,12 +235,14 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return flight ?? listing
     }
 
-    if (routeMissingOn !== undefined) {
-      if (((await deps.localGatewayInstance?.()) ?? null) === routeMissingOn) {
+    if (routeMissing) {
+      const fresh = now() - routeMissing.at < ROUTE_MISSING_RETRY_MS
+
+      if (fresh && ((await deps.localGatewayInstance?.()) ?? null) === routeMissing.on) {
         return listing
       }
 
-      routeMissingOn = undefined
+      routeMissing = null
     }
 
     return relist(call)

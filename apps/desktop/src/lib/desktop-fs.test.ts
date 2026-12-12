@@ -114,6 +114,16 @@ describe('desktop filesystem facade', () => {
     expect(api).not.toHaveBeenCalled()
   })
 
+  it('keeps the ambient profile for the native picker even when the caller names one', async () => {
+    // The caller-named profile steers browser staging only: Electron main feeds the picker
+    // profile to WSL default-path resolution, where an unregistered owner profile defaults to
+    // local and would bridge a remote chat's POSIX cwd through wsl.exe.
+    $connection.set({ mode: 'local', profile: 'team-local' } as never)
+
+    await expect(selectDesktopPaths({ directories: true, profile: 'owner-profile' })).resolves.toEqual(['/local'])
+    expect(selectPaths).toHaveBeenCalledWith({ directories: true, profile: 'team-local' })
+  })
+
   it('treats browser-hosted local Desktop as backend filesystem mode', async () => {
     $connection.set({ mode: 'local', profile: 'phone' } as never)
     document.documentElement.dataset.hermesDesktopHost = 'browser'

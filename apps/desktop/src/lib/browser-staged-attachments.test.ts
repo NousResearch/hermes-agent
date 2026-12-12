@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { stageDroppedFilePath, useComposerActions } from '@/app/chat/hooks/use-composer-actions'
 import { uploadComposerAttachment } from '@/app/session/hooks/use-prompt-actions'
 import type { HermesStagedUpload } from '@/global'
@@ -10,7 +11,8 @@ import {
   $composerAttachments, clearSessionDraft, type ComposerAttachment, stashSessionDraft, takeSessionDraft
 } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $connection, $sessions } from '@/store/session'
+import { $connection, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
@@ -67,6 +69,8 @@ afterEach(() => {
   clearSessionDraft('staged-attachment-contract')
   $sessions.set([])
   $connection.set(null)
+  setApiRequestConnection(null)
+  _resetSessionOwnerHintsForTests()
   Reflect.deleteProperty(window, 'hermesDesktop')
   clearWebappSession()
   document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -434,5 +438,257 @@ describe('browser staged attachment transport', () => {
     ).rejects.toBe(refusal)
     expect(readFileDataUrlForAttach).not.toHaveBeenCalled()
     expect(requestGateway).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The reported bug: a chat owned by another saved machine staged its attachment on the Webapp
+// host anyway (the window's ambient connection), and the owner-routed file.attach then refused
+// the staged path with permission_denied. Staging must ride the receiving conversation's owner —
+// the same gateway connection and profile file.attach routes to.
+describe('browser staging follows the receiving conversation owner', () => {
+  const OWNER_SESSION = 'owner-chat'
+  const miniUpload: HermesStagedUpload = {
+    install_id: '22222222222222222222222222222222',
+    path: '/srv/hermes/profiles/agent-a/uploads/web-mini-notes.txt',
+    profile_home: '/srv/hermes/profiles/agent-a'
+  }
+
+  /** The Webapp host plus one saved connection (`mini`); uploads answer per machine so a test
+   *  can tell which gateway actually staged the bytes. */
+  async function installHostWithSavedGateway() {
+    seedWebappSession('test-token')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), window.location.origin)
+
+      if (url.pathname === '/api/gateway-connections') {
+        return new Response(
+          JSON.stringify({
+            connections: [
+              { authMode: 'token', id: 'mini', kind: 'remote', label: 'Mini', profile: 'default', url: 'https://mini.example.test' }
+            ],
+            launchMode: 'primary',
+            primary: LOCAL_CONNECTION_ID,
+            version: 2
+          })
+        )
+      }
+
+      if (url.pathname === '/api/chat/file-upload' && init?.method === 'POST') {
+        // The real endpoint keeps the uploaded name in the staged path (web-<hex>-<name>), and
+        // the composer's image promotion reads that extension: echo it so tests see the same
+        // promotion decision production makes.
+        const uploaded = (init.body as FormData | undefined)?.get('file')
+        const name = uploaded instanceof File ? uploaded.name : 'attachment'
+
+        return new Response(JSON.stringify({ path: `/srv/hermes/uploads/host-${name}` }))
+      }
+
+      if (url.pathname === '/api/fs/read-data-url') {
+        return new Response(JSON.stringify({ dataUrl: 'data:image/png;base64,[base64 data]' }))
+      }
+
+      if (url.pathname === '/api/relay/mini/api/chat/file-upload' && init?.method === 'POST') {
+        // The real endpoint keeps each uploaded file's name in its staged path; two documents in
+        // one pick must not collide on a single staged path (their chips would dedupe to one).
+        const uploaded = (init.body as FormData | undefined)?.get('file')
+        const name = uploaded instanceof File ? uploaded.name : 'attachment'
+        const staged: HermesStagedUpload = {
+          ...miniUpload,
+          path: miniUpload.path.replace(/web-mini-[^/]+$/, `web-mini-${name}`)
+        }
+
+        return new Response(JSON.stringify({ path: staged.path, staged_upload: staged }))
+      }
+
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+    expect(installBrowserDesktopBridge()).toBe(true)
+    $connection.set({ connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'host-profile' } as never)
+
+    return fetchMock
+  }
+
+  const uploadUrls = (fetchMock: ReturnType<typeof vi.fn>): string[] =>
+    fetchMock.mock.calls
+      .map(([input]) => new URL(String(input), window.location.origin))
+      .filter(url => url.pathname.endsWith('/api/chat/file-upload'))
+      .map(url => `${url.pathname}${url.search}`)
+
+  /** Host + saved gateway + the owner hint + the composer hook bound to the owner session:
+   *  the setup nearly every owner-routing test starts from. */
+  async function installOwnerHost(
+    owner: SessionOwnerRoute = { connectionId: 'mini', mode: 'remote', profile: 'agent-a' }
+  ) {
+    const fetchMock = await installHostWithSavedGateway()
+
+    setSessionOwnerHint(OWNER_SESSION, owner)
+
+    const { result } = renderHook(() => useComposerActions({
+      activeSessionId: OWNER_SESSION, currentCwd: '/workspace', requestGateway: vi.fn()
+    }))
+
+    return { fetchMock, result }
+  }
+
+  /** The browser file picker's chosen FileList, as its click hands it over. */
+  function pickFiles(files: File[]) {
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      Object.defineProperty(this, 'files', { configurable: true, value: files })
+      this.dispatchEvent(new Event('change'))
+    })
+  }
+
+  it('stages a dropped file on the owner machine while the window is on the local host', async () => {
+    const { fetchMock, result } = await installOwnerHost()
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file: file(), path: '' }])
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
+    // The chip carries Mini's source identity, so the owner-routed file.attach accepts it.
+    expect($composerAttachments.get()[0]?.stagedUpload).toEqual(miniUpload)
+    expect($composerAttachments.get()[0]?.path).toBe(miniUpload.path)
+  })
+
+  it('stages a paste on the owner machine', async () => {
+    const { fetchMock, result } = await installOwnerHost()
+
+    await act(async () => {
+      await result.current.attachPastedText('pasted for the owner')
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
+  })
+
+  it.each([
+    'a classic file pick',
+    'a drop while the window is on another saved connection'
+  ] as const)('stages %s on the owner machine', async flow => {
+    const { fetchMock, result } = await installOwnerHost()
+    const drops = flow === 'a drop while the window is on another saved connection'
+
+    if (drops) {
+      $connection.set({ connectionId: 'elsewhere', mode: 'remote', profile: 'other' } as never)
+    }
+
+    await act(async () => {
+      if (drops) {
+        await result.current.attachDroppedItems([{ file: file(), path: '' }])
+      } else {
+        pickFiles([file()])
+        await result.current.pickContextPaths('file')
+      }
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
+  })
+
+  it('stages a classic pick of an image on the owner machine: a plain @file chip rides the owner like any other file', async () => {
+    const { fetchMock, result } = await installOwnerHost()
+
+    pickFiles([new File(['png-bytes'], 'manual.png', { type: 'image/png' })])
+
+    await act(async () => {
+      await result.current.pickContextPaths('file')
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
+    expect($composerAttachments.get().map(attachment => attachment.kind)).toEqual(['file'])
+  })
+
+  it('routes an image-promoting mixed pick per file: sendable images keep the host, other files ride the owner', async () => {
+    // Portal's default picker ("Files and photos") stages one selection that may mix images and
+    // documents. Each selected file routes on its own: a sendable image keeps the host staging
+    // its image chip preview and send-time readback use, while every other file rides the
+    // receiving conversation's owner — the same destination a classic pick gives them.
+    const { fetchMock, result } = await installOwnerHost()
+
+    pickFiles([
+      new File(['png-bytes'], 'photo.png', { type: 'image/png' }),
+      new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+      file()
+    ])
+
+    await act(async () => {
+      await result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    // The image staged on the host; the PDF and TXT rode Mini's relay under the owner's profile.
+    expect(uploadUrls(fetchMock)).toEqual([
+      '/api/chat/file-upload?profile=host-profile',
+      '/api/relay/mini/api/chat/file-upload?profile=agent-a',
+      '/api/relay/mini/api/chat/file-upload?profile=agent-a'
+    ])
+    // The image chip took the preview route, which reads back from the ambient host.
+    const readBacks = fetchMock.mock.calls
+      .map(([input]) => new URL(String(input), window.location.origin))
+      .filter(readUrl => readUrl.pathname === '/api/fs/read-data-url')
+
+    expect(readBacks).toHaveLength(1)
+    // Promotion still decides the chip kind: the image became an image chip, the documents @file:.
+    expect($composerAttachments.get().map(attachment => attachment.kind)).toEqual(['image', 'file', 'file'])
+  })
+
+  it('stages on the owner profile of a local-owner chat instead of the ambient profile', async () => {
+    const { fetchMock, result } = await installOwnerHost({
+      connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'work'
+    })
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file: file(), path: '' }])
+    })
+
+    // Same machine, but the owner's profile home, not the window's ambient profile.
+    expect(uploadUrls(fetchMock)).toEqual(['/api/chat/file-upload?profile=work'])
+  })
+
+  it('keeps the ambient default for a conversation with no known owner', async () => {
+    const fetchMock = await installHostWithSavedGateway()
+
+    const { result } = renderHook(() => useComposerActions({
+      activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn()
+    }))
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file: file(), path: '' }])
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/chat/file-upload?profile=host-profile'])
+  })
+
+  it('keeps the captured owner when the window switches machines while the picker is open', async () => {
+    const { fetchMock, result } = await installOwnerHost()
+
+    // The window sits on the owner's own machine under another profile: the file-owner scope
+    // would drop an ambient connection id, so only the pinned staging target keeps the pick on
+    // the owner's relay after the window moves away.
+    setApiRequestConnection('mini')
+    $connection.set({ connectionId: 'mini', mode: 'remote', profile: 'host-profile' } as never)
+
+    let pickerInput: HTMLInputElement | undefined
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      pickerInput = this
+    })
+
+    let picking: Promise<void> | undefined
+    act(() => {
+      picking = result.current.pickContextPaths('file')
+    })
+
+    // The picker is open with the owner captured; the window switches before a file is chosen.
+    setApiRequestConnection('elsewhere')
+    $connection.set({ connectionId: 'elsewhere', mode: 'remote', profile: 'other' } as never)
+
+    await act(async () => {
+      Object.defineProperty(pickerInput!, 'files', { configurable: true, value: [file()] })
+      pickerInput!.dispatchEvent(new Event('change'))
+      await picking
+    })
+
+    expect(uploadUrls(fetchMock)).toEqual(['/api/relay/mini/api/chat/file-upload?profile=agent-a'])
   })
 })

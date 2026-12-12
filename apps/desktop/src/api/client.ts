@@ -1358,8 +1358,12 @@ export function sessionMutationOwnerPin(
  *  backend-facing profile, plus its connection when that is not the ambient one.
  *  Null when no owner profile is known. A file route looks `session_id` up in
  *  the profile the request names, so the id must never travel with another
- *  profile: a caller that gets null names no session at all. */
-export function sessionFileOwnerScope(id: string): { connectionId?: string; profile: string } | null {
+ *  profile: a caller that gets null names no session at all.
+ *  `keepAmbientConnection` also keeps the connection id when it equals the ambient one. */
+export function sessionFileOwnerScope(
+  id: string,
+  options: { keepAmbientConnection?: boolean } = {}
+): { connectionId?: string; profile: string } | null {
   const owner = _sessionOwnerResolver?.(id)
 
   if (!owner) {
@@ -1380,7 +1384,7 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== ambientOwnerConnectionId()
+  return connectionId && (options.keepAmbientConnection === true || connectionId !== ambientOwnerConnectionId())
     ? { connectionId, profile }
     : { profile }
 }

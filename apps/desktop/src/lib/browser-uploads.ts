@@ -1,5 +1,6 @@
-import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
+import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload, HermesStageTarget } from '@/global'
 import { translateNow } from '@/i18n'
+import { isSendableImagePath } from '@/lib/attachment-image-formats'
 import { blobToDataUrl } from '@/lib/base64'
 import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
 import { notify, readableError } from '@/store/notifications'
@@ -162,7 +163,8 @@ function selectBrowserFiles(
   bootstrap: BrowserBootstrap,
   options: HermesSelectPathsOptions | undefined,
   fallbackProfile: null | string,
-  onStaged: OnStaged
+  onStaged: OnStaged,
+  resolveStageRide?: (connectionId: null | string | undefined) => Promise<BrowserBootstrap>
 ): Promise<string[]> {
   if (options?.directories) {return Promise.resolve([])}
 
@@ -195,14 +197,36 @@ function selectBrowserFiles(
       const files = Array.from(input.files || [])
       finish()
 
-      const profile = options?.profile?.trim() || fallbackProfile || null
+      // Per-file destinations come from the options captured when the picker opened. A named
+      // owner relay that cannot be resolved (the connection was removed while the picker was
+      // open) fails those files like a refused upload.
+      const promoteImages = options?.promoteImages === true
+      const isPromotedImage = (file: File) => promoteImages && isSendableImagePath(file.name)
+      const ownerConnectionId = String(options?.connectionId || '').trim()
+      const ownerProfile = String(options?.profile || '').trim() || fallbackProfile || null
+      // Resolve the owner's relay once, and only when a file will ride it, so an all-image
+      // promoting pick never leaves its rejection unhandled.
+      const hasOwnerFile = files.some(file => !isPromotedImage(file))
+      const ownerRide = hasOwnerFile && ownerConnectionId && resolveStageRide ? resolveStageRide(ownerConnectionId) : null
 
       // A multi-select is one user action, so one refused file (over the
       // upload cap, a proxy 413, a read error) must not discard its valid
       // siblings. Stage every file, keep the successes, and name each
       // failure in its own non-blocking notice. A batch where nothing
       // staged still rejects, so the caller's single error toast stays.
-      void Promise.allSettled(files.map(file => stageBrowserFile(bootstrap, file, profile, onStaged))).then(results => {
+      void Promise.allSettled(
+        files.map(async file => {
+          if (isPromotedImage(file)) {
+            return stageBrowserFile(bootstrap, file, fallbackProfile, onStaged)
+          }
+
+          if (ownerRide) {
+            return stageBrowserFile(await ownerRide, file, ownerProfile, onStaged)
+          }
+
+          return stageBrowserFile(bootstrap, file, ownerProfile, onStaged)
+        })
+      ).then(results => {
         const paths: string[] = []
         const failures: { error: unknown; name: string }[] = []
 
@@ -252,6 +276,9 @@ interface BrowserUploadsOptions {
   objectUrls: Set<string>
   /** Only sandbox-wrapped HTML is eligible for the preview opener. */
   previewUrls: Set<string>
+  /** Resolves the bootstrap a staged file rides for its named target connection. Absent: staged
+   *  files only reach the serving gateway. */
+  stageBootstrapFor?: (connectionId: null | string | undefined) => Promise<BrowserBootstrap>
 }
 
 /** Browser bytes become server-side files the agent can read: images, drops, pastes, picks. */
@@ -261,7 +288,8 @@ export function createBrowserUploadsBridge({
   assetsBasePath,
   currentProfile,
   objectUrls,
-  previewUrls
+  previewUrls,
+  stageBootstrapFor
 }: BrowserUploadsOptions): Pick<
   Window['hermesDesktop'],
   'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
@@ -277,6 +305,18 @@ export function createBrowserUploadsBridge({
     }
 
     rememberBounded(displayNames, path, name)
+  }
+
+  // Use the ambient connection when no routing target was supplied, or no resolver is installed.
+  // Unknown saved connections fail staging.
+  const stageRide = async (connectionId: null | string | undefined): Promise<BrowserBootstrap> =>
+    connectionId?.trim() && stageBootstrapFor ? stageBootstrapFor(connectionId) : bootstrap
+
+  const stageWithTarget = async (file: File, target: HermesStageTarget | undefined): Promise<string> => {
+    const profile = target?.profile?.trim() || currentProfile()
+    const ride = await stageRide(target?.connectionId)
+
+    return stageBrowserFile(ride, file, profile, rememberStaged)
   }
 
   const saveBuffer = async (data: ArrayBuffer | Uint8Array, ext: string) => {
@@ -335,10 +375,9 @@ export function createBrowserUploadsBridge({
     getStagedFileDisplayName: (path: string) => displayNames.get(path),
     getStagedFileForAttach: (path: string) => stagedUploads.get(path),
     saveImageBuffer: saveBuffer,
-    savePastedText: (text: string) => stageBrowserFile(
-      bootstrap, new File([text], 'pasted.txt', { type: 'text/plain' }), currentProfile(), rememberStaged
-    ),
-    selectPaths: options => selectBrowserFiles(bootstrap, options, currentProfile(), rememberStaged),
-    stageFileForAttach: (file: File) => stageBrowserFile(bootstrap, file, currentProfile(), rememberStaged)
+    savePastedText: (text: string, target?: HermesStageTarget) =>
+      stageWithTarget(new File([text], 'pasted.txt', { type: 'text/plain' }), target),
+    selectPaths: options => selectBrowserFiles(bootstrap, options, currentProfile(), rememberStaged, stageRide),
+    stageFileForAttach: (file: File, target?: HermesStageTarget) => stageWithTarget(file, target)
   }
 }

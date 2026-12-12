@@ -464,7 +464,11 @@ export async function desktopFileDiff(repoRoot: string, filePath: string): Promi
 
 export async function selectDesktopPaths(options?: HermesSelectPathsOptions): Promise<string[]> {
   const desktop = bridge()
-  const profile = desktopFsProfile()
+  // A caller-named profile decides the pick's destination in the browser, where the bridge
+  // stages picks on the owner connection. The native picker keeps the window's ambient profile:
+  // Electron main feeds it to WSL default-path resolution, where an unregistered owner profile
+  // defaults to local and would bridge a remote chat's POSIX cwd through wsl.exe (#66433).
+  const profile = (!hostHas('nativeHostFiles') && options?.profile) || desktopFsProfile()
   const localOptions = profile ? { ...options, profile } : options
 
   if (!isDesktopFsRemoteMode()) {

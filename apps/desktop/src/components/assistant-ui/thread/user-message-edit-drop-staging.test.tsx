@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HermesGateway } from '@/hermes'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
 
@@ -27,6 +28,7 @@ const UPLOAD_413 = 'File upload failed (413): the file is larger than the server
 afterEach(() => {
   cleanup()
   clearNotifications()
+  _resetSessionOwnerHintsForTests()
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
 
@@ -133,5 +135,51 @@ describe('edit composer drop staging failures', () => {
     expect(warning.message).not.toContain(longName)
     expect(warning.message).not.toContain('notes.txt')
     expect(warning.detail).toContain(`Could not attach ${longName}: ${limit}`)
+  })
+})
+
+// The edited session's owner decides where its drops stage: a generic file must land on the
+// gateway its file.attach routes to, while an image keeps the host staging its read-back uses.
+describe('edit composer drop staging follows the edited session owner', () => {
+  it('stages a generic dropped file on the edited session owner', async () => {
+    setSessionOwnerHint('session-1', { connectionId: 'mini', mode: 'remote', profile: 'agent-a' })
+    const stageFileForAttach = vi.fn(async () => '/srv/uploads/web-notes.txt')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { stageFileForAttach } })
+    const editor = await openEditor({ request: vi.fn(async () => ({})) } as unknown as HermesGateway)
+
+    await act(async () => {
+      fireEvent.drop(editor, { dataTransfer: fileDrop(new File(['payload'], 'notes.txt', { type: 'text/plain' })) })
+    })
+
+    await waitFor(() =>
+      expect(stageFileForAttach).toHaveBeenCalledWith(expect.any(File), { connectionId: 'mini', profile: 'agent-a' })
+    )
+  })
+
+  it('keeps an image dropped file on the ambient host staging', async () => {
+    setSessionOwnerHint('session-1', { connectionId: 'mini', mode: 'remote', profile: 'agent-a' })
+    const stageFileForAttach = vi.fn(async () => '/srv/uploads/host-shot.png')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { stageFileForAttach } })
+    const editor = await openEditor({ request: vi.fn(async () => ({})) } as unknown as HermesGateway)
+
+    await act(async () => {
+      fireEvent.drop(editor, { dataTransfer: fileDrop(new File(['x'], 'shot.png', { type: 'image/png' })) })
+    })
+
+    await waitFor(() => expect(stageFileForAttach).toHaveBeenCalledOnce())
+    expect(stageFileForAttach.mock.calls[0]).toEqual([expect.any(File), undefined])
+  })
+
+  it('stages without a target when the edited session has no known owner', async () => {
+    const stageFileForAttach = vi.fn(async () => '/srv/uploads/host-notes.txt')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { stageFileForAttach } })
+    const editor = await openEditor({ request: vi.fn(async () => ({})) } as unknown as HermesGateway)
+
+    await act(async () => {
+      fireEvent.drop(editor, { dataTransfer: fileDrop(new File(['payload'], 'notes.txt', { type: 'text/plain' })) })
+    })
+
+    await waitFor(() => expect(stageFileForAttach).toHaveBeenCalledOnce())
+    expect(stageFileForAttach.mock.calls[0]).toEqual([expect.any(File), undefined])
   })
 })

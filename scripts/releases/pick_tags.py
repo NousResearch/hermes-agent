@@ -1,9 +1,14 @@
-"""Sample installed release baselines by creation time across version schemes."""
+"""Sample installed release baselines by creation time, from v1.0.0 on."""
 import argparse
 import json
 import re
 import subprocess
 from pathlib import Path
+
+# The earliest release an update test starts from. Every release since is in scope;
+# the CalVer and 0.x releases before it are out of support, so their legs cost
+# runner time and flake budget on upgrades nobody makes any more.
+FLOOR_TAG = "v1.0.0"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -32,6 +37,10 @@ def pick_tags(repo: Path, count: int, exclude: str = "") -> list[str]:
     raw = _git(repo, "for-each-ref", "--sort=creatordate", "--format=%(refname:short)",
                *(f"refs/tags/{tag}" for tag in tags))
     ordered = raw.splitlines()
+    if FLOOR_TAG not in ordered:
+        raise ValueError(f"Floor release {FLOOR_TAG} is not on origin")
+    # Chronology, not version order: CalVer names (v2026.x) compare above v1.0.0.
+    ordered = ordered[ordered.index(FLOOR_TAG):]
     if len(ordered) <= count:
         return ordered
     if count == 1:

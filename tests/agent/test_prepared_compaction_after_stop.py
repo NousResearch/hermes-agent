@@ -1,7 +1,9 @@
 """A stopped turn schedules no between-turns compaction pass (``compression.prepare_ahead``, #159715).
 
 Stop cancels the turn's pending pass and its foreground compaction; the finalizer must not then start a
-fresh summary request from the interrupted turn. A turn that completes still schedules one.
+fresh summary request from the interrupted turn, nor from a turn the user stopped while the finalizer was
+cleaning up (the settle step clears that Stop's flags before the turn-end hook). A turn that completes
+still schedules one.
 """
 from __future__ import annotations
 
@@ -27,8 +29,8 @@ def _response(*, tool_call_id: str | None = None, content=None):
     return resp
 
 
-@pytest.mark.parametrize("stopped", [True, False])
-def test_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(stopped):
+@pytest.mark.parametrize("stop_at", ["tool", "cleanup", None])
+def test_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(stop_at):
     from run_agent import AIAgent
 
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
@@ -51,7 +53,7 @@ def test_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(stopped):
     assert agent.context_compressor.prepared_compaction is not None
 
     def run_tool(*_a, **_k):
-        if stopped:
+        if stop_at == "tool":
             agent.interrupt("stop")  # the user's Stop lands while the tool runs
         return '{"ok": true}'
 
@@ -70,9 +72,11 @@ def test_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(stopped):
         patch.object(pc, "maybe_prepare", side_effect=spy),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
-        patch.object(agent, "_cleanup_task_resources"),
+        # The user's Stop lands after the loop, while the finalizer releases the turn's resources.
+        patch.object(agent, "_cleanup_task_resources",
+                     side_effect=lambda *_a: stop_at == "cleanup" and agent.interrupt(hard_cancel=True)),
     ):
         result = agent.run_conversation("continue", conversation_history=[])
 
-    assert result.get("interrupted", False) is stopped
-    assert ("turn-end" in origins) is not stopped
+    assert result.get("interrupted", False) is (stop_at == "tool")
+    assert ("turn-end" in origins) is (stop_at is None)

@@ -113,7 +113,7 @@ Left for Hermes (A23): Leave the unowned Google Chat token at its legacy path ou
 
 Left for Hermes (A06): Keep source and Nous mirror distinct. Do not broadcast guest identity or invent a current login. On demand an eligible profile can adopt or publish to an empty mirror.
 
-Fresh branch (FRESH.md §3, Files and directories): An absent sign-in store is created only when stored evidence proves a modeled START reaches its tagged seed/save with applicable material; otherwise leave absent and report it once by home/store name when an owed seed cannot be established (proposed audit A31). A read of absent `auth.json` returns an in-memory empty store (`v1.0.2:hermes_cli/auth.py:716–723`); do not report an unused optional file as a failed seed or invent a sign-in.
+Fresh branch (FRESH.md §3, Files and directories): An absent sign-in store is created only when stored evidence proves a modeled START reaches its tagged seed/save with applicable material; otherwise leave absent and report it once by home/store name when an owed seed cannot be established (audit A31). A read of absent `auth.json` returns an in-memory empty store (`v1.0.2:hermes_cli/auth.py:716–723`); do not report an unused optional file as a failed seed or invent a sign-in.
 
 - Datum `auth.json`; open of auth store, persisted on next save. Introduced before 0.20.0; last carried 1.0.2. Before every other auth projection.
 
@@ -194,7 +194,7 @@ Preserve undecidable rows and their dependent proof. Report `credentials-plugin-
 
 1. Narrow delta: only 0.21.1 uses broad last-resort matching. Require eligible source era before that destructive fallback. Test two unlabelled unrelated tokens: at proved early target apply historical winner selection, next target or undatable fallback retains distinct grants. Do not publish staged mtime cache. Read all roots and profiles before removing a loser.
 
-Preserve undecidable rows and their dependent proof. Report `credentials-grant-era` only under PASSES.md §4. A proved 0.21.1 consolidation of two sign-ins for one account reproduces the tagged fold and reports the affected provider by name after commit (proposed A32 result diagnostic; not A08, which reports preservation on unknown era). Never print grant IDs, claims, account identifiers or material (`v2026.9.7:hermes_cli/auth_oauth_grants.py:186–231,341–377,446–458,506–533`).
+Preserve undecidable rows and their dependent proof. Report `credentials-grant-era` only under PASSES.md §4. A proved 0.21.1 consolidation of two sign-ins for one account reproduces the tagged fold and reports the affected provider by name after commit (A32 committed result diagnostic; not A08, which reports preservation on unknown era). Never print grant IDs, claims, account identifiers or material (`v2026.9.7:hermes_cli/auth_oauth_grants.py:186–231,341–377,446–458,506–533`).
 
 Residual (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution. See `credentials-plugin-grant` in PASSES.md §4.
 

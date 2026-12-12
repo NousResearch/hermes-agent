@@ -23,7 +23,7 @@ One row counts one creation contract, not one inode. H = each admitted home, R =
 |`SOUL.md`|H|D|home ensure, missing or recognized template `v2026.8.3:hermes_cli/config.py:840`|F|stock-persona|
 |`config.yaml`|H|D|actual writer only: explicit update effects, provider/monitoring writes, topology or first-stamp inputs; not a missing-file read `v2026.8.3:hermes_cli/config.py:1827`|F|config-migration, multiplex-default, config-migration (extend)|
 |`.env`|N|D|eligible missing sibling at update; not root `v2026.8.3:hermes_cli/update_cmd.py:4423`|F|seed-profile-env|
-|`auth.json, .anthropic_oauth.json`|H|D|modeled START with a proved tagged seed/save, not empty auth lookup; otherwise leave absent, one scoped owed-seed report where applicable `v2026.8.3:hermes_cli/auth.py:1172`|F|auth-open, pool-open|
+|`auth.json, .anthropic_oauth.json`|H|D|modeled START with a proved tagged seed/save, not empty auth lookup; otherwise leave absent, one scoped owed-seed report (A31) where applicable `v2026.8.3:hermes_cli/auth.py:1172`|F|auth-open, pool-open|
 |`platforms/pairing/ or pairing/`|H|D|gateway PairingStore even without approvals; prefer populated legacy `v2026.8.3:gateway/pairing.py:438`|F|pairing-open|
 |`state.db`|H|D|writable session owner before first message `v2026.8.3:gateway/session.py:1260`, `v1.0.2:gateway/run_runtime_init.py:163`|F|state-open|
 |`state.db: delivery_obligations`|selected launch home|D|Reached sweep, launch `config.yaml` `gateway.delivery_ledger` defaults on; no second ledger merely because a profile is served (`v2026.8.13:gateway/delivery_ledger.py:236–267,339–352`; `v2026.9.24:gateway/delivery_ledger.py:171–185`). See gateway §3.|F|delivery-ledger (extend)|

@@ -28,6 +28,16 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 
 **D1 recount (2026-12-12):** no counted residual is fully eliminated by an unambiguous eager row. Dormant recognized display sessions, extant topic families and partial verification ledgers are new work, not additional kinds of warning or repairs of damaged inputs. Round 12: O01 is widened, but not a counted residual or new notice; `jobs-redact` was already pulled in when masks are known, and its unresolved J13 case is unchanged. Pool allocation/save guards change no counted classification. Counts remain unchanged.
 
+## Scoped audit reports (not §4 notices)
+
+|Audit|Numbered register class|Outcome|
+|---|---|---|
+|J24|Scoped hold|One cron job when an old-pin scan calculation is unknown; leave that raw scan row unchanged. A later exact-library scan need not reproduce the earlier result.|
+|A31|Scoped owed input|One missing applicable sign-in store without a proved seeding START; no empty store or fake sign-in.|
+|A32|Committed outcome|Proved same-account fold at 0.21.1, named by provider only, after commit; separate from A08.|
+
+**Recount:** three additional audit report classes: two scoped holds/owed conditions and one committed outcome, all outside the summary's damaged-input and §4 warning columns (as for scoped K15). No extra damage, warning-only case, or §4 difference counted; no registered notices changed.
+
 ## Silent no-write slots: long jumps
 
 |ID|What remains on the final release|

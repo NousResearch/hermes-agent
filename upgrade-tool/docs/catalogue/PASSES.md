@@ -583,7 +583,7 @@ Datum: fixed cron/jobs.json
 ### Pass `jobs-scan`
 Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** cron due scan without dispatch. Keep raw and normalized records and one current aware scan instant. Apply the target’s scoped timezone and local fallback with mutually exclusive early returns. No live dispatch.
+**Trigger:** cron due scan without dispatch. Keep raw and normalized records and one current aware scan instant. Apply the target’s scoped timezone and local fallback with mutually exclusive early returns. Before any job write, prove each needed old-pin calculation by cron §3; on J24 hold that whole scan row only. No live dispatch.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-legacy-id](cron.md#jobs-legacy-id), [jobs-schedule-object](cron.md#jobs-schedule-object), [jobs-invalid-run-times](cron.md#jobs-invalid-run-times), [jobs-honor-pause](cron.md#jobs-honor-pause), [jobs-missing-next-slot](cron.md#jobs-missing-next-slot), [jobs-offset-reanchor](cron.md#jobs-offset-reanchor), [jobs-expression-reanchor](cron.md#jobs-expression-reanchor).
 
@@ -1268,6 +1268,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 - **responses-open** — response-admission-settlement: same-home S authority: session_admissions and state_meta tombstones | base, then response-schema and response-replay-settlement; no traversal to root shared-state.db. No terminal proof → leave unsettled. `v1.0.2:gateway/platforms/api_server_response_store.py:157–199`; `v1.0.2:persistence/sqlite/authority/_admission_owner.py:341–354`. ([other-stores §4](other-stores.md)).
 - **resume-import** — sessions-stranded-lineage: kanban: destination projects.db (from 1.0.0); gateway retirement fences | projects-declared-schema and destination base before import; re-evaluate affected destination consumers after import, not done-key resets. `v1.0.0:persistence/sqlite/housekeeping/_portability.py:345–404`; `v0.22.3:hermes_state_portability.py:681–759`. ([state-backfills §4](state-backfills.md)).
 - **project-roots** — no offline write; live Git refresh only. No `projects.db` input to the tagged stamp.
+- `jobs-scan` (J24): no job-row conversion on an unproved old-pin calculation; see the [five-field, calendar and transition proof](cron.md#jobs-missing-next-slot). The later exact pin does not guarantee historical convergence.
 - **worker-retag** — no offline write; default-spawn preparation only, through 0.22.2. Read-only residual evaluated independently.
 - **state-open** — sessions-reset-delegate-heal: state-fts layout and progress/high-water; state-schema | After base, fts-retire-cjk, routing-heal-primary-key and state-usage-primary-key; **before** deferred schema, not after full FTS bootstrap. `v1.0.2:persistence/sqlite/_schema.py:1038–1059,1084–1105`. ([state-backfills §4](state-backfills.md)).
 - **state-open** — messages-null-active: state-schema | Deferred DDL before NULL-active heal; `v1.0.2:persistence/sqlite/_schema.py:1113–1136`. ([state-backfills §4](state-backfills.md)).
@@ -1340,6 +1341,14 @@ Kind (a) also occurs on an ordinary update. Kind (b) describes a difference from
 | `cron-retired-local-fallback` | J21 | `mail-drain` | 0.22.1..1.0.2 | Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no matching local canonical admission or definitive refusal receipt under cron §3 J21 | An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available. | (a) | predicate |
 | `config-browser-backend-off` | C57 | `config-migration` | 0.22.6..1.0.2 | Successful browser conversion save produced the tagged removed backend-off result (boolean false or trimmed case-insensitive off); no result on an unresolved or unsaved branch | Browser automation was off under the stored backend setting. That setting was removed. To keep browsing off, disable the `browser` toolset in `hermes tools`. | (a) | save-result |
 | `config-below-supported-floor` | C58 | `config-migration` | 0.20.1..1.0.2 | A forced run admits a home, but its raw `config.yaml` has an explicit supported stamp syntax with an integer value below 33; withhold the entire ladder including stamp-independent steps and stamp advance | The `config.yaml` version stamp is older than the supported floor (33). The config was left unchanged. | (b) | predicate |
+
+These accepted audit reports are not `NOTICES` rows; they cannot be emitted by a read-only predicate that only suspects a write, and they do not carry string template substitutions:
+
+| Audit | Pass | Span | Trigger and report scope |
+|---|---|---|---|
+| J24 | `jobs-scan` | 0.20.1..0.22.5 | A needed calculation fails the compatibility proof; withhold that job's scan delta and name only the affected job. |
+| A31 | `auth-open`, `pool-open` | 0.20.1..1.0.2 | Absent applicable sign-in store and owed seed not proved by modeled START; one report per physical home/store, no material. Do not report unused optional stores. |
+| A32 | `pool-open` | 0.21.1 | A proved same-account fold actually commits; name only the affected provider. No result for a held/no-op/rolled-back fold. A08 stays separate. |
 
 Input errors are not notices. Consult the owning §3 damaged-input rules and §6 before changing any gate. A successful tagged repair holds nothing back.
 

@@ -80,8 +80,12 @@ export interface ComposerContextMenuProvider {
 }
 
 export interface ComposerDraft {
+  /** What the agent receives. */
   text: string
   attachments?: ComposerAttachment[]
+  /** What the user typed, when a middleware gave `text` context meant for the agent only: the
+   *  chat shows and stores this, and the agent still receives `text`. */
+  userText?: string
 }
 
 /** Payload of a `composer.middleware` data contribution. */

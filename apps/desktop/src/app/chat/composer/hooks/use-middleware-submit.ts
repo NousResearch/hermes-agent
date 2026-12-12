@@ -43,6 +43,11 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
         return false
       }
 
+      // Agent-only context rides as the model's copy of the message; the chat keeps what was typed.
+      if (draft.userText !== undefined && draft.userText !== draft.text) {
+        return onSubmitProp(draft.userText, { ...options, attachments: draft.attachments, apiText: draft.text })
+      }
+
       return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })
     },
     [onSubmitProp]

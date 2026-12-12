@@ -462,6 +462,15 @@ describe('the mention middleware', () => {
     expect(result.text).not.toMatch(/ — on /)
   })
 
+  it("keeps the roster note out of the user's own message", async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const result = await handler({ text: 'please @ops review the diff' })
+
+    // The agent's copy carries the note; the bubble and the stored message keep what was typed.
+    expect(result.text).toMatch(/^please @ops review the diff\n\n\[@mentions resolved from the Bot Mode roster/)
+    expect(result.userText).toBe('please @ops review the diff')
+  })
+
   it('keeps a poisoned bot title inert prose', async () => {
     // Nothing here is a command line, so there is nothing to break out of —
     // the invariant that matters is that no hermes command is ever emitted.

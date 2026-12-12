@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 from contextlib import contextmanager
 from pathlib import Path
@@ -67,9 +68,28 @@ _OOM_CONFIRMED_NOTE = (
     "Command was killed by a cgroup OOM (its cgroup hit MemoryMax/MemorySwapMax, "
     "{evidence}). This is resource exhaustion, NOT a logic error in the command: do NOT "
     "re-run it unchanged — an identical run will be killed again. Reduce the footprint "
-    "(targeted test subset, --max-old-space-size, streaming/chunked input), or move the "
-    "work to terminal(background=true), which runs in its own memory-capped systemd scope."
+    "(targeted test subset, --max-old-space-size, streaming/chunked input)"
 )
+# Background processes run in scopes bound by the same per-worker MemoryMax as
+# foreground commands (``process_registry._worker_memory_max_bytes``), so
+# terminal(background=true) is deliberately NOT offered as an escape: it only moves
+# the kill. A host-provided ``heavy-run`` wrapper (runs the command with a larger,
+# admission-controlled memory budget) is mentioned only when it is on PATH.
+_OOM_HEAVY_RUN_HINT = (
+    ", or re-run it through `heavy-run -- <command>` (larger memory budget on this host)"
+)
+_OOM_SAME_CAP_NOTE = (
+    ". terminal(background=true) does not raise the limit: background processes get "
+    "the same per-worker memory cap."
+)
+
+
+def _oom_confirmed_note(evidence: str) -> str:
+    """Build the confirmed-OOM note; offers ``heavy-run`` only when it resolves on PATH."""
+    note = _OOM_CONFIRMED_NOTE.format(evidence=evidence)
+    if shutil.which("heavy-run"):
+        note += _OOM_HEAVY_RUN_HINT
+    return note + _OOM_SAME_CAP_NOTE
 
 
 def _looks_like_oom_exit(returncode: int, output: str) -> bool:
@@ -103,7 +123,7 @@ def _confirmed_oom_note(returncode: int, output: str, result: dict, env: Any) ->
             probe = getattr(env, "_cgroup_oom_probe", None)
         confirmed, evidence = confirm_cgroup_oom(probe)
         if confirmed:
-            return _OOM_CONFIRMED_NOTE.format(evidence=evidence)
+            return _oom_confirmed_note(evidence)
     return None
 
 

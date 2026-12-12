@@ -549,6 +549,41 @@ async def test_stop_of_a_hung_server_is_bounded(tmp_path: Path, monkeypatch, wed
             await srv.proc.wait()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["unexpected_error", "cancelled"])
+async def test_stop_always_reaches_the_kill(tmp_path: Path, monkeypatch, interrupt: str) -> None:
+    """Neither an unexpected handshake error nor cancelling the stop task may skip the kill."""
+    from agent.lsp import broker as broker_mod
+
+    monkeypatch.setattr(broker_mod, "SHUTDOWN_GRACE", 0.3)
+    broker = LSPBroker(socket_path=tmp_path / "broker.sock", state_path=tmp_path / "state.json")
+    srv = await broker._spawn_server(
+        "hung", {"command": [sys.executable, "-c", _HUNG_SERVER], "cwd": str(tmp_path)}
+    )
+    assert srv is not None
+    try:
+        await asyncio.sleep(0.2)  # let it install the SIGTERM handler
+        if interrupt == "unexpected_error":
+            async def boom(*_args, **_kwargs):
+                raise RuntimeError("unexpected")
+
+            monkeypatch.setattr(broker, "_send_upstream", boom)
+            with pytest.raises(RuntimeError):
+                await asyncio.wait_for(broker._stop_server(srv), timeout=10)
+        else:
+            task = asyncio.create_task(broker._stop_server(srv))
+            await asyncio.sleep(0.1)  # inside the handshake, waiting for a shutdown reply that never comes
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=10)
+        assert srv.dead
+        assert srv.proc.returncode == -9
+    finally:
+        if srv.proc.returncode is None:
+            srv.proc.kill()
+            await srv.proc.wait()
+
+
 def test_document_pruning_forgets_only_disconnected_holders(tmp_path: Path) -> None:
     """One pruning policy for crash and reap: holders no longer in ``clients`` are dropped, a closing
     holder (``_disconnect`` not run yet) is kept, and a document nobody holds is forgotten."""
@@ -599,6 +634,42 @@ async def test_closing_holder_survives_another_servers_reap_and_still_sends_did_
                 lambda: any(e["method"] == "textDocument/didClose" and e["uri"] == uri for e in read_events(log)),
                 "the closing client's _disconnect never sent didClose",
             )
+        finally:
+            await asyncio.gather(ca.shutdown(), cb.shutdown(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_closing_holder_of_a_crashed_server_releases_its_documents(tmp_path: Path) -> None:
+    """A closing client whose server dies before its ``_disconnect`` runs must still release its
+    documents, or the respawned server never receives the next client's didOpen of that URI."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = ws / "a.py"
+    doc.write_text("a = 1\n", encoding="utf-8")
+    uri = file_uri(str(doc))
+    log = tmp_path / "events.jsonl"
+
+    def did_opens() -> int:
+        return sum(1 for e in read_events(log) if e["method"] == "textDocument/didOpen" and e["uri"] == uri)
+
+    async with running_broker(tmp_path) as h:
+        ca = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        cb = make_client(h.broker.socket_path, ws, server_id="mock-a", log=log)
+        await ca.start()
+        try:
+            await ca.open_file(str(doc), language_id="python")
+            await assert_eventually(lambda: did_opens() == 1, "the first server never got the didOpen")
+            conn_a = next(iter(h.broker.clients.values()))
+            srv = h.broker.servers["mock-a"]
+            conn_a.closed = True  # closing, as _close_conn leaves it; _disconnect has not run yet
+            srv.proc.kill()
+            await assert_eventually(lambda: "mock-a" not in h.broker.servers, "the dead server was never dropped")
+            await h.broker._disconnect(conn_a)  # runs after the dead server's entry is gone
+            assert uri not in h.broker.documents
+            await cb.start()
+            assert h.broker.servers["mock-a"] is not srv
+            await cb.open_file(str(doc), language_id="python")
+            await assert_eventually(lambda: did_opens() == 2, "the respawned server never got the didOpen")
         finally:
             await asyncio.gather(ca.shutdown(), cb.shutdown(), return_exceptions=True)
 

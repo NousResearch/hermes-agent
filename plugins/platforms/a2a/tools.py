@@ -196,6 +196,48 @@ def a2a_call(args: dict, **_: Any) -> str:
     return f"{header}\n{body}"
 
 
+def _owner_rows(context_id: str) -> list[dict]:
+    """Durable registry rows (any owner) for a wire handle, most recently active first.
+
+    Transcripts are namespaced per (peer, agent route) since ADR-001, so a handle alone no longer
+    names a file: the registry is what says whose turns a context id's scoped transcript holds.
+    """
+    try:
+        from . import sessions
+        return sessions.handle_owners(context_id)
+    except Exception:
+        return []
+
+
+def _recall(context_id: str, limit: int) -> list[dict]:
+    """Turns for a context id: its owner's transcript, else the pre-ADR file.
+
+    Scoped reads never fall back for a handle the registry owns (see ``protocol.load_conversation``),
+    so this can try every owner and only then the ownerless legacy log — an unregistered context id
+    is a genuine pre-ADR (or client-side) conversation.
+    """
+    for row in _owner_rows(context_id):
+        if messages := protocol.load_conversation(context_id, limit=limit,
+                                                  peer=row.get("peer") or "", agent=row.get("agent") or ""):
+            return messages
+    return protocol.load_conversation(context_id, limit=limit)
+
+
+def _visible_conversations() -> list[str]:
+    """Persisted conversations as context ids — the handles ``a2a_history`` takes.
+
+    ``protocol.conversation_index`` resolves each transcript back to its context id (from the entry
+    it wrote, else the registry that owns the scoped path), so what is shown here is always the
+    wire handle. Peer names are deliberately not rendered: the index knows them, the operator does
+    not need them, and a forwarded session must not read another peer's identity off this list.
+    """
+    try:
+        index = protocol.conversation_index()
+    except Exception:
+        return []
+    return sorted({entry["context_id"] for entry in index if entry.get("context_id")})
+
+
 def a2a_list(args: dict | None = None, **_: Any) -> str:
     """List configured A2A peers, persisted conversations, and metrics."""
     peers = _configured_peers()
@@ -208,7 +250,7 @@ def a2a_list(args: dict | None = None, **_: Any) -> str:
                          + (f" caps: {', '.join(caps)}" if caps else ""))
     else:
         lines.append("No peers configured. Add them under 'a2a_agents' in config.yaml.")
-    if convos := protocol.list_conversations():
+    if convos := _visible_conversations():
         lines.append("")
         lines.append(f"Persisted conversations ({len(convos)}) — recall with a2a_history:")
         lines.extend(f"  - {c}" for c in convos[:25])
@@ -226,7 +268,7 @@ def a2a_history(args: dict, **_: Any) -> str:
     if not context_id:
         return "Error: 'context_id' is required (see a2a_list for known conversations)."
     limit = max(1, min(_coerce_int(args.get("limit") or 50, 50), 200))
-    messages = protocol.load_conversation(context_id, limit=limit)
+    messages = _recall(context_id, limit)
     if not messages:
         return f"No persisted conversation for context '{context_id}'."
     lines = [f"Conversation {context_id} (last {len(messages)} messages):"]

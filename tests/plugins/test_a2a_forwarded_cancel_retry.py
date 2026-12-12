@@ -1,7 +1,7 @@
 """A2A forwarded tasks: a resend stays a retry after the process-local id memory forgot it
 (andrexibiza 5480715949 P2c)."""
 from gateway.config import PlatformConfig
-from plugins.platforms.a2a import protocol
+from plugins.platforms.a2a import protocol, sessions
 from plugins.platforms.a2a.adapter import A2AAdapter
 
 
@@ -29,7 +29,8 @@ def test_a_resend_evicted_from_the_process_memory_is_still_a_retry(monkeypatch):
         task, _ = adapter._prepare_task({"tenant": "dev", "message": dict(first)}, "peer-x", agent=agent)
         assert task["status"]["state"] == protocol.STATE_COMPLETED
     assert len({seen[0], *seen[2:]}) == 1
-    log = protocol.load_conversation("ctx-evict", limit=0)
+    log = protocol.load_conversation("ctx-evict", limit=0, peer="peer-x", agent="dev")
     assert [entry["role"] for entry in log].count("user") == 1
     # The resends never spent the context's turn budget: the next distinct message is turn 2.
-    assert adapter._turns.track("ctx-evict") == 2
+    # The counter is owner-scoped, so the probe uses the same key the adapter uses.
+    assert adapter._turns.track(sessions.live_id("peer-x", "dev", "ctx-evict")) == 2

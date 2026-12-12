@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugins.platforms.a2a import protocol, security, tools
+from plugins.platforms.a2a import protocol, security, sessions, tools
 
 
 def _free_port() -> int:
@@ -755,15 +755,19 @@ class TestTaskRpcHandlers:
 
     def test_tasks_cancel_resets_turns_for_context(self):
         """Cancel must reset anti-loop turns for the task's CONTEXT (the old
-        code passed the task_id into a context-keyed map — silent no-op)."""
+        code passed the task_id into a context-keyed map — silent no-op).
+
+        The counter is keyed by the owner-scoped session id, so the probe uses the same key.
+        """
         adapter = _bare_adapter()
+        turn_key = sessions.live_id("peer", "", "ctx-loopy")
         for _ in range(4):
-            adapter._turns.track("ctx-loopy")
+            adapter._turns.track(turn_key)
         adapter.tasks.create("task-c", "ctx-loopy", "peer")
         resp = adapter._rpc_tasks_cancel(1, {"taskId": "task-c"})
         assert resp["result"]["status"]["state"] == "TASK_STATE_CANCELED"
         # Turn counter went back to zero: next track() is turn 1.
-        assert adapter._turns.track("ctx-loopy") == 1
+        assert adapter._turns.track(turn_key) == 1
 
     def test_cancel_terminal_task_not_cancelable(self):
         adapter = _bare_adapter()
@@ -1589,7 +1593,7 @@ class TestMultiAgentRouting:
 
         monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "2")
         persisted = []
-        monkeypatch.setattr(protocol, "persist_message", lambda context_id, role, text, task_id="", input_id="": persisted.append(role))
+        monkeypatch.setattr(protocol, "persist_message", lambda context_id, role, text, task_id="", input_id="", peer="", agent="": persisted.append(role))
         adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
             "agents": {"dev": {"profile": "dev", "tenant": "dev"}}
         }))
@@ -1607,7 +1611,8 @@ class TestMultiAgentRouting:
         assert [task["status"]["state"] for task in tasks] == [protocol.STATE_COMPLETED] * 5
         assert len(seen) == 5 and len(set(seen)) == 1
         assert persisted.count("user") == 1
-        assert adapter._turns.track("ctx-dev") == 2
+        # The counter is owner-scoped: probe it with the key the adapter itself uses.
+        assert adapter._turns.track(sessions.live_id("peer-x", "dev", "ctx-dev")) == 2
         # That track call was the second distinct turn; the third trips the guard as before.
         fresh = protocol.text_message(protocol.ROLE_USER, "again", context_id="ctx-dev")
         rejected, _ = adapter._prepare_task({"tenant": "dev", "message": fresh}, "peer-x", agent=agent)

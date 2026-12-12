@@ -44,6 +44,7 @@ export const arChat = {
     voiceEngineGrokLive: 'Grok Voice (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: سجّل الدخول أو أضف مفتاح xAI API',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `تسجيل الدخول عبر ${account}`,
     voiceDictation: 'إملاء صوتي',
     lookupLoading: 'جار البحث...',
     lookupNoMatches: 'لا توجد نتائج',

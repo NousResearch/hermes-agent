@@ -1243,6 +1243,7 @@
     "composer.voiceEngineLiveNeedsKey",
     "composer.voiceEngineLiveShort",
     "composer.voiceEngineNotInNous",
+    "composer.voiceEngineSignIn",
     "composer.voiceOptions",
     "composer.voiceSettings",
     "composer.wakeWord",

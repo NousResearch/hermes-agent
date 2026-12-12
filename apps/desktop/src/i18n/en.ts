@@ -3589,6 +3589,7 @@ export const en: Translations = {
     voiceEngineGrokLive: 'Grok Voice (full-duplex, delegates to Hermes)',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: sign in or add an xAI API key',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Sign in with ${account}`,
     voiceDictation: 'Voice dictation',
     speakReplies: 'Read replies aloud',
     stopSpeakingReplies: 'Stop reading replies aloud',

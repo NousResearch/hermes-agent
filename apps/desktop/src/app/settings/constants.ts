@@ -701,7 +701,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   voice: {
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'Auto picks the first live voice below whose key is set (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. Each needs its own OpenAI, xAI or Gemini API key; GPT-Live bills $0.05 per minute for the voice layer.',
+      'Auto picks the first live voice below whose key is set (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live needs an OpenAI API key, Gemini Live a Gemini API key, and Grok Voice an xAI API key or a SuperGrok / X Premium+ sign-in; GPT-Live bills $0.05 per minute for the voice layer.',
     greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
     instructions:
       'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',

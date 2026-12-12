@@ -261,7 +261,7 @@ The chained loop above is one way to wire the desktop voice chat. The others rep
 | Engine | `voice_chat_mode` | Needs | How Hermes' answer is spoken |
 |---|---|---|---|
 | OpenAI GPT-Live (`gpt-live-1`, WebRTC) | `gpt-live` | `voice.gpt_live.api_key` / `VOICE_TOOLS_OPENAI_KEY` / `OPENAI_API_KEY`, else a ChatGPT sign-in (`hermes auth add openai-codex`) | paraphrased by the voice; $0.05 per minute on a key, the plan's voice allowance on ChatGPT |
-| xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | `XAI_API_KEY`, `hermes auth add xai`, or `voice.grok_live.api_key` | spoken word for word as it streams |
+| xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | a SuperGrok / X Premium+ sign-in (`hermes auth add xai-oauth`), `XAI_API_KEY`, or `voice.grok_live.api_key` | spoken word for word as it streams |
 | Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
 
 ```yaml

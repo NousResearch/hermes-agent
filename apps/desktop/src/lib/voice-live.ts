@@ -24,6 +24,13 @@ export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as con
 
 export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 
+/** The provider sign-in that also unlocks an engine (Grok Voice on a SuperGrok / X Premium+
+ *  account), offered beside its missing-key hint. */
+export const LIVE_ENGINE_SIGN_IN: Partial<Record<LiveEngineMode, { account: string; provider: string }>> = {
+  'gpt-live': { account: 'ChatGPT', provider: 'openai-codex' },
+  'grok-live': { account: 'xAI', provider: 'xai-oauth' }
+}
+
 /** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
 export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
 

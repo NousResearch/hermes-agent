@@ -3,6 +3,7 @@
 Run as ``python webapp_fallback_peer.py '<spec json>'`` with an isolated ``HERMES_HOME``. The spec:
 
 - ``webapp``: the ``webapp:`` block written to config.yaml, or null for none;
+- ``api_port``: ``gateway.api_port`` written to config.yaml, or null for unset;
 - ``dashboard_public_url``: ``dashboard.public_url``, or null;
 - ``basic_auth``: register the bundled password sign-in provider (a throwaway account);
 - ``fail_after_mount``: the listener's startup fails once, after the dashboard mount is up, as when
@@ -44,9 +45,10 @@ INDEX = "<!doctype html><html><body>WEBAPP_BUNDLE</body></html>"
 
 
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port the child gateway binds later: picked below the ephemeral range (see ``listen_port``)."""
+    from tests.loopback_ports import listen_port
+
+    return listen_port()
 
 
 def run(tmp_path, spec) -> dict:
@@ -80,6 +82,8 @@ def _config(spec) -> str:
         document["dashboard"] = dashboard
     if spec.get("webapp") is not None:
         document["webapp"] = spec["webapp"]
+    if spec.get("api_port") is not None:
+        document["gateway"]["api_port"] = spec["api_port"]
     return json.dumps(document, indent=2)  # JSON is YAML
 
 

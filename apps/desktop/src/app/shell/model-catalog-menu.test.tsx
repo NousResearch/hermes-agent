@@ -11,7 +11,7 @@ vi.mock('@/store/session', async (): Promise<object> => {
 
 import type { QueryClient } from '@tanstack/react-query'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
@@ -289,6 +289,131 @@ describe('the reasoning-effort badge (#51833)', () => {
       expect(screen.queryByText('High')).toBeNull()
       expect(screen.queryByText('Med')).toBeNull()
     })
+  })
+})
+
+describe('persistent pooled usage (account_usage_policy display_mode: persistent)', () => {
+  const pooled = {
+    models: ['acme-model-a'],
+    name: 'Acme Pooled',
+    slug: 'acme-pooled',
+    usage: { display_mode: 'persistent', on_demand: true, precision: 1, show_unavailable: true }
+  }
+
+  const detail = {
+    model_shares: [
+      { model_id: 'acme-model-a', percent: 60 },
+      { model_id: 'acme-model-b', percent: 40 }
+    ],
+    on_demand: true,
+    unavailable: false,
+    windows: [{ label: 'Pooled allowance', resets_at: '2099-01-01T08:00:00Z', used_percent: 25.4 }]
+  }
+
+  function mockCatalog(rows: unknown[], usage: unknown) {
+    getGlobalModelOptions.mockImplementation((opts: { pickerUsage?: boolean }) =>
+      opts?.pickerUsage ? Promise.resolve(usage) : Promise.resolve({ providers: rows })
+    )
+  }
+
+  function renderWithModal(modal: boolean) {
+    const select = vi.fn()
+    const onOpenChange = vi.fn()
+
+    const controller: ModelMenuController = {
+      applyPreset: vi.fn(),
+      current: { effort: '', fast: false, model: '', provider: '' },
+      presetFor: () => ({}),
+      select,
+      setOptions: vi.fn()
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelMenuCloseContext.Provider value={closeMenu}>
+          <DropdownMenu modal={modal} onOpenChange={onOpenChange} open>
+            <DropdownMenuContent>
+              <ModelCatalogMenu controller={controller} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ModelMenuCloseContext.Provider>
+      </QueryClientProvider>
+    )
+
+    return { onOpenChange, select }
+  }
+
+  const pickerUsageCalls = () =>
+    getGlobalModelOptions.mock.calls.filter(([opts]) => (opts as { pickerUsage?: boolean })?.pickerUsage)
+
+  it('makes no extra request for a Codex-only catalog and keeps its chip path', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['gpt-test'],
+          name: 'OpenAI Codex',
+          slug: 'openai-codex',
+          usage: { windows: [{ label: 'Session', used_percent: 90.6 }] }
+        }
+      ]
+    })
+    renderMenu()
+    expect(await screen.findByText('9% left')).toBeTruthy()
+    expect(getGlobalModelOptions).toHaveBeenCalledTimes(1)
+    expect(pickerUsageCalls()).toHaveLength(0)
+    expect(screen.queryByText(/% remaining/)).toBeNull()
+  })
+
+  it.each([true, false])(
+    'clicking inside the pinned popover and Close never dismisses the menu or selects (modal=%s)',
+    async modal => {
+      mockCatalog([pooled], { providers: [{ ...pooled, usage: { ...pooled.usage, ...detail } }] })
+      const { onOpenChange, select } = renderWithModal(modal)
+      const chip = await screen.findByText('74.6% remaining')
+      fireEvent.click(chip)
+      expect(await screen.findByText('25.4% used')).toBeTruthy()
+      const popover = screen.getByText('25.4% used').closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
+      expect(popover.className).toContain('pointer-events-auto')
+      expect(within(popover).getByText('Share of usage by model')).toBeTruthy()
+      expect(within(popover).getByText('60.0%')).toBeTruthy()
+
+      for (const target of [popover, within(popover).getByText('Share of usage by model')]) {
+        fireEvent.pointerDown(target)
+        fireEvent.mouseDown(target)
+        fireEvent.pointerUp(target)
+        fireEvent.click(target)
+      }
+
+      expect(screen.getByText('25.4% used')).toBeTruthy()
+      const close = within(popover).getByLabelText('Close')
+      fireEvent.pointerDown(close)
+      fireEvent.click(close)
+      await waitFor(() => expect(screen.queryByText('25.4% used')).toBeNull())
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(closeMenu).not.toHaveBeenCalled()
+      expect(select).not.toHaveBeenCalled()
+      expect(screen.getByText('Acme Pooled')).toBeTruthy()
+      expect(pickerUsageCalls()).toHaveLength(1)
+    }
+  )
+
+  it('keeps the chip and micro-bar on a collapsed group', async () => {
+    mockCatalog([pooled], { providers: [{ ...pooled, usage: { ...pooled.usage, ...detail } }] })
+    renderMenu()
+    expect(await screen.findByText('74.6% remaining')).toBeTruthy()
+    const rowsBefore = screen.getAllByRole('menuitem').length
+    fireEvent.click(screen.getByText('Acme Pooled'))
+    await waitFor(() => expect(screen.getAllByRole('menuitem').length).toBeLessThan(rowsBefore))
+    expect(screen.getByText('74.6% remaining')).toBeTruthy()
+  })
+
+  it('says unavailable when the on-demand read fails, never a percentage', async () => {
+    getGlobalModelOptions.mockImplementation((opts: { pickerUsage?: boolean }) =>
+      opts?.pickerUsage ? Promise.reject(new Error('offline')) : Promise.resolve({ providers: [pooled] })
+    )
+    renderMenu()
+    expect(await screen.findByText('Usage temporarily unavailable')).toBeTruthy()
+    expect(screen.queryByText(/% remaining/)).toBeNull()
   })
 })
 

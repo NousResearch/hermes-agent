@@ -121,7 +121,6 @@ def _row_of(record) -> dict | None:
 
 from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 
-
 # Hidden from human listings (kanban workers, tool integrations, one-shot runs); see INTERNAL_LISTING_SOURCES.
 _LISTING_DENY_SOURCES = frozenset(INTERNAL_LISTING_SOURCES)
 
@@ -136,15 +135,16 @@ def _auto_resume_denied_source(row: dict) -> bool:
     message rows lack a ``sessions`` row, and such a placeholder can outrank the session
     the user actually opened. Human-facing listings keep showing them (they may be a
     real session awaiting repair); only the pick-a-session-for-me paths skip them."""
-    source = (row.get("source") or "").strip().lower()
-    return source in _LISTING_DENY_SOURCES or source == "unknown"
+    return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
 
 
 def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied."""
+    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                 SessionWindow(limit=limit), compact_rows=True)
+    from persistence_assembly import open_long_read
+    with open_long_read(persistence) as reader:
+        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
+                                                SessionWindow(limit=limit), compact_rows=True)
     return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
 
 
@@ -1853,7 +1853,7 @@ def _try_get_session(db, key: str) -> dict:
 
 @_session_method("session.status")
 def _(rid, params: dict, session: dict) -> dict:
-    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
+    from hermes_cli.status_report import build_status_fields, status_lines, status_sections
     key = session.get("session_key") or params.get("session_id") or ""
     mirror = _metadata_mirror(session)
     # A compute host owns the live route (its mirror outranks a stale in-process agent; same order as _session_info).
@@ -1868,11 +1868,11 @@ def _(rid, params: dict, session: dict) -> dict:
     )
     project = _project_info_for_cwd(_display_session_cwd(session))
     with _session_profile_runtime_scope(session):  # /status's egress section reads the session's own profile
-        egress = egress_status_lines()
+        sections = status_sections(fields["provider"])
     lines = [
         "Hermes TUI Status", "", *status_lines(fields, "session_id", "path"),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running"), *egress]
+        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running"), *sections]
     return _ok(rid, {"output": "\n".join(lines)})
 
 

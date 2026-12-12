@@ -10,6 +10,7 @@ import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
+import { zhDesktopHalf } from './zh_desktop_half'
 import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
 import { zhFirstRun } from './zh_first_run'
@@ -178,6 +179,8 @@ export const zhOverrides = {
 
   boot: {
     ready: 'Hermes 桌面版已就绪',
+    loadingDesktopHeadline: '正在加载桌面应用…',
+    loadingSubtitle: '代理就绪后即可在此打开。这可能需要一点时间。',
     desktopBootFailedWithMessage: message => `桌面启动失败：${message}`,
     steps: {
       connectingGateway: '正在连接桌面网关',
@@ -190,6 +193,7 @@ export const zhOverrides = {
     // Webapp 的启动文字：浏览器标签页不称作桌面应用（lib/boot-copy）。
     webapp: {
       ready: 'Hermes 已就绪',
+      loadingHeadline: '正在加载网页应用…',
       steps: {
         startingConnection: '正在启动连接',
         startingHermes: '正在启动 Hermes…'
@@ -283,6 +287,7 @@ export const zhOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
+      noSttProvider: '此智能体没有可用的语音转文字提供商。请在 设置 → 语音 中选择一个。',
       elevenLabsRejectedKey: 'ElevenLabs 拒绝了该 API key (401)。',
       diskFull: '磁盘已满 — 请腾出一些空间后再试。',
       gatewayAuthFailed: '网关认证失败 — 请检查你的 API_SERVER_KEY。',
@@ -308,6 +313,24 @@ export const zhOverrides = {
       noMicrophone: '未找到麦克风。',
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
+      ackCode: '正在处理。',
+      ackDefault: '请稍等。',
+      ackSteer: '好的，我加上。',
+      ackWeb: '我这就查一下。',
+      promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
+      promptChoices: list => `选项：${list}。`,
+      fullAnswerInChat: '完整回答在聊天里。',
+      progressCode: '还在处理，正在看细节。',
+      progressCodeLater: '还在处理，正在整理到一起。',
+      progressDefault: '还在处理。',
+      progressDefaultLater: '还在处理，这个需要一点时间。',
+      progressRead: '还在研究，正在读详细内容。',
+      progressReadLater: '还在阅读，正在挑出要点。',
+      progressSearch: '还在研究，正在查看资料来源。',
+      progressSearchLater: '还在研究，正在比较找到的内容。',
+      speechFailed: p => `无法朗读回复：${p} 出错。回复仍保留在聊天中；请检查 设置 > 语音。`,
+      speechKeyRejected: p => `无法朗读回复：${p} 拒绝了密钥。请在 设置 > 语音 中修复。`,
+      speechProviderUnknown: '语音服务商',
       recordingFailed: '语音录制失败',
       sayStopToEnd: phrase => `说“${phrase}”即可结束语音对话。`,
       transcriptionFailed: '语音转写失败',
@@ -319,7 +342,7 @@ export const zhOverrides = {
       liveEndedClosed: '实时语音会话已被服务端关闭。',
       liveError: '实时语音',
       liveDelegationFailed: '无法将请求交给 Hermes',
-      liveUnavailable: reason => `GPT-Live 语音聊天不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音聊天不可用：${reason}。已改用语音转文字。`
     },
     native: {
       approvalTitle: '需要批准',
@@ -1014,15 +1037,31 @@ export const zhOverrides = {
         maxSnapshots: '检查点上限'
       },
       voice: {
+        instructions: '语音指令',
+        conciseResponses: '简短口语回复',
         maxRecordingSeconds: '最长录音时长',
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
+        },
+        greeting: '连接时问候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 人设'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人设',
+          googleSearch: 'Gemini Live Google 搜索',
+          turnDetection: 'Gemini Live 轮次检测'
         }
       },
       stt: {
+        language: '口述语言',
         enabled: '语音转文字',
         provider: '语音转文字提供方',
         echoTranscripts: '回显转写文本',
@@ -1192,15 +1231,31 @@ export const zhOverrides = {
           '本地浏览使用你的真实登录状态。Hermes 会把你默认浏览器的配置（Cookie、登录、偏好）复制为受管快照，并用自带的 Chromium 驱动它——不会直接打开你的实时配置，且每次运行都会从实时配置刷新副本。还允许智能体在配置了云端浏览器后端时，按需打开本地真实配置会话。仅支持 Chromium 系浏览器（Chrome、Edge、Brave、Brave Origin、Chromium）；默认浏览器不是 Chromium 系时会给出明确报错。默认关闭。'
       },
       voice: {
+        instructions: '用你自己的话说明 Hermes 在每次语音对话中应如何与你交谈（语言、详略、读音）。随每个语音轮次发送，并追加到 GPT-Live 人设中；键入的消息不会带上。',
+        conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
           'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        greeting: '通话一接通，实时语音就会简短问候（“嗨，需要我做什么？”）。',
+        grokLive: {
+          model: '用于全双工语音聊天的 xAI 实时语音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 人设的附加说明（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        geminiLive: {
+          model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加到 Gemini Live 语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。',
+          googleSearch: '允许 Gemini Live 使用 Google 搜索辅助快速语音回答。',
+          turnDetection: 'Gemini Live 语音活动与轮次检测灵敏度。'
         }
       },
       stt: {
+        language: '你说话所用的语言，会作为提示发送给每个转录提供商（en、es……）。留空则由提供商自动检测。',
         enabled: '启用本地或提供方支持的语音转写。',
         echoTranscripts: '将语音消息的原始 🎙️ 转写文本发回聊天。',
         elevenlabs: {
@@ -1315,6 +1370,7 @@ export const zhOverrides = {
       minimizeToTrayUnavailable: '系统托盘不可用。窗口将正常最小化和关闭。关闭此选项后重新开启即可重试。',
       none: '无',
       noneParen: '(无)',
+      builtinEngine: '内置',
       builtinOnly: '仅内置',
       notSet: '未设置',
       commaSeparated: '逗号分隔的值',
@@ -2027,6 +2083,9 @@ export const zhOverrides = {
       nousAuthDoneTitle: '已连接 Nous Portal',
       nousAuthDoneMessage: '订阅后端现已激活。',
       nousAuthFailed: 'Nous Portal 登录未完成',
+      oauthAuthDoneTitle: provider => `已连接 ${provider}`,
+      oauthAuthDoneMessage: '登录已完成，此后端现已可用。',
+      oauthAuthFailed: provider => `${provider} 登录未完成`,
       noApiKeyRequired: '不需要 API 密钥。',
       postSetupHint: step => `此后端需要一次性安装 (${step})。将在此机器上执行，可能需要几分钟。`,
       postSetupInstalledHint: '已安装。仅在出现问题时才需要重新运行安装。',
@@ -2221,6 +2280,7 @@ export const zhOverrides = {
       pinnedBadge: (sha: string) => `固定 @ ${sha}`,
       ...zhPluginUpdate,
       ...zhPluginUpdateAll,
+      ...zhDesktopHalf,
       uninstall: '卸载',
       uninstallTip: (name: string, profile: string) => `从 ${profile} 卸载 ${name}`,
       uninstallConfirmTitle: (name: string) => `卸载 ${name}？`,
@@ -2519,15 +2579,23 @@ export const zhOverrides = {
       backup: '创建备份',
       backupDesc: '打包配置、记忆、技能与会话',
       debugShare: '调试分享',
-      debugShareDesc: '上传摘要（版本、配置键名、错误计数；不含日志文本），获取可分享链接（6 小时后自动删除）',
-      debugShareConfirm: '将调试报告上传到公开粘贴服务？',
+      debugShareDesc: '将包含完整日志的调试包私密发送给 Nous 团队（不是公开粘贴；14 天后自动删除）',
+      debugShareConfirm: '将调试报告私密发送给 Nous 团队？',
       debugShareConfirmDesc:
-        '将摘要上传到公开粘贴服务：Hermes、Python 和操作系统版本，已连接平台与工具集名称，配置键名（不含值），以及警告/错误计数。不包含任何日志行或消息文本。粘贴内容 6 小时后自动删除；若 paste.rs 不可用，备用的 dpaste.com 会将其公开保留 1 天，且无法提前删除。',
-      debugShareRunning: '正在上传调试报告…',
-      debugShareLinks: '分享链接',
+        '将调试包上传到 Nous 内部存储，而不是公开粘贴服务。其中包含系统信息（操作系统、Python 与 Hermes 版本、提供商、已配置哪些 API 密钥，但绝不包含密钥本身），以及完整的智能体、Hermes 服务和桌面端日志（每个最多 512 KB，若存在还包括更新日志），这些日志可能包含对话内容、工具输出和文件路径。上传前会对机密信息进行脱敏。只有 Nous 员工和经过授权的 Discord 管理员可以查看，14 天后自动删除。',
+      debugShareSend: '发送给 Nous',
+      debugShareRunning: '正在发送给 Nous…',
+      debugShareSent: '已私密发送给 Nous 团队',
+      debugShareSentDesc: '只有 Nous 员工可以打开此链接。请在支持会话中分享该链接或参考 ID。调试包将在 14 天后自动删除。',
+      debugShareViewLink: '员工链接',
+      debugShareReference: '参考 ID',
       debugShareFailed: '调试分享失败',
+      debugShareBackendTooOld:
+        '未发送：此应用连接的 Hermes 版本过旧，不支持私密调试分享。请在该机器上更新 Hermes 后重试。',
       copyLink: '复制链接',
       linkCopied: '链接已复制',
+      copyId: '复制 ID',
+      idCopied: '参考 ID 已复制',
       curator: '技能维护器',
       curatorDesc: '后台审查并归档过期的智能体自建技能',
       curatorPaused: '已暂停',
@@ -3455,9 +3523,17 @@ export const zhOverrides = {
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
     voiceEngineLiveNeedsKey: '需要 OpenAI API 密钥',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
+    voiceEngineGeminiLiveNeedsKey: '需要 Gemini API 密钥',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: '自动（选择已配置密钥的最佳实时语音）',
+    voiceEngineAutoPicked: name => `自动 — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给 Hermes）',
+    voiceEngineGrokLiveNeedsKey: '需要 xAI API 密钥',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: '语音听写',
     speakReplies: '朗读回复',
     stopSpeakingReplies: '停止朗读回复',
@@ -4205,7 +4281,9 @@ export const zhOverrides = {
       smart: '智能',
       smartDescription: '自动评估操作，并在需要时询问',
       off: '关闭',
-      offDescription: '不显示审批提示，直接运行'
+      offDescription: '不显示审批提示，直接运行',
+      unread: '未知',
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
     },
     statusbar: {
       unknown: '未知',
@@ -4263,6 +4341,7 @@ export const zhOverrides = {
       toggleVersion: '版本与更新',
       toggleFreeTier: 'Free tier',
       toggleWorkspace: '工作区',
+      moreProjects: '更多项目',
       cacheHitRateTitle: '本会话的提示缓存命中率 — 缓存 token 更便宜，越高越省',
       tokensPerSecondTitle: '每秒输出 token 数，取最近 10 次模型调用的平均值',
       agents: '代理',
@@ -4379,6 +4458,8 @@ export const zhOverrides = {
     terminalGatewayRemoved: '已移除的网关',
     terminalGatewayRemovedBody: '此终端所在的网关已被移除，无法重新打开。请关闭此标签页。',
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
     addToChat: '添加到对话'
   },
@@ -4548,6 +4629,14 @@ export const zhOverrides = {
       loadingResponse: 'Hermes 正在加载回复',
       loadingLocalModel: model => `正在将 ${model} 载入内存`,
       processingPrompt: '正在处理提示词',
+      waitingForModel: model => `正在等待 ${model}`,
+      waitingForResponse: '正在等待回复',
+      waitingFirstToken: model => `正在等待 ${model} · 首个词元`,
+      waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
+      waitingSlowResponse: '耗时较平时更长',
+      stillThinking: '仍在思考',
+      reviewingToolOutput: '正在分析工具输出',
+      continuingWithModel: model => `正在使用 ${model} 继续`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -4731,6 +4820,16 @@ export const zhOverrides = {
       toolCount: count => `${count} 个工具`,
       launchCommand: target => `将运行：${target}`,
       launchRemote: target => `将连接：${target}`,
+      updateTitle: '更新 MCP 服务器',
+      updated: server => `已更新 ${server}`,
+      disableTitle: '禁用 MCP 服务器',
+      removeTitle: '移除 MCP 服务器',
+      updateAction: '更新',
+      disableAction: '禁用',
+      removeAction: '移除',
+      disabled: server => `已禁用 ${server}`,
+      removed: server => `已移除 ${server}`,
+      launchPrevious: target => `之前：${target}`,
       launchEnv: keys => `环境变量：${keys}`,
       launchCwd: dir => `工作目录：${dir}`,
       envRequired: '请先填写所需凭据',

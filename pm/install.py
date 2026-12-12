@@ -22,8 +22,8 @@ from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
-from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name, merge_tree,
-                      tree_digest)
+from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
+                      matching_tree_digest, merge_tree, tree_digest)
 
 LOG = logging.getLogger(__name__)
 
@@ -456,16 +456,22 @@ def _refresh_found_env(package, location, target, operation) -> None:
                               previous, target)
 
 
-def _copy_verified_source(package, lockfile, copy_from, staged, version, target) -> None:
+def _copy_verified_source(
+    package, lockfile, copy_from, staged, version, target, *, source_verified: bool = False
+) -> str:
     source_facts, source_store = copy_from
     source = source_facts.get(package.name)
-    if (not source_facts.installed(package.name, version, source_store.root,
+    if not source_verified and (
+        not source_facts.installed(package.name, version, source_store.root,
                                    _identity(lockfile, package.name, target))
-            or not _entry_verified(package, source, source_store, target)):
+        or not _entry_verified(package, source, source_store, target)
+    ):
         raise InstallError(package.name, "bundled copy source failed verification")
     shutil.copytree(source_store.entry(source["entry"]), staged, symlinks=True)
-    if not digest_matches(staged, source["digest"]):
+    copied_digest = matching_tree_digest(staged, source["digest"])
+    if copied_digest is None:
         raise InstallError(package.name, "copied bytes do not match the bundled source")
+    return copied_digest
 
 
 def _log_repair(package, previous, version, artifacts) -> None:
@@ -492,6 +498,8 @@ def _install(
     copy_from: tuple[Facts, Store] | None = None,
     _lock_held: bool = False,
     _fresh_copy: bool = False,
+    _source_verified: bool = False,
+    _commit_lock: threading.Lock | None = None,
 ) -> Path:
     """Realize one pin. Host installs commit facts; cross-target stages carry a marker."""
     version = lockfile.version(package.name)
@@ -511,29 +519,31 @@ def _install(
     entry_component(entry_name)
     artifacts = lockfile.artifacts(package.name, target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
+    commit_guard = _commit_lock if _commit_lock is not None else nullcontext()
 
     with nullcontext() if _lock_held else store.install_lock():
         if pause_event is not None and pause_event.is_set():
             raise DownloadPaused("install paused")
-        if facts is not None:
-            facts.reload()
-        previous = facts.get(package.name) if facts is not None else None
-        if facts is not None:
-            previous = next((row for row in facts.variants(package.name)
-                             if row["entry"] == entry_name), previous)
-        selected_facts = facts.selected(package.name, previous) if previous is not None else facts
-        previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
-        _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
-        _reclaim_set_aside(store)
-        if (_entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)
-                and not _fresh_copy):
+        with commit_guard:
             if facts is not None:
-                # A hit on another pin's history row re-selects it: build admission and the
-                # staged-store prune read the selected row, not this lock's pin.
-                _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
-                                      select=(facts.get(package.name) or {}).get("entry") != entry_name)
-            _remove_downloads(store, artifacts)
-            return entry
+                facts.reload()
+            previous = facts.get(package.name) if facts is not None else None
+            if facts is not None:
+                previous = next((row for row in facts.variants(package.name)
+                                 if row["entry"] == entry_name), previous)
+            selected_facts = facts.selected(package.name, previous) if previous is not None else facts
+            previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
+            _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
+            _reclaim_set_aside(store)
+            if (not _fresh_copy
+                    and _entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)):
+                if facts is not None:
+                    # A hit on another pin's history row re-selects it: build admission and the
+                    # staged-store prune read the selected row, not this lock's pin.
+                    _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
+                                          select=(facts.get(package.name) or {}).get("entry") != entry_name)
+                _remove_downloads(store, artifacts)
+                return entry
         if not artifacts:
             raise InstallError(
                 package.name,
@@ -543,8 +553,12 @@ def _install(
         with store.scratch() as scratch:
             staged = scratch / "tree"
             try:
+                copied_digest: str | None = None
                 if copy_from is not None:
-                    _copy_verified_source(package, lockfile, copy_from, staged, version, target)
+                    copied_digest = _copy_verified_source(
+                        package, lockfile, copy_from, staged, version, target,
+                        source_verified=_source_verified,
+                    )
                 else:
                     staged = _prepare_artifacts(package, store, scratch, artifacts, version, target,
                                                 progress=progress, pause_event=pause_event,
@@ -554,20 +568,30 @@ def _install(
                 if progress is not None:
                     progress("verify", 0, 0, "")
                 reason, remedy = package.verify(staged, target), ""
+                repaired = False
                 if reason:
+                    repaired = True
                     reason, remedy = package.repair_staged_verification(staged, target, reason)
                 if reason:
                     raise InstallError(package.name, f"staged entry failed verification: {reason}", remedy)
                 if facts is None:
                     (staged / ".pm-stage-pin.json").write_text(pin, encoding="utf-8")
-                with _publish_entry(package, store, staged, entry, previous_entry, target):
-                    if facts is not None:
-                        facts.record(
-                            package.name, version, entry_name, package.env(entry, target), store.root,
-                            target=target, artifacts=[a["sha256"] for a in artifacts],
-                            digest=tree_digest(entry),
-                        )
-                _remove_downloads(store, artifacts)
+                with commit_guard:
+                    if facts is not None and _commit_lock is not None:
+                        facts.reload()
+                    with _publish_entry(package, store, staged, entry, previous_entry, target):
+                        if facts is not None:
+                            final_digest = (
+                                copied_digest
+                                if copied_digest is not None and not repaired
+                                else tree_digest(entry)
+                            )
+                            facts.record(
+                                package.name, version, entry_name, package.env(entry, target), store.root,
+                                target=target, artifacts=[a["sha256"] for a in artifacts],
+                                digest=final_digest,
+                            )
+                    _remove_downloads(store, artifacts)
             except (InstallError, DownloadPaused):
                 raise
             except Exception as e:

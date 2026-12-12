@@ -178,6 +178,7 @@ async def get_model_options(
     refresh: bool = False,
     include_unconfigured: bool = False,
     explicit_only: bool = False,
+    picker_usage: bool = False,
 ):
     """Authenticated providers + curated model lists — REST twin of the ``model.options``
     JSON-RPC on tui_gateway, same response shape so ``ModelPickerDialog`` shares the types.
@@ -199,7 +200,7 @@ async def get_model_options(
             # that starves concurrent /api/config and freezes the server.
             with _config_profile_scope(profile):
                 return build_model_options_payload(
-                    load_picker_context(), explicit_only=bool(explicit_only),
+                    load_picker_context(), explicit_only=bool(explicit_only), picker_usage=picker_usage is True,
                     include_unconfigured=bool(include_unconfigured), refresh=bool(refresh))
 
         return await run_in_threadpool(_build_payload_scoped)

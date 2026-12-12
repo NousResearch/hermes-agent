@@ -41,12 +41,14 @@ import { startManualOnboarding } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
+import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
+import { hasPersistentUsage, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -150,7 +152,15 @@ export function ModelPickerDialog({
   )
 
   const customModels = useStore($customModels)
-  const providers = withCustomModels(modelOptions.data?.providers ?? [], customModels)
+  const rows = usePickerUsage(modelOptions.data?.providers, {
+    gateway: gw,
+    open,
+    ownerConnectionId,
+    profile,
+    request,
+    sessionId
+  })
+  const providers = withCustomModels(rows ?? [], customModels)
 
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
     { model: currentModel, provider: currentProvider },
@@ -441,8 +451,16 @@ function ModelResults({
         // A query is its own ranking, so the list stays flat while searching.
         const split = q ? null : splitRecommended(provider, models)
 
+        // cmdk hides its heading from assistive technology. Keep interactive controls outside it.
+        const interactive = hasPersistentUsage(provider)
+        const heading = <ProviderHeading provider={provider} />
         return (
-          <CommandGroup heading={<ProviderHeading provider={provider} />} key={provider.slug}>
+          <CommandGroup heading={interactive ? undefined : heading} key={provider.slug}>
+            {interactive && (
+              <div className="sticky top-0 z-10 bg-popover px-2 py-1.5 text-xs font-medium text-muted-foreground">
+                {heading}
+              </div>
+            )}
             {provider.plan_usage && <PlanUsageSummary provider={provider} usage={provider.plan_usage} />}
             {provider.warning && (
               <div className="px-2 pb-2">
@@ -902,7 +920,11 @@ function ProviderHeading({ provider }: { provider: ModelOptionProvider }) {
         {provider.slug} · {provider.total_models ?? provider.models?.length ?? 0}
       </span>
       {tierBadge}
-      <ProviderStatusChip provider={provider} />
+      {hasPersistentUsage(provider) ? (
+        <PersistentUsageHeading menu={false} provider={provider} />
+      ) : (
+        <ProviderStatusChip provider={provider} />
+      )}
     </span>
   )
 }

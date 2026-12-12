@@ -1,4 +1,5 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
+import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -361,16 +362,19 @@ export interface UnspokenTurnSpeech {
  * turn (assistant bubbles after the last user message) instead. Hidden user
  * rows count: a widget intent (`display_kind: hidden`) is a real turn for the
  * agent even though no bubble renders. A slice with no user row (mid-turn
- * interims only) still collects those assistants.
+ * interims only) still collects those assistants. A user row `continuesTurn` accepts (a voice
+ * aside the gateway ran as its own follow-up turn) is not a boundary: the answer before it was
+ * never heard either.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
-  lastSpokenId: string | null
+  lastSpokenId: string | null,
+  continuesTurn: (message: ChatMessage) => boolean = () => false
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
   if (spokenIndex < 0) {
-    const lastUser = messages.findLastIndex(m => m.role === 'user')
+    const lastUser = messages.findLastIndex(m => m.role === 'user' && !continuesTurn(m))
 
     if (lastUser >= 0) {
       spokenIndex = lastUser
@@ -387,7 +391,8 @@ export function collectUnspokenTurnSpeech(
     }
 
     pending = Boolean(message.pending)
-    const text = chatMessageText(message).trim()
+    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
+    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
     if (!text) {
       continue

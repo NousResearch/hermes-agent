@@ -13,7 +13,7 @@ export interface GatewayHostTranslations {
   userDevice: UserDeviceSettingsTranslations
 }
 
-/** Agent settings ▸ Safety ▸ Your computer: whether this agent, on another machine, may act on this one. */
+/** Agent settings ▸ Safety ▸ This computer: whether this agent, on another machine, may act on this one. */
 export interface UserDeviceSettingsTranslations {
   section: string
   title: string

@@ -7,7 +7,6 @@ behind one dial must not each dial again, least of all after the connection is r
 """
 import asyncio
 import json
-import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,6 +21,7 @@ from starlette.websockets import WebSocket
 
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import async_wait_until, wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 _WORKERS = 4
 
@@ -134,12 +134,6 @@ def test_a_caller_that_gives_up_leaves_the_shared_resolution_to_the_others(unans
     outcomes = asyncio.run(scenario())
     assert [type(outcome) for outcome in outcomes] == [reach.Unreachable, reach.Unreachable]
     assert unanswered.dials == ["192.0.2.1", "192.0.2.2"]
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def test_a_saved_ssh_gateway_relays_profiles_and_websocket_with_its_tunnel_token(tmp_path, monkeypatch):

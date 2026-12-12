@@ -566,7 +566,16 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
 
 def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
-    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone."""
+    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone.
+    Read through ``open_long_read``, so a large transcript never queues on the store's writer mutex; a write the
+    caller committed on ``persistence`` beforehand is visible to it."""
+    from persistence_assembly import open_long_read
+
+    with open_long_read(persistence) as reader:
+        return _read_resume_transcript(reader, stored_id, model_history_only=model_history_only)
+
+
+def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: bool) -> tuple[list, list, list]:
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge
     from storage_limits import resolved_max_resume_messages
     tip = ConversationRequest(repair_alternation=True, include_row_ids=True)

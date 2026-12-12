@@ -10,6 +10,7 @@ import pytest
 
 from tests._fixtures.pooled_state_reset import (
     install_importorskip_stub_guard,
+    capture_initial_singletons_before_test,
     reset_test_state_after_teardown,
 )
 
@@ -97,6 +98,37 @@ def test_cross_file_teardown_forgets_a_previous_files_session_gateway_and_status
     assert web_server_gateway._TOPOLOGY_CACHE["data"] is None
 
 
+def test_cross_file_teardown_restores_uvicorn_logging(monkeypatch):
+    import io
+    import logging
+
+    from hermes_cli.web_server_lifecycle import _uvicorn_console_logging
+
+    here = types.SimpleNamespace(path=Path("tests/test_first.py"))
+    there = types.SimpleNamespace(path=Path("tests/test_next.py"))
+    first, second = io.StringIO(), io.StringIO()
+    loggers = [logging.getLogger(name) for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")]
+    before = [(list(lg.handlers), lg.level, lg.propagate, lg.disabled) for lg in loggers]
+    try:
+        monkeypatch.setattr(sys, "stdout", first)
+        _uvicorn_console_logging()
+        logging.getLogger("uvicorn.access").setLevel(logging.WARNING)  # uvicorn.Config(log_level="warning")
+        reset_test_state_after_teardown(here, there)
+
+        capture_initial_singletons_before_test()  # entering the second file
+        monkeypatch.setattr(sys, "stdout", second)
+        _uvicorn_console_logging()
+        logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "peer", "GET", "/new-listener", "1.1", 200)
+        assert "/new-listener" in second.getvalue() and not first.getvalue()
+    finally:
+        # The second _uvicorn_console_logging() is this test's own leak: undo it for the rest of the file.
+        for lg, (handlers, level, propagate, disabled) in zip(loggers, before):
+            lg.handlers[:] = handlers
+            lg.setLevel(level)
+            lg.propagate = propagate
+            lg.disabled = disabled
+
+
 def test_teardown_ends_an_update_attempt_left_past_its_commit_point():
     """An in-process ``cmd_update`` that armed its commit point must not make the next test's
     fleet restart read as past it (the stale system-unit check is skipped there)."""
@@ -150,3 +182,94 @@ def test_cross_file_teardown_drops_check_fn_verdicts_incl_the_last_good_grace():
 
     reset_test_state_after_teardown(this_test, next_file)
     assert registry._check_fn_cached(probe) is False
+
+
+def test_cross_file_teardown_drops_a_previous_files_file_ops_and_its_cwd(tmp_path, monkeypatch):
+    """The file-ops wrapper a file's terminal env left cached must not hand its directory (often a
+    deleted one under that file's tmp_path) to the next file's first file tool call as its cwd."""
+    from terminal_backends.lifecycle import cleanup_vm
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
+
+    gone = tmp_path / "previous-file" / "gone"
+    monkeypatch.setitem(file_tools._file_ops_cache, terminal_tool._resolve_container_task_id("next-file-task"),
+                        types.SimpleNamespace(cwd=str(gone), env=object()))
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/tools/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/tools/test_b.py")))
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    try:
+        file_tools._get_file_ops("next-file-task")
+        assert terminal_tool.get_session_cwd("next-file-task") is None
+    finally:
+        terminal_tool.clear_session_cwd("next-file-task")
+        cleanup_vm(terminal_tool._resolve_container_task_id("next-file-task"))
+
+
+def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monkeypatch):
+    """A live-catalog fetch the network fence failed in one file must not make the next file's
+    catalog read as unreachable for the rest of the 60 s failure window."""
+    import time
+
+    from hermes_cli import plugin_catalog
+
+    # An hour out, so only the reset (not the window running out on a stalled runner) can clear it.
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", time.time() + 3600)
+    assert plugin_catalog.live_fetch_recently_failed()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    assert not plugin_catalog.live_fetch_recently_failed()
+
+
+def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
+    from agent import model_metadata
+
+    url = "http://127.0.0.1:1234"
+    client = MagicMock()
+    response = client.return_value.__enter__.return_value.get.return_value
+    response.status_code = 404
+    monkeypatch.setattr("httpx.Client", client)
+    assert model_metadata.detect_local_server_type(url) is None
+    response.status_code = 200
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+    assert model_metadata.detect_local_server_type(url) == "lm-studio"
+
+
+def test_cross_file_teardown_forgets_a_blackholed_endpoint():
+    """A mocked connect timeout against a loopback port in one file must not make the next
+    file's probe of that port short-circuit to None for the blackhole TTL."""
+    from agent import model_metadata
+
+    url = "http://127.0.0.1:1234"
+    model_metadata._note_endpoint_blackholed(url)
+    assert model_metadata._endpoint_blackholed(url)
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+    assert not model_metadata._endpoint_blackholed(url)
+
+
+def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypatch):
+    """A file that first imported ``hermes_cli.setup`` while ``config.get_env_value`` was patched
+    leaves setup's re-export on the double after undo; the next file's setup reads env through it."""
+    from hermes_cli import config, gateway, setup
+
+    real = config.get_env_value
+    monkeypatch.setattr(config, "get_env_value", lambda key, default=None: "n")
+    # What ``from hermes_cli.config import get_env_value`` binds on a first import under the patch.
+    leaked = config.get_env_value
+    setup.get_env_value = gateway.get_env_value = leaked
+    try:
+        monkeypatch.undo()
+        here = types.SimpleNamespace(path=Path("tests/gateway/test_a.py"))
+        reset_test_state_after_teardown(here, here)
+        assert setup.get_env_value is leaked  # cross-file only: within a file it is the file's own
+
+        reset_test_state_after_teardown(here, types.SimpleNamespace(path=Path("tests/gateway/test_b.py")))
+        assert setup.get_env_value is real and gateway.get_env_value is real
+    finally:
+        setup.get_env_value = gateway.get_env_value = real

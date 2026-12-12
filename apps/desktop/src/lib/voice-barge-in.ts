@@ -21,14 +21,21 @@
 //   backend default, so a Bluetooth HFP headset whose mic sits below the stock
 //   playback clamp can still interrupt (#117801). Unset keeps the stock levels.
 // - Detection is a windowed majority (>=80% of the last SUSTAINED_MS above
-//   trigger) so intra-word energy dips don't reset progress.
+//   trigger) so intra-word energy dips don't reset progress. With the
+//   browser's echo cancellation on the track the window is FAST_SUSTAINED_MS:
+//   the floor, clamp and text echo guards still stand, and a reply that keeps
+//   talking over the user for 300 ms reads as not listening.
+// - Given the conversation's shared mic (voice-shared-mic) the monitor taps
+//   that graph instead of opening a second capture stream.
 
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import type { MicLevelListener, SharedMic } from '@/lib/voice-shared-mic'
 import { $voiceSilenceMs } from '@/store/voice-prefs'
 
 const CALIBRATION_MS = 400
 const SUSTAINED_MS = 300
+const FAST_SUSTAINED_MS = 180
 const SUSTAINED_MAJORITY = 0.8
 const MIN_TRIGGER_LEVEL = 0.075 // matches the voice loop's silenceLevel
 const FLOOR_MULTIPLIER = 3.5
@@ -69,6 +76,11 @@ export interface BargeMonitorCallbacks {
    * null, or non-positive keeps the stock trigger levels.
    */
   thresholdMultiplier?: number | null
+  /** The conversation's capture graph: tap it instead of opening the device. */
+  mic?: SharedMic | null
+  /** Quiet (ms) that ends the captured interruption; read every frame.
+   *  Omitted: the voice loop's `$voiceSilenceMs`. */
+  silenceMs?: () => number
 }
 
 export interface BargeTriggerLevels {
@@ -91,9 +103,11 @@ export function bargeInTriggerLevels(thresholdMultiplier?: number | null): Barge
 
 export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): () => void {
   const { floorMultiplier, playbackMinTrigger } = bargeInTriggerLevels(callbacks.thresholdMultiplier)
+  const shared = callbacks.mic ?? null
   let disposed = false
   let stream: MediaStream | null = null
   let context: AudioContext | null = null
+  let stopShared: (() => void) | null = null
   let stopMeter: (() => void) | null = null
   let recorder: MediaRecorder | null = null
   let chunks: Blob[] = []
@@ -120,9 +134,16 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
     recorder = null
     chunks = []
+    stopShared?.()
+    stopShared = null
     closeMeterContext(context)
     context = null
-    stream?.getTracks().forEach(track => track.stop())
+
+    // The shared stream belongs to the conversation, which releases it.
+    if (!shared) {
+      stream?.getTracks().forEach(track => track.stop())
+    }
+
     stream = null
   }
 
@@ -200,24 +221,37 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
   // No mediaDevices (an insecure origin): there is no mic to monitor. The conversation's own
   // listening start already reports that, through the recorder's "microphone unsupported" copy.
-  if (!navigator.mediaDevices?.getUserMedia) {
+  if (!shared && !navigator.mediaDevices?.getUserMedia) {
     return cleanup
   }
+
+  const openOwnStream = async () => {
+    // Don't open a second capture context while the recorder's is still
+    // closing (#75329).
+    await meterContextsClosed()
+
+    if (disposed) {
+      return null
+    }
+
+    const opened = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    })
+
+    if (disposed) {
+      opened.getTracks().forEach(track => track.stop())
+
+      return null
+    }
+
+    return opened
+  }
+
   void (async () => {
     try {
-      // Don't open a second capture context while the recorder's is still
-      // closing (#75329).
-      await meterContextsClosed()
+      stream = shared ? shared.stream : await openOwnStream()
 
-      if (disposed) {
-        return
-      }
-
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
-
-      if (disposed) {
+      if (!stream || disposed) {
         cleanup()
 
         return
@@ -225,15 +259,20 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
       startSegment()
 
-      const audioContext = new AudioContext()
+      const audioContext = shared ? null : new AudioContext()
       context = audioContext
-      const source = audioContext.createMediaStreamSource(stream)
+      const audioNowMs = () => shared?.audioTimeMs() ?? (audioContext?.currentTime ?? 0) * 1_000
+      const echoCancelled = shared
+        ? shared.echoCancellation
+        : stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === true
+      const sustainedMs = echoCancelled ? FAST_SUSTAINED_MS : SUSTAINED_MS
+      const holdMs = callbacks.silenceMs ?? (() => $voiceSilenceMs.get())
       const floorSamples: number[] = []
       const recentAbove: { above: boolean; at: number }[] = []
       let calibratedSince: number | null = null
       let floorLocked = false
       let quietFloor = 0
-      let segmentStartedAt = context.currentTime * 1_000
+      let segmentStartedAt = audioNowMs()
       let wasPlaying = false
       let playbackSeen = false
       let lastPlayingAt = 0
@@ -270,7 +309,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       const updateTrigger = (level: number, now: number, playing: boolean) => {
         // Playback is observed at delivery, not when a queued audio sample was
         // captured. Historical samples must not backdate playback-onset grace.
-        const playbackNow = audioContext.currentTime * 1_000
+        const playbackNow = audioNowMs()
 
         if (!playing && wasPlaying) {
           playbackStoppedAt = playbackNow
@@ -331,7 +370,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
         if (
           isCurrent &&
-          ((quietSince !== null && now - quietSince >= $voiceSilenceMs.get()) || now - trippedAt >= UTTERANCE_MAX_MS)
+          ((quietSince !== null && now - quietSince >= holdMs()) || now - trippedAt >= UTTERANCE_MAX_MS)
         ) {
           finishCapture()
         }
@@ -353,7 +392,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         const above = floorLocked && level >= trigger && now >= graceUntil
         recentAbove.push({ above, at: now })
 
-        while (recentAbove.length && now - recentAbove[0].at > SUSTAINED_MS) {
+        while (recentAbove.length && now - recentAbove[0].at > sustainedMs) {
           recentAbove.shift()
         }
 
@@ -362,7 +401,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
         if (
           above &&
-          spanMs >= SUSTAINED_MS * SUSTAINED_MAJORITY &&
+          spanMs >= sustainedMs * SUSTAINED_MAJORITY &&
           aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
         ) {
           tripped = true
@@ -385,7 +424,22 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         }
       }
 
-      stopMeter = startVoiceLevelMeter(context, source, onLevel, failMeter).stop
+      if (shared) {
+        const offLevel = shared.onLevel(onLevel as MicLevelListener)
+        const offFailure = shared.onFailure(failMeter)
+        stopMeter = offLevel
+        stopShared = () => {
+          offLevel()
+          offFailure()
+        }
+
+        if (shared.failed) {
+          failMeter()
+        }
+      } else if (audioContext) {
+        const source = audioContext.createMediaStreamSource(stream)
+        stopMeter = startVoiceLevelMeter(audioContext, source, onLevel, failMeter).stop
+      }
     } catch {
       cleanup()
     }

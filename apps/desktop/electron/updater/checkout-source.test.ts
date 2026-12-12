@@ -13,7 +13,7 @@ import { markerPath } from '../update-marker'
 import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
-import { readSourceUpdate, type SourceUpdate } from './checkout-source'
+import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -490,3 +490,12 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     fs.rmSync(temporary, { recursive: true, force: true })
   }
 }, 30000)
+
+it('validates sourceChannelName for stable, canary, and main and rejects other names', (): void => {
+  expect(sourceChannelName('stable')).toBe('stable')
+  expect(sourceChannelName('canary')).toBe('canary')
+  expect(sourceChannelName('main')).toBe('main')
+  expect(() => sourceChannelName('beta')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName('')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName(null)).toThrow(/stable, canary, or main/i)
+})

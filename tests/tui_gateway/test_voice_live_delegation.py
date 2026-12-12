@@ -19,6 +19,7 @@ import types
 import pytest
 
 from speech.voice import live as voice_live
+from speech.voice.live_policy import VOICE_LIVE_TURN_NOTE
 from tui_gateway import server
 
 
@@ -85,7 +86,7 @@ class TestSessionCreation:
 
         with pytest.raises(ValueError):
             voice_live.create_webrtc_session("v=0 offer")
-        assert voice_live.resolve_gpt_live_status()["available"] is False
+        assert voice_live.gpt_live_status({})["available"] is False
 
 
 class TestVoiceLiveTurnNote:
@@ -104,7 +105,7 @@ class TestVoiceLiveTurnNote:
 
         assert busy_session["client_surface"] == "voice-live"
         note = server._hud_surface_note(busy_session)
-        assert note.startswith(voice_live.VOICE_LIVE_TURN_NOTE)
+        assert note.startswith(VOICE_LIVE_TURN_NOTE)
         assert "User: what's the weather" in note
 
     def test_voice_context_ignored_off_the_live_surface(self, busy_session):

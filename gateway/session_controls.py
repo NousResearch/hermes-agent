@@ -393,6 +393,12 @@ class AuthorityConnection:
             # unknown keys; every other handler validates ``profile`` itself.
             if method in _PROFILE_IMPLICIT:
                 params = {key: value for key, value in params.items() if key != 'profile'}
+        if getattr(self.authority, 'retired', False):
+            # Retirement closed this authority's store reference: refuse so the client re-attaches.
+            exc = AuthorityRefusal('runtime_retired')
+            _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         from gateway.session_presence import touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused
@@ -430,6 +436,8 @@ class AuthorityConnection:
             from gateway.session_connections import METHODS as CONNECTION_METHODS, session_owned
             from gateway.session_plugin_rpc import call_plugin_rpc, resolve_plugin_rpc
             async with async_owner_scope(self.authority):
+                if getattr(self.authority, 'retired', False):
+                    raise AuthorityRefusal('runtime_retired')
                 if method in GROUP_METHODS or method == 'profiles.list':
                     result = await dispatch_group_control(self, method, params)
                 elif method not in handlers and (plugin := await resolve_plugin_rpc(self, method)) is not None:
@@ -578,7 +586,14 @@ class AuthorityConnection:
         hidden = params.pop('hidden', False)
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
-        ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        held = None
+        try:
+            ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        except AuthorityRefusal as exc:
+            from gateway.session_bot import unadoptable_bot_chat
+            if exc.reason != 'not_found' or (held := unadoptable_bot_chat(self.authority, self.actor, title)) is None:
+                raise
+            ref = None  # moved aside below, once the replacement request has been validated
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
                 and staged_creation_follows(self.authority, self.actor, params.get('request_id'))):
@@ -601,6 +616,12 @@ class AuthorityConnection:
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
                                       desktop_local=getattr(self.transport, 'desktop_local', False))
+            if held is not None:
+                from gateway.session_bot import _displace_bot_chat
+                logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)
+                if (not await tracked_write(self.authority, partial(_displace_bot_chat, store, held))
+                        and store.sessions.get_by_title(title) is not None):
+                    raise AuthorityRefusal('not_found')
             if isinstance(ref, dict):
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
@@ -675,7 +696,13 @@ class AuthorityConnection:
             # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
             from gateway.session_local_title import resolve_titled_session
-            found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+            try:
+                found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+            except AuthorityRefusal as exc:
+                from gateway.session_bot import unadoptable_bot_chat
+                if exc.reason != 'not_found' or unadoptable_bot_chat(self.authority, self.actor, params['title']) is None:
+                    raise
+                found = None  # its titled create moves the holder aside and mints the bound Bot Chat
             if found is None:
                 return {'sessions': [], 'scope': 'stored'}
             store = authority_persistence(self.authority)
@@ -720,7 +747,7 @@ class AuthorityConnection:
         if opening is not None:
             opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
-        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
+        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
     async def resume(self, ref, params):
         requested = ref.session_id
@@ -1158,6 +1185,8 @@ class AuthorityConnection:
                     for session_id, subscription in list(self.subscriptions.items()):
                         live = self.authority.sessions.get(session_id)
                         if live is not None and subscription in live.subscribers:
+                            if set(live.subscribers) == {subscription}:
+                                await self._stop_orphaned_oneshot(SessionRef(self.authority.profile_id, session_id), subscription)
                             await self.authority.detach(self.actor, subscription, orphaned=True)
                     # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
                     from gateway.session_viewer_close import arm_detached_orphan_close
@@ -1165,6 +1194,36 @@ class AuthorityConnection:
                         await arm_detached_orphan_close(self.authority, session_id)
         finally:
             self._release()
+
+    async def _stop_orphaned_oneshot(self, ref, subscription):
+        """A one-shot run's only client dropped without a Stop (SIGKILL, crash): it never reattaches,
+        so stop the running turn as its Ctrl+C would. Interactive sessions keep running detached."""
+        try:
+            live = self.authority.sessions.get(ref.session_id)
+            source = getattr(live, 'source', None)
+            if getattr(source, 'platform', None) != Platform.LOCAL:
+                return
+            persistence = getattr(self.authority, 'persistence', None)
+            if persistence is None:
+                return
+            try:
+                policy = await asyncio.to_thread(lambda: persistence.bindings.receipt(ref.session_id).policy)
+            except AuthorityRefusal as exc:
+                if exc.reason == 'storage_unavailable':
+                    return
+                raise
+            if policy.get('source') != 'oneshot':
+                return
+            # Recheck after awaiting the receipt read: a new viewer may have attached meanwhile.
+            live = self.authority.sessions.get(ref.session_id)
+            if live is None or set(live.subscribers) != {subscription}:
+                return
+            handle = self.authority._handle(ref)
+            if handle.execution_state == 'running':
+                await self.interrupt(ref, {'execution_generation': handle.execution_generation})
+                logger.info('client_gone session=%s source=oneshot action=interrupt', ref.session_id)
+        except Exception:  # a failed stop must not keep this socket's sessions attached
+            logger.warning('client_gone stop failed session=%s', ref.session_id, exc_info=True)
 
     def _release(self):
         from gateway.session_local_migration import unbind_native_transport

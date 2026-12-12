@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRosterAgent } from '@/global'
 import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
+import { noteRosterAnswered } from '@/store/connection-sockets'
 
 // The union agent roster — every profile on every registered gateway — as
 // Electron enumerates it over REST/SSH (`hermes:agents:roster`). Bot Mode and
@@ -192,6 +193,8 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
     return inflight
   }
 
+  const askedAt = Date.now()
+
   inflight = bridge()
     .then(roster => {
       const previous = $fleetRoster.get()
@@ -202,6 +205,7 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
       }
 
       fetchedAt = Date.now()
+      noteRosterAnswered(askedAt, roster.sources)
     })
     .catch((error: unknown) => {
       // A failed enumeration keeps the last roster: the rail should not lose

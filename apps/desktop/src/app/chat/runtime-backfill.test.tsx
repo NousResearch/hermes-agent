@@ -109,4 +109,72 @@ describe('runtime older-page expansion', () => {
       expect($messages.get()).toHaveLength(addsRows ? 2 : 1)
     }
   )
+
+  // Show earlier is armed by the REST tail as soon as the first page lands,
+  // but session.resume binds the runtime later. A click in that gap has no
+  // runtime to receive a page and no materialized window to reveal: it must
+  // report no growth, or the list keeps waiting for a commit that never comes
+  // and every later click is ignored.
+  it('reports no growth before the runtime binds, then pages once it does', async () => {
+    const $messages = atom([message('tail')])
+    const $runtimeId = atom<string | null>(null)
+    const view = { ...PRIMARY_SESSION_VIEW, $messages, $runtimeId, $storedId: atom<string | null>('stored') }
+
+    recordTranscriptTail('stored', {
+      messages: Array.from({ length: 120 }, (_, index) => ({
+        id: index + 120,
+        role: 'user' as const,
+        content: 'tail',
+        timestamp: index + 2000
+      })),
+      pagination: { limit: 120, offset: 0, order: 'latest', returned: 120 }
+    })
+    vi.mocked(getOlderSessionMessages).mockResolvedValue({
+      session_id: 'stored',
+      messages: [{ id: 1, role: 'user', content: 'older', timestamp: 1000 }],
+      pagination: { limit: 120, offset: 120, order: 'latest', returned: 1 }
+    } as never)
+    vi.mocked(sessionTileDelegate).mockReturnValue({
+      updateSession: (_id: string, update: (state: { messages: ChatMessage[] }) => { messages: ChatMessage[] }) => {
+        $messages.set(update({ messages: $messages.get() }).messages)
+      }
+    } as never)
+    let window!: TranscriptWindowValue
+
+    function Observe() {
+      window = useTranscriptWindow()
+
+      return null
+    }
+
+    render(
+      <SessionViewProvider value={view}>
+        <ChatRuntimeBoundary
+          busy={false}
+          onCancel={() => {}}
+          onEdit={async () => {}}
+          onReload={async () => {}}
+          onThreadMessagesChange={() => {}}
+          suppressMessages={false}
+        >
+          <Observe />
+        </ChatRuntimeBoundary>
+      </SessionViewProvider>
+    )
+    expect(window.olderAvailable).toBe(true)
+
+    const anchors: string[] = []
+    await act(async () => {
+      expect(await window.expandWindow(() => anchors.push('early'))).toBe(false)
+    })
+    expect(anchors).toEqual([])
+
+    act(() => $runtimeId.set('runtime'))
+    await act(async () => {
+      expect(await window.expandWindow(() => anchors.push('bound'))).toBe(true)
+    })
+    expect(anchors).toEqual(['bound'])
+    expect(getOlderSessionMessages).toHaveBeenCalledTimes(1)
+    expect($messages.get()).toHaveLength(2)
+  })
 })

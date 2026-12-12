@@ -180,6 +180,31 @@
   }
 }
 
+:where(:root[data-shell='portal']) .portal-page-header-actions:has(> .contents:empty) {
+  display: none;
+}
+
+/* Hermes Market's profile scope (HADESK-624) rides the H1 row, governing every tab below it. The
+   pane, not the window, decides when it stacks: past a narrow column the scope drops under the
+   description, left-aligned, so the title and its copy keep full width. */
+@container portal-header (max-width: 680px) {
+  :where(:root[data-shell='portal']) .portal-page-header-title:has([data-slot='capability-scope']) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'description'
+      'actions';
+  }
+
+  :where(:root[data-shell='portal'])
+    .portal-page-header-title:has([data-slot='capability-scope'])
+    .portal-page-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-top: 0.75rem;
+  }
+}
+
 /* The Agents directory carries three actions (Add section, Import agent from file…, Create agent):
    roughly 520px of non-shrinking buttons on the H1's row. It therefore stacks from 760px, keeping
    the H1 full-width with room to spare, while every other page keeps the inline row above 520px.
@@ -332,6 +357,8 @@
    parent steps are 90%-ink links, underlined under the pointer; `›` separates the steps and the
    current page is plain text. */
 :root[data-shell='portal'] .portal-page-breadcrumb {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -361,6 +388,7 @@
   font: inherit;
   text-align: start;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {

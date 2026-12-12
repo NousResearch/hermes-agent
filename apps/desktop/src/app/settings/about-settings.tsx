@@ -20,6 +20,7 @@ import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
+  $backendUpdateStatus,
   $desktopVersion,
   $prestageUpdates,
   $updateStatus,
@@ -28,10 +29,10 @@ import {
   refreshDesktopVersion,
   refreshPrestagePreference,
   setPrestagePreference,
-  sourceUpdateTrack,
   startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
@@ -75,11 +76,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   const { t } = useI18n()
   const redesign = usePortalShell()
   const version = useStore($desktopVersion)
+  const clientStatus = useStore($updateStatus)
   const connection = useStore($connection)
   const remote = connection?.mode === 'remote'
   // Hermes Cloud updates its agents itself: no checker, channel or Update button for what it owns.
   const cloudOwned = useStore($cloudOwnsUpdates)
   const showBackend = remote && !cloudOwned.backend
+  const hasClientChannel =
+    !cloudOwned.client &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
 
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
@@ -116,10 +122,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
               <PrestageUpdatesRow />
               {/* Client and remote backend updates are independent. Only the client has release notes. */}
               {showBackend && <UpdateStatusCard showReleaseNotes={false} target="backend" version={version} />}
+              {showBackend && (
+                <UpdateChannelRow
+                  target="backend"
+                  title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+                />
+              )}
             </div>
           </>
         )}
-        {version && <VersionDetails version={version} />}
+        {version && <VersionDetails target={detailsTarget} version={version} />}
         {includeUninstall && <UninstallSection />}
       </div>
     </SettingsContent>
@@ -140,7 +152,13 @@ interface RedesignAboutProps {
 function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
-  const track = sourceUpdateTrack(useStore($updateStatus))
+  const clientStatus = useStore($updateStatus)
+  const backendStatus = useStore($backendUpdateStatus)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
+  const track = sourceUpdateTrack(detailsTarget === 'backend' ? backendStatus : clientStatus, detailsTarget)
+  const hasClientChannel =
+    !clientOwned &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
   const showDetails = Boolean(
     version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
   )
@@ -156,12 +174,18 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
             {showBackend && <GatewayVersionRow version={version} />}
             {!remote && <LocalAgentVersionRow version={version} />}
             {!clientOwned && <UpdateChannelRow />}
+            {showBackend && (
+              <UpdateChannelRow
+                target="backend"
+                title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+              />
+            )}
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
         {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
-            <VersionDetails showVersions={false} version={version} />
+            <VersionDetails showVersions={false} target={detailsTarget} version={version} />
           </SettingsDisclosure>
         )}
         {includeUninstall && <UninstallSection />}

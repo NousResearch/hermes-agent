@@ -1,12 +1,13 @@
 name: hermes-nous-prices
 repo: https://github.com/Adolanium/hermes-nous-prices
-sha: 617d32f70d7217f623e0f6f0c7eb1fcbdee8a69e
-version: "0.1.4"
-image: https://raw.githubusercontent.com/Adolanium/hermes-nous-prices/617d32f70d7217f623e0f6f0c7eb1fcbdee8a69e/assets/catalog-banner.png
+sha: 6f892638718860b6a39217f05e4447511f3ea785
+version: "0.1.5"
+image: https://raw.githubusercontent.com/Adolanium/hermes-nous-prices/6f892638718860b6a39217f05e4447511f3ea785/assets/catalog-banner.png
 description: Browse Nous Portal model prices and account balances in Hermes Desktop.
 maintainer: Adolanium
 tier: community
 category: desktop
+requires_hermes: ">=0.21.6"
 docs_url: https://github.com/Adolanium/hermes-nous-prices#readme
 capabilities:
   provides_tools: []

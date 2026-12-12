@@ -1,7 +1,7 @@
 """BlueBubbles (iMessage) env -> gateway config bridge (``PlatformEntry.env_overrides``)."""
 
 from gateway.config import Platform
-from gateway.platform_env import EnvCred, home_step, int_or, mention_patterns, strip_slash, truthy_token
+from gateway.platform_env import EnvCred, home_step, int_or, mention_patterns, strip_slash
 from utils import is_truthy_value
 
 ENV_ENABLE_CREDENTIALS = ("BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD")
@@ -15,7 +15,7 @@ ENV_OVERRIDES = (
             ("webhook_port", "BLUEBUBBLES_WEBHOOK_PORT", "", int_or(8645)),
             ("webhook_path", "BLUEBUBBLES_WEBHOOK_PATH", "/bluebubbles-webhook"),
             ("send_read_receipts", "BLUEBUBBLES_SEND_READ_RECEIPTS", "true", is_truthy_value),
-            ("require_mention", "BLUEBUBBLES_REQUIRE_MENTION", "", truthy_token),
+            ("require_mention", "BLUEBUBBLES_REQUIRE_MENTION", "", is_truthy_value),
         ),
         optional=(("mention_patterns", "BLUEBUBBLES_MENTION_PATTERNS", mention_patterns),),
     ),

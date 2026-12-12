@@ -21,12 +21,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger(__name__)
+from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
 
-USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
-# The route the session's last API call ran on (model, provider, base_url): an idle reader's endpoint, which
-# the runtime resolver chose with credentials and env no reader without a turn should repeat.
-CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
+logger = logging.getLogger(__name__)
 
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten

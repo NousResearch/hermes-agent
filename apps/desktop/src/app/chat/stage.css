@@ -57,10 +57,11 @@
 }
 
 /* Figma centres the composer in the stage above a 30px bottom pad. A short
-   pane or a software keyboard needs the ordinary bottom dock instead. */
+   pane, a software keyboard, or a `chat.empty` plugin rendering its own empty
+   screen needs the ordinary bottom dock so the composer never floats on top of it. */
 @container chat-stage (min-height: 34rem) {
   :root[data-shell='portal']
-    [data-chat-landing='true']
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
     top: calc(50% - 0.9375rem);
     bottom: auto;
@@ -69,10 +70,18 @@
   }
 
   :root[data-shell='portal']
-    [data-chat-landing='true']
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
     content: none;
   }
+}
+
+/* When a `chat.empty` plugin owns the empty stage, suppress core's landing
+   greeting above the composer so the two never double-stack. */
+:root[data-shell='portal']
+  [data-chat-landing='true']:has([data-chat-empty-host]:not(:empty))
+  .discovery-landing-greeting {
+  display: none;
 }
 
 /* Profile switch / sync notice over the stage: a flat 6px plate in body type. */
@@ -147,7 +156,7 @@
   font-size: var(--portal-type-ui-size);
 }
 
-:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open']) {
+:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open'], [aria-expanded='true']) {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-primary);
 }

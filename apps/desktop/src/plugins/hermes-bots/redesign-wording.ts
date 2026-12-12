@@ -160,7 +160,7 @@ const en: BotsWording = {
       `The agent is created on ${target} and appears in the roster as a Connections agent. Chat routes to that machine.`,
     shareKeys: 'Share keys & accounts with the main agent',
     shareKeysHint:
-      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead.',
+      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead, unless the copy has its own saved login for that provider.',
     shareKeysOn: target => `Share keys & accounts with the default agent on ${target}`
   },
   group: {

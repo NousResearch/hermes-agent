@@ -562,9 +562,11 @@ class GatewayPlatformReconcileMixin:
     def _primary_platform_wanted(self, platform, platform_config) -> bool:
         """Boot's and the reconcile's one filter: enabled, and under multiplex only with a credential in
         the default profile's own secrets (a secondary may own the token instead)."""
+        from gateway.config import Platform
         from gateway.run import _platform_has_bot_credential
-        if not platform_config.enabled:
-            return False
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        if not platform_config.enabled or (platform is Platform.RELAY and is_pool_unclaimed()):
+            return False  # an unclaimed warm-pool slot has no login to provision the relay with
         return not self._multiplex_on() or _platform_has_bot_credential(platform, platform_config)
 
     def _primary_build_print(self, platform, platform_config) -> BuildPrint:

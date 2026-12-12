@@ -7,6 +7,7 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 ``hermes_cli.web_server_chat`` re-export these names, so ``web_server.<name>`` keeps working.
 """
 
+import hmac
 import os
 import re
 import urllib.parse
@@ -48,6 +49,47 @@ class DashboardAuthRefusal(SystemExit):
         from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
         return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
+def is_provisioned_session_token(candidate: str, state=None) -> bool:
+    """True when *candidate* matches a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` preserved on
+    *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate or state is None:
+        return False
+    provisioned = getattr(state, "provisioned_session_token", None)
+    return bool(provisioned) and hmac.compare_digest(candidate.encode(), provisioned.encode())
+
+
+def matches_loopback_session_token(candidate: str, session_token: str, state=None) -> bool:
+    """True when *candidate* matches *session_token* or a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``
+    preserved on *state* alongside the Webapp's rotatable browser credential."""
+    if not candidate:
+        return False
+    if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+        return True
+    return is_provisioned_session_token(candidate, state)
+
+
+def loopback_browser_token(request, session_token: str, header_name: str) -> Optional[str]:
+    """Return the browser credential *request* presented on the loopback gate, or None when it
+    authenticated with the provisioned ``HERMES_DASHBOARD_SESSION_TOKEN`` (or carried no token).
+
+    Matches ``web_server._has_valid_session_token`` header precedence (dedicated session header
+    before ``Authorization: Bearer``). A presented token that matches neither current credential
+    (such as a stale browser token racing ``browser_credential.rotate()``) is still returned so
+    generation binding fails closed on sign-out."""
+    state = request.app.state
+    session_header = request.headers.get(header_name, "")
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:] if auth.startswith("Bearer ") else ""
+    for candidate in (session_header, bearer):
+        if not candidate:
+            continue
+        if is_provisioned_session_token(candidate, state):
+            return None
+        if session_token and hmac.compare_digest(candidate.encode(), session_token.encode()):
+            return candidate
+    return session_header or bearer or None
 
 
 def _dashboard_public_hosts() -> frozenset[str]:

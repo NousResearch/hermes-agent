@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "Hintergrundprozess"
     last_output: "zuletzt: {detail}"
     starting: "startet"
+    running: "läuft"
     exit_code: "Exit {code}"
     verdict_killed: "beendet (kill)"
     verdict_lost: "verloren"
@@ -2329,6 +2330,17 @@ cli:
     secret_set: "Gesetzt"
     set_up: "{name} einrichten"
     button_connect: "Verbinden"
+    button_install: "Installieren"
+    button_update: "Aktualisieren"
+    button_enable: "Aktivieren"
+    button_disable: "Deaktivieren"
+    button_remove: "Entfernen"
+    button_authorize: "Autorisieren"
+    launch_runs: "Führt aus: {target}"
+    launch_connects_to: "Verbindet mit: {target}"
+    launch_previously: "Vorher: {target}"
+    launch_working_dir: "Arbeitsverzeichnis: {cwd}"
+    launch_env: "Umgebung: {vars}"
     button_cancel: "Abbrechen"
     button_continue: "Weiter"
     press_enter_open: "Drücken Sie Enter, um im Browser zu öffnen"
@@ -3946,6 +3958,13 @@ tips:
     p11: "Geben Sie / ein, um Befehle zu durchsuchen, oder Ctrl+P für die Palette"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% genutzt ({remaining}% verbleibend)"
+    reset: "Zurückgesetzt {time}"
+    shares: "Nutzungsanteil nach Modell:"
+    unavailable: "Nutzung vorübergehend nicht verfügbar"
+
 plan_usage:
   level_free: "Kostenlos"
   basis_line: "1× = Preis von {model}"

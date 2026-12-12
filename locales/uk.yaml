@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "фоновий процес"
     last_output: "останнє: {detail}"
     starting: "запускається"
+    running: "виконується"
     exit_code: "код виходу {code}"
     verdict_killed: "зупинено"
     verdict_lost: "втрачено"
@@ -2329,6 +2330,17 @@ cli:
     secret_set: "Задано"
     set_up: "Налаштувати {name}"
     button_connect: "Підключити"
+    button_install: "Установити"
+    button_update: "Оновити"
+    button_enable: "Увімкнути"
+    button_disable: "Вимкнути"
+    button_remove: "Видалити"
+    button_authorize: "Авторизувати"
+    launch_runs: "Запускає: {target}"
+    launch_connects_to: "Підключається до: {target}"
+    launch_previously: "Раніше: {target}"
+    launch_working_dir: "Робочий каталог: {cwd}"
+    launch_env: "Змінні: {vars}"
     button_cancel: "Скасувати"
     button_continue: "Продовжити"
     press_enter_open: "Натисніть Enter, щоб відкрити в браузері"
@@ -3946,6 +3958,13 @@ tips:
     p11: "Введіть /, щоб переглянути команди, або Ctrl+P для палітри"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: використано {used}% (залишилося {remaining}%)"
+    reset: "Скидання {time}"
+    shares: "Частка використання за моделями:"
+    unavailable: "Дані про використання тимчасово недоступні"
+
 plan_usage:
   level_free: "Безкоштовно"
   basis_line: "1× = ціна {model}"

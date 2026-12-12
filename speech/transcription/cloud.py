@@ -9,6 +9,7 @@ are read lazily from ``speech.transcription.transcriber``.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import tempfile
@@ -24,7 +25,7 @@ from speech.transcription.settings import (
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    normalize_xai_stt_model)
+    normalize_xai_stt_model, stt_provider_label)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -65,20 +66,43 @@ def _with_openai_client(api_key: str, base_url: Optional[str], file_path: str, l
                 close()
     except Exception as exc:
         try:
-            from openai import APIError, APIConnectionError, APITimeoutError
+            # health: allow PLC0415 -- openai is an optional extra; callers gate on _HAS_OPENAI
+            from openai import APIError, APIConnectionError, APIStatusError, APITimeoutError
         except ImportError:  # pragma: no cover — callers gate on _HAS_OPENAI
-            APIError = APIConnectionError = APITimeoutError = ()
+            APIError = APIConnectionError = APIStatusError = APITimeoutError = ()
         if isinstance(exc, PermissionError):
             return _error_result(f"Permission denied: {file_path}")
         if isinstance(exc, STTResponseError):
             # The provider's own message already reads as an error; no "Transcription failed:" prefix.
             return _error_result(str(exc))
+        if isinstance(exc, APIStatusError):
+            # Name the provider that refused, in the client-direct path's shape: the SDK's own text
+            # ("Error code: 401 - {...}") names none, so a Groq key refusal read as an OpenAI one.
+            return _error_result(f"{log_label} STT error (HTTP {exc.status_code}): {_status_error_detail(exc)}")
         for cls, label in ((APIConnectionError, "Connection error"), (APITimeoutError, "Request timeout"),
                            (APIError, "API error")):
             if isinstance(exc, cls):
                 return _error_result(f"{label}: {exc}")
         logger.error("%s transcription failed: %s", log_label, exc, exc_info=True)
         return _error_result(f"Transcription failed: {exc}")
+
+
+def _status_error_detail(exc) -> str:
+    """The provider's own message from an SDK HTTP error body: OpenAI-style ``{"error": {"message"}}``,
+    or a flat ``{"message"}`` / ``{"detail"}`` (Mistral), given as a dict or as JSON text."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        for message in ((error.get("message") if isinstance(error, dict) else error), body.get("message"),
+                        body.get("detail")):
+            if isinstance(message, str) and message:
+                return message
+    return str(getattr(exc, "message", exc))
 
 
 def _cloud_failure(exc: BaseException, file_path: str, label: str, detail: Optional[str] = None) -> dict[str, Any]:
@@ -122,7 +146,7 @@ def _transcribe_groq(
         logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
                      Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, "Groq", _run)
+    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
 
 
 def _transcribe_openai(
@@ -189,7 +213,7 @@ def _transcribe_openai(
         logger.info("Transcribed %s via %s (%s, %d chars)",
                     Path(file_path).name, provider_label, model_name, len(transcript_text))
         return _ok_result(transcript_text, provider_label)
-    return _with_openai_client(api_key, base_url, file_path, provider_label, _run)
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
 
 
 def _transcribe_mistral(
@@ -214,7 +238,11 @@ def _transcribe_mistral(
                     Path(file_path).name, model_name, len(transcript_text))
         return _ok_result(transcript_text, "mistral")
     except Exception as e:
-        return _cloud_failure(e, file_path, "Mistral transcription", type(e).__name__)
+        status = getattr(e, "status_code", None)
+        if isinstance(status, int):
+            # The SDK's HTTP errors carry the provider's own refusal; name it like every other provider.
+            return _error_result(f"{stt_provider_label('mistral')} STT error (HTTP {status}): {_status_error_detail(e)}")
+        return _cloud_failure(e, file_path, f"{stt_provider_label('mistral')} transcription", type(e).__name__)
 
 
 # ---- REST multipart backends (xAI, ElevenLabs) ----------------------------
@@ -229,7 +257,7 @@ def _rest_provider(
     file_path: str, provider: str, label: str, post: Callable[[], Any], extract_detail,
     extract_text, log: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
     """Shared multipart REST flow: ``post()`` -> ``log(text, body)`` -> ok envelope. Non-200 ->
-    ``"<label> API error (HTTP n): detail"`` (JSON detail via *extract_detail*, else the first 300
+    ``"<label> STT error (HTTP n): detail"`` (JSON detail via *extract_detail*, else the first 300
     body chars); empty text -> the ``no_speech`` envelope (silence is non-fatal); exceptions ->
     ``_cloud_failure``."""
     try:
@@ -239,7 +267,7 @@ def _rest_provider(
                 detail = extract_detail(response.json()) or response.text[:300]
             except Exception:
                 detail = response.text[:300]
-            return _error_result(f"{label} API error (HTTP {response.status_code}): {detail}")
+            return _error_result(f"{label} STT error (HTTP {response.status_code}): {detail}")
         body = response.json()
         transcript_text = extract_text(body)
         if not transcript_text:
@@ -320,7 +348,7 @@ def _transcribe_xai(
         logger.info("Transcribed %s via xAI Grok STT (lang=%s, %.1fs audio, %d chars)", Path(file_path).name,
                     result.get("language", language), result.get("duration", 0), len(transcript_text))
 
-    return _rest_provider(file_path, "xai", "xAI STT", _post, lambda body: body.get("error", {}).get("message", ""),
+    return _rest_provider(file_path, "xai", stt_provider_label("xai"), _post, lambda body: body.get("error", {}).get("message", ""),
                           lambda body: body.get("text", "").strip(), _log)
 
 
@@ -362,7 +390,7 @@ def _transcribe_elevenlabs(
         logger.info("Transcribed %s via ElevenLabs Scribe (%s, %d chars)",
                     Path(file_path).name, model_name, len(transcript_text))
 
-    return _rest_provider(file_path, "elevenlabs", "ElevenLabs STT", _post, _elevenlabs_error_detail,
+    return _rest_provider(file_path, "elevenlabs", stt_provider_label("elevenlabs"), _post, _elevenlabs_error_detail,
                           _extract_transcript_text, _log)
 
 
@@ -456,6 +484,15 @@ def _resolve_openai_audio_client_config() -> tuple[str, str]:
             message += ". " + nous_tool_gateway_unavailable_message("managed OpenAI audio for transcription")
         raise ValueError(message)
     return managed
+
+
+def unset_openai_audio_route(openai_cfg: dict) -> str:
+    """Which credential an UNSET ``stt.provider`` that resolved to ``openai`` bills: ``"openai"`` (the
+    user's direct key, the ladder's first rung in :func:`_resolve_openai_audio_client_config`) or
+    ``"nous"`` (the managed gateway it falls back to). Passive: reads credentials only."""
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER  # health: allow PLC0415 -- call-time, as the resolver's own
+    direct = _direct_openai_credentials(openai_cfg.get("api_key", ""), openai_cfg.get("base_url", ""))
+    return "openai" if direct is not None else NOUS_MANAGED_PROVIDER
 
 
 def _extract_transcript_text(transcription: Any) -> str:

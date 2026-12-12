@@ -19,10 +19,11 @@ from pathlib import Path
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
+    UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     harden_git_argv,
     noninteractive_git_env,
-    noninteractive_repo_git_env,
+    workspace_git,
 )
 
 _GIT_TIMEOUT = 30
@@ -54,8 +55,8 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
         return None
 
 
-def _git_in(cwd: str, args: list[str], timeout: int, env: dict) -> tuple[int, str, str]:
-    proc = _run(["git", *harden_git_argv(args)], cwd, timeout, env)
+def _git_in(cwd: str, args: list[str], timeout: int, env: dict, git: str = "git") -> tuple[int, str, str]:
+    proc = _run([git, *harden_git_argv(args)], cwd, timeout, env)
     if proc is None:
         return 1, "", "git invocation failed"
     return proc.returncode, proc.stdout, proc.stderr
@@ -69,10 +70,10 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
     in ``.gitattributes`` on a stat-dirty file, and those commands are emptied. When the filters
     cannot be discovered git is not spawned and the result is ``(1, "", FILTER_DISCOVERY_FAILED)``.
     """
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return 1, "", FILTER_DISCOVERY_FAILED
-    return _git_in(cwd, args, timeout, env)
+    return _git_in(cwd, args, timeout, guarded[1], guarded[0])
 
 
 def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
@@ -171,6 +172,13 @@ def _untracked_insertions(cwd: str, rel: str) -> int:
         return lines + 1 if data and not data.endswith(b"\n") else lines
     except OSError:
         return 0
+
+
+def _revision_arg(ref: str) -> str:
+    """A caller-supplied revision; one starting with ``-`` would be read as a git option."""
+    if ref.startswith("-"):
+        raise RuntimeError(f"Invalid revision: {ref}")
+    return ref
 
 
 def _branch_base(cwd: str) -> str | None:
@@ -291,10 +299,10 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
         base = _branch_base(cwd) if scope == "branch" else base_ref
         if not base:
             return {"files": [], "base": None}
-        rng = f"{base}...HEAD" if scope == "branch" else base
+        rng = f"{base}...HEAD" if scope == "branch" else _revision_arg(base)
         files = [
             {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
-            for path, (a, r) in _numstat(cwd, [rng]).items()
+            for path, (a, r) in _numstat(cwd, ["--end-of-options", rng, "--"]).items()
         ]
         if scope == "lastTurn":
             seen = {f["path"] for f in files}
@@ -329,14 +337,14 @@ def _all_add_diff(cwd: str, file_path: str) -> str:
 def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
     """Literal Git pathspecs still expand directories, including deleted ones."""
     literal = f":(literal){file_path}"
-    names = _git_out(cwd, ["diff", *args, "--no-renames", "--name-only", "-z", "--", literal])
+    names = _git_out(cwd, ["diff", "--no-renames", "--name-only", "-z", *args, "--", literal])
     if not names:
         return ""
     root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
     target = (Path(cwd) / file_path).resolve()
     if any((root / name).resolve() != target for name in names.split("\0") if name):
         raise RuntimeError("Expected a single file, not a directory")
-    return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
+    return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
 
 
 def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
@@ -344,9 +352,9 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return ""
     if scope == "branch":
         base = _branch_base(cwd)
-        return _single_file_diff(cwd, [f"{base}...HEAD"], file_path) if base else ""
+        return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
-        return _single_file_diff(cwd, [base_ref], file_path) if base_ref else ""
+        return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)
@@ -394,7 +402,7 @@ def repo_root(cwd: str) -> str | None:
 
 
 def review_rev_parse(cwd: str, ref: str | None) -> str | None:
-    return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
+    return _git_line(cwd, ["rev-parse", "--verify", "--end-of-options", _revision_arg(ref or "HEAD")]) or None
 
 
 def _has_staged(raw: str) -> bool:
@@ -669,7 +677,13 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", remote, tracking_refspec(remote, branch)])[0] == 0
+    # Not the plain _git_write env: the ref update runs the repository's configured hooks, so this
+    # follow-on fetch takes the discovered pins and is skipped (best effort) when discovery fails.
+    guarded = workspace_git(root)
+    if guarded is None:
+        return False
+    args = ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, tracking_refspec(remote, branch)]
+    return _git_in(root, args, _GIT_TIMEOUT, guarded[1], guarded[0])[0] == 0
 
 
 def _slugify(name: str) -> str:
@@ -770,9 +784,11 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
 
 
 def worktree_add(cwd: str, options: dict) -> dict:
+    options = options or {}
+    if not options.get("existingBranch") and options.get("base"):
+        _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
     _ensure_repo(cwd)
     root = _main_root(cwd)
-    options = options or {}
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"])
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
@@ -798,7 +814,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
             # Branching off a remote-tracking ref auto-wires upstream tracking; the user wants
             # a standalone local branch (Electron-op parity).
             args.append("--no-track")
-        args.append(base)
+        args += ["--end-of-options", base]
     code, _, err = _git_write(root, args)
     if code != 0:
         if "already exists" not in (err or "").lower():

@@ -182,11 +182,16 @@ def check_auth(quiet: bool = False):
     if creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
-            write_private_json(
-                TOKEN_PATH,
-                _normalize_authorized_user_payload(json.loads(creds.to_json())),
-            )
-            missing_scopes = _missing_scopes_from_payload(_load_token_payload(TOKEN_PATH))
+            refreshed_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
+            try:
+                write_private_json(TOKEN_PATH, refreshed_payload)
+            except OSError as exc:
+                print(
+                    f"WARNING: Could not persist refreshed Google token to {TOKEN_PATH} ({exc}); "
+                    "continuing with in-memory credentials.",
+                    file=sys.stderr,
+                )
+            missing_scopes = _missing_scopes_from_payload(refreshed_payload)
             if missing_scopes:
                 print(f"AUTHENTICATED (partial): Token refreshed but missing {len(missing_scopes)} scopes:")
                 for s in missing_scopes:

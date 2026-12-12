@@ -255,10 +255,15 @@ def get_credentials():
     creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), _stored_token_scopes())
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        write_private_json(
-            TOKEN_PATH,
-            _normalize_authorized_user_payload(json.loads(creds.to_json())),
-        )
+        refreshed_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
+        try:
+            write_private_json(TOKEN_PATH, refreshed_payload)
+        except OSError as exc:
+            print(
+                f"WARNING: Could not persist refreshed Google token to {TOKEN_PATH} ({exc}); "
+                "continuing with in-memory credentials.",
+                file=sys.stderr,
+            )
     if not creds.valid:
         print("Token is invalid. Re-run setup.", file=sys.stderr)
         sys.exit(1)

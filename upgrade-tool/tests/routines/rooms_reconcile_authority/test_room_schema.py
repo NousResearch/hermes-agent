@@ -71,3 +71,23 @@ def test_failed_remote_run_select_rolls_back_base_declarations(db):
     ]
     assert db.execute("SELECT * FROM hosted_room_remote_runs").fetchall() == [("as-written",)]
     ctx.owe.assert_called_once()
+
+
+@pytest.mark.parametrize(("target", "variant_index", "where"), [
+    ("0.21.1", 0, False), ("0.21.2", 1, False), ("0.21.3", 1, False), ("0.21.4", 1, True),
+])
+def test_first_add_byte_backfill_uses_tagged_where_clause(db, target, variant_index, where):
+    db.execute("""CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT,
+        next_seq INTEGER, revision INTEGER, created_at REAL, updated_at REAL, disbanded_at REAL)""")
+    trace = []
+    db.set_trace_callback(trace.append)
+    state = PassState(
+        target, Mock(spec=HomeView), "state.db", Memory(), Mock(spec=StepContext), Machine.current()
+    )
+    action = VARIANTS[variant_index].run
+    assert action is not None
+    with transaction(db):
+        action(db, state)
+    updates = [sql for sql in trace if sql.lstrip().startswith("UPDATE hosted_rooms")]
+    assert len(updates) == 1
+    assert updates[0].endswith("WHERE 1" if where else "), 0)")

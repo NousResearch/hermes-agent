@@ -1,7 +1,9 @@
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
 from dataclasses import replace
+from stat import S_IMODE
 from unittest.mock import Mock
 
 import pytest
@@ -11,13 +13,15 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import run
-from hermes_upgrade.passes import plan, registry
+from hermes_upgrade.passes import plan, registry, room_open
 from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.room_open import BINDING, VARIANTS
 
 
-def execute(root, target, machine=None):
+def execute(root, target, machine=None, *, dashboard=False):
+    if dashboard:
+        (root / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
     previous = RELEASES[RELEASES.index(target) - 1]
     installation = discover(root)
     if machine is None:
@@ -69,7 +73,7 @@ def test_bad_legacy_child_rolls_back_copy_but_keeps_schema(tmp_path):
           payload_json TEXT, created_at REAL);
         INSERT INTO hosted_room_events VALUES('missing-parent',1,'i','room.created','{}',1);
     """)
-    _, result = execute(tmp_path, "0.21.4")
+    _, result = execute(tmp_path, "0.21.4", dashboard=True)
     path = tmp_path / "shared-state.db"
     assert query(path, "SELECT room_id FROM hosted_rooms") == []
     assert query(path, "SELECT name FROM sqlite_master WHERE name='hosted_room_legacy_imports'") == []
@@ -77,6 +81,7 @@ def test_bad_legacy_child_rolls_back_copy_but_keeps_schema(tmp_path):
 
 
 def test_import_keeps_destination_first_and_copies_children_not_leases(tmp_path):
+    (tmp_path / "gateway_state.json").write_text("{}", encoding="utf-8")
     execute(tmp_path, "0.21.3")
     path = tmp_path / "shared-state.db"
     create(path, """
@@ -112,14 +117,14 @@ def test_only_truly_absent_source_gets_zero_receipt(tmp_path, bad_source):
         source.write_bytes(b"not a SQLite store")
     else:
         (tmp_path / "state.db-wal").write_bytes(b"unreadable family without the main file")
-    _, result = execute(tmp_path, "0.21.4")
+    _, result = execute(tmp_path, "0.21.4", dashboard=True)
     assert any("G11" in item.message for item in result.owed)
     path = tmp_path / "shared-state.db"
     assert query(path, "SELECT name FROM sqlite_master WHERE name='hosted_room_legacy_imports'") == []
 
 
 def test_absent_source_gets_zero_receipt(tmp_path):
-    _, result = execute(tmp_path, "0.21.4")
+    _, result = execute(tmp_path, "0.21.4", dashboard=True)
     assert not result.owed
     assert query(tmp_path / "shared-state.db", "SELECT source,rooms FROM hosted_room_legacy_imports") == [
         ("state.db", 0),
@@ -128,13 +133,14 @@ def test_absent_source_gets_zero_receipt(tmp_path):
 
 
 def test_default_relay_leaves_absent_shared_store_absent(tmp_path):
+    (tmp_path / "state.db").touch()
     execute(tmp_path, "1.0.2")
     assert not (tmp_path / "shared-state.db").exists()
     assert query(tmp_path / "state.db", "SELECT room_id FROM hosted_rooms") == []
 
 
 def test_later_shared_member_does_not_veto_canonical_siblings(tmp_path):
-    execute(tmp_path, "0.23.1")
+    execute(tmp_path, "0.23.1", dashboard=True)
     shared = tmp_path / "shared-state.db"
     create(shared, "DROP INDEX idx_hosted_room_events_cursor;")
     profile = tmp_path / "profiles" / "named"
@@ -165,7 +171,7 @@ def test_forward_import_reads_uncheckpointed_legacy_wal(tmp_path):
         shutil.copyfile(tmp_path / "legacy.db-wal", root / "state.db-wal")
     source = (root / "state.db", root / "state.db-wal")
     before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in source]
-    _, result = execute(root, "0.21.4")
+    _, result = execute(root, "0.21.4", dashboard=True)
     assert not result.owed
     assert query(root / "shared-state.db", "SELECT name FROM hosted_rooms") == [("wal",)]
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in source] == before
@@ -183,8 +189,9 @@ def test_forward_import_reads_uncheckpointed_legacy_wal(tmp_path):
     ("0.23.2", "xfs", (3, 54, 1), "delete", "delete"),
 ])
 def test_shared_journal_mode_uses_target_gates(tmp_path, target, mount, version, setting, mode):
-    if setting:
-        (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {setting}\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(
+        f"dashboard:\n  sessions: legacy\ndatabase:\n  journal_mode: {setting or 'null'}\n", encoding="utf-8"
+    )
     machine = replace(Machine.current(), sqlite_version=version, family="linux", mount_type=lambda _: mount)
     _, result = execute(tmp_path, target, machine)
     assert not result.owed
@@ -192,6 +199,7 @@ def test_shared_journal_mode_uses_target_gates(tmp_path, target, mount, version,
 
 
 def test_unreadable_raw_journal_setting_keeps_historical_network_default(tmp_path):
+    (tmp_path / "shared-state.db").touch()
     (tmp_path / "config.yaml").write_text("database: [", encoding="utf-8")
     machine = replace(
         Machine.current(), sqlite_version=(3, 54, 1), family="linux", mount_type=lambda _: "nfs"
@@ -199,3 +207,125 @@ def test_unreadable_raw_journal_setting_keeps_historical_network_default(tmp_pat
     _, result = execute(tmp_path, "0.23.2", machine)
     assert not result.owed
     assert query(tmp_path / "shared-state.db", "PRAGMA journal_mode") == [("wal",)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize("target", ["0.21.2", "0.21.4", "1.0.2"])
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_created_store_uses_umask_but_existing_store_keeps_mode(tmp_path, target, umask):
+    (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
+    machine = replace(Machine.current(), umask=umask)
+    _, result = execute(tmp_path, target, machine)
+    assert not result.owed
+    db = tmp_path / "shared-state.db"
+    assert S_IMODE(db.stat().st_mode) == 0o666 & ~umask
+    db.chmod(0o640)
+    create(db, "DROP INDEX idx_hosted_room_events_cursor;")
+    _, result = execute(tmp_path, target, machine)
+    assert not result.owed
+    assert S_IMODE(db.stat().st_mode) == 0o640
+
+
+def test_parked_profile_and_absent_holder_are_not_opened(tmp_path):
+    parked = tmp_path / "profiles" / "parked"
+    parked.mkdir(parents=True)
+    (parked / "gateway.parked").touch()
+    db = parked / "state.db"
+    create(db, "CREATE TABLE unrelated(note);")
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    _, result = execute(tmp_path, "0.23.1")
+    assert not result.owed
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+    assert not (tmp_path / "state.db").exists()
+    assert not (tmp_path / "shared-state.db").exists()
+
+
+def test_journal_only_open_does_not_repeat_schema_or_receipt(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
+    execute(tmp_path, "0.23.2")
+    db = tmp_path / "shared-state.db"
+    receipt_sql = "SELECT * FROM hosted_room_legacy_imports"
+    before = query(db, receipt_sql)
+    assert query(db, "PRAGMA journal_mode") == [("delete",)]
+    config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: wal}\n", encoding="utf-8")
+    _, result = execute(tmp_path, "0.23.2")
+    assert not result.owed
+    assert query(db, "PRAGMA journal_mode") == [("wal",)]
+    assert query(db, receipt_sql) == before
+    config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
+    reporter, result = execute(tmp_path, "0.23.2")
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [True]
+    assert query(db, "PRAGMA journal_mode") == [("wal",)]
+
+
+def test_rollback_destroyed_import_savepoint_stops_only_shared_member(tmp_path):
+    execute(tmp_path, "0.21.3", dashboard=True)
+    shared = tmp_path / "shared-state.db"
+    create(shared, """
+      CREATE TRIGGER cancel_copy BEFORE INSERT ON hosted_rooms BEGIN
+        SELECT RAISE(ROLLBACK, 'cancel the outer transaction');
+      END;
+    """)
+    create(tmp_path / "state.db", """
+      CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT,
+                                created_at REAL, updated_at REAL);
+      INSERT INTO hosted_rooms VALUES('a','source','[]',1,1);
+    """)
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    before = shared.read_bytes()
+    _, result = execute(tmp_path, "0.22.1")
+    assert any("G11" in item.message and "restore" in item.message for item in result.owed)
+    assert shared.read_bytes() == before
+    assert query(profile / "state.db", "SELECT room_id FROM hosted_rooms") == []
+
+
+def test_shared_and_profile_open_with_their_own_active_config(tmp_path):
+    root_cfg = tmp_path / "config.yaml"
+    root_cfg.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("database: {journal_mode: wal}\n", encoding="utf-8")
+    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    _, result = execute(tmp_path, "0.22.1")
+    assert not result.owed
+    assert query(tmp_path / "shared-state.db", "PRAGMA journal_mode") == [("delete",)]
+    assert query(profile / "state.db", "PRAGMA journal_mode") == [("wal",)]
+
+
+def test_a_ready_shared_read_only_path_does_not_change_journal(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
+    execute(tmp_path, "0.22.1")
+    config.unlink()
+    db = tmp_path / "shared-state.db"
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    reporter, result = execute(tmp_path, "0.22.1")
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [True]
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+
+
+def test_failed_write_opener_does_not_stop_canonical_sibling(tmp_path, monkeypatch):
+    shared = tmp_path / "shared-state.db"
+    create(shared, "CREATE TABLE unrelated(note)")
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    before = shared.read_bytes()
+    actual = room_open.apply_journal
+
+    def reject_shared(conn, machine, action):
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+        if "shared-state.db" in path:
+            raise sqlite3.OperationalError("injected journal failure")
+        actual(conn, machine, action)
+
+    monkeypatch.setattr(room_open, "apply_journal", reject_shared)
+    _, result = execute(tmp_path, "0.22.1")
+    assert any("room-open" in item.message for item in result.owed)
+    assert shared.read_bytes() == before
+    assert query(profile / "state.db", "SELECT room_id FROM hosted_rooms") == []

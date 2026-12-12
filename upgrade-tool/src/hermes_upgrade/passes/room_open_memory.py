@@ -9,7 +9,6 @@ import yaml
 from ruamel.yaml.error import YAMLError
 
 from hermes_upgrade.engine.api import HomeView, UpgradeError
-from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.lib.writers import config, since
 from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.machine import Machine
@@ -23,6 +22,7 @@ IMPORT_TABLE = "hosted_room_legacy_imports"
 class Memory:
     import_pending: bool = False
     unreadable: bool = False
+    journal_pending: bool = False
 
 
 type State = PassState[Memory]
@@ -68,52 +68,119 @@ def _wal_reset_fixed(version: tuple[int, ...]) -> bool:
 # Copied from hermes-agent v0.23.1 hermes_state_wal.py:157-184,301-340 and
 # v0.23.2 hermes_state_wal.py:199-231; changes: use installation mount and overlay config;
 # omit transient lock guards, diagnostics and nonpersistent companion PRAGMAs.
-def wal_allowed(home: HomeView, key: str, target: str, machine: Machine) -> bool:
+def journal_action(home: HomeView, key: str, config_home: HomeView, target: str, machine: Machine) -> str:
     try:
-        database = read_config(home, target).get("database")
+        database = read_config(config_home, target).get("database")
     except (OSError, ValueError, YAMLError, yaml.YAMLError):
         # Raw config failure counts as explicitly configured in the network-FS gate.
         database = {"journal_mode": "wal"}
     explicit = database.get("journal_mode") if isinstance(database, dict) else None
-    if (isinstance(explicit, str) and explicit.strip().lower() == "delete") or not _wal_reset_fixed(
-        machine.sqlite_version
-    ):
-        return False
+    if isinstance(explicit, str) and explicit.strip().lower() == "delete":
+        return "delete"
+    if not _wal_reset_fixed(machine.sqlite_version):
+        return "inherit"
     if machine.family != "linux" or not since(target, "0.21.3"):
-        return True
+        return "wal"
     mount = machine.mount_type(home.location(key))
     if mount in {"virtiofs", "fuse.virtiofs", "9p", "9p2000", "9p2000.l", "9p2000.u"}:
-        return False
-    return not (
+        return "cross-vm"
+    if (
         since(target, "0.23.2") and not isinstance(explicit, str)
         and mount in {"nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "sshfs", "fuse.sshfs"}
-    )
+    ):
+        return "inherit"
+    return "wal"
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_wal.py:29,355-415; changes: the staged
-# image has no live opener, so omit backoff sleeps and log-only branches.
-def enable_wal(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+# Copied from hermes-agent v2026.8.31 gateway/hosted_rooms.py:49,1122-1135 and
+# v1.0.2 hermes_cli/sqlite_util.py:49-57; changes: inject waits.
+def apply_journal(db: sqlite3.Connection, machine: Machine, action: str) -> None:
+    if action == "inherit":
         return
-    for attempt in range(3):
+    for attempt in range(8):
         try:
-            db.execute("PRAGMA journal_mode=WAL").fetchone()
-            return  # Silent refusal already leaves the current mode in place.
-        except sqlite3.OperationalError as exc:
-            error = str(exc).lower()
-            if "disk i/o error" in error and attempt < 2:
-                continue
-            incompatible = ("disk i/o error", "locking protocol", "not authorized")
-            if not any(marker in error for marker in incompatible):
-                raise
-            if attempt and "disk i/o error" not in error:
-                raise
-            if db.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
-                raise
-            # Both mode pragmas failed; the connection keeps its current mode.
-            with suppress(sqlite3.OperationalError):
-                db.execute("PRAGMA journal_mode=DELETE").fetchone()
+            mode = _probe_mode(db, machine)
+            if mode == "wal":
+                return
+            if action == "delete" and mode is None:
+                raise sqlite3.OperationalError("could not verify journal mode before configured DELETE")
+            if action == "wal":
+                if mode is not None:
+                    _enable_wal(db, machine)
+            elif mode is not None:
+                actual = _set_delete(db)
+                if action == "delete" and actual != "delete":
+                    raise sqlite3.OperationalError("SQLite refused configured journal_mode=DELETE")
             return
+        except sqlite3.OperationalError as exc:
+            if str(exc).lower() != "database is locked" or attempt == 7:
+                raise
+            machine.pause(0.01 * (2**attempt))
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:62-83; changes: inject waits.
+def _probe_mode(db: sqlite3.Connection, machine: Machine) -> str | None:
+    for _ in range(4):
+        try:
+            row = db.execute("PRAGMA journal_mode").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "disk i/o error" not in str(exc).lower():
+                return None
+            machine.pause(0.05)
+            continue
+        mode = row[0] if row else None
+        if isinstance(mode, bytes):
+            try:
+                mode = mode.decode("ascii")
+            except UnicodeDecodeError:
+                return None
+        return str(mode).strip().lower() if mode is not None else None
+    return None
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:419-437; changes: DELETE-only caller.
+def _set_delete(db: sqlite3.Connection) -> str:
+    try:
+        row = db.execute("PRAGMA busy_timeout").fetchone()
+        timeout = int(row[0]) if row and row[0] is not None else 0
+    except (sqlite3.OperationalError, TypeError, ValueError):
+        timeout = 0
+    db.execute("PRAGMA busy_timeout=0")
+    try:
+        row = db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        return str(row[0]).strip().lower() if row and row[0] is not None else ""
+    finally:
+        with suppress(sqlite3.OperationalError):
+            db.execute(f"PRAGMA busy_timeout={timeout}")
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:29,355-415; changes: inject waits;
+# omit diagnostics and connection-local companions.
+def _enable_wal(db: sqlite3.Connection, machine: Machine) -> None:
+    try:
+        db.execute("PRAGMA journal_mode=WAL").fetchone()
+        return  # Silent refusal already leaves the current mode in place.
+    except sqlite3.OperationalError as exc:
+        error = str(exc).lower()
+        if not any(marker in error for marker in ("disk i/o error", "locking protocol", "not authorized")):
+            raise
+        if "disk i/o error" in error:
+            for _ in range(2):
+                machine.pause(0.05)
+                try:
+                    row = db.execute("PRAGMA journal_mode=WAL").fetchone()
+                except sqlite3.OperationalError as retry:
+                    if "disk i/o error" not in str(retry).lower():
+                        raise
+                    continue
+                if row and row[0] == "wal":
+                    return
+                break
+        if _probe_mode(db, machine) in {"wal", None}:
+            raise
+        # Both mode pragmas failed; the connection keeps its current mode.
+        with suppress(sqlite3.OperationalError):
+            _set_delete(db)
 
 
 # Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/_hosted_rooms_schema.py:25-126;
@@ -305,7 +372,7 @@ def _migrate_remote_run_schema(conn: sqlite3.Connection) -> None:
 
 # Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/_hosted_rooms_schema.py:203-213;
 # changes: render early backfill without WHERE 1 (v2026.8.31:gateway/hosted_rooms.py:574-587).
-def _migrate_legacy_columns(conn: sqlite3.Connection, *, early: bool) -> None:
+def _migrate_legacy_columns(conn: sqlite3.Connection, *, backfill_where: bool) -> None:
     """Add columns draft schemas lacked; backfill event_bytes when first introduced."""
     columns: dict[str, tuple[str, ...]] = {}
     for table, column, declaration, default in _LEGACY_COLUMNS:
@@ -315,15 +382,8 @@ def _migrate_legacy_columns(conn: sqlite3.Connection, *, early: bool) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
                          + (f" DEFAULT {default}" if default is not None else ""))
     if "event_bytes" not in columns["hosted_rooms"]:
-        conn.execute(_EVENT_BYTES_BACKFILL.removesuffix(" WHERE {where}") if early
-                     else _EVENT_BYTES_BACKFILL.format(where="1"))
-
-
-# Copied from hermes-agent v1.0.2 persistence/sqlite/gateway/_hosted_rooms_schema.py:141-143;
-# changes: none.
-_RETIRE_FROM_ROOMS = (
-    "INSERT OR IGNORE INTO hosted_room_retired_ids (room_id, retired_at)"
-    " SELECT room_id, disbanded_at FROM hosted_rooms WHERE {where}")
+        conn.execute(_EVENT_BYTES_BACKFILL.format(where="1") if backfill_where
+                     else _EVENT_BYTES_BACKFILL.removesuffix(" WHERE {where}"))
 
 
 # Copied from hermes-agent v2026.8.31 gateway/hosted_rooms.py:53-131,195-202,606-653,
@@ -346,14 +406,16 @@ def schema_current(db: sqlite3.Connection, *, kind_index: bool, owed_revokes: bo
 # Copied from hermes-agent v2026.8.31 gateway/hosted_rooms.py:440-603,
 # v2026.9.21 gateway/hosted_rooms.py:373-384 and v0.23.1 gateway/hosted_rooms.py:407-420;
 # changes: use shared statement constants, preserve the first era's index SQL and parameterize additions.
-def initialize(db: sqlite3.Connection, *, early: bool, kind_index: bool, owed_revokes: bool) -> None:
+def initialize(
+    db: sqlite3.Connection, *, early_index: bool, backfill_where: bool, kind_index: bool, owed_revokes: bool
+) -> None:
     for statement in _SCHEMA_DDL if owed_revokes else _SCHEMA_DDL[:-1]:
         db.execute(statement)
-    _migrate_legacy_columns(db, early=early)
+    _migrate_legacy_columns(db, backfill_where=backfill_where)
     db.execute(_RETIRE_FROM_ROOMS.format(where="disbanded_at IS NOT NULL"))
     _migrate_remote_run_schema(db)
     cursor = "CREATE INDEX IF NOT EXISTS idx_hosted_room_events_cursor"
-    db.execute(cursor + ("\n           " if early else " ") + "ON hosted_room_events(room_id, seq)")
+    db.execute(cursor + ("\n           " if early_index else " ") + "ON hosted_room_events(room_id, seq)")
     if kind_index:
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_hosted_room_events_kind ON hosted_room_events(room_id, kind, seq)"
@@ -362,16 +424,22 @@ def initialize(db: sqlite3.Connection, *, early: bool, kind_index: bool, owed_re
         raise sqlite3.DatabaseError("hosted room schema migration did not complete")
 
 
+def open_pending(state: State) -> bool:
+    return state.extra.unreadable or state.extra.import_pending or state.extra.journal_pending
+
+
 # Original: the release raises out of this open; roll back the bound atomic group and report damage.
 def prepare(
-    db: sqlite3.Connection, state: State, *, kind_index: bool = False, owed_revokes: bool = False
+    db: sqlite3.Connection, state: State, *, kind_index: bool = False, owed_revokes: bool = False,
+    early_index: bool = False, backfill_where: bool = True,
 ) -> None:
     if state.extra.unreadable:
         state.stop("room-open", "Cannot read hosted-room placement schema.")
     try:
         current = schema_current(db, kind_index=kind_index, owed_revokes=owed_revokes)
         if state.extra.import_pending or not current:
-            initialize(db, early=state.target == "0.21.0", kind_index=kind_index, owed_revokes=owed_revokes)
+            initialize(db, early_index=early_index, backfill_where=backfill_where,
+                       kind_index=kind_index, owed_revokes=owed_revokes)
     except sqlite3.Error:
         state.stop("room-open", "Hosted-room schema initialization failed; original data retained.")
 
@@ -437,14 +505,14 @@ def import_rooms(db: sqlite3.Connection, state: State, *, skip_claims: bool) -> 
     if not state.extra.import_pending:
         return
     try:
-        with sqlitex.savepoint(db):
+        db.execute("SAVEPOINT legacy_import")
+        try:
             copied = _read_legacy(db, state.home, skip_claims=skip_claims)
-    except (OSError, sqlite3.Error, UpgradeError):
-        state.hold("G11", "The pre-isolation room source could not be imported; no receipt was recorded.")
-        return
-    # The release catches failures from the copy, not receipt publication. The enclosing
-    # schema transaction rolls back both on a receipt failure.
-    try:
+        except (OSError, sqlite3.Error, UpgradeError):
+            db.execute("ROLLBACK TO legacy_import")
+            db.execute("RELEASE legacy_import")
+            state.hold("G11", "The pre-isolation room source could not be imported; no receipt was recorded.")
+            return
         db.execute(
             f"CREATE TABLE IF NOT EXISTS {IMPORT_TABLE} "
             "(source TEXT PRIMARY KEY, imported_at REAL NOT NULL, rooms INTEGER NOT NULL)"
@@ -453,8 +521,9 @@ def import_rooms(db: sqlite3.Connection, state: State, *, skip_claims: bool) -> 
             f"INSERT OR IGNORE INTO {IMPORT_TABLE} (source, imported_at, rooms) VALUES (?, ?, ?)",
             (STATE_DB, state.machine.now().timestamp(), copied),
         )
+        db.execute("RELEASE legacy_import")
     except sqlite3.Error:
-        state.stop("G11", "The pre-isolation room import receipt could not be recorded.")
+        state.stop("G11", "The pre-isolation room import could not restore its copy or record its receipt.")
 
 
 # Original: a zero-row receipt requires established absence, not an inaccessible database family.

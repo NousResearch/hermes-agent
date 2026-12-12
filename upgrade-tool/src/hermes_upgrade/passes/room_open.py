@@ -8,8 +8,8 @@ import yaml
 from ruamel.yaml.error import YAMLError
 
 from hermes_upgrade import git_tag
-from hermes_upgrade.engine.api import StepContext, UpgradeError
-from hermes_upgrade.lib.writers import direct_mode, since
+from hermes_upgrade.engine.api import HomeView, StepContext, UpgradeError
+from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
@@ -17,10 +17,10 @@ from hermes_upgrade.passes.room_open_memory import (
     SHARED_DB,
     STATE_DB,
     Memory,
-    enable_wal,
+    apply_journal,
+    journal_action,
     needs_import,
     read_config,
-    wal_allowed,
 )
 from hermes_upgrade.routines import rooms_import_pre_isolation, rooms_reconcile_authority
 
@@ -29,18 +29,23 @@ VARIANTS = (*rooms_reconcile_authority.VARIANTS, *rooms_import_pre_isolation.VAR
 
 def _members(ctx: StepContext) -> Iterator[Member]:
     # v2026.8.31:gateway/hosted_rooms.py:269-275; v2026.9.11:gateway/hosted_rooms.py:398-413.
+    root = ctx.root
+    served = root.is_file("gateway_state.json")
     if not since(ctx.target, "0.21.2"):
-        yield Member(ctx.root, STATE_DB)
+        if root.store_exists(STATE_DB) and (served or _standalone_configured(root, ctx.target)):
+            yield Member(root, STATE_DB)
         return
-    shared_open = _standalone_open(ctx)
+    shared_open = _standalone_configured(root, ctx.target) or (
+        not since(ctx.target, "0.22.1") and served
+    ) or root.info(SHARED_DB, follow_symlinks=False) is not None
     if shared_open:
-        yield Member(ctx.root, SHARED_DB)
+        yield Member(root, SHARED_DB)
     # v0.22.1:gateway/session_hosted_service.py:15-19,245-263;
     # v1.0.2:gateway/session_hosted_service.py:53-58 and tui_gateway/hosted_room_service.py:184-195.
     if since(ctx.target, "0.22.1"):
         seen = {ctx.root.location(SHARED_DB)} if shared_open else set()
         for home in ctx.homes:
-            if home.id in ctx.held:
+            if home.id in ctx.held or not _canonical_eligible(home, ctx.target):
                 continue
             location = home.location(STATE_DB)
             if location not in seen:
@@ -48,17 +53,33 @@ def _members(ctx: StepContext) -> Iterator[Member]:
                 yield Member(home, STATE_DB)
 
 
-def _standalone_open(ctx: StepContext) -> bool:
-    # Existing shared store is opened for canonical handoff, even on relayed dashboards.
-    # v1.0.2:gateway/hosted_rooms_gateway_import.py:103-110; web_server_app.py:96-106.
-    if not since(ctx.target, "1.0.0") or ctx.root.info(SHARED_DB, follow_symlinks=False) is not None:
+def _canonical_eligible(home: HomeView, target: str) -> bool:
+    if not home.store_exists(STATE_DB):
+        return False  # state-open already ran; the holder owns creation.
+    if home.id == "root":
         return True
+    if home.info("gateway.parked") is not None:
+        return False
     try:
-        dashboard = read_config(ctx.root, ctx.target).get("dashboard")
+        gateway = read_config(home, target).get("gateway")
+    except (OSError, ValueError, YAMLError, yaml.YAMLError):
+        return True  # v1.0.2:hermes_cli/profiles.py:1029-1068.
+    value = gateway.get("standalone") if isinstance(gateway, dict) else None
+    if isinstance(value, str):
+        return value.strip().lower() not in {"true", "yes", "on", "1"}
+    return not bool(value)
+
+
+def _standalone_configured(home: HomeView, target: str) -> bool:
+    # The driver's native gateway does not also start the dashboard. Explicit
+    # legacy mode selects the separate local dashboard branch when configured.
+    # v1.0.2:hermes_cli/web_server_session_relay.py:42-91, web_server_app.py:87-106.
+    try:
+        dashboard = read_config(home, target).get("dashboard")
     except OSError:
-        return True  # A load failure selects legacy, not the unset default.
+        return True
     except (ValueError, YAMLError, yaml.YAMLError):
-        return False  # The release returns defaults after a parse error.
+        return False
     mode = dashboard.get("sessions") if isinstance(dashboard, dict) else None
     return mode is not None and str(mode).strip().lower() != "gateway"
 
@@ -76,46 +97,44 @@ def _open_work(
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home, key = member.home, member.key
     created = home.info(key, follow_symlinks=False) is None
-    if not write:
-        if created:
-            with closing(sqlite3.connect(":memory:")) as empty:
-                yield empty, Memory(needs_import(empty, key, ctx.target))
-            return
-        try:
-            db = home.store_reader(key)
-            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            memory = Memory(needs_import(db, key, ctx.target))
-        except (OSError, sqlite3.Error, UpgradeError):
-            with closing(sqlite3.connect(":memory:")) as empty:
-                yield empty, Memory(unreadable=True)
-            return
-        yield db, memory
+    conn = None
+    memory = None
+    action = "inherit"
+    try:
+        # Shared startup runs in root scope first; canonical home opens use their own config.
+        write_open = key == STATE_DB or _standalone_configured(ctx.root, ctx.target) or (
+            ctx.root.is_file("gateway_state.json")
+            and (not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6"))
+        )
+        if (key == SHARED_DB or not since(ctx.target, "0.23.3")) and (
+            created or home.read_prefix(key, 20)[18:20] != b"\x02\x02"
+        ):
+            action = journal_action(home, key, ctx.root if key == SHARED_DB else home, ctx.target, machine)
+        if not created:
+            conn = home.store_reader(key)
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            memory = Memory(
+                needs_import(conn, key, ctx.target), journal_pending=write_open and action == "wal"
+            )
+        if write:
+            conn = home.store(key)
+            apply_journal(conn, machine, action)
+            memory = Memory(needs_import(conn, key, ctx.target))
+            if created:
+                # v2026.9.21:hermes_cli/sqlite_util.py:42-63 and v1.0.2:_hosted_store.py:72-76
+                # create via sqlite3.connect, without chmod. Canonical holder creation is state-open.
+                home.chmod(key, machine.created_mode())
+    except (OSError, sqlite3.Error, UpgradeError):
+        if write and created and home.info(key, follow_symlinks=False) is not None:
+            home.remove(key)
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(unreadable=True)
         return
-
-    # Check before staging: a failed open must not publish a recovered/replacement image.
-    if not created:
-        try:
-            reader = home.store_reader(key)
-            reader.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            needs_import(reader, key, ctx.target)
-        except (OSError, sqlite3.Error, UpgradeError):
-            with closing(sqlite3.connect(":memory:")) as empty:
-                yield empty, Memory(unreadable=True)
-            return
-    db = home.store(key)
-    header = home.read_prefix(key, 20)
-    # From the persistence split, state placement inherits the holder's journal mode.
-    if (
-        (key == SHARED_DB or not since(ctx.target, "0.23.3"))
-        and header[18:20] != b"\x02\x02"
-        and wal_allowed(home, key, ctx.target, machine)
-    ):
-        enable_wal(db)
-    if created:
-        mode = direct_mode(None, 0o022, platform=machine.platform)
-        if mode is not None:
-            home.writable(key).chmod(mode)
-    yield db, Memory(needs_import(db, key, ctx.target))
+    if conn is not None and memory is not None:
+        yield conn, memory
+    else:
+        with closing(sqlite3.connect(":memory:")) as empty:
+            yield empty, Memory(needs_import(empty, key, ctx.target))
 
 
 def _boundary(target: str) -> str:

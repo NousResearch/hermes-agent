@@ -5,8 +5,8 @@ from . import since_0_23_0 as v1
 
 G11 = Deviation(
     "G11",
-    "Leave a failed source unreceipted and report damage.",
-    "A non-file, dangling link or unreadable source is not proof of absence.",
+    "Read the literal source via the overlay; leave any failed source unreceipted and report damage.",
+    "Raw SQLite URIs misaddress paths containing #; an inaccessible source is not proof of absence.",
     "docs/catalogue/gateway.md#rooms-import-pre-isolation",
 )
 

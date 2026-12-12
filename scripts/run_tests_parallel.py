@@ -1271,6 +1271,10 @@ def _collection_error_reason(output: str) -> str:
 
 def _failure_cause(summary: dict[str, int]) -> str:
     """Bucket key for one failing file, most specific diagnosis first."""
+    if summary.get("pooled_timeout"):
+        return "pooled_timeout"
+    if summary.get("pooled_unresolved"):
+        return "pooled_unresolved"
     if summary.get("crashed"):
         return "crashed"
     if summary.get("collect_error"):
@@ -1287,6 +1291,14 @@ def _failure_cause(summary: dict[str, int]) -> str:
 # cause -> (header after "=== N file(s) ", per-file detail(output, summary)),
 # printed in this order.
 _FAILURE_BUCKETS: dict[str, tuple[str, Callable[[str, dict[str, int]], str]]] = {
+    "pooled_timeout": (
+        "reported the pooled worker timeout",
+        lambda out, _s: out.splitlines()[0],
+    ),
+    "pooled_unresolved": (
+        "with no finalized pooled result",
+        lambda _o, _s: "",
+    ),
     "crashed": (
         "where the interpreter CRASHED mid-run (native fault — a real bug, not a "
         "collection error; the tests that did run are not counted)",
@@ -1362,9 +1374,15 @@ def _summary_notes(
         notes += f", {tests_skipped} skipped"
     if failures:
         collect = sum(1 for _f, _o, s in failures if s.get("collect_error"))
+        pooled_timeouts = sum(1 for _f, _o, s in failures if s.get("pooled_timeout"))
+        pooled_unresolved = sum(1 for _f, _o, s in failures if s.get("pooled_unresolved"))
         notes += f"; FAILED: {len(failures)} of {_plural(total_files, 'file')}"
         if collect:
             notes += f" ({collect} at import/collection)"
+        if pooled_timeouts:
+            notes += f", {_plural(pooled_timeouts, 'pooled worker timeout')}"
+        if pooled_unresolved:
+            notes += f", {_plural(pooled_unresolved, 'file')} with no finalized result"
     return notes
 
 

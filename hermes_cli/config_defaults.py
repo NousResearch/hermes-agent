@@ -659,9 +659,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Hermes' summarizer cannot shrink it. native = codex decides; hermes = Hermes' threshold
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
-        # Opt in to server-side compaction on supported OpenAI Responses routes;
-        # local compression stays as fallback. See agent.native_compaction for eligibility.
-        "codex_responses_native": False,
+        # auto: official Codex subscription only. True also opts in on other eligible
+        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,

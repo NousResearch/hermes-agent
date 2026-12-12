@@ -772,11 +772,11 @@ compression:
   #   off    = Hermes will not auto-trigger compaction; Codex may still compact natively
   codex_app_server_auto: native
 
-  # Request server-side compaction for every model on official Codex OAuth,
-  # including new models and -900k aliases. On the direct OpenAI API this
-  # applies only to the gpt-5.6 family. Hermes replays encrypted checkpoints
-  # when available and keeps local compression as the fallback.
-  codex_responses_native: false
+  # auto: request server-side compaction on official Codex OAuth only, for all
+  # models including -900k aliases. true also opts in on eligible direct API
+  # routes (gpt-5.6). false keeps Hermes summaries. Local compression remains
+  # available if the server rejects compaction or returns no checkpoint.
+  codex_responses_native: auto
 
   # Optional absolute server compaction trigger in input tokens. The default
   # null value follows the resolved local compression trigger with an 8192 token

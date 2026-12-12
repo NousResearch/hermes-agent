@@ -304,8 +304,8 @@ compression:
   codex_gpt55_autoraise: true  # gpt-5.5 on Codex OAuth: raise trigger to 85% (default: true)
   codex_gpt55_autoraise_notice: true  # Show the one-time autoraise notice (default: true)
   codex_app_server_auto: native  # native|hermes|off for Codex app-server thread compaction
-  codex_responses_native: false  # Try every model on official Codex OAuth; gpt-5.6 only on the direct OpenAI API
-  codex_responses_compact_threshold: null  # Server compaction trigger; only used when codex_responses_native: true
+  codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
+  codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   in_place: true             # Compact on the same session id, no rotation (default: true)
   prepare_ahead: false       # Opt-in: prepare the next summary in the background (default: false)
 
@@ -333,8 +333,8 @@ auxiliary:
 | `codex_gpt55_autoraise` | `true` | bool | Raise the trigger to 85% for gpt-5.4/5.5/5.6 and gpt-6 Astra on the ChatGPT Codex OAuth route (see below). Set `false` to keep the global `threshold` |
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
-| `codex_responses_native` | `false` | bool | Request server-side compaction for every model on official Codex OAuth or the gpt-5.6 family on the direct OpenAI API. Local compression remains available as a fallback. |
-| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when `codex_responses_native: true`** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
+| `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
+| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `in_place` | `true` | bool | Compact on the same session id instead of rotating to a new one (see below) |
 | `prepare_ahead` | `false` | bool | Opt-in: near the trigger, write the next summary in the background and splice it at the next automatic compaction when it still covers the same messages (see below) |
 
@@ -496,8 +496,9 @@ mechanism instead:
   compaction entirely (codex may still compact natively).
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
-the compaction boundary while the visible transcript stays intact. All other
-routes (including Codex OAuth chat sessions) keep Hermes' summary compressor.
+the compaction boundary while the visible transcript stays intact. Codex OAuth
+chat sessions use the separate Responses mechanism below, with Hermes summaries
+as a fallback.
 
 ### Native Responses compaction
 
@@ -510,28 +511,34 @@ turns, standing in for the pruned history — long-horizon recall without a
 client-side summary pass, and ZDR-friendly (`store: false`, no
 `previous_response_id`).
 
-Opt in with `compression.codex_responses_native: true`. Hermes checks the route
-on every request:
+`compression.codex_responses_native` defaults to `auto`. Hermes checks the active
+route on every request, including after a model switch or fallback:
 
 - **Codex subscription OAuth:** Hermes requests compaction for every model,
   including new releases and `-900k` picker aliases. This requires both the
   `openai-codex` provider and the official `https://chatgpt.com/backend-api/codex`
   endpoint. A proxy cannot opt into this model-independent behavior.
-- **Direct OpenAI API:** Only the gpt-5.6 family is eligible. On `api.openai.com`,
+- **Direct OpenAI API:** Requires `true`. Only the gpt-5.6 family is eligible. On `api.openai.com`,
   gpt-5.1 and gpt-5.2 have returned HTTP 500 or stalled instead of explicitly
   rejecting `context_management`.
+
+Existing `true` and `false` values are preserved. Older installers wrote `false`
+even when you hadn't made a choice. On an eligible chat Hermes offers a one-time
+notice. To use the new default, run `hermes config set compression.codex_responses_native auto`
+in the active profile on the gateway host. To keep Hermes summaries, leave `false`
+in place. `compression.enabled: false` disables automatic compression entirely;
+`compression.checkpoint_required: true` keeps Hermes in control of compression.
 
 Requesting compaction does not guarantee a checkpoint. If the server returns
 none, Hermes can still compress locally at the local threshold. If the server
 explicitly rejects the compaction field, Hermes disables native compaction for
-the session and retries once without it. Timeouts and 5xx errors follow normal
+that route and retries once without it. Timeouts and 5xx errors follow normal
 retry handling. Switching to an ineligible route stops both the request field
 and checkpoint replay. Switching Codex models does not make a checkpoint from
 a different model replayable.
 
 `compression.codex_responses_compact_threshold` is consulted only while
-`codex_responses_native: true` is in effect; with native compaction off (the
-default) it is ignored and local compression triggers on `threshold` /
+native compaction is active. Otherwise local compression triggers on `threshold` /
 `threshold_tokens` alone. By default, `codex_responses_compact_threshold: null`
 derives the native threshold from the resolved local trigger. For example, a local trigger
 of 765,000 selects 756,808. Set a positive integer to preserve an absolute

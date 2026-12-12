@@ -77,13 +77,13 @@ def test_codex_capability_and_request_gate_agree(model, provider, base_url, elig
         assert (payload is not None) is eligible
 
 
-def _native_codex_agent(model, tmp_path, monkeypatch):
+def _native_codex_agent(model, tmp_path, monkeypatch, *, mode=None):
     from run_agent import AIAgent
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    setting = "" if mode is None else f"  codex_responses_native: {mode}\n"
     (tmp_path / "config.yaml").write_text(
-        "compression:\n  codex_responses_native: true\n  codex_responses_compact_threshold: 2048\n",
-        encoding="utf-8",
+        f"compression:\n{setting}  codex_responses_compact_threshold: 2048\n", encoding="utf-8",
     )
     return AIAgent(
         model=model, provider="openai-codex", api_mode="codex_responses",
@@ -127,8 +127,9 @@ def test_large_context_picker_replays_checkpoint_only_with_native_compaction(mod
     assert any(item.get("content") == old_reply for item in local["input"])
 
 
-def test_new_codex_model_retries_without_native_compaction_on_rejection(tmp_path, monkeypatch):
-    agent = _native_codex_agent("future-model", tmp_path, monkeypatch)
+@pytest.mark.parametrize("mode", [None, "true"])
+def test_new_codex_model_retries_without_native_compaction_on_rejection(tmp_path, monkeypatch, mode):
+    agent = _native_codex_agent("future-model", tmp_path, monkeypatch, mode=mode)
     requests = []
 
     class UnsupportedParameter(Exception):
@@ -153,4 +154,58 @@ def test_new_codex_model_retries_without_native_compaction_on_rejection(tmp_path
     assert "context_management" not in retry
     assert not any(item.get("type") == "compaction" for item in retry["input"])
     assert any(item.get("content") == [{"type": "output_text", "text": "old reply"}] for item in retry["input"])
-    assert agent.compression_enabled and not agent.codex_responses_native_compaction
+    assert agent.compression_enabled
+    assert native_compaction_context_management(agent, is_codex_backend=True) is None
+    # A provider's rejection is not a profile opt-out and must not follow a model switch.
+    agent.switch_model("gpt-6.3-astra-900k", "openai-codex", api_key="test-key", base_url=_CODEX,
+                       api_mode="codex_responses")
+    assert native_compaction_context_management(agent, is_codex_backend=True)
+
+
+@pytest.mark.parametrize("mode", ["auto", "false", '"off"', '"false"', "true", "unknown"])
+def test_policy_tracks_the_current_destination_not_the_starting_provider(tmp_path, monkeypatch, mode):
+    agent = _native_codex_agent("gpt-5.6", tmp_path, monkeypatch, mode=mode)
+    agent.capabilities = {"openai_native_compaction": True}
+    for provider, url, expected in [
+        ("openai-codex", _CODEX, mode in {"auto", "true"}),
+        ("openai", "https://api.openai.com/v1", mode == "true"),
+        ("openai-codex", "https://relay.example/v1", False),
+        ("openai-codex", _CODEX, mode in {"auto", "true"}),
+    ]:
+        agent.provider, agent.base_url = provider, url
+        native = native_compaction_context_management(agent, is_codex_backend=provider == "openai-codex")
+        assert (native is not None) is expected
+
+
+def test_old_false_is_preserved_and_offered_auto_once_per_profile(tmp_path, monkeypatch):
+    from agent.status_output import deliver_kept_startup_notices
+    from hermes_cli import config
+
+    agent = _native_codex_agent("gpt-6.3-astra-900k", tmp_path, monkeypatch, mode="false")
+    notices = []
+    agent.notice_callback = notices.append
+    agent.platform = "cron"
+    deliver_kept_startup_notices(agent)
+    agent.platform = "cli"
+    agent._oneshot_session = True
+    deliver_kept_startup_notices(agent)
+    assert not notices
+    agent._oneshot_session = False
+    agent.platform = "desktop"
+    deliver_kept_startup_notices(agent)
+    deliver_kept_startup_notices(agent)
+    assert len([n for n in notices if "hermes config set compression.codex_responses_native auto" in n.text]) == 1
+    assert config.read_user_config_raw()["compression"]["codex_responses_native"] is False
+    assert native_compaction_context_management(agent, is_codex_backend=True) is None
+
+
+def test_installer_and_cli_preserve_the_three_native_modes(tmp_path, monkeypatch):
+    from hermes_cli import config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert config.seed_config_file(config.get_config_path())
+    key = "codex_responses_native"
+    assert config.load_config()["compression"][key] == "auto"
+    for value, expected in [("false", False), ("true", True), ("auto", "auto")]:
+        config.set_config_value(f"compression.{key}", value)
+        assert config.load_config()["compression"][key] == expected

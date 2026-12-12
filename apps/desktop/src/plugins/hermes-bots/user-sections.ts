@@ -21,10 +21,12 @@
  * Pure model + session atoms. No JSX — the pane composes it.
  */
 
+import { host } from '@hermes/plugin-sdk'
 import { atom } from 'nanostores'
 
 import { $botMeta, saveBotMeta } from './data'
 import { $groupChats, updateGroupChat } from './group-chat'
+import { botsText } from './i18n'
 import { botRosterMeta } from './routing'
 import { getPluginCtx } from './shared'
 import type { BotMeta, GroupChat, RosterRow } from './types'
@@ -301,7 +303,11 @@ export async function moveBotsToSection(bots: RosterRow[], sectionId: null | str
     const current = botRosterMeta(bot, $botMeta.get())
 
     if (botSectionId(bot, $botMeta.get()) !== (sectionId || null) || (current?.sectionName || null) !== sectionName) {
-      await saveBotMeta(bot, { sectionId: sectionId || null, sectionName })
+      try {
+        await saveBotMeta(bot, { sectionId: sectionId || null, sectionName })
+      } catch (error) {
+        host.notifyError(error, botsText().sections.saveFailed(bot.name))
+      }
     }
   }
 }

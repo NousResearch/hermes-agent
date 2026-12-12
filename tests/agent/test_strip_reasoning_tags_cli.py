@@ -56,6 +56,29 @@ class TestToolCallStripping:
             assert "function_calls" not in out
             assert "Checking the queue." in out.strip()
 
+    def test_standalone_invoke_block_without_wrapper_stripped(self):
+        # #167680: an <invoke> block emitted without an outer <function_calls> wrapper.
+        text = (
+            "The first lines are:\nSummary ready.\n"
+            '<invoke name="read_file">\n'
+            '<parameter name="path">notes.md</parameter>\n'
+            '<parameter name="limit">3</parameter>\n'
+            "</invoke>"
+        )
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert out.strip() == "The first lines are:\nSummary ready."
+
+    def test_standalone_namespaced_invoke_block_stripped(self):
+        text = 'Done.\n<atem:invoke name="default.terminal"><atem:parameter name="command">ls</atem:parameter></atem:invoke>\nNext.'
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert "invoke" not in out and "parameter" not in out
+            assert "Done." in out and "Next." in out
+
+    def test_invoke_prose_mentions_untouched(self):
+        text = "Use <invoke> to call a tool, e.g. <invoke>name</invoke> in docs."
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert out == text
+
     def test_cut_namespace_prefixed_tool_call_stripped_to_visible_prefix(self):
         text = 'Waiting.\n<atem:function_calls>\n<atem:invoke name="default.terminal">'
         for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):

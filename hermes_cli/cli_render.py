@@ -61,8 +61,11 @@ def _strip_reasoning_tags(text: str) -> str:
         r'(?:(?<=^)|(?<=[\n\r.!?:]))[ \t]*<function\b[^>]*\bname\s*=[^>]*>(?:(?:(?!</function>).)*)</function>\s*',
         '', cleaned, flags=re.DOTALL | re.IGNORECASE,
     )
-    # Stray closers and cut tool-call fragments share storage's compiled patterns (#101899, #102303).
+    # Stray closers and cut tool-call fragments share storage's compiled patterns (#101899, #102303),
+    # as do standalone <invoke name="..."> blocks without a <function_calls> wrapper (#167680).
     from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
+    from agent.think_scrubber import NAMED_INVOKE_BLOCK_PATTERN
+    cleaned = NAMED_INVOKE_BLOCK_PATTERN.sub('', cleaned)
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
     return cleaned.strip()

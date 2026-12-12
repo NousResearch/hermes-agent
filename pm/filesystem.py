@@ -518,3 +518,63 @@ def remove_tree(path: Path) -> None:
 
     handler = {"onexc": _retry_writable} if sys.version_info >= (3, 12) else {"onerror": _retry_writable}
     shutil.rmtree(long_root(path), **handler)
+
+
+def _copy_empty_regular_file(src, dst, *, follow_symlinks: bool) -> bool:
+    """Create/truncate *dst* directly when *src* is a 0-byte regular file; return True if handled."""
+    if not follow_symlinks and os.path.islink(src):
+        return False
+
+    src_stat = None
+    with suppress(OSError):
+        src_stat = os.stat(src, follow_symlinks=follow_symlinks)
+
+    if src_stat is not None and stat.S_ISREG(src_stat.st_mode) and src_stat.st_size == 0:
+        same = False
+        with suppress(OSError):
+            same = os.path.samefile(src, dst)
+        if same:
+            raise shutil.SameFileError(f"{src!r} and {dst!r} are the same file")
+        with open(dst, "wb"):
+            pass
+        return True
+    return False
+
+
+def copy_file(src, dst, *, follow_symlinks: bool = True):
+    """``shutil.copyfile`` that creates empty regular files without invoking ``copy_file_range(2)``.
+
+    CPython 3.14 loops indefinitely inside ``_fastcopy_copy_file_range`` on pre-5.3 Linux XFS
+    kernels when copying a 0-byte file because ``copy_file_range()`` returns the requested blocksize
+    instead of ``0`` at EOF (#162336). Truncating empty regular files directly avoids the syscall
+    while preserving ``shutil.copyfile`` semantics for symlinks, errors, and non-empty files.
+    """
+    if _copy_empty_regular_file(src, dst, follow_symlinks=follow_symlinks):
+        return dst
+    return shutil.copyfile(src, dst, follow_symlinks=follow_symlinks)
+
+
+def copy_file2(src, dst, *, follow_symlinks: bool = True):
+    """``shutil.copy2`` backed by :func:`copy_file` so 0-byte files avoid ``copy_file_range(2)``."""
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(os.fspath(src)))
+    copy_file(src, dst, follow_symlinks=follow_symlinks)
+    shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
+    return dst
+
+
+def install_zero_byte_copy_guard() -> None:
+    """Protect ``shutil.copyfile`` callers (including ``copytree(symlinks=True)``) on Linux ``copy_file_range`` hosts."""
+    if not getattr(shutil, "_USE_CP_COPY_FILE_RANGE", False):
+        return
+    if getattr(shutil.copyfile, "_pm_zero_byte_guarded", False):
+        return
+    original = shutil.copyfile
+
+    def guarded_copyfile(src, dst, *, follow_symlinks: bool = True):
+        if _copy_empty_regular_file(src, dst, follow_symlinks=follow_symlinks):
+            return dst
+        return original(src, dst, follow_symlinks=follow_symlinks)
+
+    guarded_copyfile._pm_zero_byte_guarded = True  # type: ignore[attr-defined]
+    shutil.copyfile = guarded_copyfile

@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
+from pm.filesystem import copy_file
 from pm.package import InstallError
 
 
@@ -34,7 +34,7 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     with tempfile.TemporaryDirectory(prefix="pm-project-", dir=destination.parent) as temp:
         snapshot = Path(temp)
         for name in ("pyproject.toml", "uv.lock"):
-            shutil.copyfile(project / name, snapshot / name)
+            copy_file(project / name, snapshot / name)
         environment.create()
         if wheelhouse is None:
             environment.sync(snapshot, locked=True, no_default_groups=True,

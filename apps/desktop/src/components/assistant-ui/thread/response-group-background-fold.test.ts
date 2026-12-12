@@ -113,8 +113,11 @@ describe('a response fold across background deliveries', () => {
     // History appends a settled late call to the answer's bubble; the answer text stays out of the fold.
     expect(fold([reply('a', [said('FINAL'), call('late')])])?.lateAfter).toEqual({ a: 0 })
     expect(
-      fold([reply('a', [call('t1'), said('A'), call('late')]), delegation('bg'), reply('b', [said('B'), call('late2')])])
-        ?.lateAfter
+      fold([
+        reply('a', [call('t1'), said('A'), call('late')]),
+        delegation('bg'),
+        reply('b', [said('B'), call('late2')])
+      ])?.lateAfter
     ).toEqual({ a: 1, b: 0 })
   })
 

@@ -246,7 +246,11 @@ export function voiceSpokenLineAnchor(
     .slice(index + 1)
     .some(
       message =>
-        message.role === 'assistant' && !message.hidden && !message.interim && !message.pending && /\S/.test(message.text)
+        message.role === 'assistant' &&
+        !message.hidden &&
+        !message.interim &&
+        !message.pending &&
+        /\S/.test(message.text)
     )
 
   return { placement: answered ? 'after' : 'work', turnId: voiceTurnId(prompt.id, prompt.submissionId) }
@@ -254,7 +258,9 @@ export function voiceSpokenLineAnchor(
 
 function chatMessages(runtimeId: null | string, storedSessionId: string) {
   const states = $sessionStates.get()
-  const state = (runtimeId ? states[runtimeId] : undefined) ?? Object.values(states).find(entry => entry?.storedSessionId === storedSessionId)
+  const state =
+    (runtimeId ? states[runtimeId] : undefined) ??
+    Object.values(states).find(entry => entry?.storedSessionId === storedSessionId)
 
   return {
     chat: state?.storedSessionId ?? storedSessionId,
@@ -275,7 +281,9 @@ const isPrompt = (message: { text: string }) => !isVoiceAsideNote(message.text)
 /** The runtime that holds chat `storedSessionId` now: it keeps its identity through a compression
  *  rotation, which gives the chat a new stored id mid-line. */
 function runtimeOf(storedSessionId: string): null | string {
-  return Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
+  return (
+    Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
+  )
 }
 
 /** File `text` under the chat's newest prompt, under the chat's stored id as it is NOW; false when

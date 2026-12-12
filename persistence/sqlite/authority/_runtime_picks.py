@@ -7,7 +7,7 @@ import json
 from persistence.authority.runtime import parse_mutation
 from persistence.core.errors import AuthorityRefusal
 
-from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, replay_mutation_receipt
+from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, _stored_object, replay_mutation_receipt
 
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
 
@@ -139,7 +139,7 @@ def picks_on(conn, session_id, before=None):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if saved is None:
         return picked
-    if 'picks' in (receipt := json.loads(saved[0])):
+    if 'picks' in (receipt := _stored_object(saved[0])):
         return picked | set(receipt['picks'])
     # The parent's branch receipt names this session and the parent's revision the branch committed at.
     branched = conn.execute(

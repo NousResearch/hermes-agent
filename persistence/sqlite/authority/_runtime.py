@@ -92,6 +92,19 @@ def _text(value):
 _json = canonical_json
 
 
+def _stored_object(raw: Any) -> dict[str, Any]:
+    """A ``state_meta`` value read back as the JSON object it was written as. A value that does not decode to an
+    object (an interrupted write, a truncated file, an outside edit) refuses ``storage_unavailable``, as
+    ``local_receipt`` does, so the caller's ``AuthorityRefusal`` handling sees it instead of a bare decode error."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(value, dict):
+        raise AuthorityRefusal('storage_unavailable')
+    return value
+
+
 def _sqlite_text(text: str) -> str:
     """JSON text for a stored result or receipt, bindable by SQLite.
 
@@ -280,7 +293,7 @@ def terminal_api_admissions(conn, request_id):
 def terminal_admission(conn, admission_id):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (ADMISSION_PREFIX + admission_id,)).fetchone()
-    return json.loads(saved[0]) if saved else None
+    return _stored_object(saved[0]) if saved else None
 
 
 def retry_terminal_admission(holder, *, epoch, principal_id, session_id, request_id, payload, intent='queue'):

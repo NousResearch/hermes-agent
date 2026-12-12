@@ -11,7 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
-from ._runtime import _json
+from ._runtime import _json, _stored_object
 from ._runtime_guards import require_idle, require_target_advanceable
 from ._runtime_picks import validate_prepared
 
@@ -162,7 +162,7 @@ def reset_in_transaction(holder, conn, session_id, payload):
                          (POLICY_PREFIX + session_id,)).fetchone()
     if saved is None:
         raise AuthorityRefusal('runtime_coordination_required')
-    receipt = json.loads(saved[0])
+    receipt = _stored_object(saved[0])
     target = validate_local_lineage(conn, receipt)
     from ..workers._runtime_workers import discard_orphan_workers_on_reset, runtime_lineage
     discard_orphan_workers_on_reset(conn, runtime_lineage(conn, session_id))

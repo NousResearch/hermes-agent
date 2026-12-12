@@ -871,10 +871,11 @@ class AIAgent(
     _REVIEW_REQUEUE_MAX_ATTEMPTS = 3
 
     def _maybe_requeue_preempted_review(self, review_run, kwargs) -> None:
-        """Requeue a deferred-mode review that a live turn cancelled.
+        """Requeue an automatic review that a live turn cancelled.
 
-        Only for automatic reviews on the managed local runtime; bounded attempts stop a busy box cycling
-        forever.
+        Any endpoint: a preempted review is work already paid for, and the queue only dispatches when
+        the machine is quiet. ``defer: never`` keeps the old drop-on-preempt behaviour; bounded attempts
+        stop a busy box cycling forever.
         """
         try:
             # Not cancelled == ran to completion (or was never admitted).
@@ -883,9 +884,15 @@ class AIAgent(
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
                 return
-            if not _review_should_defer(self, kwargs.get("task_cfg")):
+            # ``_review_should_defer`` only answers "does this fork decode on the managed local
+            # server", i.e. is there GPU contention worth waiting out. Gating the requeue on it
+            # meant a review preempted on a cloud endpoint was dropped outright: the user's next
+            # prompt always wins, so a busy conversation never let one review finish and the
+            # learning was lost. Requeue unless the operator opted out with ``defer: never``; the
+            # queue is idle-gated, so this costs nothing while the user is talking.
+            from agent.review_idle_queue import QUEUE, defer_mode
+            if defer_mode(kwargs.get("task_cfg")) == "never":
                 return
-            from agent.review_idle_queue import QUEUE
             # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
             QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))
         except Exception:

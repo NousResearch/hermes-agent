@@ -1,0 +1,18 @@
+name: gitradar-studio
+repo: https://github.com/Sahil-SS9/GitRadar-Self-Improvement
+sha: 2c951f3351e60b61484dd3745d7ae9cbaecbe6de
+subdir: studio/hermes-plugin
+title: GitRadar Studio
+maintainer: Sahil-SS9
+tier: community
+category: desktop
+version: "5.2.3"
+description: "A GitRadar row in the Hermes Desktop sidebar that opens GitRadar Studio: today's GitHub finds, your marks, your ideas and their idea checks (what already exists, who is asking for it), and your repo library, on one page. It shows a GitRadar Studio server you run yourself on this machine (127.0.0.1:8823 by default; GitRadar is Python standard library only) and holds no data of its own; with no server running, the page says how to start one. Disclosure: Desktop-only (desktop/plugin.js inside the plugin SDK surface); network only to the Studio on loopback (a GET of /api/health, then the page in the SDK's SandboxedFrame with scripts and forms only, so the Studio has an opaque origin and cannot reach the app, its storage or the bridge); a stored address that is not plain http on 127.0.0.1 or localhost is ignored; links the Studio hands up are opened through ctx.os.openExternal, http/https only and only from its own frame; one optional ctx.storage key (studioUrl) is read, never written; no agent tools, hooks, middleware, env vars, shell commands, background work, telemetry or self-update."
+docs_url: https://github.com/Sahil-SS9/GitRadar-Self-Improvement#in-hermes-desktop
+platforms: [linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=1.0.2"

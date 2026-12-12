@@ -276,3 +276,9 @@ export function resetAppLocaleRegistry(): void {
   entries.clear()
   bump()
 }
+
+/** The string trees every source registered for `locale`, in arrival order (last wins). For layers
+ *  that resolve their own slice of a pack, such as the redesigned shell's copy modules. */
+export function registeredTranslations(locale: string): Record<string, unknown>[] {
+  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry => (entry.translations ? [entry.translations] : []))
+}

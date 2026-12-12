@@ -313,6 +313,24 @@ export const zhOverrides = {
       noMicrophone: '未找到麦克风。',
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
+      ackCode: '正在处理。',
+      ackDefault: '请稍等。',
+      ackSteer: '好的，我加上。',
+      ackWeb: '我这就查一下。',
+      promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
+      promptChoices: list => `选项：${list}。`,
+      fullAnswerInChat: '完整回答在聊天里。',
+      progressCode: '还在处理，正在看细节。',
+      progressCodeLater: '还在处理，正在整理到一起。',
+      progressDefault: '还在处理。',
+      progressDefaultLater: '还在处理，这个需要一点时间。',
+      progressRead: '还在研究，正在读详细内容。',
+      progressReadLater: '还在阅读，正在挑出要点。',
+      progressSearch: '还在研究，正在查看资料来源。',
+      progressSearchLater: '还在研究，正在比较找到的内容。',
+      speechFailed: p => `无法朗读回复：${p} 出错。回复仍保留在聊天中；请检查 设置 > 语音。`,
+      speechKeyRejected: p => `无法朗读回复：${p} 拒绝了密钥。请在 设置 > 语音 中修复。`,
+      speechProviderUnknown: '语音服务商',
       recordingFailed: '语音录制失败',
       sayStopToEnd: phrase => `说“${phrase}”即可结束语音对话。`,
       transcriptionFailed: '语音转写失败',
@@ -324,7 +342,7 @@ export const zhOverrides = {
       liveEndedClosed: '实时语音会话已被服务端关闭。',
       liveError: '实时语音',
       liveDelegationFailed: '无法将请求交给 Hermes',
-      liveUnavailable: reason => `GPT-Live 语音聊天不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音聊天不可用：${reason}。已改用语音转文字。`
     },
     native: {
       approvalTitle: '需要批准',
@@ -1019,12 +1037,27 @@ export const zhOverrides = {
         maxSnapshots: '检查点上限'
       },
       voice: {
+        instructions: '语音指令',
+        conciseResponses: '简短口语回复',
         maxRecordingSeconds: '最长录音时长',
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
+        },
+        greeting: '连接时问候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 人设'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人设',
+          googleSearch: 'Gemini Live Google 搜索',
+          turnDetection: 'Gemini Live 轮次检测'
         }
       },
       stt: {
@@ -1198,12 +1231,27 @@ export const zhOverrides = {
           '本地浏览使用你的真实登录状态。Hermes 会把你默认浏览器的配置（Cookie、登录、偏好）复制为受管快照，并用自带的 Chromium 驱动它——不会直接打开你的实时配置，且每次运行都会从实时配置刷新副本。还允许智能体在配置了云端浏览器后端时，按需打开本地真实配置会话。仅支持 Chromium 系浏览器（Chrome、Edge、Brave、Brave Origin、Chromium）；默认浏览器不是 Chromium 系时会给出明确报错。默认关闭。'
       },
       voice: {
+        instructions: '用你自己的话说明 Hermes 在每次语音对话中应如何与你交谈（语言、详略、读音）。随每个语音轮次发送，并追加到 GPT-Live 人设中；键入的消息不会带上。',
+        conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
           'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        greeting: '通话一接通，实时语音就会简短问候（“嗨，需要我做什么？”）。',
+        grokLive: {
+          model: '用于全双工语音聊天的 xAI 实时语音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 人设的附加说明（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        geminiLive: {
+          model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加到 Gemini Live 语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。',
+          googleSearch: '允许 Gemini Live 使用 Google 搜索辅助快速语音回答。',
+          turnDetection: 'Gemini Live 语音活动与轮次检测灵敏度。'
         }
       },
       stt: {
@@ -3475,9 +3523,17 @@ export const zhOverrides = {
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
     voiceEngineLiveNeedsKey: '需要 OpenAI API 密钥',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
+    voiceEngineGeminiLiveNeedsKey: '需要 Gemini API 密钥',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: '自动（选择已配置密钥的最佳实时语音）',
+    voiceEngineAutoPicked: name => `自动 — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给 Hermes）',
+    voiceEngineGrokLiveNeedsKey: '需要 xAI API 密钥',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: '语音听写',
     speakReplies: '朗读回复',
     stopSpeakingReplies: '停止朗读回复',

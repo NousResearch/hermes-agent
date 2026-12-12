@@ -15,6 +15,9 @@ Division of labour (the Live API has no tools of its own in client mode):
   active session (surface ``voice-live``) and streams the reply back as
   ``session.commentary.append`` — Hermes' answer is what the voice speaks.
 
+One row of the engine table in ``speech.voice.live_engines``; the persona and delegation policy
+every engine shares are in ``speech.voice.live_policy``.
+
 Vendor contract: https://developers.openai.com/api/docs/guides/live (+ live-delegation,
 voice-webrtc). Billing is $0.05/min of session time on the OpenAI key, separate from the
 Hermes turn.
@@ -26,15 +29,16 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Optional
+from typing import Any, Optional
+
+from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
+from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_section
 
 logger = logging.getLogger(__name__)
 
-GPT_LIVE_MODE = "gpt-live"
-CHAINED_MODE = "chained"
 DEFAULT_LIVE_MODEL = "gpt-live-1"
-DEFAULT_LIVE_VOICE = "marin"
+DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
 # Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
@@ -43,73 +47,9 @@ GPT_LIVE_VOICES = (
     "bossa", "tempo", "beacon", "delta", "cinder",
 )
 
-# Persona for the voice layer. Short on purpose: the live model has a small context window and
-# the vendor guide asks for role + style + a labelled delegation policy, nothing more. The
-# backend (Hermes) carries the real instructions, tools and memory.
-LIVE_PERSONA = (
-    "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
-    "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
-    "and focus on the next helpful step.\n\n"
-    "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with "
-    "the main response.\n\n"
-    "Interruption policy: Stop speaking when the user interrupts. Listen to what they say.\n\n"
-    "Delegation policy:\n"
-    "Backend tools:\n"
-    "- Hermes agent: a full AI agent with tools — it can run commands, read and edit files, "
-    "browse the web, search, remember things across sessions, schedule tasks, and reason "
-    "carefully about anything. It is the one who actually does work and knows facts.\n\n"
-    "Delegate to the backend when:\n"
-    "- The user asks a question that needs facts, current information, or careful reasoning.\n"
-    "- The user asks you to do, check, find, make, fix, run or remember anything.\n"
-    "- A correction changes work already requested.\n\n"
-    "Do not delegate to the backend when:\n"
-    "- The user greets you, makes small talk, or asks you to repeat a result already provided.\n"
-    "- You need a brief clarification to understand the request.\n\n"
-    "Delegate before giving an answer that depends on backend work. Do not guess the result "
-    "while waiting; say briefly that you are checking, then wait for the result."
-)
-
-# Per-turn note prepended to the MODEL INPUT (never the byte-stable system prompt) when a turn
-# arrives from the live voice layer. Same seam as the HUD note.
-VOICE_LIVE_TURN_NOTE = (
-    "[Note: this message is a delegation from a live spoken conversation. The text is a voice "
-    "transcript (it may contain mis-hearings, hesitations and later corrections; use the latest "
-    "intent). Your reply will be spoken aloud by a voice model that paraphrases it: answer in plain "
-    "conversational sentences, keep it short (a few sentences unless the user asked for detail), no "
-    "markdown, no lists, no code blocks, no URLs read out character by character. Do the work with "
-    "your tools as usual; only the final facts need to be spoken. Do not claim an action succeeded "
-    "before it actually did.]"
-)
-
-
-def voice_live_turn_note(context: str = "") -> str:
-    """The per-turn note plus, when the client sent one, the recent spoken exchange the delegation
-    refers to (the user's last words alone are often "yes" or "Thursday, not Friday")."""
-    context = context.strip()
-    if not context:
-        return VOICE_LIVE_TURN_NOTE
-    return f"{VOICE_LIVE_TURN_NOTE}\n[Recent spoken conversation, newest last:\n{context}]"
-
-
-def _voice_section() -> dict[str, Any]:
-    try:
-        from hermes_cli.config import load_config
-        voice = load_config().get("voice")
-    except Exception:
-        return {}
-    return voice if isinstance(voice, dict) else {}
-
-
 def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    section = (voice if voice is not None else _voice_section()).get("gpt_live")
+    section = (voice if voice is not None else voice_section()).get("gpt_live")
     return section if isinstance(section, dict) else {}
-
-
-def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default) or ``gpt-live``. Accepts the underscore spelling too."""
-    raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
-    mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
-    return GPT_LIVE_MODE if mode in {GPT_LIVE_MODE, "gptlive", "live"} else CHAINED_MODE
 
 
 def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
@@ -124,20 +64,20 @@ def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
     return api_key, base_url
 
 
-def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
-    extra = str((live if live is not None else _live_section()).get("instructions") or "").strip()
-    return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
+def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
+    """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
+    ``voice.gpt_live.instructions`` (this mode only)."""
+    voice = voice if voice is not None else voice_section()
+    live = live if live is not None else _live_section(voice)
+    extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]
+    return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
 
 
-def resolve_gpt_live_status() -> dict[str, Any]:
-    """Non-secret readiness verdict for the client: which mode is selected and whether GPT-Live
-    can start (a key resolves). Never returns the key."""
-    voice = _voice_section()
-    mode = voice_chat_mode(voice)
+def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
+    """Non-secret readiness of the GPT-Live engine for this profile. Never returns the key."""
     live = _live_section(voice)
     api_key, _base = _resolve_credentials(live)
     return {
-        "mode": mode,
         "available": bool(api_key),
         "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
@@ -148,10 +88,11 @@ def resolve_gpt_live_status() -> dict[str, Any]:
 def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
     transport negotiates the audio format, so none is set)."""
-    live = _live_section()
+    voice = voice_section()
+    live = _live_section(voice)
     config: dict[str, Any] = {
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "instructions": live_instructions(live),
+        "instructions": live_instructions(live, voice),
         "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
         "delegation": {"type": "client"},
     }
@@ -164,13 +105,13 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
     """Exchange the renderer's SDP offer for the Live session answer.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
-    "sdp": ...}}``. Raises ``ValueError`` for a missing key and ``RuntimeError`` (with the vendor
+    "sdp": ...}}``. Raises ``MissingLiveCredential`` for a missing key and ``RuntimeError`` (with the vendor
     status/detail) for a rejected request.
     """
     live = _live_section()
     api_key, base_url = _resolve_credentials(live)
     if not api_key:
-        raise ValueError("GPT-Live needs an OpenAI API key (OPENAI_API_KEY or voice.gpt_live.api_key)")
+        raise MissingLiveCredential("GPT-Live needs an OpenAI API key (OPENAI_API_KEY or voice.gpt_live.api_key)")
     body = json.dumps({
         "session": build_session_config(history),
         "transport": {"type": "webrtc", "sdp": sdp_offer},

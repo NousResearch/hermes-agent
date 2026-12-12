@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
 
 type BrowserAudioContext = typeof AudioContext
 
@@ -15,8 +16,15 @@ export interface MicRecorderOptions {
    *  goes on, but silence detection and `heardSpeech` are blind from here. */
   onMeterFailure?: () => void
   silenceLevel?: number
-  silenceMs?: number
+  /** Quiet (ms) after speech that ends the take; a function is re-read every
+   *  frame, so an adaptive hold can follow the live transcript. */
+  silenceMs?: number | (() => number)
   idleSilenceMs?: number
+  /** The level meter first heard speech in this take. */
+  onSpeechStart?: () => void
+  /** Record from this conversation-long capture graph instead of opening the
+   *  device: the take neither opens nor releases the stream or its context. */
+  mic?: SharedMic
   /** Live PCM tap (streaming dictation): mono s16le chunks at the meter context's rate, which
    *  `onPcmRate` reports once before the first chunk. The MediaRecorder blob is unaffected. */
   onPcm?: (chunk: ArrayBuffer) => void
@@ -99,13 +107,60 @@ export function micError(error: unknown, copy: MicRecorderErrorCopy): Error {
   return new Error(copy.microphoneStartFailed)
 }
 
-function createMicRecorder(stream: MediaStream, mimeType: string, copy: MicRecorderErrorCopy) {
+function createMicRecorder(stream: MediaStream, mimeType: string, copy: MicRecorderErrorCopy, owned: boolean) {
   try {
     return new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
   } catch (error) {
-    stream.getTracks().forEach(track => track.stop())
+    if (owned) {
+      stream.getTracks().forEach(track => track.stop())
+    }
+
     throw micError(error, copy)
   }
+}
+
+/** Open the capture device once for a whole Voice Chat (see voice-shared-mic).
+ *  Same permission, contention and error-copy path as a recorder take. */
+export async function openSharedMic(copy: MicRecorderErrorCopy, isCurrent: () => boolean): Promise<SharedMic> {
+  const checkCurrent = () => {
+    if (!isCurrent()) {
+      throw new DOMException('Capture cancelled', 'AbortError')
+    }
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    throw new Error(unsupportedMicrophone(copy))
+  }
+
+  const permitted = await window.hermesDesktop?.requestMicrophoneAccess?.()
+  checkCurrent()
+
+  if (permitted === false) {
+    throw new Error(copy.microphoneAccessDenied)
+  }
+
+  await meterContextsClosed()
+  checkCurrent()
+
+  let stream: MediaStream
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    })
+  } catch (error) {
+    checkCurrent()
+    throw micError(error, copy)
+  }
+
+  const mic = await createSharedMic(stream)
+
+  if (!isCurrent()) {
+    mic.release()
+    checkCurrent()
+  }
+
+  return mic
 }
 
 // ScriptProcessor keeps streaming PCM independent of AudioWorklet support.
@@ -153,6 +208,9 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const chunksRef = useRef<Blob[]>([])
   const audioContextRef = useRef<AudioContext | null>(null)
   const pcmTapRef = useRef<ScriptProcessorNode | null>(null)
+  // A shared mic's subscriptions for this take; the shared graph outlives it.
+  const sharedUnsubscribeRef = useRef<(() => void) | null>(null)
+  const ownsStreamRef = useRef(true)
   const stopMeterRef = useRef<(() => void) | null>(null)
   const startedAtRef = useRef(0)
   const heardSpeechRef = useRef(false)
@@ -170,12 +228,18 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
     pcmTapRef.current?.disconnect()
     pcmTapRef.current = null
+    sharedUnsubscribeRef.current?.()
+    sharedUnsubscribeRef.current = null
     // Null the ref before closing so the context's own 'closed' statechange
     // isn't mistaken for a meter failure.
     const audioContext = audioContextRef.current
     audioContextRef.current = null
     closeMeterContext(audioContext)
-    streamRef.current?.getTracks().forEach(track => track.stop())
+
+    if (ownsStreamRef.current) {
+      streamRef.current?.getTracks().forEach(track => track.stop())
+    }
+
     streamRef.current = null
     recorderRef.current = null
     setLevel(0)
@@ -185,13 +249,58 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
   useEffect(() => () => cleanup(), [])
 
-  const startMeter = async (stream: MediaStream, options: MicRecorderOptions) => {
-    const audioWindow = window as Window & { webkitAudioContext?: BrowserAudioContext }
-    const AudioContextCtor = window.AudioContext || audioWindow.webkitAudioContext
+  /** Speech/silence tracking for one take's level frames. `isLive` fences a
+   *  replaced meter; `meterStartedAt` anchors the idle (no speech) timer. */
+  const levelHandler =
+    (options: MicRecorderOptions, isLive: () => boolean, meterStartedAt: () => number) =>
+    (normalized: number, now: number, isCurrent: boolean) => {
+      if (!isLive()) {
+        return
+      }
 
+      if (document.visibilityState === 'visible') {
+        setLevel(normalized)
+      }
+
+      options.onLevel?.(normalized)
+
+      if (!isLive()) {
+        return
+      }
+
+      const speechThreshold = options.silenceLevel ?? 0
+
+      if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
+        if (normalized >= speechThreshold) {
+          if (!heardSpeechRef.current) {
+            heardSpeechRef.current = true
+            options.onSpeechStart?.()
+          }
+
+          speechStartedAtRef.current ??= Date.now()
+          silenceStartedAtRef.current = null
+
+          return
+        }
+
+        silenceStartedAtRef.current ??= now
+        const speechHold = typeof options.silenceMs === 'function' ? options.silenceMs() : options.silenceMs
+        const silenceMs = (heardSpeechRef.current ? speechHold : options.idleSilenceMs) ?? 0
+        const quietSince = heardSpeechRef.current ? silenceStartedAtRef.current : meterStartedAt()
+
+        if (isCurrent && silenceMs > 0 && now - quietSince >= silenceMs) {
+          silenceTriggeredRef.current = true
+          stopMeterRef.current?.()
+          stopMeterRef.current = null
+          options.onSilence()
+        }
+      }
+    }
+
+  const meterFailure = (options: MicRecorderOptions) => {
     const recorder = recorderRef.current
 
-    const failMeter = () => {
+    return () => {
       if (meterFailedRef.current || recorderRef.current !== recorder || !recorder) {
         return
       }
@@ -210,6 +319,37 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         }
       }, 0)
     }
+  }
+
+  const attachSharedMeter = (mic: SharedMic, options: MicRecorderOptions) => {
+    const failMeter = meterFailure(options)
+    const startedAt = mic.audioTimeMs()
+    const generation = generationRef.current
+    const live = () => generationRef.current === generation
+    const offLevel = mic.onLevel(levelHandler(options, live, () => startedAt))
+    const offPcm = options.onPcm ? mic.onPcm(options.onPcm) : () => undefined
+    const offFailure = mic.onFailure(failMeter)
+
+    sharedUnsubscribeRef.current = () => {
+      offLevel()
+      offPcm()
+      offFailure()
+    }
+    stopMeterRef.current = offLevel
+
+    if (options.onPcm && mic.sampleRate > 0) {
+      options.onPcmRate?.(mic.sampleRate)
+    }
+
+    if (mic.failed) {
+      failMeter()
+    }
+  }
+
+  const startMeter = async (stream: MediaStream, options: MicRecorderOptions) => {
+    const audioWindow = window as Window & { webkitAudioContext?: BrowserAudioContext }
+    const AudioContextCtor = window.AudioContext || audioWindow.webkitAudioContext
+    const failMeter = meterFailure(options)
 
     if (!AudioContextCtor) {
       failMeter()
@@ -235,44 +375,11 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const meter = startVoiceLevelMeter(
         audioContext,
         source,
-        (normalized, now, isCurrent) => {
-          if (audioContextRef.current !== audioContext) {
-            return
-          }
-
-          if (document.visibilityState === 'visible') {
-            setLevel(normalized)
-          }
-
-          options.onLevel?.(normalized)
-
-          if (audioContextRef.current !== audioContext) {
-            return
-          }
-
-          const speechThreshold = options.silenceLevel ?? 0
-
-          if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
-            if (normalized >= speechThreshold) {
-              heardSpeechRef.current = true
-              speechStartedAtRef.current ??= Date.now()
-              silenceStartedAtRef.current = null
-
-              return
-            }
-
-            silenceStartedAtRef.current ??= now
-            const silenceMs = (heardSpeechRef.current ? options.silenceMs : options.idleSilenceMs) ?? 0
-            const quietSince = heardSpeechRef.current ? silenceStartedAtRef.current : meterStartedAt
-
-            if (isCurrent && silenceMs > 0 && now - quietSince >= silenceMs) {
-              silenceTriggeredRef.current = true
-              stopMeterRef.current?.()
-              stopMeterRef.current = null
-              options.onSilence()
-            }
-          }
-        },
+        levelHandler(
+          options,
+          () => audioContextRef.current === audioContext,
+          () => meterStartedAt
+        ),
         failIfCurrent
       )
 
@@ -289,19 +396,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     }
   }
 
-  const start: MicRecorderHandle['start'] = async (options = {}) => {
-    if (recorderRef.current) {
-      throw new DOMException('Capture already started', 'AbortError')
-    }
-
-    const generation = ++generationRef.current
-
-    const checkCurrent = () => {
-      if (generationRef.current !== generation) {
-        throw new DOMException('Capture cancelled', 'AbortError')
-      }
-    }
-
+  const openTakeStream = async (checkCurrent: () => void, generation: number) => {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       throw new Error(unsupportedMicrophone(copy))
     }
@@ -335,14 +430,33 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       checkCurrent()
     }
 
+    return stream
+  }
+
+  const start: MicRecorderHandle['start'] = async (options = {}) => {
+    if (recorderRef.current) {
+      throw new DOMException('Capture already started', 'AbortError')
+    }
+
+    const generation = ++generationRef.current
+
+    const checkCurrent = () => {
+      if (generationRef.current !== generation) {
+        throw new DOMException('Capture cancelled', 'AbortError')
+      }
+    }
+
+    const stream = options.mic ? options.mic.stream : await openTakeStream(checkCurrent, generation)
+
     const mimeType =
       ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/wav'].find(
         type => MediaRecorder.isTypeSupported(type)
       ) ?? ''
 
-    const recorder = createMicRecorder(stream, mimeType, copy)
+    const recorder = createMicRecorder(stream, mimeType, copy, !options.mic)
 
     chunksRef.current = []
+    ownsStreamRef.current = !options.mic
     streamRef.current = stream
     recorderRef.current = recorder
     heardSpeechRef.current = false
@@ -404,7 +518,12 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       resolver?.(null)
     }
 
-    await startMeter(stream, options)
+    if (options.mic) {
+      attachSharedMeter(options.mic, options)
+    } else {
+      await startMeter(stream, options)
+    }
+
     checkCurrent()
 
     try {

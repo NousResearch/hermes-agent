@@ -527,6 +527,24 @@ export const esOverrides = {
       noMicrophone: 'No se encontró ningún micrófono.',
       noSpeechDetected: 'No se detectó voz',
       playbackFailed: 'Falló la reproducción de voz',
+      ackCode: 'Estoy en ello.',
+      ackDefault: 'Un momento.',
+      ackSteer: 'Entendido, lo añado.',
+      ackWeb: 'Lo compruebo ahora.',
+      promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
+      promptChoices: list => `Tus opciones: ${list}.`,
+      fullAnswerInChat: 'La respuesta completa está en el chat.',
+      progressCode: 'Sigo en ello, revisando los detalles.',
+      progressCodeLater: 'Sigo trabajando, juntándolo todo.',
+      progressDefault: 'Sigo trabajando en ello.',
+      progressDefaultLater: 'Sigo en ello, esto lleva un poco.',
+      progressRead: 'Sigo investigando, leyendo los detalles.',
+      progressReadLater: 'Sigo leyendo, sacando lo importante.',
+      progressSearch: 'Sigo investigando, revisando las fuentes.',
+      progressSearchLater: 'Sigo investigando, comparando lo que encontré.',
+      speechFailed: p => `No se pueden leer las respuestas: ${p} falló. Las respuestas siguen en el chat; revisa Ajustes > Voz.`,
+      speechKeyRejected: p => `No se pueden leer las respuestas: ${p} rechazó la clave. Corrígelo en Ajustes > Voz.`,
+      speechProviderUnknown: 'el proveedor de voz',
       recordingFailed: 'Falló la grabación de voz',
       sayStopToEnd: phrase => `Di "${phrase}" para terminar el chat de voz.`,
       transcriptionFailed: 'Falló la transcripción de voz',
@@ -539,7 +557,7 @@ export const esOverrides = {
       liveError: 'Voz en vivo',
       liveDelegationFailed: 'No se pudo pasar la solicitud a Hermes',
       liveUnavailable: reason =>
-        `El chat de voz GPT-Live no está disponible: ${reason}. Se usará voz a texto en su lugar.`
+        `El chat de voz en vivo no está disponible: ${reason}. Se usará voz a texto en su lugar.`
     },
     native: {
       approvalTitle: 'Se necesita aprobación',
@@ -1293,12 +1311,27 @@ export const esOverrides = {
         maxSnapshots: 'Límite de checkpoints'
       },
       voice: {
+        instructions: 'Instrucciones de voz',
+        conciseResponses: 'Respuestas habladas breves',
         maxRecordingSeconds: 'Duración máxima de grabación',
         autoTts: 'Leer respuestas en voz alta',
         voiceChatMode: 'Modo de chat de voz',
         gptLive: {
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'
+        },
+        greeting: 'Saludar al conectar',
+        grokLive: {
+          model: 'Modelo de Grok Voice',
+          voice: 'Voz de Grok Voice',
+          instructions: 'Persona de Grok Voice'
+        },
+        geminiLive: {
+          model: 'Modelo de Gemini Live',
+          voice: 'Voz de Gemini Live',
+          instructions: 'Personalidad de Gemini Live',
+          googleSearch: 'Búsqueda de Google en Gemini Live',
+          turnDetection: 'Detección de turnos de Gemini Live'
         }
       },
       stt: {
@@ -1475,6 +1508,8 @@ export const esOverrides = {
         }
       },
       voice: {
+        instructions: 'Cómo debe hablarte Hermes en cada conversación de voz, con tus propias palabras (idioma, nivel de detalle, pronunciación). Se envían con cada turno hablado y se añaden a la personalidad de GPT-Live; los mensajes escritos nunca las ven.',
+        conciseResponses: 'Pide unas pocas frases breves y fáciles de decir (sin tablas ni bloques de código) cuando la respuesta se va a leer en voz alta. Desactívalo para tratar el dictado como texto escrito.',
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
           'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Requiere una clave API de OpenAI; la capa de voz cuesta 0,05 US$ por minuto.',
@@ -1482,6 +1517,20 @@ export const esOverrides = {
           voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
           instructions:
             'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
+        },
+        greeting: 'La voz en vivo dice un breve saludo («Hola, ¿qué puedo hacer?») en cuanto se conecta una llamada.',
+        grokLive: {
+          model: 'Modelo de voz en tiempo real de xAI para el chat de voz full-duplex.',
+          voice: 'Voz para el modo Grok Voice.',
+          instructions: 'Frases adicionales para la persona de Grok Voice (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
+        },
+        geminiLive: {
+          model: 'Modelo de audio nativo de Gemini Live usado para el chat de voz full-duplex.',
+          voice: 'Voz del modo Gemini Live.',
+          instructions:
+            'Frases adicionales para la personalidad de voz de Gemini Live (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.',
+          googleSearch: 'Permite que Gemini Live fundamente respuestas rápidas con la Búsqueda de Google.',
+          turnDetection: 'Sensibilidad de detección de actividad vocal para los turnos de Gemini Live.'
         }
       },
       tts: {
@@ -4008,9 +4057,17 @@ export const esOverrides = {
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
     voiceEngineLiveNeedsKey: 'Requiere una clave API de OpenAI',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Requiere una clave API de Gemini',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
     voiceEngineChainedShort: 'voz a texto',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automático (la mejor voz en directo con clave)',
+    voiceEngineAutoPicked: name => `Automático — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Requiere una clave API de xAI',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: 'Dictado por voz',
     speakReplies: 'Leer las respuestas en voz alta',
     stopSpeakingReplies: 'Dejar de leer las respuestas en voz alta',

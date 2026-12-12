@@ -372,7 +372,8 @@ export function useComposerVoice({
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
     beginSpokenLine,
-    onSubmit: submitVoiceTurn,
+    // Said as the turn finished, its answer unheard: framed like an aside follow-up, which answers again.
+    onSubmit: (text, followsUnheardAnswer) => submitVoiceTurn(followsUnheardAnswer ? voiceAsideNote(text) : text),
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause

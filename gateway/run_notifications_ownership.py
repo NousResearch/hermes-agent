@@ -124,6 +124,20 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
+    async def _foreign_owner_route_verdict(self, store: Any, current_session_id: str) -> str:
+        """A resumed worker is its chat's own conversation: a completion owned by its old family is no
+        takeover target. Any other current route keeps the plain owner delivery."""
+        try:
+            current = await store.aio.sessions.get(current_session_id)
+        except Exception:
+            logger.debug("Current completion route lookup failed for %s", current_session_id, exc_info=True)
+            return "retry"
+        if current is None:
+            return "retry"
+        config = current.model_config
+        worker = bool(_delegate_parent(config)) or current.created_source == "subagent"
+        return "terminal" if worker and chat_owned(config) else "deliver"
+
     async def _lookup_completion_owner(self, session_id: str, current_session_id: str, session_key: str):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
@@ -199,6 +213,11 @@ class GatewayNotificationOwnershipMixin:
             if "_delegate_from" not in config:
                 if _is_execution_transcript(row.source, row.created_source, config):
                     return "terminal", session_id, row
+                if current_session_id and row.end_reason != "compression":
+                    # Own/descendant pins already returned at the exact-route check above; a compressed
+                    # row goes through its lineage proof in the resolver.
+                    verdict = await self._foreign_owner_route_verdict(store, current_session_id)
+                    return (verdict, session_id, row) if verdict != "deliver" else deliver(session_id, row)
                 return deliver(session_id, row)
             parent = _delegate_parent(config)
             if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:

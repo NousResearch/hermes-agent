@@ -2,13 +2,14 @@
 name: contactdrive
 title: ContactDrive
 repo: https://github.com/contactdrive/hermes-plugin
-sha: 841bc07242c5ad7d6ca129f98996ef09bf88a2e2
+sha: 2559cb7367e8a6687c530de288e328bd7b8d790c
 version: "1.0.3"
 description: "ContactDrive relationship CRM through ContactDrive's official MCP server (Streamable HTTP at https://mcp.contactdrive.io/mcp, OAuth 2.1 sign-in, no keys in config): search and filter contacts, read and log activity, manage relationships, lists and follow-up tasks, build outreach lists and Connect sessions, draft paused automation flows, email campaigns and dashboards. Bundles one skill, contactdrive, and points the agent at the server's four workflow prompts (relationship review, meeting prep, outreach list, conversation logging). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to ContactDrive, which stores the user's contacts, activity and drafts under their ContactDrive workspace. Sign-in is per user and covers the workspaces the user chooses at consent (one, several or all of theirs), and every call names one of them; the agent is limited to the scopes the user approves in each workspace and their ContactDrive role; sending email campaigns is never grantable to an agent. Write tools create and update contacts, activity, relationships, lists, tasks, workspace fields, saved views and drafts; flows the agent creates are saved paused for a person to review and turn on. Contact data can contain text written by people outside the user's organization; results mark those fields as untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
 maintainer: ContactDrive
 tier: community
 category: tools
 docs_url: https://github.com/contactdrive/hermes-plugin#readme
+image: https://raw.githubusercontent.com/contactdrive/hermes-plugin/2559cb7367e8a6687c530de288e328bd7b8d790c/docs/banner.png
 requires_hermes: ">=0.23.6"
 readme: true
 platforms: []

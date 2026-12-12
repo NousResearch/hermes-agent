@@ -319,7 +319,9 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: '이 컴퓨터에서 Hermes가 잘 실행되는지 확인하고 문제를 해결합니다',
       about: '현재 버전과 최신 버전 받기',
       documentation: 'Hermes 웹사이트의 가이드와 답변',
-      advanced: '시작, 제한, 가져오기 및 내보내기, 기타 기술 옵션'
+      advanced: '시작, 제한, 가져오기 및 내보내기, 기타 기술 옵션',
+      backup: '설정을 백업하거나 다른 컴퓨터로 옮깁니다',
+      plugins: '설치한 플러그인이 추가하는 설정 페이지'
     }
   },
   ja: {

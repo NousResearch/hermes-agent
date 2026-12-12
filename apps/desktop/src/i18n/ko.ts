@@ -805,6 +805,7 @@ export const koOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: '음성 입력에는 ElevenLabs 키가 필요합니다. 설정 → 키에서 추가하세요.',
+      noSttProvider: '이 에이전트에서 사용할 수 있는 음성 인식 공급자가 없습니다. 설정 → 음성에서 하나를 선택하세요.',
       elevenLabsRejectedKey: 'ElevenLabs가 API 키를 거부했습니다. 설정 → 키에서 갱신한 뒤 재시도하세요.',
       diskFull: '디스크가 가득 찼습니다 — 공간을 확보한 뒤 재시도하세요.',
       storageFailure: 'Hermes가 데이터 폴더에 저장하지 못했습니다. 유지 관리를 열어 확인하고 복구하세요.',
@@ -1796,6 +1797,7 @@ export const koOverrides = {
       },
       stt: {
         enabled: '음성 인식',
+        language: '말하는 언어',
         echoTranscripts: '인식 결과 표시',
         provider: '음성 인식 공급자',
         streaming: '실시간 인식',
@@ -1999,6 +2001,8 @@ export const koOverrides = {
       },
       stt: {
         enabled: '로컬 또는 공급자 기반 음성 인식을 활성화합니다.',
+        language:
+          '사용자가 말하는 언어이며, 모든 음성 인식 공급자에 힌트로 전달됩니다(en, es, …). 비워 두면 공급자가 자동으로 감지합니다.',
         echoTranscripts: '음성 메시지의 🎙️ 인식 원문을 대화에 다시 표시합니다.',
         streaming: '말하는 동안 텍스트를 표시합니다(OpenAI, xAI, ElevenLabs). 실패하면 녹음본으로 대체합니다.',
         elevenlabs: {
@@ -2137,6 +2141,7 @@ export const koOverrides = {
         '시스템 트레이를 사용할 수 없습니다. 창은 평소대로 최소화되고 닫힙니다. 껐다 켜서 재시도하세요.',
       none: '없음',
       noneParen: '(없음)',
+      builtinEngine: '내장',
       builtinOnly: '내장만',
       notSet: '미설정',
       commaSeparated: '쉼표로 구분된 값',
@@ -3327,6 +3332,9 @@ export const koOverrides = {
       nousAuthFailed: 'Nous 로그인이 완료되지 않았습니다',
       nousAuthFailedMessage: '재시도하세요.',
       nousAuthTryAgain: '재시도',
+      oauthAuthDoneTitle: provider => `${provider} 연결됨`,
+      oauthAuthDoneMessage: '로그인이 완료되었습니다. 이 백엔드를 사용할 수 있습니다.',
+      oauthAuthFailed: provider => `${provider} 로그인이 완료되지 않았습니다`,
       noApiKeyRequired: 'API 키가 필요 없습니다.',
       postSetupHint: step =>
         `이 백엔드는 한 번의 설치가 필요합니다(${step}). 이 머신에서 실행되며 몇 분 걸릴 수 있습니다.`,
@@ -3637,6 +3645,13 @@ export const koOverrides = {
       desktopHalfRemote: '사용 불가(원격 백엔드)',
       desktopHalfRemoteTip:
         '이 패키지의 데스크톱 쪽은 이 앱이 읽을 수 없는 원격 백엔드 디스크에 있습니다. 여기서 쓰려면 패키지의 저장소 URL로 Git에서 설치를 실행하고 데스크톱 대상을 체크하세요 — 그러면 데스크톱 쪽이 이 머신으로 복제됩니다.',
+      desktopHalfMismatch: (agent, agentVersion, appVersion) =>
+        `${agent}에는 ${agentVersion} · 앱은 ${appVersion} 실행 중`,
+      useDesktopHalfInApp: version => `앱에서 ${version} 사용`,
+      desktopHalfInApp: (name, version) => `앱이 이제 ${name} ${version}을(를) 실행합니다`,
+      desktopHalfAdoptFailed: name => `앱의 ${name} 사본으로 전환하지 못했습니다`,
+      desktopHalfRefused: (name, reason) =>
+        `앱이 ${name}의 기존 사본을 유지했습니다: 패키지의 새 데스크톱 쪽이 거부되었습니다(${reason})`,
       emptyAll: '아직 플러그인이 없습니다.',
       empty: '이 프로필에 설치된 에이전트 플러그인이 없습니다.',
       emptyHint: '아래 카탈로그를 둘러보고 검토된 플러그인을 한 번에 설치하세요.',
@@ -4060,12 +4075,14 @@ export const koOverrides = {
       backup: '백업 생성',
       backupDesc: '설정, 메모리, 스킬, 세션을 압축합니다',
       debugShare: '디버그 공유',
-      debugShareDesc: '요약(버전, 설정 키, 오류 횟수. 로그 본문 제외)을 올리고 공유 링크를 받습니다(6시간 뒤 자동 삭제)',
-      debugShareRunning: '디버그 보고서를 올리는 중...',
-      debugShareLinks: '공유 링크',
+      debugShareDesc:
+        '전체 로그가 담긴 디버그 번들을 Nous 팀에 비공개로 보냅니다(공개 붙여넣기 아님, 14일 뒤 자동 삭제)',
+      debugShareRunning: 'Nous에 보내는 중...',
       debugShareFailed: '디버그 공유 실패',
       copyLink: '링크 복사',
       linkCopied: '링크를 복사했습니다',
+      copyId: 'ID 복사',
+      idCopied: '참조 ID를 복사했습니다',
       curator: '스킬 큐레이터',
       curatorDesc: '오래된 에이전트 생성 스킬을 보관하는 백그라운드 검토',
       curatorPaused: '일시 중지됨',
@@ -4092,9 +4109,17 @@ export const koOverrides = {
       actionFailed: name => `${name}을(를) 시작하지 못했습니다`,
       running: '실행 중...',
       viewLog: '작업 로그',
-      debugShareConfirm: '디버그 보고서를 공개 붙여넣기 서비스에 업로드할까요?',
+      debugShareConfirm: '디버그 보고서를 Nous 팀에 비공개로 보낼까요?',
       debugShareConfirmDesc:
-        '요약을 공개 붙여넣기 서비스에 업로드합니다: Hermes·Python·OS 버전, 연결된 플랫폼과 도구 세트 이름, 설정 키 이름(값 제외), 경고·오류 개수. 로그 줄이나 메시지 내용은 포함되지 않습니다. 게시물은 6시간 뒤 자동 삭제되며, paste.rs에 연결할 수 없으면 대체 서비스인 dpaste.com에 1일간 공개로 유지되고 그 전에는 삭제할 수 없습니다.'
+        'Nous 내부 저장소에 디버그 번들을 업로드하며, 공개 붙여넣기가 아닙니다. 시스템 정보(OS, Python·Hermes 버전, 공급자, 어떤 API 키가 설정되어 있는지이며 키 자체는 제외)와 에이전트, Hermes 서비스, 데스크톱의 전체 로그(각각 최대 512 KB, 있으면 업데이트 로그 포함)가 들어 있으며, 여기에는 대화 내용, 도구 출력, 파일 경로가 포함되어 있을 가능성이 높습니다. 비밀 값은 업로드 전에 가려집니다. Nous 직원과 허용 목록에 있는 Discord 중재자만 볼 수 있고, 14일 뒤 자동 삭제됩니다.',
+      debugShareSend: 'Nous에 보내기',
+      debugShareSent: 'Nous 팀에 비공개로 보냈습니다',
+      debugShareSentDesc:
+        'Nous 직원만 이 링크를 열 수 있습니다. 지원 문의 글에 이 링크나 참조 ID를 공유하세요. 번들은 14일 뒤 자동 삭제됩니다.',
+      debugShareViewLink: '직원용 링크',
+      debugShareReference: '참조 ID',
+      debugShareBackendTooOld:
+        '보내지 않았습니다: 이 앱이 연결된 Hermes가 너무 오래되어 비공개 디버그 공유를 지원하지 않습니다. Hermes가 실행되는 곳에서 업데이트한 뒤 다시 시도하세요.'
     },
     allAgents: '모든 에이전트',
     agentLabel: '에이전트',
@@ -5322,6 +5347,11 @@ export const koOverrides = {
     sessionControls: '세션 제어',
     wakeWordLabel: '호출어',
     wakeWordHint: phrase => `"${phrase}"라고 말하면 시작합니다`,
+    wakeWordUnspellable: phrases =>
+      `호출어 모델이 인식하지 못하는 문구입니다: ${phrases}. 일반 알파벳으로 된 문구를 고르세요`,
+    wakeWordPhraseTaken: (phrase, agent, winner) =>
+      `${phrase}은(는) ${agent}에도 설정되어 있으며, ${winner}을(를) 엽니다`,
+    wakeWordNotSaved: reason => `호출어는 지금은 켜져 있지만 저장하지 못했습니다: ${reason}`,
     messageHermes: 'Hermes에게 메시지 보내기',
     portalPlaceholders: [
       agent => `${agent}에게 무엇이든 물어보세요`,
@@ -6121,6 +6151,8 @@ export const koOverrides = {
       smartDescription: '동작을 자동으로 판단하고 필요할 때만 물어봅니다',
       off: '끔',
       offDescription: '승인 요청 없이 실행합니다',
+      unread: '알 수 없음',
+      unreadDescription: '이 에이전트가 지금 연결되어 있지 않아 승인 방식을 아직 읽을 수 없습니다.',
       perProfile: '프로필별',
       perProfileDescription: '승인 모드는 프로필별로 설정합니다. 모드를 바꾸려면 봇이나 프로필을 여세요.'
     },
@@ -6174,6 +6206,7 @@ export const koOverrides = {
       toggleVersion: '버전과 업데이트',
       toggleFreeTier: '무료 등급',
       toggleWorkspace: '작업 공간',
+      moreProjects: '프로젝트 더 보기',
       cacheHitRateTitle: '이번 세션의 프롬프트 캐시 적중률 — 캐시된 토큰은 더 싸므로 높을수록 저렴합니다',
       tokensPerSecondTitle: '최근 10회 모델 호출 평균 초당 출력 토큰',
       togglePlanUsage: '요금제 사용량',
@@ -6304,6 +6337,10 @@ export const koOverrides = {
     terminalDropUnquotable: (shell, paths) => `${shell}에서 이 이름들을 안전하게 입력할 방법이 없습니다: ${paths}`,
     terminalGatewayNoShellBody:
       '이 게이트웨이는 셸 접근을 지원하지 않아 이 터미널을 다시 열 수 없습니다. 이 탭을 닫으세요.',
+    terminalGatewayTooOldBody:
+      '이 게이트웨이의 Hermes가 너무 오래되어 원격 터미널을 지원하지 않습니다. 그곳에서 Hermes를 업데이트한 뒤 새 터미널을 여세요.',
+    terminalGatewayUnresolvedBody:
+      '데스크톱이 저장된 게이트웨이를 불러오지 못해 이 터미널을 아직 열 수 없습니다. 게이트웨이를 불러오면 열립니다.',
     terminalGatewayRemoved: '제거된 게이트웨이',
     terminalGatewayRemovedBody: '이 터미널이 실행되던 게이트웨이가 제거되어 다시 열 수 없습니다. 이 탭을 닫으세요.',
     terminalNewOn: '다음에서 새 터미널…'
@@ -6540,6 +6577,14 @@ export const koOverrides = {
       loadingResponse: 'Hermes가 응답을 불러오는 중',
       loadingLocalModel: model => `${model}을(를) 메모리에 불러오는 중`,
       processingPrompt: '프롬프트를 처리하는 중',
+      waitingForModel: model => `${model}의 응답을 기다리는 중`,
+      waitingForResponse: '응답을 기다리는 중',
+      waitingFirstToken: model => `${model}의 응답을 기다리는 중 · 첫 토큰`,
+      waitingSlowModel: model => `${model}의 응답을 기다리는 중 · 평소보다 오래 걸림`,
+      waitingSlowResponse: '평소보다 오래 걸리는 중',
+      stillThinking: '아직 생각하는 중',
+      reviewingToolOutput: '도구 출력을 검토하는 중',
+      continuingWithModel: model => `${model}(으)로 이어가는 중`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? '백그라운드 작업이 끝나면 이어집니다' : `백그라운드 작업 ${count}개가 끝나면 이어집니다`,
       thinking: '생각하는 중',

@@ -216,6 +216,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       'memory.memory_enabled': ['지속 메모리', '이후 채팅에 도움이 되는 오래 유지되는 메모리를 저장합니다.'],
       'memory.user_profile_enabled': ['사용자 프로필', '내 선호도를 간략한 프로필로 유지합니다.'],
       'memory.provider': ['메모리 공급자', '메모리가 저장되는 위치입니다.'],
+      'context.engine': ['컨텍스트 엔진', '긴 채팅이 모델의 컨텍스트 안에 들어오도록 관리합니다.'],
       'compression.enabled': ['자동 압축', '채팅이 길어지면 이전 컨텍스트를 요약합니다.'],
       'stt.enabled': ['음성 인식', '음성 메시지를 텍스트로 변환합니다.'],
       'stt.provider': ['음성 인식 공급자', '말한 내용을 텍스트로 받아 적습니다.'],

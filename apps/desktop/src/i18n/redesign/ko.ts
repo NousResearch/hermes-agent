@@ -835,7 +835,11 @@ export const koRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '제거된 기기',
     terminalGatewayRemovedBody: '이 터미널이 실행되던 기기가 제거되어 다시 열 수 없습니다. 이 탭을 닫으세요.',
-    terminalGatewayNoShellBody: '이 기기에는 셸 접근 권한이 없어 이 터미널을 다시 열 수 없습니다. 이 탭을 닫으세요.'
+    terminalGatewayNoShellBody: '이 기기에는 셸 접근 권한이 없어 이 터미널을 다시 열 수 없습니다. 이 탭을 닫으세요.',
+    terminalGatewayTooOldBody:
+      '이 기기의 Hermes가 너무 오래되어 원격 터미널을 지원하지 않습니다. 그곳에서 Hermes를 업데이트한 뒤 새 터미널을 여세요.',
+    terminalGatewayUnresolvedBody:
+      '데스크톱이 저장된 기기를 불러오지 못해 이 터미널을 아직 열 수 없습니다. 기기를 불러오면 열립니다.'
   },
   preview: {
     saveScopeChanged: '이 초안을 저장하려면 원래의 연결과 에이전트로 다시 전환하세요.',

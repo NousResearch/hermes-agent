@@ -225,10 +225,21 @@ const copy = {
     invalid: '이 설정은 이 에이전트에 속하지 않습니다. 아래에서 섹션을 선택하세요.',
     soulDescription: '일반 텍스트 또는 Markdown입니다. 변경 사항은 새 채팅부터 적용됩니다.',
     characters: '글자 수',
+    sttNotReady: provider =>
+      `${provider}은(는) 아직 이 에이전트에서 사용할 준비가 되지 않았습니다. 아래 설정을 마칠 때까지 음성 입력이 실패합니다.`,
+    sttAutomatic: provider => `자동: ${provider}`,
+    sttAutomaticNone: '자동: 준비된 항목 없음',
+    sttAutomaticOff: '자동(음성 인식 꺼짐)',
+    sttNotInPlan: '요금제에 포함되지 않음',
+    sttNothingReady:
+      '이 에이전트에서 실행할 수 있는 음성 인식 공급자가 아직 없습니다. 하나를 설정할 때까지 음성 입력이 실패합니다. 아래의 로컬 Whisper를 설정하거나 다른 공급자를 선택하세요.',
+    sttOrApiKey: '또는 API 키를 대신 사용하세요:',
+    sttNotEntitled: 'Nous 요금제에 음성 인식이 포함되어 있지 않습니다. 요금제를 변경하거나 다른 공급자를 선택하세요.',
+    sttViewPlans: '요금제 보기',
     voiceGroups: { conversation: '대화', listening: '듣기', speaking: '말하기' },
     voiceAdvancedDescription: '녹음, 음성 인식, 공급자 옵션',
     voiceModeDescription:
-      'Chained: 음성 인식, 에이전트, 음성 합성 순으로 처리합니다. GPT-Live: 실제 작업을 에이전트에 넘기는 하나의 실시간 음성 모델입니다.',
+      'Chained: 음성 인식, 에이전트, 음성 합성 순으로 처리합니다. GPT-Live: 실제 작업을 에이전트에 넘기는 하나의 실시간 음성 모델입니다. GPT-Live에는 OpenAI API 키가 필요하며, 음성 계층은 분당 $0.05가 청구됩니다.',
     descriptions: {
       general: '이 에이전트의 이름, 색상, 실행 위치입니다.',
       instructions: '이 에이전트의 시스템 프롬프트와 페르소나입니다. 모든 새 채팅은 이를 기준으로 시작합니다.',

@@ -102,11 +102,13 @@
 }
 /* Embedded editors size to their content: a grid item with min-height 0 would shrink under the
    body's scroll height and paint over the next section. */
-.agent-settings-body [data-slot='settings-content'] {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] {
+  flex: none;
   min-height: auto;
   overflow: visible;
 }
-.agent-settings-body [data-slot='settings-content'] > div {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] > div {
+  flex: none;
   height: auto;
   overflow: visible;
   padding: 0;

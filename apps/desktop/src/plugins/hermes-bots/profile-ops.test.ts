@@ -268,4 +268,80 @@ describe('roster avatar sync (#102978)', () => {
     // The raster is a notice-only copy of the live face, never parked on the roster.
     expect($botMeta.get()['local::secretary']?.image).toBeUndefined()
   })
+
+  it('replaces a stale cached avatar once per launch, never over a save made during the read', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const { noteBotMetaWrite } = await import('./data')
+    const oldImage = 'data:image/png;base64,OLD'
+    const newImage = 'data:image/png;base64,NEW'
+    const savedImage = 'data:image/png;base64,SAVED'
+    $botMeta.set({ 'local::writer': { image: oldImage } })
+    hostMock.request.mockResolvedValue({ data: newImage, found: true })
+
+    const rowFor = (name: string) =>
+      ({
+        connectionId: 'local',
+        has_avatar: true,
+        name,
+        route: { connectionId: 'local', mode: 'local', profile: name, targetProfile: name },
+        sourceScoped: true
+      }) as RosterRow
+
+    const reads = () => hostMock.request.mock.calls.filter(([method]) => method === 'profiles.get_asset').length
+
+    pullServerAvatars([rowFor('writer')])
+    await vi.waitFor(() => expect($botMeta.get()['local::writer']?.image).toBe(newImage))
+
+    // The answered tick is remembered: the next roster tick must not refetch.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    pullServerAvatars([rowFor('writer')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads()).toBe(1)
+
+    // A photo saved while the read is in flight outranks the read's answer.
+    let answer: (value: unknown) => void = () => undefined
+    hostMock.request.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+    $botMeta.set({ ...$botMeta.get(), 'local::painter': { image: oldImage } })
+    pullServerAvatars([rowFor('painter')])
+    await vi.waitFor(() => expect(reads()).toBe(2))
+    noteBotMetaWrite('local::painter')
+    $botMeta.set({ ...$botMeta.get(), 'local::painter': { image: savedImage } })
+    answer({ data: oldImage, found: true })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($botMeta.get()['local::painter']?.image).toBe(savedImage)
+
+    // The dropped answer does not settle the row: the next pass reads again.
+    hostMock.request.mockResolvedValueOnce({ data: savedImage, found: true })
+    pullServerAvatars([rowFor('painter')])
+    await vi.waitFor(() => expect(reads()).toBe(3))
+  })
+
+  it('retries a failed asset read instead of trusting the cached image', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    $botMeta.set({ 'local::flaky': { image: 'data:image/png;base64,OLD' } })
+    hostMock.request.mockRejectedValueOnce(new Error('gateway hiccup')).mockResolvedValue({ found: false })
+
+    const row = {
+      connectionId: 'local',
+      has_avatar: true,
+      name: 'flaky',
+      route: { connectionId: 'local', mode: 'local', profile: 'flaky', targetProfile: 'flaky' },
+      sourceScoped: true
+    } as RosterRow
+    const reads = () => hostMock.request.mock.calls.filter(([method]) => method === 'profiles.get_asset').length
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // The second read answered "no asset": definitive, so the row settles.
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads()).toBe(2)
+  })
 })

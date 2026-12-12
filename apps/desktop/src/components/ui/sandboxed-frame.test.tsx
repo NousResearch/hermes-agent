@@ -3,7 +3,12 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { Activity, createRef, type SyntheticEvent } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { SANDBOXED_FRAME_DEFAULT_SANDBOX, SandboxedFrame, sanitizeFrameSandbox } from './sandboxed-frame'
+import {
+  frameSandboxFor,
+  SANDBOXED_FRAME_DEFAULT_SANDBOX,
+  SandboxedFrame,
+  sanitizeFrameSandbox
+} from './sandboxed-frame'
 
 afterEach(() => {
   cleanup()
@@ -37,6 +42,36 @@ describe('sanitizeFrameSandbox', () => {
     expect(sanitizeFrameSandbox('allow-scripts allow-scripts allow-forms')).toBe('allow-scripts allow-forms')
     expect(sanitizeFrameSandbox('allow-downloads allow-forms allow-presentation')).toBe(
       'allow-downloads allow-forms allow-presentation'
+    )
+  })
+})
+
+describe('frameSandboxFor (siteOrigin)', () => {
+  it('lets only a cross-origin https site keep its origin, and only when asked', () => {
+    // allow-scripts + allow-same-origin is an escape only for a frame that is
+    // same-origin with the app (it could reach parent.document and drop its
+    // own sandbox), so the app's origin, data: and http: never get it.
+    expect(frameSandboxFor('https://app.pen.dev/new?embed', undefined, true)).toBe('allow-scripts allow-same-origin')
+    expect(frameSandboxFor('https://app.pen.dev/new?embed', undefined, false)).toBe('allow-scripts')
+
+    for (const src of [
+      `${window.location.origin}/plugin.html`,
+      'data:text/html,<p>x</p>',
+      'http://example.com/',
+      'nonsense'
+    ]) {
+      expect(frameSandboxFor(src, 'allow-scripts', true)).toBe('allow-scripts')
+    }
+
+    // The Webapp is served over https: a page on its own origin stays opaque.
+    vi.stubGlobal('location', { origin: 'https://hermes.example.com' })
+    expect(frameSandboxFor('https://hermes.example.com/assets/x.html', undefined, true)).toBe('allow-scripts')
+    expect(frameSandboxFor('https://app.pen.dev/', undefined, true)).toBe('allow-scripts allow-same-origin')
+    vi.unstubAllGlobals()
+
+    // The caller's own tokens still go through the allowlist first.
+    expect(frameSandboxFor('https://app.pen.dev/', 'allow-same-origin allow-popups allow-forms', true)).toBe(
+      'allow-forms allow-same-origin'
     )
   })
 })
@@ -226,7 +261,11 @@ describe('SandboxedFrame in the Webapp', () => {
     rerender(view('hidden'))
     fireEvent.load(frame)
     expect(send).toHaveBeenCalledExactlyOnceWith(
-      { type: 'hermes-preview-document', html: '<script>parent.postMessage("ready", "*")</script>', sandbox: 'allow-scripts' },
+      {
+        type: 'hermes-preview-document',
+        html: '<script>parent.postMessage("ready", "*")</script>',
+        sandbox: 'allow-scripts'
+      },
       '*'
     )
     rerender(view('visible'))
@@ -247,7 +286,9 @@ describe('SandboxedFrame in the Webapp', () => {
     window.document.body.append(host)
     host.attachShadow({ mode: 'open' }).append(mount)
     // jsdom gives an iframe inside a shadow root no window.
-    const windows = vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue(shell as unknown as Window)
+    const windows = vi
+      .spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get')
+      .mockReturnValue(shell as unknown as Window)
 
     try {
       const { unmount } = render(<SandboxedFrame onLoad={onLoad} src={guest} title="Widget" />, { container: mount })

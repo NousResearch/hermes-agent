@@ -40,7 +40,6 @@ import {
   GLOBAL_NAV_MAX_WIDTH,
   GLOBAL_NAV_MIN_WIDTH,
   globalNavProgress,
-  globalNavSnapDuration,
   setGlobalNavCollapsed,
   setGlobalNavWidth
 } from '@/store/global-nav'
@@ -289,18 +288,6 @@ const COLLAPSING_LABEL_START = 0.45
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined') {
-    return false
-  }
-
-  if (document.documentElement.hasAttribute('data-renderer-animations-paused')) {
-    return true
-  }
-
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
 function describeNavWidth(collapsed: boolean, width: number): string {
   return collapsed ? 'Collapsed' : `Expanded, ${Math.round(width)} pixels wide`
 }
@@ -375,7 +362,6 @@ function useGlobalNavResize() {
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
-  const frameRef = useRef<number | null>(null)
   const crossedCollapseSnap = useRef(false)
   const navId = useId()
 
@@ -387,13 +373,6 @@ function useGlobalNavResize() {
   const pointerInsideRef = useRef(false)
   const suppressHoverRef = useRef(false)
   const keyboardFocusRef = useRef(false)
-
-  const cancelSnap = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current)
-      frameRef.current = null
-    }
-  }, [])
 
   const cancelTipTimer = useCallback(() => {
     if (tipTimerRef.current !== null) {
@@ -449,59 +428,31 @@ function useGlobalNavResize() {
     [cancelTipTimer, canHoverOpenTip, closeResizeTip]
   )
 
-  const commit = useCallback((nextCollapsed: boolean, width: number) => {
+  /** Fold or unfold the rail in ONE layout pass. The click path never animates the painted
+   *  width: a per-frame width change relaid out the workspace, the transcript and the terminal
+   *  (with every ResizeObserver they own) 15–30 times for a motion the user reads in two. The
+   *  rail's own label/count fades ride the compositor (portal-shell.css) instead. */
+  const settle = useCallback((nextCollapsed: boolean, width: number) => {
+    const start = $globalNavEffectiveWidth.get()
+    const target = nextCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)
+
+    setDirection(target < start ? 'collapsing' : 'expanding')
+    setAriaValueText(describeNavWidth(nextCollapsed, target))
+
+    if (nextCollapsed !== $globalNavCollapsed.get()) {
+      setAnnouncement(nextCollapsed ? 'Sidebar collapsed' : 'Sidebar expanded')
+    }
+
     setGlobalNavCollapsed(nextCollapsed)
 
     if (!nextCollapsed) {
       setGlobalNavWidth(width)
     }
 
+    // Clear LAST: while it is set the painted width is already the target, so neither the old
+    // expanded width nor the collapsed strip can flash between the store writes.
     $globalNavDragWidth.set(null)
   }, [])
-
-  /** Settle on a width over the snap's distance-scaled budget, every frame painting width/progress. */
-  const startSnap = useCallback(
-    (nextCollapsed: boolean, width: number, from?: number) => {
-      const start = from ?? $globalNavEffectiveWidth.get()
-      const target = nextCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)
-
-      cancelSnap()
-      setDirection(target < start ? 'collapsing' : 'expanding')
-      setAriaValueText(describeNavWidth(nextCollapsed, target))
-
-      if (nextCollapsed !== $globalNavCollapsed.get()) {
-        setAnnouncement(nextCollapsed ? 'Sidebar collapsed' : 'Sidebar expanded')
-      }
-
-      if (start === target || prefersReducedMotion() || typeof window.requestAnimationFrame !== 'function') {
-        commit(nextCollapsed, width)
-
-        return
-      }
-
-      const duration = globalNavSnapDuration(start, target, nextCollapsed)
-      const begin = performance.now()
-      $globalNavDragWidth.set(start)
-
-      const frame = (now: number) => {
-        const t = Math.min(1, (now - begin) / duration)
-        const eased = 1 - Math.pow(1 - t, 3)
-
-        if (t >= 1) {
-          frameRef.current = null
-          commit(nextCollapsed, width)
-
-          return
-        }
-
-        $globalNavDragWidth.set(start + (target - start) * eased)
-        frameRef.current = window.requestAnimationFrame(frame)
-      }
-
-      frameRef.current = window.requestAnimationFrame(frame)
-    },
-    [cancelSnap, commit]
-  )
 
   const toggleNav = useCallback(() => {
     // Compact lays the rail out at its icon width; there is no remembered width to open here, and
@@ -511,20 +462,19 @@ function useGlobalNavResize() {
     }
 
     if (globalNavProgress($globalNavEffectiveWidth.get()) === 0) {
-      startSnap(false, $globalNavWidth.get())
+      settle(false, $globalNavWidth.get())
     } else {
-      startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH)
+      settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
     }
-  }, [compact, startSnap])
+  }, [compact, settle])
 
   useEffect(() => {
     return () => {
-      cancelSnap()
       cancelTipTimer()
       cleanupDragRef.current?.()
       $globalNavDragWidth.set(null)
     }
-  }, [cancelSnap, cancelTipTimer])
+  }, [cancelTipTimer])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
@@ -597,7 +547,6 @@ function useGlobalNavResize() {
     // No mouse focus on the separator: Radix opens a tip on ANY trigger focus, so a click or drag
     // would latch the hint to the strip after the pointer left.
     event.preventDefault()
-    cancelSnap()
     cleanupDragRef.current?.()
 
     const pointerId = event.pointerId
@@ -703,9 +652,9 @@ function useGlobalNavResize() {
 
       if (!drag.moved) {
         if (wasCollapsed) {
-          startSnap(false, $globalNavWidth.get(), drag.startWidth)
+          settle(false, $globalNavWidth.get())
         } else {
-          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, drag.startWidth)
+          settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
         }
 
         return
@@ -713,18 +662,18 @@ function useGlobalNavResize() {
 
       if (wasCollapsed) {
         if (finalWidth > GLOBAL_NAV_EXPAND_SNAP_PX) {
-          startSnap(false, Math.max(GLOBAL_NAV_MIN_WIDTH, finalWidth), finalWidth)
+          settle(false, Math.max(GLOBAL_NAV_MIN_WIDTH, finalWidth))
         } else {
-          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
+          settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
         }
 
         return
       }
 
       if (finalWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX) {
-        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
+        settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
       } else {
-        startSnap(false, finalWidth, finalWidth)
+        settle(false, finalWidth)
       }
     }
 
@@ -754,15 +703,15 @@ function useGlobalNavResize() {
     } else if (event.key === 'ArrowRight') {
       event.preventDefault()
       event.stopPropagation()
-      startSnap(false, isCollapsed ? $globalNavWidth.get() : clampGlobalNavWidth(current + 8), current)
+      settle(false, isCollapsed ? $globalNavWidth.get() : clampGlobalNavWidth(current + 8))
     } else if (event.key === 'ArrowLeft' && !isCollapsed) {
       event.preventDefault()
       event.stopPropagation()
 
       if (current <= GLOBAL_NAV_MIN_WIDTH) {
-        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, current)
+        settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
       } else {
-        startSnap(false, clampGlobalNavWidth(current - 8), current)
+        settle(false, clampGlobalNavWidth(current - 8))
       }
     }
   }

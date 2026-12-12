@@ -21,6 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
+from tools.tool_backend_helpers import read_selection
 from utils import is_truthy_value
 from speech.transcription.settings import (
     BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL,
@@ -35,12 +36,12 @@ from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
-    build_local_transcribe_kwargs)
+    build_local_transcribe_kwargs, lazy_install_failure)
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
     _transcribe_elevenlabs, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
-    _transcribe_xai)
+    _transcribe_xai, unset_openai_audio_route)
 from speech.transcription.command import (
     _apply_pre_transcription_hook, _dispatch_to_plugin_provider, _enforce_prompt_length_limit,
     _resolve_command_stt_provider_config, _transcribe_command_stt, _unregistered_stt_provider_error)
@@ -199,8 +200,20 @@ _has_mistral_key = _has_key("MISTRAL_API_KEY", "mistral", needs_mistral=True)
 _has_elevenlabs_key = _has_key("ELEVENLABS_API_KEY", "elevenlabs")
 _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=True)
 
+# Where a user fixes an unready selection. Reasons stay one short sentence pair: Desktop shows a
+# transcription failure's reason whole only when it fits a toast (store/notifications.ts).
+_SETUP_HINT = "Set it up in this agent's Voice settings or with `hermes tools`."
+LOCAL_STT_NOT_INSTALLED = f"Local Whisper can't run: faster-whisper not installed. {_SETUP_HINT}"
+
+
+def _local_stt_unavailable() -> str:
+    """Why Local Whisper can't run: a failed on-demand install's own reason (e.g. it installed but
+    needs a restart) when there is one, else the not-installed hint."""
+    reason = lazy_install_failure()
+    return f"Local Whisper couldn't be set up: {reason}" if reason else LOCAL_STT_NOT_INSTALLED
+
 # Cloud providers in AUTO-DETECT priority order:
-#   name -> (explicit-selection probe, auto-detect probe, explicit warning, auto-detect log)
+#   name -> (explicit-selection probe, auto-detect probe, explicit-selection reason, auto-detect log)
 # The probes differ only for openai (explicit has its own resolver in _EXPLICIT_RESOLVERS;
 # auto-detect also requires the SDK) and xai (auto-detect must never raise). DeepInfra is
 # LAST so a DEEPINFRA_API_KEY set for chat never displaces an xAI/ElevenLabs auto-selection.
@@ -208,22 +221,22 @@ _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=Tru
 # auto-detection (explicit ``provider: mistral`` installs on first use).
 _CLOUD_PROVIDER_SPECS = {
     "groq": (_has_groq_key, _has_groq_key,
-             "STT provider 'groq' configured but GROQ_API_KEY not set",
+             f"Groq speech-to-text needs GROQ_API_KEY. {_SETUP_HINT}",
              "No local STT available, using Groq Whisper API"),
     "openai": (None, lambda: _HAS_OPENAI and _has_openai_audio_backend(),
                None,
                "No local STT available, using OpenAI Whisper API"),
     "mistral": (_has_mistral_key, _has_mistral_key,
-                "STT provider 'mistral' configured but mistralai package not installed or MISTRAL_API_KEY not set",
+                f"Mistral speech-to-text needs MISTRAL_API_KEY (and the mistralai package). {_SETUP_HINT}",
                 "No local STT available, using Mistral Voxtral Transcribe API"),
     "xai": (_has_xai_stt_credentials, _has_xai_stt_credentials_quietly,
-            "STT provider 'xai' configured but no xAI credentials are available",
+            f"xAI speech-to-text needs an xAI sign-in or XAI_API_KEY. {_SETUP_HINT}",
             "No local STT available, using xAI Grok STT API"),
     "elevenlabs": (_has_elevenlabs_key, _has_elevenlabs_key,
-                   "STT provider 'elevenlabs' configured but ELEVENLABS_API_KEY not set",
+                   f"ElevenLabs speech-to-text needs ELEVENLABS_API_KEY. {_SETUP_HINT}",
                    "No local STT available, using ElevenLabs Scribe STT API"),
     "deepinfra": (_has_deepinfra_key, _has_deepinfra_key,
-                  "STT provider 'deepinfra' configured but DEEPINFRA_API_KEY not set (or openai package missing)",
+                  f"DeepInfra speech-to-text needs DEEPINFRA_API_KEY. {_SETUP_HINT}",
                   "No local STT available, using DeepInfra Whisper API")}
 
 # Explicit selections whose resolution is more than a probe + warning.
@@ -246,27 +259,30 @@ def _resolve_explicit_provider(provider: str) -> str:
     return "none"
 
 
+def _explicit_stt_selection(stt_config: dict) -> Optional[str]:
+    """The explicit ``stt.provider`` pick (``nous`` -> ``openai``), or None when auto-detecting."""
+    if "provider" not in stt_config:
+        return None
+    provider = stt_config.get("provider", DEFAULT_PROVIDER)
+    # The managed "Nous Subscription" selection is the OpenAI backend routed via the managed gateway.
+    if isinstance(provider, str) and provider.strip().lower() == "nous":
+        provider = "openai"
+    if provider == "local":
+        # Legacy DEFAULT_CONFIG seeded ``stt.provider: local`` on every install, so only a
+        # raw config.yaml selection counts as explicit; otherwise autodetect (local-first anyway).
+        if read_selection("stt") is None:
+            return None
+    return provider
+
+
 def _get_provider(stt_config: dict) -> str:
     """Which STT provider to use: an explicit ``stt.provider`` is honoured (no silent cloud
     fallback); otherwise auto-detect local > groq > openai > mistral > xai > elevenlabs > deepinfra."""
     if not is_stt_enabled(stt_config):
         return "none"
-    explicit = "provider" in stt_config
-    provider = stt_config.get("provider", DEFAULT_PROVIDER)
-    # The managed "Nous Subscription" selection is the OpenAI backend routed via the managed gateway.
-    if isinstance(provider, str) and provider.strip().lower() == "nous":
-        provider = "openai"
-    if explicit and provider == "local":
-        # Legacy DEFAULT_CONFIG seeded ``stt.provider: local`` on every install, so only a
-        # raw config.yaml selection counts as explicit; otherwise autodetect (local-first anyway).
-        try:
-            from tools.tool_backend_helpers import read_selection
-            if read_selection("stt") is None:
-                explicit = False
-        except Exception:  # pragma: no cover — helpers are in-repo
-            pass
-    if explicit:
-        return _resolve_explicit_provider(provider)
+    explicit = _explicit_stt_selection(stt_config)
+    if explicit is not None:
+        return _resolve_explicit_provider(explicit)
     backend = _detect_local_backend()
     if backend:
         return backend
@@ -275,6 +291,42 @@ def _get_provider(stt_config: dict) -> str:
             logger.info(message)
             return name
     return "none"
+
+
+def _local_stt_installable() -> bool:
+    """Passive: may the action path install faster-whisper here (supported target, lazy installs on)?"""
+    # health: allow PLC0415 -- pm.install costs ~60 ms at import; only the action path asks
+    from pm.extras import extra_supported
+    from pm.install import lazy_installs_allowed  # health: allow PLC0415 -- same import-cost reason
+    return bool(extra_supported("stt-whisper") and lazy_installs_allowed())
+
+
+def _action_provider(stt_config: dict) -> str:
+    """Provider an ACTION (transcription, warm-up) runs: resolution, plus Local Whisper when it is the
+    pick (explicit, or the local-first autodetect default) and only waits on its on-demand install.
+
+    Resolution alone answers "none" for an uninstalled faster-whisper so status probes never install;
+    without this the install ``_transcribe_local`` performs on first use was unreachable (#159425)."""
+    provider = _get_provider(stt_config)
+    if (provider == "none" and is_stt_enabled(stt_config)
+            and _explicit_stt_selection(stt_config) in (None, "local") and _local_stt_installable()):
+        return "local"
+    return provider
+
+
+def auto_stt_provider(stt_config: dict) -> Optional[str]:
+    """What an UNSET ``stt.provider`` runs right now, named as the picker's row value: the action
+    resolver's own answer (``"none"`` when nothing can), ``"nous"`` when its ``openai`` answer rides
+    the managed gateway rather than the user's own key, ``"disabled"`` when speech-to-text is off,
+    or None when the user picked a provider. Passive: never installs."""
+    if _explicit_stt_selection(stt_config) is not None:
+        return None
+    if not is_stt_enabled(stt_config):
+        return "disabled"
+    provider = _action_provider(stt_config)
+    if provider == "openai":
+        return unset_openai_audio_route(stt_config.get("openai") or {})
+    return provider
 
 
 # ---- Provider: local (faster-whisper) -----------------------------------
@@ -370,7 +422,7 @@ def _transcribe_local(
 ) -> dict[str, Any]:
     """Transcribe using faster-whisper (local, free)."""
     if not _HAS_FASTER_WHISPER and not _try_lazy_install_stt():
-        return _error_result("faster-whisper not installed")
+        return _error_result(_local_stt_unavailable(), provider="local")
     try:
         stt_config = _load_stt_config()
         local_cfg = stt_config.get("local") or {}
@@ -443,7 +495,7 @@ def _transcribe_prepared_audio(
     stt_config = _load_stt_config()
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
-    provider = _get_provider(stt_config)
+    provider = _action_provider(stt_config)
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -545,16 +597,23 @@ def _route_stt_provider(
 
 
 def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, Any]:
-    """Error envelope when nothing claimed *provider*: unregistered name > openai selection reason > generic hint."""
+    """Error envelope when nothing claimed *provider*: unregistered name > the explicit pick's own
+    reason (missing key, engine not installed) > generic hint (auto-detect found nothing)."""
     provider_key = str(provider or "").strip().lower()
     if "provider" in stt_config and provider_key and provider_key not in BUILTIN_STT_PROVIDERS and provider_key != "none":
         return _unregistered_stt_provider_error(provider_key)
+    explicit = _explicit_stt_selection(stt_config) if provider_key == "none" else None
     # An explicit openai selection flattened to "none" has a specific reason (e.g. managed gateway down).
     # Surface it — with its `hermes tools` remediation — instead of the all-provider setup hint (#93045).
-    if provider_key == "none" and str(stt_config.get("provider") or "") == "openai" and _HAS_OPENAI:
+    if explicit == "openai" and _HAS_OPENAI:
         reason = _openai_audio_unavailable_reason()
         if reason is not None:
             return _error_result(reason)
+    if explicit in ("local", "local_command"):
+        return _error_result(_local_stt_unavailable(), provider="local")
+    reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None, None))[2]
+    if reason:
+        return _error_result(reason, provider=explicit)
     return _error_result(
         "No STT provider available. Install faster-whisper for free local "
         f"transcription, configure {LOCAL_STT_COMMAND_ENV} or install a local whisper CLI, "

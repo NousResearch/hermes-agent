@@ -441,20 +441,20 @@ def _apply_profile_override() -> None:
     from_sticky_profile = False
 
     # HERMES_HOME already set with no explicit flag: trust it only when it
-    # points at a specific profile dir ("profiles" as immediate parent). If it
+    # points at a specific profile dir (<root>/profiles/<name>, ".." applied). If it
     # points at the hermes root (systemd hardcodes HERMES_HOME=/root/.hermes)
     # we must still read active_profile — the user may have run
     # `hermes profile use` and the gateway should honour it (#22502).
+    from hermes_constants import get_default_hermes_root, profile_layout_root
     hermes_home_env = os.environ.get("HERMES_HOME", "")
-    if profile_name is None and hermes_home_env and Path(hermes_home_env).parent.name == "profiles":
+    if (profile_name is None and hermes_home_env
+            and profile_layout_root(Path(hermes_home_env)) != Path(hermes_home_env)):
         return
 
     if (profile_name is None and not _under_gateway_supervisor(argv)
             and not _startup_fast.is_desktop_ssh_backend_argv(argv)
             and not _s6_supervised_gateway_run(argv)):
         try:
-            from hermes_constants import get_default_hermes_root
-
             active_path = get_default_hermes_root() / "active_profile"
             if active_path.exists():
                 name = active_path.read_text(encoding="utf-8-sig").strip()
@@ -902,20 +902,10 @@ def _termux_should_prefetch_update_check() -> bool:
 
 def _dotenv_has_provider_key(env_file: Path, provider_env_vars: set) -> bool:
     """True if ~/.hermes/.env assigns a non-empty value to any provider key."""
-    if not env_file.exists():
-        return False
-    try:
-        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-            line = line.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            line = line.removeprefix("export ")
-            key, _, val = line.partition("=")
-            if key.strip() in provider_env_vars and val.strip().strip("'\""):
-                return True
-    except Exception:
-        pass
-    return False
+    from hermes_cli.profile_env import load_env_file
+
+    values = load_env_file(env_file)
+    return any(values.get(name, "").strip() for name in provider_env_vars)
 
 
 def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool) -> bool:
@@ -1982,39 +1972,10 @@ def cmd_version(args):
 
 
 def cmd_uninstall(args):
-    """Uninstall Hermes Agent (or just the Chat GUI with --gui).
+    """Uninstall Hermes Agent (or run scoped source-to-bundle migration)."""
+    from hermes_cli.uninstall import dispatch_uninstall
 
-    ``--yes`` paths run from the desktop app's non-interactive cleanup scripts,
-    so the TTY gate applies only when we actually need to prompt.
-    """
-    # Machine-readable snapshot for the desktop uninstall UI; before any TTY gate.
-    if getattr(args, "gui_summary", False):
-        from hermes_cli.gui_uninstall import gui_install_summary
-
-        print(json.dumps(gui_install_summary()))
-        return
-
-    if getattr(args, "data", False):
-        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-            _require_tty("uninstall --data")
-        from hermes_cli.uninstall import run_data_uninstall
-
-        run_data_uninstall(args)
-        return
-
-    if getattr(args, "gui", False):
-        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-            _require_tty("uninstall --gui")
-        from hermes_cli.uninstall import run_gui_uninstall
-
-        run_gui_uninstall(args)
-        return
-
-    if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
-        _require_tty("uninstall")
-    from hermes_cli.uninstall import run_uninstall
-
-    run_uninstall(args)
+    dispatch_uninstall(args, require_tty=_require_tty)
 
 
 def _clear_bytecode_cache(root: Path) -> int:
@@ -2347,7 +2308,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     _sync_bundled_skills_quietly()
 
     # Bridge terminal.* config into TERMINAL_* env for THIS process, like the
-    # CLI (cli.py env_mappings) and gateway (_terminal_env_map) do. The
+    # CLI (cli_config_load) and gateway (gateway/run.py) do via hermes_cli.terminal_env. The
     # dashboard/serve backend runs agents in-process (tui_gateway.ws →
     # server._make_agent) and ticks cron itself when desktop-spawned; without
     # this those consumers saw an unset TERMINAL_ENV and ran every command on
@@ -3238,18 +3199,30 @@ def main():
         from pm.paths import install_root
         maybe_run_boot_bootstrap(install_root())
 
-    # Every dispatch, including fast chat/serve, gets one passive PM verdict.
+    # Every dispatch but bare/serve --help (a remote's 15 s probe) gets one passive PM verdict.
     try:
         from hermes_cli.venv_sync import check_runtime
         from pm.paths import install_root
-
-        problem = check_runtime(install_root())
+        probe = sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
+        problem = None if probe else check_runtime(install_root())
         if problem:
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
 
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
+
+    # NixOS container mode routes ALL invocations into the managed container. MUST run before
+    # every fast path (each would otherwise decide on env the home's .env set) and parse_args(),
+    # so --help, unrecognised flags and every subcommand are forwarded, not handled on the host.
+    from hermes_cli.main_container import container_exec_info
+
+    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
+    if container_info:
+        from hermes_cli.main_container import exec_in_container
+
+        exec_in_container(container_info, sys.argv[1:], explicit_profile=explicit_cli_profile())
+        sys.exit(1)  # unreachable: execve replaces the process or raises
 
     if _try_termux_fast_tui_launch():
         return
@@ -3261,18 +3234,6 @@ def main():
         return
 
     parser, subparsers = _build_cli_parser()
-
-    # NixOS container mode routes ALL invocations into the managed container.
-    # MUST run before parse_args() so --help, unrecognised flags and every
-    # subcommand are forwarded instead of intercepted by argparse on the host.
-    from hermes_cli.main_container import container_exec_info
-
-    container_info = container_exec_info()  # None for a profile a plugin runs elsewhere
-    if container_info:
-        from hermes_cli.main_container import exec_in_container
-
-        exec_in_container(container_info, sys.argv[1:])
-        sys.exit(1)  # unreachable: execvp replaces the process or raises
 
     args = _parse_cli_args(parser, subparsers, sys.argv[1:])
     _enable_cpu_profile(args)

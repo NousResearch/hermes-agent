@@ -53,16 +53,17 @@ def test_observed_group_command_resets_shared_session_and_tools_see_the_sender(t
         director.script("t1", Text("ONE"))
         director.script("t2", ToolCall("terminal", {"command": "echo ACTOR=$HERMES_SESSION_ACTOR_ID ROUTE=$HERMES_SESSION_USER_ID."}), Text("TWO"))
         drv.group("hello [in:t1]", mention=True)
-        _await_turn(director, "t1")
+        # A model request is not a completed turn; /new during it tests an interrupt instead.
+        wait_until(lambda: any("ONE" in msg.text for msg in drv.visible(gid)), "the first group reply was delivered",
+                   on_timeout=drv.describe)
         shared = f"agent:main:telegram:group:{gid}"
         assert _session_keys(gw.db_path) == {shared}
 
         command = f"/new@{BOT_USERNAME}"
         drv.standin._inbound({"id": int(gid), "type": "supergroup", "title": "Standin Group"}, int(drv.user_id),
                              text=command, entities=[{"type": "bot_command", "offset": 0, "length": len(command)}])
-        wait_until(lambda: any("session" in str((c.params or {}).get("text") or "").lower()
-                               for c in drv.standin.calls_of("sendMessage")), "the /new reply was sent",
-                   on_timeout=lambda: repr([(c.params or {}).get("text") for c in drv.standin.calls_of("sendMessage")]))
+        wait_until(lambda: any("Session reset!" in C.norm(msg.text) for msg in drv.visible(gid)),
+                   "the observed group's reset was acknowledged", on_timeout=drv.describe)
 
         drv.group("again [in:t2]", mention=True)
         _await_turn(director, "t2")

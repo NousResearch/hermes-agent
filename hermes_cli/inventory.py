@@ -210,7 +210,7 @@ def _strip_aggregator_overlaps(rows: list[dict]) -> None:
 
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
-    refresh: bool = False,
+    refresh: bool = False, picker_usage: bool = False,
 ) -> dict:
     """Shared API-server/dashboard/TUI payload. Normal open probes only the current custom provider so
     offline saved endpoints don't block the picker; explicit refresh probes all and busts the cache.
@@ -223,7 +223,13 @@ def build_model_options_payload(
     these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
+    keeps the live probe of the current custom endpoint on its full 5s discovery budget.
+
+    ``picker_usage=True`` is the open picker's separate usage read for ``fetch_mode: on_demand``
+    providers only; it builds no catalog."""
+    if picker_usage:
+        from hermes_cli.model_picker_usage import on_demand_usage_payload
+        return on_demand_usage_payload()
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -283,20 +289,20 @@ def _apply_usage(rows: list[dict]) -> None:
     its own windows/state/resets_at — because one account's quota says nothing about its siblings;
     a provider-wide percentage there would be a fabricated average. A snapshot older than the
     staleness bound renders ``unknown``/``unavailable``, never a confident stale gauge. Nothing here
-    mutates the pool or disables routing: telemetry never benches a credential."""
+    mutates the pool or disables routing: telemetry never benches a credential.
+
+    A provider whose ``account_usage_policy()`` says ``fetch_mode: on_demand`` is never fetched or
+    refreshed here: its single-account row gets ``usage.on_demand`` plus its display config, and the
+    open picker reads it separately (``picker_usage``)."""
+    from agent.account_usage import declared_account_usage_policy
     from agent.account_usage_cache import (
-        cached_account_usage, has_account_usage, refresh_account_usage_async,
-        refresh_account_usage_entries_async, snapshot_is_stale,
+        account_usage_refresh_failed, cached_account_usage, has_account_usage,
+        refresh_account_usage_async, refresh_account_usage_entries_async, snapshot_is_stale,
     )
     from hermes_cli.auth import read_credential_pool
-
-    def _wire_windows(snapshot) -> list[dict]:
-        return [
-            {"label": w.label, "used_percent": float(w.used_percent),
-             "resets_at": w.reset_at.isoformat() if w.reset_at else None,
-             "scope": w.scope}
-            for w in (snapshot.windows if snapshot else ()) if w.used_percent is not None
-        ]
+    from hermes_cli.model_picker_usage import (
+        persistent_background_usage, usage_display_config, wire_usage_windows as _wire_windows,
+    )
 
     def _account_resets_at(snapshot, live_cooldown_until: float | None) -> str | None:
         """A quota-exhausted account recovers at the LATEST of its exhausted account-scoped
@@ -321,6 +327,12 @@ def _apply_usage(rows: list[dict]) -> None:
         if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
             continue
         supports_usage = has_account_usage(slug)
+        policy = declared_account_usage_policy(slug) if supports_usage else None
+        if policy and policy["fetch_mode"] == "on_demand":
+            if pooled_sizes.get(slug, 0) < 2:
+                row["usage"] = {"on_demand": True, **usage_display_config(policy)}
+                continue
+            supports_usage = False  # automatic catalog reads never poll an on-demand provider
         # A single-entry pool (or no pool) is the single-account case: the legacy gauge stays
         # (chip contract unchanged). Only a genuinely multi-entry pool gets per-account rows —
         # there, a provider-wide percentage would be a fabricated average across logins.
@@ -329,6 +341,15 @@ def _apply_usage(rows: list[dict]) -> None:
                 continue
             wanted.append(slug)
             snapshot = cached_account_usage(slug)
+            if policy and policy["display_mode"] == "persistent":
+                # A declared persistent display keeps its config, shares and unavailable state
+                # on the background path too.
+                usage = persistent_background_usage(
+                    policy, snapshot, fresh=snapshot is not None and not snapshot_is_stale(snapshot),
+                    refresh_failed=account_usage_refresh_failed(slug))
+                if usage is not None:
+                    row["usage"] = usage
+                continue
             windows = _wire_windows(snapshot)
             if windows and not snapshot_is_stale(snapshot):
                 row["usage"] = {"windows": windows}
@@ -350,6 +371,11 @@ def _iso_from_epoch(epoch: float) -> str:
     from datetime import datetime, timezone
 
     return datetime.fromtimestamp(float(epoch), UTC).isoformat()
+
+
+def _usage_fetch_mode(slug: str) -> str:
+    from agent.account_usage import account_usage_policy
+    return account_usage_policy(slug)["fetch_mode"]
 
 
 def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
@@ -379,7 +405,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         return None
     live = [e for e in entries if e.last_status != STATUS_DEAD]
     sole = len(live) <= 1
-    supports_usage = has_account_usage(slug)
+    supports_usage = has_account_usage(slug) and _usage_fetch_mode(slug) != "on_demand"
     now = time.time()
     accounts: list[dict] = []
     seen: dict[tuple[str, str, str], dict] = {}

@@ -134,3 +134,27 @@ def test_dry_run_lists_paths_without_credentials_or_requests(monkeypatch, capsys
 def test_since_accepts_github_timestamps():
     assert cdn77.parse_since("2026-12-08T10:00:00Z") == cdn77.parse_since("2026-12-08T11:00:00+01:00")
     assert cdn77.parse_since("2026-12-08T10:00:00") == cdn77.parse_since("2026-12-08T10:00:00Z")
+
+
+def test_prefetch_warms_the_staged_archive_objects_and_never_fails_the_release(monkeypatch, capsys):
+    monkeypatch.setenv("CDN77_API_TOKEN", "tok")
+    monkeypatch.setenv("CDN77_CDN_ID", "42")
+    monkeypatch.setenv("CLOUDFLARE_R2_PUBLIC_URL", BASE)
+    calls = []
+
+    def send(request):
+        calls.append(request)
+        return {"id": "job"}
+
+    assert cdn77.prefetch("rc.2-v1.0.2", ["apps/desktop/release/Hermes 1.0.msixbundle"], send=send) == 1
+    assert calls[0].full_url == "https://api.cdn77.com/v3/cdn/42/job/prefetch"
+    assert json.loads(calls[0].data) == {"paths": ["/releases/tag/rc.2-v1.0.2/Hermes%201.0.msixbundle"]}
+
+    def rejected(request):
+        raise http_error(403)
+
+    assert cdn77.prefetch("rc.2-v1.0.2", ["a.msixbundle"], send=rejected, sleep=lambda _s: None) == 0
+    assert "prefetch not queued" in capsys.readouterr().out
+    monkeypatch.delenv("CDN77_API_TOKEN")
+    assert cdn77.prefetch("rc.2-v1.0.2", ["a.msixbundle"], send=send) == 0
+    assert len(calls) == 1

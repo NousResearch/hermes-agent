@@ -154,6 +154,8 @@
 /* Tile body */
 .badgeRow {
   display: flex;
+  /* A category pill that does not fit beside the source moves under it instead of wrapping inside. */
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
@@ -179,6 +181,7 @@
 }
 .catTag {
   display: inline-block;
+  white-space: nowrap;
   padding: 0.15rem 0.55rem;
   border-radius: 999px;
   background: var(--tile-accent-soft, rgba(167, 139, 250, 0.12));

@@ -105,7 +105,7 @@ Damaged input (A02): the release handles “BOM, NUL or undecodable/managed inpu
 
 ### auth-normalize-envelope
 
-Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Stage diagnostic copy with protected original and prior sidecar in rollback set. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
+Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Outside a held home, stage the tagged best-effort diagnostic copy with source bytes, mode and `copy2` access/modification times, even for an existing same-byte sidecar with stale metadata. Protect original and prior sidecar in rollback. A held home receives no copy. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
 
 **Inputs (A03).** Installation data: auth envelope. Release constants: legacy formats. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/auth.py:720` · `v2026.8.3:hermes_cli/auth.py:1194` · `v1.0.2:hermes_cli/auth.py:737` · `v1.0.2:hermes_cli/auth.py:1384`. `v1.0.2:hermes_cli/auth.py:720-764`. If the target cannot resolve the affected input, preserve it and report the scoped A03 error, not a §4 notice.
 
@@ -198,7 +198,7 @@ Preserve undecidable rows and their dependent proof. Report `credentials-grant-e
 
 Residual (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution. See `credentials-plugin-grant` in PASSES.md §4.
 
-Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Stage diagnostic copy with protected original and prior sidecar in rollback set. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
+Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Outside a held home, stage the tagged best-effort diagnostic copy with source bytes, mode and `copy2` access/modification times, even for an existing same-byte sidecar with stale metadata. Protect original and prior sidecar in rollback. A held home receives no copy. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
 
 Left for Hermes (A07): Leave unproved clean signatures stale or absent. Never publish staged fingerprints or skip a grant based on them, since a cache miss forces authoritative rescan.
 
@@ -252,6 +252,8 @@ Left for Hermes (A07): Leave unproved clean signatures stale or absent. Never pu
 
 ### pool-reconcile-seeds
 
+Damaged input (A30): the release handles duplicate Anthropic IDs by mapping each ID to the last list slot in priority normalization, which can overwrite another row or keep rewriting without a stable result (`v2026.8.27:agent/credential_pool.py:2530–2561,3244–3257`); the tool applies the target rule: If the tagged normalization has no fixed point for the duplicate IDs, report damage and publish nothing for that provider slice. Do not silently deduplicate or keep publishing priority changes.
+
 Residual (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution. See `credentials-plugin-grant` in PASSES.md §4.
 
 Left for Hermes (A10): Preserve source references, suppressions, unknown-backed rows and fingerprints rather than borrowed plaintext. Real sessions can rehydrate or withhold seeds; missing values do not prove opt-out.
@@ -288,7 +290,7 @@ Ownership (C12): Raw list conversion does not require a live credential. Preserv
 |First|Last|Behaviour / source|
 |---|---|---|
 |0.20.0|0.20.0|Match one key returned by `get_custom_provider_pool_key` (`F:P:2887–2958`), no rotation-status reset.|
-|0.20.1|0.20.6|Same sources; upsert clears six status fields on access change and prior non-null status (`v2026.8.13:P:2391–2450`).|
+|0.20.1|0.20.6|Upsert clears six status fields on access change and prior non-null status (`v2026.8.13:P:2391–2450`). At 0.20.6, resolve entries through the merged compatible custom-provider view, retaining name normalization and single-key selection (`v2026.8.27:P:455–483,3122–3161`).|
 |0.21.0|0.21.0|Same sources; compare stored fingerprint instead of empty borrowed token on rehydration (`v2026.8.31:P:2774–2825`).|
 |0.21.1|0.22.1|Accept all candidate keys of matching URL (durable slug and legacy name) (`v2026.9.7:P:2664–2711`; `git show b81383ec215`).|
 |0.22.3|0.23.5|Use effective frozen config when supplied (`git show cb54b6bcd6b -- agent/credential_pool.py`).|
@@ -305,7 +307,7 @@ Ownership (C12): Raw list conversion does not require a live credential. Preserv
 
 Residual (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution. See `credentials-plugin-grant` in PASSES.md §4.
 
-Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Stage diagnostic copy with protected original and prior sidecar in rollback set. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
+Damaged input (A03): the release handles “Broken JSON, unsupported shape or read error” as follows: Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates. See `v1.0.2:hermes_cli/auth.py:720–764`; the tool applies the target rule: Outside a held home, stage the tagged best-effort diagnostic copy with source bytes, mode and `copy2` access/modification times, even for an existing same-byte sidecar with stale metadata. Protect original and prior sidecar in rollback. A held home receives no copy. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input. Successful repair leaves no hold; held back: datum only on unresolved input (Participating auth stores).
 
 - Datum `auth.json`; pool open, after applicable seed(s). Introduced before 0.20.0; last carried 1.0.2. This removes obsolete *source representations*, not expired tokens.
 

@@ -597,6 +597,11 @@ NOTICES = {
         'A messaging handoff was preserved. Check the original platform plugin before using that '
         'conversation.',
     ),
+    'kanban-external-board': (
+        'K10', 'board-open', '0.20.1', '1.0.2', '(b)',
+        'A configured Kanban board was left untouched because it is outside this installation. Back it up'
+        ' and upgrade it separately.',
+    ),
     'state-backfills-worker-prefix': (
         'S01', 'worker-retag', '0.20.1', '0.22.2', '(b)',
         'Some worker conversations could not be distinguished from chats. Check the original board '

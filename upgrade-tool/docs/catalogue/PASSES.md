@@ -58,7 +58,7 @@ Datum: family config.yaml legacy backup siblings and backups/config/ as selected
 ### Pass `config-migration`
 Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
-**Trigger:** update config tail / boot config migration. Original stamp, explicit keys, merged view, raw YAML, deferred successful effects, failure prefix. Stage .env (sanitizer, 13,49; 52 only reads it), roster SOUL files (41), split-use evidence/notices and browser binding (first stamp,52,55); read plugin inventory, provider secrets and managed policy. Never use another home’s config to decide eligibility. See config §3 for exact ancillary paths and guards. Include actual first writers and independent enabled OTLP saves. Re-evaluate each writer against staged YAML. See FRESH.md §3.
+**Trigger:** update config tail / boot config migration. Original stamp, explicit keys, merged view, raw YAML, deferred successful effects, failure prefix. Stage .env (sanitizer, 13,49; 52 only reads it), roster SOUL files (41), split-use evidence/notices and browser binding (first stamp,52,55); read plugin inventory, provider secrets and managed policy. Never use another home’s config to decide eligibility. See config §3 for exact ancillary paths and guards. Include actual first writers. The independent, provably enabled OTLP ID save belongs to the same config datum and must be checked separately from ladder eligibility against staged YAML; do not launch the service. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [config-first-stamp](config.md#config-first-stamp), [dotenv-normalize-lines](credentials.md#dotenv-normalize-lines), [config-rung-12](config.md#config-rung-12), [config-rung-13](config.md#config-rung-13), [config-rung-14](config.md#config-rung-14), [config-rung-15](config.md#config-rung-15), [config-rung-16](config.md#config-rung-16), [config-rung-17](config.md#config-rung-17), [config-rung-21](config.md#config-rung-21), [config-rung-23](config.md#config-rung-23), [config-rung-25](config.md#config-rung-25), [config-rung-29](config.md#config-rung-29), [config-rung-31](config.md#config-rung-31), [config-rung-32](config.md#config-rung-32), [config-rung-33](config.md#config-rung-33), [config-rung-34](config.md#config-rung-34), [config-rung-35](config.md#config-rung-35), [config-rung-36](config.md#config-rung-36), [config-rung-37](config.md#config-rung-37), [config-rung-38](config.md#config-rung-38), [config-rung-39](config.md#config-rung-39), [config-rung-40](config.md#config-rung-40), [config-rung-41](config.md#config-rung-41), [config-rung-42](config.md#config-rung-42), [config-rung-43](config.md#config-rung-43), [config-rung-44](config.md#config-rung-44), [config-rung-45](config.md#config-rung-45), [config-rung-46](config.md#config-rung-46), [config-rung-47](config.md#config-rung-47), [config-rung-48](config.md#config-rung-48), [config-rung-49](config.md#config-rung-49), [config-rung-50](config.md#config-rung-50), [config-rung-51](config.md#config-rung-51), [config-rung-52](config.md#config-rung-52), [config-rung-53](config.md#config-rung-53), [config-rung-54](config.md#config-rung-54), [config-rung-55](config.md#config-rung-55), [config-rung-56](config.md#config-rung-56), [config-rung-57](config.md#config-rung-57), [config-mcp-disable-suspicious](config.md#config-mcp-disable-suspicious), [config-stamp-advance](config.md#config-stamp-advance), [config-turns-canonicalize](config.md#config-turns-canonicalize), [config-model-canonicalize](config.md#config-model-canonicalize).
 
@@ -431,7 +431,7 @@ Datum: fixed state.db
 
 **Operations / exact per-variant input, side effects and termination:** [sessions-reset-child-marker](state-backfills.md#sessions-reset-child-marker).
 
-**Anchor witnesses:** `v2026.8.3:hermes_state.py:3510` (`SessionDB.reopen_session`); `v0.22.0:hermes_state_sessions.py:562` (`SessionSessionsMixin.reopen_session`); `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` (`reopen_session`).
+**Anchor witnesses:** `v2026.8.3:hermes_state.py:3510–3517` (floor: clears parent only); `v2026.8.13:hermes_state.py:5156–5181` (first child stamping before parent clear); `v0.22.0:hermes_state_sessions.py:562` (`SessionSessionsMixin.reopen_session`); `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` (`reopen_session`).
 
 ### Pass `route-load`
 Datum: fixed state.db
@@ -472,6 +472,7 @@ Datum: fixed state.db
 ### Pass `delivery-ledger`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
+**Datum evidence:** `state.db:delivery_obligations` is dated independently of the physical file.
 **Trigger:** delivery feature/adapter open. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row. Run base DDL on a reached enabled startup sweep, without claiming deliveries. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [delivery-create-base](gateway.md#delivery-create-base), [delivery-add-adapter-profile](gateway.md#delivery-add-adapter-profile).
@@ -1288,7 +1289,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 
 This is the complete notice registry. Evaluate predicates read-only, even for an unchanged datum or when the related pass has no sequence at this target. The span identifies the candidate window in DATA order; also test a surviving incompatible input outside that window. Capture original evidence before stamping or removal. Deduplicate by ID and physical scope, suppress resolved findings, and never infer an unavailable service or diagnostic from absence. Use only these literal texts, without interpolation. Do not expose paths, credentials, IDs, payloads or exceptions. Persisted notices written by Hermes itself are separate data.
 
-Kind (a) also occurs on an ordinary update. Kind (b) describes a possible difference only if the historical caller was reached with the missing input. The predicate does not prove that counterfactual. D03 and D06 require persisted installation-side diagnostics. H07 and O16 require affirmative pending evidence. For G04 startup fixes the cold path (§6); only conflicting scope choices can remain. C55 covers the browser split from 0.22.6 and Labs only from 0.23.6. S04 applies each refusal only from its own introduction: retirements at 0.22.3 and control characters at 1.0.1 (`v0.22.3:hermes_state_portability.py:813–817`, `v1.0.1:persistence/sqlite/housekeeping/_portability.py:310–321`). J09 includes the original claimed writer (`v2026.9.21:cron/bot_chat_delivery.py:127`). See LEFT-TO-HERMES-TRIAGE.md §§2,5 by audit ID.
+Kind (a) also occurs on an ordinary update. Kind (b) describes a difference from an ordinary update if the historical caller was reached with the missing input, or if a deliberate scope boundary excludes its proven destination (K10). Except for that explicit scope boundary, the predicate does not prove the counterfactual. D03 and D06 require persisted installation-side diagnostics. H07 and O16 require affirmative pending evidence. For G04 startup fixes the cold path (§6); only conflicting scope choices can remain. C55 covers the browser split from 0.22.6 and Labs only from 0.23.6. S04 applies each refusal only from its own introduction: retirements at 0.22.3 and control characters at 1.0.1 (`v0.22.3:hermes_state_portability.py:813–817`, `v1.0.1:persistence/sqlite/housekeeping/_portability.py:310–321`). J09 includes the original claimed writer (`v2026.9.21:cron/bot_chat_delivery.py:127`). See LEFT-TO-HERMES-TRIAGE.md §§2,5 by audit ID.
 
 | Notice ID | Audit | Related pass | Target span | Read-only condition | Final text | Kind |
 |---|---|---|---|---|---|---|
@@ -1324,6 +1325,7 @@ Kind (a) also occurs on an ordinary update. Kind (b) describes a possible differ
 | `cron-historical-slot` | J11 | `jobs-scan` | 0.20.1..0.22.5 | Surviving enabled off-zone cron row with evidence of a former mismatch, unresolved original zone or missed guarded slot, and no completion/manual/hold explanation | A previous schedule adjustment could not be reconstructed. Check the next run and time zone. | (b) |
 | `gateway-routing-scope` | G04 | `route-load` | 0.20.1..1.0.2 | Two viable scope selections under the lock-held startup loader give different output for overlapping mirror and DB entries with no persisted discriminator | Routing history has conflicting locations. Check the original gateway profile before resuming. | (b) |
 | `gateway-lane-identity` | G09 | `owner-boot` | 0.22.6..1.0.2 | Otherwise valid handed-off local receipt targeting a plugin-only source with unresolved registration | A messaging handoff was preserved. Check the original platform plugin before using that conversation. | (b) |
+| `kanban-external-board` | K10 | `board-open` | 0.20.1..1.0.2 | A board-open startup selection uses a persisted board database pin whose resolved physical destination is outside the installation; no ambient override or external board read is evidence | A configured Kanban board was left untouched because it is outside this installation. Back it up and upgrade it separately. | (b) |
 | `state-backfills-worker-prefix` | S01 | `worker-retag` | 0.20.1..0.22.2 | Unreceipted candidate CLI workers with conflicting workspace or dispatcher evidence before the last automatic caller | Some worker conversations could not be distinguished from chats. Check the original board workspace. | (b) |
 | `other-stores-retaindb-replay` | O11 | `retain-open` | 0.20.1..0.23.5 | RetainDB enabled with pending replay rows and an eligible former provider open | Pending RetainDB messages were not sent. Check the provider queue before retrying. | (b) |
 | `other-stores-honcho-history` | O13 | `left-core` | 0.20.1..0.21.0 | Eligible Honcho session with nonempty prior_history.txt and no migration success indicator | Old Honcho conversation history was not uploaded. Check the original workspace. | (b) |
@@ -1657,12 +1659,15 @@ For H30 and H12 register only the exact resolved Hermes primary marker and neces
 
 The following are input errors, not additional user-facing notices. Apply the owning catalogue §3 lines at the tagged loader, including successful repair even where a later release would refuse. Preserve preimages and sidecars. On success no hold remains; otherwise isolate the smallest named scope and report the error by audit ID. Preserve actual progress and refuse the atomic pair before publication if any mandatory dependent write cannot be isolated. Never synthesize completion or hide an error behind a fallback. LEFT-TO-HERMES-TRIAGE.md §4 supersedes the older blocked-input table.
 
-- C01 (config §3): Home config and consumers.
+- C01 (config §3): Held home stays byte-identical; name the affected file.
 - A02 (credentials §3): File and dependent settings.
-- A03 (credentials §3): Participating auth stores.
+- A03 (credentials §3): Participating auth stores; no diagnostic copy in a held home.
+- A30 (credentials §3): Nonconvergent Anthropic priority normalization; preserve the affected provider slice.
 - A12 (credentials §3): One pool entry.
 - H14 (home-layout §3): Profile only on write failure.
+- J12 (cron §3): Malformed Desktop pause candidate; continue with other candidates.
 - J14 (cron §3): Jobs document on failure.
+- J19 (cron §3): Non-progressing execution status rebuild; keep ledger data and declaration.
 - J17 (cron §3): One pending directory.
 - G11 (gateway §3): Source and dependent rooms.
 - G13 (gateway §3): Unmatched rooms only.

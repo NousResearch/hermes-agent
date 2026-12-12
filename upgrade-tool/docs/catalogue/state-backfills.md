@@ -136,6 +136,8 @@ Damaged input (S11): the release handles “Malformed or nonobject JSON on an el
 
 ### sessions-reset-child-marker
 
+Damaged input (S11): the release handles malformed candidate child metadata with its tagged JSON guards and update; operations can fail or leave nonobject JSON unstamped. See `v2026.8.13:hermes_state.py:5156–5181` and `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506–526`; the tool applies the target rule: Report S11 for an eligible malformed child or config that cannot take the marker, retain its original metadata and parent reset boundary, and do not certify dependent lineage as healed. This is a damage report, not a notice.
+
 Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
 
 **Inputs (S11).** Installation data: model_config and edges. Release constants: JSON guards. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` · `v1.0.2:persistence/sqlite/_schema.py:1264` · `v1.0.2:persistence/sqlite/_schema.py:1312` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:28` · `v1.0.2:persistence/sqlite/_schema.py:1220`. If the target cannot resolve the affected input, preserve it and report the scoped S11 error, not a §4 notice.
@@ -153,7 +155,7 @@ Damaged input (S11): the release handles “Malformed or nonobject JSON on an el
 
 ### admissions-compact-api-payload
 
-Left for Hermes (S19): Preserve unresolved admission payload, digest, media and status. Restart or terminal hooks can compact once eligible. Response settlement uses authority status, not an invented compact body.
+Left for Hermes (S19): If API service eligibility is unproved, preserve payload, digest, media and status, even when the row and transform otherwise qualify. The target's ordinary API start sweeps eligible settled rows and its terminal hook compacts newly settled rows. Missing launch proof neither establishes a lost opportunity nor makes the payload damaged; response settlement uses authority status.
 
 - Datum / scope: `state.db` / each-home, only authorities serving API; trigger: start of API surface and terminal settlement. Introduced 0.22.1 (after 0.22.2 in data order); last carried 1.0.2. Needed: a `terminal`/`api` admission matches the tagged SQL prefilter **and** the pure transform below changes it. No status, age, PID or receipt repair. Completion marker = transformed payload bytes/shape on the qualifying row; never write a new global marker. No positive release marker from absence of candidates.
 
@@ -201,7 +203,8 @@ Left for Hermes (S03): Keep donor and destination miss without false retirement.
 |0.21.4|1.0.2|Promote stored JSON cwd, no filesystem lookup.|`v2026.9.21:hermes_state_sessions.py:836–854`; `v1.0.2:acp_adapter/session.py:411`|
 
 1. `UPDATE sessions SET cwd=json_extract(model_config,'$.cwd') WHERE source='acp' AND COALESCE(cwd,'')='' AND json_valid(model_config) AND COALESCE(json_extract(model_config,'$.cwd'),'')!=''`. Use SQLite expression/column affinity, **not** Python truth, string type check, `strip()`, expansion or directory-existence test. `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:904–922`.
-2. Completion: no match, no flag. Fixture: ACP `(NULL,'{"cwd":"/old"}')`→`/old` even if directory gone; explicit space, other source, malformed JSON → unchanged. No release evidence. Absorbs `0.22.3__0.22.4.md:L107`, `1.0.1__1.0.2.md:L275`.
+2. From 0.23.6, the normal `sessions` UPDATE trigger increments `state_meta.sessions_list_revision` once per changed row (or inserts `1` for the first bump). `cwd` is a projection field; the promotion itself issues no revision statement. Preserve the native trigger effect, do not add a manual second bump. See `v0.23.6:persistence/sqlite/_schema_ddl.py:466–493`, `v1.0.2:persistence/sqlite/_schema_ddl.py:551–578`, and both tags’ `persistence/housekeeping/maintenance.py:84–89`.
+3. Completion: no match, no separate completion flag. Fixture: ACP `(NULL,'{"cwd":"/old"}')`→`/old` even if directory gone; explicit space, other source, malformed JSON → unchanged. No release evidence. Absorbs `0.22.3__0.22.4.md:L107`, `1.0.1__1.0.2.md:L275`.
 
 - Absorbs: `0.22.0__0.22.2.md:L91`; `0.22.2__0.22.1.stores.md:L47`; `0.22.4__0.22.5.md:L104`; `0.22.5__0.22.6.stores.md:L36`.
 

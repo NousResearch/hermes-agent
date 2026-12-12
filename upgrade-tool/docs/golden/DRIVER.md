@@ -317,7 +317,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.8.27:hermes_cli/observability/shared_metrics.py:50|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state:SessionDB.backfill_null_session_profiles` v2026.8.27:hermes_state.py:9388|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.8.27:gateway/session.py:1253; `gateway.session:SessionStore._ensure_loaded_locked` v2026.8.27:gateway/session.py:1454; `gateway.session:SessionStore.close_all_db_handles` v2026.8.27:gateway/session.py:1392|
@@ -371,7 +371,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.8.31:hermes_cli/observability/shared_metrics.py:50|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state:SessionDB.backfill_null_session_profiles` v2026.8.31:hermes_state.py:10350|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.8.31:gateway/session.py:1253; `gateway.session:SessionStore._ensure_loaded_locked` v2026.8.31:gateway/session.py:1454; `gateway.session:SessionStore.close_all_db_handles` v2026.8.31:gateway/session.py:1392|
@@ -433,7 +433,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.9.7:hermes_cli/observability/shared_metrics.py:176|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v2026.9.7:hermes_state_sessions.py:776|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.9.7:gateway/session.py:745; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v2026.9.7:gateway/session_persistence.py:258; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v2026.9.7:gateway/session_persistence.py:194|
@@ -498,7 +498,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.9.11:hermes_cli/observability/shared_metrics.py:176|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v2026.9.11:hermes_state_sessions.py:779|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.9.11:gateway/session.py:745; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v2026.9.11:gateway/session_persistence.py:258; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v2026.9.11:gateway/session_persistence.py:194|
@@ -566,7 +566,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.9.14:hermes_cli/observability/shared_metrics.py:176|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v2026.9.14:hermes_state_sessions.py:780|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.9.14:gateway/session.py:758; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v2026.9.14:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v2026.9.14:gateway/session_persistence.py:201|
@@ -635,7 +635,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.9.21:hermes_cli/observability/shared_metrics.py:176|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v2026.9.21:hermes_state_sessions.py:817|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.9.21:gateway/session.py:768; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v2026.9.21:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v2026.9.21:gateway/session_persistence.py:201|
@@ -708,7 +708,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |holographic-open|NOT EXERCISED|memory plugin not enabled||
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v2026.9.24:hermes_cli/observability/shared_metrics.py:176|
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v2026.9.24:hermes_state_sessions.py:831|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v2026.9.24:gateway/session.py:777; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v2026.9.24:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v2026.9.24:gateway/session_persistence.py:201|
@@ -784,7 +784,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.21.6:hermes_cli/observability/shared_metrics.py:188|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v0.21.6:hermes_state_sessions.py:911|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.21.6:gateway/session.py:790; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.21.6:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.21.6:gateway/session_persistence.py:201|
@@ -860,7 +860,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.21.7:hermes_cli/observability/shared_metrics.py:188|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v0.21.7:hermes_state_sessions.py:911|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.21.7:gateway/session.py:790; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.21.7:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.21.7:gateway/session_persistence.py:201|
@@ -937,7 +937,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.0:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
 |welcome-guest|NOT EXERCISED|no guest grant||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v0.22.0:hermes_state_sessions.py:940|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.0:gateway/session.py:790; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.0:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.0:gateway/session_persistence.py:201|
@@ -1013,7 +1013,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.2:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
 |welcome-guest|NOT EXERCISED|no guest grant||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`hermes_state_sessions:SessionSessionsMixin.backfill_null_session_profiles` v0.22.2:hermes_state_sessions.py:940|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.2:gateway/session.py:790; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.2:gateway/session_persistence.py:265; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.2:gateway/session_persistence.py:201|
@@ -1090,7 +1090,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.1:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
 |welcome-guest|NOT EXERCISED|no guest grant||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.1:gateway/session_authority.py:1034|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.1:gateway/session.py:791; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.1:gateway/session_persistence.py:275; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.1:gateway/session_persistence.py:211|
@@ -1169,7 +1169,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.3:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
 |welcome-guest|NOT EXERCISED|no guest grant||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.3:gateway/session_authority.py:1333|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.3:gateway/session.py:791; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.3:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.3:gateway/session_persistence.py:248|
@@ -1248,7 +1248,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.4:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
 |welcome-guest|NOT EXERCISED|no guest grant||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.4:gateway/session_authority.py:1333|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.4:gateway/session.py:791; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.4:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.4:gateway/session_persistence.py:248|
@@ -1326,7 +1326,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.5:hermes_cli/observability/shared_metrics.py:189|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.5:gateway/session_authority.py:1337|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.5:gateway/session.py:791; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.5:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.5:gateway/session_persistence.py:248|
@@ -1404,7 +1404,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.6:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.6:gateway/session_authority.py:1465|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.6:gateway/session.py:798; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.6:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.6:gateway/session_persistence.py:248|
@@ -1483,7 +1483,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.22.7:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.22.7:gateway/session_authority.py:1466|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.22.7:gateway/session.py:798; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.22.7:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.22.7:gateway/session_persistence.py:248|
@@ -1562,7 +1562,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.0:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.0:gateway/session_authority.py:1404|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.0:gateway/session.py:798; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.0:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.0:gateway/session_persistence.py:248|
@@ -1641,7 +1641,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.1:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.1:gateway/session_authority.py:1407|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.1:gateway/session.py:810; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.1:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.1:gateway/session_persistence.py:248|
@@ -1723,7 +1723,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.2:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.2:gateway/session_authority.py:1430|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.2:gateway/session.py:832; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.2:gateway/session_persistence.py:344; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.2:gateway/session_persistence.py:248|
@@ -1806,7 +1806,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.3:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.3:gateway/session_authority.py:1478|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.3:gateway/session.py:832; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.3:gateway/session_persistence.py:388; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.3:gateway/session_persistence.py:297|
@@ -1889,7 +1889,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.4:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.4:gateway/session_authority.py:1489|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.4:gateway/session.py:832; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.4:gateway/session_persistence.py:388; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.4:gateway/session_persistence.py:297|
@@ -1972,7 +1972,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |retain-open|NOT EXERCISED|requires plugin client||
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.5:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.5:gateway/session_authority.py:1494|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.5:gateway/session.py:832; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.5:gateway/session_persistence.py:470; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.5:gateway/session_persistence.py:349|
@@ -2055,7 +2055,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |discord-open|EXERCISED|profile, root|`plugins.platforms.discord.recovery:DiscordRecoveryStore.__init__` v0.23.6:plugins/platforms/discord/recovery.py:25; `plugins.platforms.discord.recovery:DiscordRecoveryStore.call` v0.23.6:plugins/platforms/discord/recovery.py:33|
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v0.23.6:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v0.23.6:gateway/session_authority.py:1510|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v0.23.6:gateway/session.py:841; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v0.23.6:gateway/session_persistence.py:470; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v0.23.6:gateway/session_persistence.py:349|
@@ -2139,7 +2139,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v1.0.0:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
 |metrics-latch|NOT EXERCISED|no daily event||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v1.0.0:gateway/session_authority.py:1802|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.session:SessionStore.__init__` v1.0.0:gateway/session.py:870; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v1.0.0:gateway/session_persistence.py:470; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v1.0.0:gateway/session_persistence.py:349|
@@ -2224,7 +2224,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v1.0.1:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
 |metrics-latch|NOT EXERCISED|no daily event||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v1.0.1:gateway/session_authority.py:1824|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.run_startup:GatewayStartupMixin._start_recover_previous_run` v1.0.1:gateway/run_startup.py:1182; `gateway.session:SessionStore.__init__` v1.0.1:gateway/session.py:870; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v1.0.1:gateway/session_persistence.py:752; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v1.0.1:gateway/session_persistence.py:379|
@@ -2309,7 +2309,7 @@ Pilot warning: prior to the explicit catalogue stub, isolated development trials
 |metrics-open|EXERCISED|profile, root|`hermes_cli.observability.shared_metrics:SharedMetricsStore.__init__` v1.0.2:hermes_cli/observability/shared_metrics.py:209|
 |metrics-compact|NOT EXERCISED|no export consent||
 |metrics-latch|NOT EXERCISED|no daily event||
-|resume-import|NOT EXERCISED|no legacy resume file||
+|resume-import|NOT EXERCISED|requires a live profile-scoped resume miss||
 |owner-boot|EXERCISED|profile, root|`gateway.session_authority:backfill_legacy_session_owners` v1.0.2:gateway/session_authority.py:1824|
 |reset-reopen|NOT EXERCISED|no reset request||
 |route-load|EXERCISED|profile, root|`gateway.run_startup:GatewayStartupMixin._start_recover_previous_run` v1.0.2:gateway/run_startup.py:1182; `gateway.session:SessionStore.__init__` v1.0.2:gateway/session.py:870; `gateway.session_persistence:SessionPersistenceMixin._ensure_loaded_locked` v1.0.2:gateway/session_persistence.py:752; `gateway.session_persistence:SessionPersistenceMixin.close_all_db_handles` v1.0.2:gateway/session_persistence.py:379|

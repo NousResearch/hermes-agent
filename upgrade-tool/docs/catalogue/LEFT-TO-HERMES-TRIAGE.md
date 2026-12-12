@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part of the work in 12 more. Another 18 cases concern damaged, inaccessible or contradictory data. In 24 cases the tool can only explain what remains. Including the unfinished parts, that makes 36 possible warnings. **Four** are opportunities a connected older release could have taken but the final release cannot repeat. **Ten more** depend on whether the older release had extra information, such as a service setting or a running plugin. That makes **14 possible differences**, not 14 guaranteed losses. The other 22 warnings also apply to an ordinary update. No installation was examined. These are counts of situations, not messages every user will see.
+The upgrade tool can do all the work in 12 cases and part of the work in 12 more. Another 21 cases concern damaged, inaccessible or contradictory data. In 25 cases the tool can only explain what remains. Including the unfinished parts, that makes 37 possible warnings. **Four** are opportunities a connected older release could have taken but the final release cannot repeat. **Ten more** depend on whether the older release had extra information, such as a service setting or a running plugin. One additional, directly checkable difference is the tool’s external-board scope boundary. That makes **15 differences or possible differences**, not 15 guaranteed losses. The other 22 warnings also apply to an ordinary update. No installation was examined. These are counts of situations, not messages every user will see.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -11,16 +11,16 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Area|Full|Part|Input|Warning only|All warnings|Different|What you may notice|IDs|
 |---|---|---|---|---|---|---|---|---|
 |Configuration|4|3|1|0|3|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C01|
-|Credentials|2|4|3|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 D03 H12 H13 H30|
+|Credentials|2|4|4|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 A30 D03 H12 H13 H30|
 |Plugins and skills|2|1|1|4|5|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H09 H14 H15 H29 D06|
-|Scheduling|1|1|2|4|5|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17|
+|Scheduling|1|1|4|4|5|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J12 J14 J16 J17 J19|
 |Messaging gateway|0|2|0|0|2|2|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
-|Kanban|1|1|1|0|1|1|Previously parked tasks can regain timers; worker conversations require the right workspace.|K01 K06 S01|
+|Kanban|1|1|1|1|2|2|Previously parked tasks can regain timers; worker conversations require the right workspace; pinned external boards are not upgraded.|K01 K06 K10 S01|
 |Conversation store|0|0|5|2|2|0|Broken records stay isolated; some older conversations may remain separate.|S04 S06 S07 S09 S10 S11 Q01|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
-|Total|12|12|18|24|36|14|||
+|Total|12|12|21|25|37|15|||
 
 ### Decision register
 
@@ -46,6 +46,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |A26|LOST|NOTICE|I extracted adapter files; R extraction list; U successor reader|Installing a replacement is not evidence that it accepts a grant.|
 |A28|LOST|NOTICE|I session directory presence; U messaging client|The external client owns session interpretation.|
 |A29|LOST|NOTICE|I cache file; U provider refresh|Retirement did not promise a replacement cache.|
+|A30|—|INPUT-ERROR|I provider slice; R target priority normalization|Duplicate IDs that do not converge are damage. Publish no changes for the affected slice.|
 |D03|LOST|NOTICE|U Desktop userData and keychain; R policy|A locked store can defeat even the real one-shot attempt.|
 |H12|LOST|PULL-IN|I successful local claim and marker; R marker locations; M user home and platform|The release writes a plain Hermes marker after a successful grandfather, not a keychain credential.|
 |H13|LOST|PARTIAL|I local and shared auth plus messages; R guest criteria; U launch selection|Only a specific local Desktop owner can qualify.|
@@ -63,6 +64,8 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |J09|LOST|NOTICE|I claimed mail; U delivery acknowledgement|Retry could duplicate an actual send.|
 |J10|STILL-WORKS-IF|PULL-IN|I jobs and occurrence rows; R schedule semantics; M clock and zone|The due scan uses conversion time, not the original creation zone.|
 |J11|LOST|PARTIAL|I raw timestamps and pins; R older guards; M now; U past clock or override|Apply the historical guard now; do not simulate elapsed ticks.|
+|J12|STILL-WORKS-IF|INPUT-ERROR|I Desktop job projection and malformed candidate; R first-hit resolver|An exact ID resolves to the first row; a malformed candidate’s backend error does not stop other candidates.|
+|J19|—|INPUT-ERROR|I execution table SQL; R exact first replacement|Rebuilding with identical declaration does not widen status. Report the damaged ledger instead of rebuilding it repeatedly.|
 |J14|BLOCKS|INPUT-ERROR|I jobs bytes; R tolerant parser|Some malformed containers have an explicit automatic repair.|
 |J16|LOST|NOTICE|I terminal mail, ledger and latest job; U lost outcome|The old transition is not rerun by boot.|
 |J17|BLOCKS|INPUT-ERROR|I pending records; R ordering key|Sorting can fail before per-record handling.|
@@ -75,6 +78,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |H22|STILL-WORKS|PULL-IN|I physical root identity; R validator; M platform and random UUID|Publish a stable identity on actual first demand, not a guessed former ID.|
 |K01|BLOCKS|INPUT-ERROR|I board file, WAL, schema; R rebuild list|Administrative salvage is not unconditional startup.|
 |K06|LOST|PULL-IN|I task and latest event; R marker grammar; M configured or local zone|Use server time zone at first ADD, not the zone at park time.|
+|K10|—|NOTICE|I persisted startup-selected pin; R target resolver; M physical installation boundary|The real startup can open this destination; the tool never follows it. No access to its store is needed to tell the user.|
 |S01|BLOCKS|PARTIAL|I board roots, session cwd and receipt; R path rules; M installation path; U override or dispatcher|The real board gives a prefix unless an unrecorded override or dispatcher matters.|
 |S04|LOST|NOTICE|I source IDs and retirement set; R import constraints; U user selection|An older permissive optional importer did not imply a requested import.|
 |S06|LOST|NOTICE|I parent and worker child, adoption marker; R compression boundary; U adoption intent|A changed traversal rule does not itself persist a join.|
@@ -474,6 +478,10 @@ Readers and boundaries: `v1.0.2:hermes_cli/kanban_db_connect.py:121` · `v1.0.2:
 Apply the conversion at its own gate; §3 gives the decision procedure and release limits.
 
 Readers and boundaries: `v1.0.2:hermes_cli/kanban_db_connect.py:1156` · `v1.0.2:hermes_cli/kanban_db_schedule.py:107` · `v1.0.2:hermes_cli/kanban_db_schedule.py:129` · `v1.0.2:hermes_cli/kanban_db_connect.py:1165`. `v1.0.0:hermes_cli/kanban_db_schedule.py:15-126` · `v1.0.2:hermes_cli/kanban_db_connect.py:1156-1172` · `v1.0.2:hermes_time.py:87-155`.
+
+### K10 — External board pin
+
+**NOTICE**, 0.20.1–1.0.2. The target startup resolver can follow the pin, but the tool does not open or modify that external board. Require an effective persisted pin resolving outside the physical installation; do not infer one from a transient override or read the external database. See `v2026.8.13:hermes_cli/kanban_db.py:713–730` and `v1.0.2:hermes_cli/kanban_db.py:541–567`.
 
 ### S01 — Ambiguous Kanban worker source
 
@@ -1116,11 +1124,14 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 
 |ID|Condition|Release behavior|Tool action|Scope held|
 |---|---|---|---|---|
-|C01|Unreadable, malformed or wrong root|Floor read_raw_config returns {} on parse failure while read_user_config_raw raises (`v2026.8.3:hermes_cli/config.py:2933-3017`). Final load can serve memory/newest good; migration rejects FailedConfigRead, not a missing file.|Keep raw bytes, reproduce only triggered backup; no replacement from defaults or stamp. Reject dependent writes.|Home config and consumers|
+|C01|Unreadable, malformed or wrong root|Floor read_raw_config returns {} on parse failure while read_user_config_raw raises (`v2026.8.3:hermes_cli/config.py:2933-3017`). Final load can serve memory/newest good; migration rejects FailedConfigRead, not a missing file.|Keep the held home byte-identical, including dotenv and diagnostic sidecars; name the affected file.|Home config and consumers|
 |A02|BOM, NUL or undecodable/managed input|Final pre-reader skips UTF-32, rewrites decodable UTF-16, sanitizes supported lines; read failures return without repair.|Apply target sanitation and exact binding editor where lossless. Preserve inaccessible file; do not shadow it or delete related keys. Managed-only access is an access error, not proof of corruption.|File and dependent settings|
-|A03|Broken JSON, unsupported shape or read error|Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates.|Stage diagnostic copy with protected original and prior sidecar in rollback set. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input.|Participating auth stores|
+|A03|Broken JSON, unsupported shape or read error|Final parse failure tries copy2 to .json.corrupt and returns empty in memory; unsupported shape returns empty, systems is translated, OSError propagates.|Outside a held home only, stage best-effort diagnostic bytes and `copy2` metadata with protected original and prior sidecar in rollback. No diagnostic write when held. Translate recognized legacy shape; never serialize empty fallback as recovery. Stop joins on unreadable input.|Participating auth stores|
+|A30|Duplicate Anthropic IDs, nonconvergent normalization|Last index for ID receives the priority rewrite, potentially overwriting another row or making no stable progress.|Report and preserve the provider slice unchanged.|Affected provider slice|
 |A12|Address normalizes to empty|Reader strips trailing slashes; cannot establish a valid binding.|Use same normalized view, retain unbindable row without borrowing another endpoint; no repeated dirty write.|One pool entry|
 |H14|Eligible hermes-setup directory, no setup role, unreadable or nonmapping metadata|0.21.5 loader returns None; writer starts from an empty map, sets role and saves.|Preserve original in rollback image. At that target only, reproduce role: setup even for parse failure; keep other keys on valid maps. If save fails do not invent role.|Profile only on write failure|
+|J12|Malformed Desktop pause candidate|Exact ID first hit; a backend error fails only that candidate.|Use the tagged resolver, report the failed candidate, continue other candidates.|Failed candidate only|
+|J19|Execution CHECK substitution unchanged|Rebuild repeats without widening the declaration.|Report the ledger, no rebuild or invented CHECK.|Status rebuild only|
 |J14|Malformed jobs.json|Final load retries strict=False, flattens jobs maps (id or key), wraps bare lists, replaces invalid nested jobs with [], drops nondicts, clamps invalid repeat.completed to nonnegative int or zero. Invalid top scalar, unreadable or failed retry raises.|Use target loader only, save repaired objects under jobs writer with replace only for unmergeable and failed peek. Keep preimage. Never save after hard failure, including nested settlement.|Jobs document on failure|
 |J17|Malformed record or incomparable sequence values|Unreadable records skipped; mixed sort keys can abort the drain.|Skip as reader does, never invent a sequence. On sort failure hold all ordered dispositions, including suppression write-back; independent job work may proceed.|One pending directory|
 |G11|Source access or copy failure|Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries.|Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy.|Source and dependent rooms|
@@ -1139,7 +1150,7 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 
 Run only the predicates below. Remember the preimage finding if a stamp or later removal hides it; deduplicate by item and affected physical scope and suppress if later proved resolved. Require the relevant release window in §2 or a surviving incompatible input. No blanket notices for unused services. A purely private or unrecorded condition cannot be detected offline: fail closed on printing, not on preservation. Text is literal, without interpolated paths, client IDs, tokens, addresses, payloads or exception strings.
 
-Kind (b) uses the counterfactual **with the missing input present and the historical caller reached**. Without either, the same residual would be (a); there is no local test for all such counterfactuals. A warning states only what the tool did not establish, never that a historical request would certainly have succeeded. Each row cites its §2 evidence.
+Kind (b) uses the counterfactual **with the missing input present and the historical caller reached**. Without either, the same residual would be (a); there is no local test for all such counterfactuals. K10 is the explicit tool scope exception: the selected external location is positively established, and the tool refuses the ordinary caller’s destination. A warning states only what the tool did not establish, never that a historical request would certainly have succeeded. Each row cites its §2 evidence.
 
 ### (a) Same as a real update without further action
 
@@ -1182,6 +1193,7 @@ Kind (b) uses the counterfactual **with the missing input present and the histor
 |J11|Surviving enabled off-zone cron row with evidence of a former mismatch, unresolved original zone or missed guarded slot, and no completion/manual/hold explanation|A previous schedule adjustment could not be reconstructed. Check the next run and time zone.|Set timezone and review the next scheduled run. There is no replay of the former wall clock.|
 |G04|Two viable cold paths or scope selections give different output for overlapping mirror and DB entries with no persisted discriminator|Routing history has conflicting locations. Check the original gateway profile before resuming.|No universal 1.0.2 scope merge. Restore the original sessions directory and start the original profile.|
 |G09|Otherwise valid handed-off local receipt targeting a plugin-only source with unresolved registration|A messaging handoff was preserved. Check the original platform plugin before using that conversation.|Restore the platform registration and restart the gateway for the boot retry; no guarantee after conflicting changes.|
+|K10|A board-open startup selection uses a persisted board database pin whose resolved physical destination is outside the installation; no ambient override or external board read is evidence|A configured Kanban board was left untouched because it is outside this installation. Back it up and upgrade it separately.|Leave both the pin and external database unchanged; use a separate upgrade for that board.|
 |S01|Unreceipted candidate CLI workers with conflicting workspace or dispatcher evidence before the last automatic caller|Some worker conversations could not be distinguished from chats. Check the original board workspace.|No automatic retag in 1.0.2. Establish original workspace and dispatcher before retrying the affected upgrade.|
 |O11|RetainDB enabled with pending replay rows and an eligible former provider open|Pending RetainDB messages were not sent. Check the provider queue before retrying.|No 1.0.2 core replay command. Restore the matching provider and check remote acknowledgements before replay.|
 |O13|Eligible Honcho session with nonempty prior_history.txt and no migration success indicator|Old Honcho conversation history was not uploaded. Check the original workspace.|No 1.0.2 core importer. Compare with the original workspace before any provider-side import.|
@@ -1191,7 +1203,7 @@ The target reads `platform_toolsets` at `v1.0.2:hermes_cli/config_migrations.py:
 
 ## 6. Unknowns
 
-- **Actual differences per user: UNKNOWN.** No installation or historical launches were examined. A prior environment, original cwd, service profile, enabled registry and cloud response cannot be reconstructed from their absence. A contemporaneous launch record or successful service receipt would decide. The 14 count is an upper set of warning types, not a claim about successful remote execution.
+- **Actual differences per user: UNKNOWN.** No installation or historical launches were examined. A prior environment, original cwd, service profile, enabled registry and cloud response cannot be reconstructed from their absence. A contemporaneous launch record or successful service receipt would decide. The 15 count is an upper set of difference types, not a claim about successful remote execution.
 - **Silent client-only cases:** no verified installation-side diagnostic for D03 or D06, or universal pending marker for H07 or O16. The predicates are deliberately non-firing absent explicit proof. A documented client export or durable provider receipt is needed; do not inspect live client state. For provider uploads local presence alone cannot prove non-delivery.
 - **Successor compatibility: UNKNOWN** for the extracted adapters, old session stores and vendor databases. Obtain the exact successor reader and a documented format/receipt contract. Never execute it to probe eligibility.
 - **Machine and stock prerequisites:** machine markers here are Hermes files, not OS secrets. Register their destinations explicitly; if external marker staging is not authorized, H12/H30 cannot be published as specified. Matching bundled resources and target-specific scheduler semantics must be available offline. Prove parity with tagged package manifests, path/hash fixtures and timezone transition fixtures; no downloaded content or executing skill bodies.

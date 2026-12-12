@@ -123,7 +123,11 @@ def resolve_bundle_layout(
     # the only authority for which AppImage owns this copy. ``app_root`` stays
     # the whole store: callers protect it as installed code, and every sibling
     # build in it belongs to some AppImage.
-    if (resources / _COPY_MARKER).exists():
+    # payloadCopiesRoot always ends in hermes/bundles, even with a custom
+    # XDG_DATA_HOME. A missing marker must not turn a build into an unpacked app.
+    if (resources / _COPY_MARKER).exists() or (
+        app_root.parts[-2:] == ("hermes", "bundles") and resources.name != "resources"
+    ):
         launcher, problem = _appimage_owner(resources, payload)
         return BundleLayout(
             app_root=app_root,

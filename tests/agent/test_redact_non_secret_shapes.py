@@ -61,3 +61,23 @@ def test_authorization_credential_still_masked(header):
     out = redact_sensitive_text(f'curl -H "{header}{credential}"', force=True)
     assert credential not in out
     assert out.count('"') == 2
+
+
+@pytest.mark.parametrize("text", [
+    "https://www.emirates.com/booking/search-results/?searchRequest="
+    "eyJqb3VybmV5VHlwZSI6IlJFVFVSTiIsImJvb2tpbmdUeXBlIjoiUkVWRU5VRSJ9%3D",
+    "eyJ0aXRsZSI6IkhlbGxvIiwiY291bnQiOjR9",
+])
+def test_dotless_base64_json_is_not_masked_as_jwt(text):
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("jwt", [
+    "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+    "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+])
+def test_dot_separated_jwt_still_masked(jwt):
+    out = redact_sensitive_text(f"token: {jwt}", force=True)
+    assert jwt not in out
+    assert "eyJzdWIi" not in out
+

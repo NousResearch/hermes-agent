@@ -661,15 +661,24 @@ def get_profiles_sessions_sidebar(
     # The store IDENTITIES ride in the key beside the signatures (8919 trap #1: a
     # params-only key answers across different homes). A profile appearing or going
     # moves the signature tuple's length, which the cache reads as a proven change
-    # of the answer's shape — roster churn needs no extra machinery.
+    # of the answer's shape — roster churn needs no extra machinery. The gate is the
+    # DELTAS observation (8915 v3, the fourth polled surface): message storms move
+    # no gate, so a settled window costs one stat per profile and zero store opens.
     key = (scope, caps, recents_ex, messaging_ex,
            tuple((name, str(home)) for name, home in scanned))
-    signature = tuple((name, session_list_cache.store_signature(home))
-                      for name, home in scanned)
-    return session_list_cache.SIDEBAR.get_or_compute(
+    signature = tuple((name, _profile_gate_sig(home)) for name, home in scanned)
+    response = session_list_cache.SIDEBAR.get_or_compute(
         key, signature,
         lambda: _sidebar_scan(scope, caps, recents_ex, messaging_ex, scanned),
         cacheable=lambda response: not response.get("errors"))
+    # The gate settles LAST_ACTIVITY behind the backstop too (reviewer DECISION:
+    # accepted), so the 300 s ``is_active`` dot is re-derived from the cached row
+    # fields plus wall clock at response-assembly time — the ``_restamp_active``
+    # pattern the dashboard route ships. The TTL bounds the DATA, never the dot.
+    now = time.time()
+    for section in ("recents", "cron", "messaging"):
+        _restamp_active(response[section].get("sessions") or [], now)
+    return response
 
 
 def _normalized_exclude_list(value: Optional[str]) -> tuple[str, ...]:
@@ -735,14 +744,15 @@ def _sidebar_scan(scope, caps, recents_ex, messaging_ex, scanned):
                 name, profile_home, errors, lambda store: _build_slices(store, subagents))
 
         # The per-profile slice layer (t_15ff704c, replacing the fingerprint-keyed
-        # dict): store signature replaces the dev/ino/mtime fingerprint, a settled
-        # change re-reads synchronously, churn stale-serves, and a failed read (None)
-        # is never cached (sidebar doctrine). The route-local kill switch bypasses
+        # dict), signed on the DELTAS gate like the assembled layer (8915 v3 follow-up
+        # t_d8d5889d): a settled gate move re-reads synchronously, message traffic
+        # never reaches this signature at all, and a failed read (None) is never
+        # cached (sidebar doctrine). The route-local kill switch bypasses
         # this layer too — an immediacy suite must read the store NOW.
         if _SIDEBAR_CACHE_TTL_SECONDS > 0:
             slices = session_list_cache.SIDEBAR_SLICES.get_or_compute(
                 (str(home), "sidebar", caps, recents_ex, messaging_ex, recents_subagents[0]),
-                session_list_cache.store_signature(home), _read,
+                _profile_gate_sig(home), _read,
                 cacheable=lambda slice_: slice_ is not None)
         else:
             slices = _read()

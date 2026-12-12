@@ -30,6 +30,8 @@ from hermes_cli.config_effective import _effective
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
+from agent.turn_facade import detached_fork_origin
+from approval import notify_lease
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
 from approval.boundary import boundary_facts
@@ -922,13 +924,43 @@ def _user_approved(session_key: str, description: str) -> dict:
     return {"approved": True, "message": None, "user_approved": True, "description": description}
 
 
+def _registered_notify_locked(session_key: str):
+    """A result-woken child can use its own turn's notifier, never the next turn's."""
+    cb = _gateway_notify_cbs.get(session_key)
+    owner = approval_context.local_result_owner.get()
+    return cb if owner is None or getattr(cb, 'approval_owner', None) == owner else None
+
+
 def _gateway_notify_cb(session_key: str):
-    from approval.notify_lease import current
-    lease = current(session_key)
+    lease = notify_lease.current(session_key)
     if lease is not None:
         return lease.notify if lease.deliverable() else None
     with _lock:
-        return _gateway_notify_cbs.get(session_key)
+        return _registered_notify_locked(session_key)
+
+
+def _ask_result_approver(spec, command: str, description: str, keys: list[str], *, findings=None,
+                         effect: Any = None, once_only: bool = False) -> dict | None:
+    route = get_current_session_key()
+    if (not approval_context.is_executing_result_owner(route) or _is_single_query_approval_context()
+            or not _is_unattended_turn_approval_context() or detached_fork_origin()):
+        return None
+    lease = notify_lease.current(route)
+    with _lock:
+        if (lease is not None and not lease.active) or _registered_notify_locked(route) is None:
+            return None
+    if findings is not None:
+        if any(not _is_permanently_approved(key) for key in detect_remote_writes(command)):
+            return None
+        pending, scopes = _session_findings(route, findings)
+        if pending is None:
+            return _approved_with_provenance(findings, scopes)
+        keys, description = pending
+    elif not once_only and all(is_approved(route, key) for key in keys):
+        return _approved()
+    return _human_decision(spec, command=command, description=description, pattern_key=keys[0],
+                           pattern_keys=keys, session_key=route, approval_callback=None,
+                           is_cli=False, is_gateway=True, is_ask=False, effect=effect, once_only=once_only)
 
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
@@ -1039,9 +1071,9 @@ def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[s
     return [key for key, _ in pending], "; ".join(text for _, text in pending)
 
 
-def _unapproved_findings(command: str, approved) -> tuple[list[str], str] | None:
-    """:func:`_pending_findings` over :func:`_command_findings` of *command*."""
-    return _pending_findings(_command_findings(command), approved)
+def _session_findings(session_key: str, findings: list[tuple[str, str]]):
+    scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
+    return _pending_findings(findings, lambda key: scopes[key] is not None), scopes
 
 
 def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
@@ -1082,9 +1114,12 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
 
-    pending = _unapproved_findings(command, _is_permanently_approved)
+    findings = _command_findings(command)
+    pending = _pending_findings(findings, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
+        if answer := _ask_result_approver(_COMMAND_GATE, command, description, keys, findings=findings):
+            return answer
         result = block(f"Command flagged as dangerous ({description})")
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
@@ -1272,8 +1307,6 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
     context, but nobody watches it, so its request is denied here, before any transport, notifier,
     guardian LLM or panel could reach the user's chat on its behalf. Everyone else: :func:`_ask_human`."""
-    from agent.turn_facade import detached_fork_origin
-
     if fork := detached_fork_origin():
         logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
@@ -1578,6 +1611,9 @@ def _run_approval_gate(
         }
         contexts, denial = _unattended_scan()
         if denial is not None:
+            if answer := _ask_result_approver(_ACTION_GATE, display_target, description, pattern_keys or [pattern_key],
+                                               effect=effect, once_only=once_only):
+                return answer
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
                 # Platform contexts keep the generic wording (historical shape).
@@ -1790,8 +1826,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
     session_key = get_current_session_key()
     findings = _command_findings(command)
-    scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
-    pending = _pending_findings(findings, lambda key: scopes[key] is not None)
+    pending, scopes = _session_findings(session_key, findings)
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
@@ -1908,6 +1943,10 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     contexts, denial = _unattended_scan(
         [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
     if denial is not None:
+        if gate_spec is _EXECUTE_CODE_GATE:
+            script = code if isinstance(code, str) else code()
+            if answer := _ask_result_approver(gate_spec, f"{tool} <<'PY'\n{script}\nPY", description, [pattern_key]):
+                return answer
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
             "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_ENTRY_KEY_FIELDS = ("api_key", "key_env", "api_key_env")
+_ENV_REFERENCE = re.compile(r"\$\{[^}]*\}")
 
 # Fingerprints (sha256 of the dropped-entry descriptions) of configs already warned
 # about. ``get_fallback_chain`` runs on per-turn hot paths (gateway, TUI, cron, aux client),
@@ -42,7 +46,7 @@ def _normalize_provider_id(value: str) -> str:
     return normalize_provider(value)
 
 
-def resolve_entry_api_key(entry: dict[str, Any] | None) -> str | None:
+def resolve_entry_api_key(entry: dict[str, Any] | None, *, strict: bool = False) -> str | None:
     """API key for one fallback entry: inline ``api_key``, else ``key_env``.
 
     Mirrors the custom-provider convention (``api_key_env`` accepted as alias); None when neither
@@ -50,15 +54,21 @@ def resolve_entry_api_key(entry: dict[str, Any] | None) -> str | None:
     ``key_env`` goes through ``agent.secret_scope.get_secret``, not raw ``os.getenv``: in a
     multiplexed gateway a bare env read ignores the active profile's scope and can return another
     profile's credential.
+
+    ``strict`` (manual selection): an entry that declares a credential field yielding no usable key
+    (empty, unset in the scope, or an unexpanded ``${VAR}``) raises ``AuthError`` instead of falling
+    through to native auth. Entries that declare no credential field keep native resolution.
     """
     if not isinstance(entry, dict):
         return None
-    if inline := str(entry.get("api_key") or "").strip():
-        return inline
-    if key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip():
+    key = str(entry.get("api_key") or "").strip()
+    if not key and (key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip()):
         from agent.secret_scope import get_secret
-        return (get_secret(key_env) or "").strip() or None
-    return None
+        key = (get_secret(key_env) or "").strip()
+    if strict and any(field in entry for field in _ENTRY_KEY_FIELDS) and (not key or _ENV_REFERENCE.search(key)):
+        from hermes_cli.auth import AuthError
+        raise AuthError("Fallback entry has no usable explicit API key.", code="missing_api_key")
+    return key or None
 
 
 def fallback_entry_runtime_kwargs(entry: dict[str, Any]) -> dict[str, Any]:

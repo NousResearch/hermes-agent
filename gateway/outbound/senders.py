@@ -8,6 +8,7 @@ import os
 import re
 
 from agent.redact import redact_sensitive_text
+from gateway.platforms._shared import send_error
 
 logger = logging.getLogger("gateway.outbound.send")
 
@@ -237,12 +238,14 @@ async def _send_matrix_via_adapter(pconfig, chat_id, message, media_files=None, 
         return {"error": "Matrix dependencies not installed. Run: "
                 f"{install_hint('matrix')}"}
     adapter = MatrixAdapter(pconfig)
+    connected = False
     try:
-        if not await adapter.connect():
-            return _error("Matrix connect failed")
+        connected = await adapter.connect()
+        if not connected:
+            return send_error("Matrix connect failed", nothing_sent=True)
         return await _matrix_send_core(adapter, chat_id, message, media_files, metadata)
     except Exception as e:
-        return _error(f"Matrix send failed: {e}")
+        return send_error(f"Matrix send failed: {e}", nothing_sent=not connected)
     finally:
         with contextlib.suppress(Exception):
             await adapter.disconnect()
@@ -254,7 +257,7 @@ async def _matrix_send_core(adapter, chat_id, message, media_files, metadata):
     if message.strip():
         last_result = await adapter.send(chat_id, message, metadata=metadata)
         if not last_result.success:
-            return _error(f"Matrix send failed: {last_result.error}")
+            return send_error(f"Matrix send failed: {last_result.error}", nothing_sent=last_result.retryable)
     for media_path, is_voice in media_files:
         if not os.path.exists(media_path):
             return _error(f"Media file not found: {media_path}")

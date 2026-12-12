@@ -124,9 +124,10 @@ def _unauth_response(request: Request, *, reason: str) -> Response:
         # Same reason the client already receives. Never include the bearer.
         audit_log(AuditEvent.SESSION_REJECTED, reason=reason, path=request.url.path,
                   ip=_client_ip(request))
+        headers = {"Retry-After": "60"} if request.url.path == "/api/auth/ws-ticket" else None
         return JSONResponse(
             {"error": "session_expired" if expired else "unauthenticated", "detail": "Unauthorized",
-             "reason": reason, "login_url": login_url}, status_code=401)
+             "reason": reason, "login_url": login_url}, status_code=401, headers=headers)
     return RedirectResponse(url=login_url, status_code=302)
 
 

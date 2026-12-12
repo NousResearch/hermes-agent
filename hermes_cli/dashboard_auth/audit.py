@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,22 @@ _log = logging.getLogger(__name__)
 _write_lock = threading.Lock()
 _MAX_FIELD_LENGTH = 256
 _TRUNCATION_MARKER = "...[truncated]"
+
+# Coalesce identical repeated ``session_rejected`` audit lines from the same
+# ``(reason, path, ip)`` tuple within ``_REJECT_DEDUP_WINDOW_S``: a stale browser
+# tab or desktop window polling ``/api/auth/ws-ticket`` without cookies otherwise
+# rotates ``dashboard-auth.log`` with tens of thousands of identical lines and
+# burns sync file opens/locks on the AnyIO event loop. The first rejection is
+# always logged immediately; subsequent identical rejections inside the window
+# accumulate and emit a single summary line carrying ``suppressed=<N>`` once
+# the window elapses.
+_REJECT_DEDUP_WINDOW_S = 60.0
+_reject_dedup: dict[tuple[str, str, str], list] = {}  # key -> [first_ts, count]
+
+
+def clear_audit_dedup_state() -> None:
+    with _write_lock:
+        _reject_dedup.clear()
 
 # Size-based rotation matching hermes_logging's agent.log / errors.log convention
 # (maxBytes=5MB, backupCount=3, stdlib RotatingFileHandler ``.1``/``.2``/``.3`` naming).
@@ -100,15 +117,36 @@ def audit_log(event: AuditEvent, **fields: Any) -> None:
     (``_MAX_BYTES`` with ``_BACKUP_COUNT`` backups). Write failures are logged at WARNING
     but never raise — auth must not fail because the audit logger broke."""
     try:
-        entry = {
-            "ts": _dt.datetime.now(_dt.UTC).isoformat(),
-            "event": event.value,
-            **{k: _bounded_value(v) for k, v in fields.items() if k not in _REDACTED_FIELDS}}
-        line = json.dumps(entry, separators=(",", ":")) + "\n"
-        line_bytes = line.encode("utf-8")
+        dedup_key = None
+        if event == AuditEvent.SESSION_REJECTED and _REJECT_DEDUP_WINDOW_S > 0:
+            dedup_key = (
+                str(fields.get("reason", "")),
+                str(fields.get("path", "")),
+                str(fields.get("ip", "")),
+            )
         path = _resolve_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        suppressed = 0
         with _write_lock:
+            if dedup_key is not None:
+                now = time.monotonic()
+                state = _reject_dedup.get(dedup_key)
+                if state is not None and (now - state[0]) < _REJECT_DEDUP_WINDOW_S:
+                    state[1] += 1
+                    return
+                if state is not None and state[1] > 0:
+                    suppressed = state[1]
+                if len(_reject_dedup) > 512:
+                    _reject_dedup.clear()
+                _reject_dedup[dedup_key] = [now, 0]
+            entry = {
+                "ts": _dt.datetime.now(_dt.UTC).isoformat(),
+                "event": event.value,
+                **{k: _bounded_value(v) for k, v in fields.items() if k not in _REDACTED_FIELDS}}
+            if suppressed:
+                entry["suppressed"] = suppressed
+            line = json.dumps(entry, separators=(",", ":")) + "\n"
+            line_bytes = line.encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
             _rotate_if_needed(path, len(line_bytes))
             with open(path, "ab") as f:
                 f.write(line_bytes)

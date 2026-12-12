@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { FadeScroll } from '@/components/ui/fade-scroll'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
@@ -691,7 +692,13 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
 
   return (
     <div className="grid gap-2">
-      <div className="grid max-h-[60dvh] gap-2 overflow-y-auto p-1">
+      {/* App scrollbars only show on hover (and macOS hides them at rest), so a
+          capped list whose cut lands between two rows reads as complete. The
+          edge fade marks the providers below the fold. Keyed on the disclosure:
+          the fade follows a scroll timeline, which freezes at its last state
+          when the list stops overflowing, so collapsing a scrolled list would
+          otherwise leave the top fade over the featured row. */}
+      <FadeScroll className="grid gap-2 p-1" key={showRest ? 'all' : 'featured'} maxHeight="60dvh" pad="0.25rem">
         {featured ? <FeaturedProviderRow onSelect={select} provider={featured} /> : null}
         {/* The no-account path: everything runs on this machine. Shipped
             behind the --local launch flag. (Fireworks moved into the
@@ -708,7 +715,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
             <OpenRouterProviderRow onClick={() => openKeyForm('OPENROUTER_API_KEY')} />
           </>
         ) : null}
-      </div>
+      </FadeScroll>
       {collapsible ? (
         <Button
           className="mt-1 self-center font-medium"
@@ -929,7 +936,7 @@ export function ApiKeyForm({
         </Button>
       ) : null}
 
-      <div className="grid max-h-[42dvh] gap-2 overflow-y-auto p-1 sm:grid-cols-2">
+      <FadeScroll className="grid gap-2 p-1 sm:grid-cols-2" maxHeight="42dvh" pad="0.25rem">
         {options.map(o => (
           <button
             className={cn(
@@ -949,7 +956,7 @@ export function ApiKeyForm({
             ) : null}
           </button>
         ))}
-      </div>
+      </FadeScroll>
 
       <div className="grid scroll-mt-4 gap-2" ref={entryRef}>
         <div className="flex items-center justify-between gap-3">

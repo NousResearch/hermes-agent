@@ -569,3 +569,29 @@ def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_wor
     assert live.gpt_live_status({})["source"] == "OpenAI API key"
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
     assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"
+
+
+def test_a_missing_codex_sign_in_stays_quiet_while_a_broken_one_warns(monkeypatch, caplog):
+    """The voice-status poll resolves every engine on each refresh. A host that never configured
+    GPT-Live would otherwise log the same WARNING once per poll, forever; a sign-in that exists
+    but is broken is still worth the log line."""
+    import httpx
+    import logging
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+
+    def missing(**_kw):
+        raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
+
+    def broken(**_kw):
+        raise AuthError("Token refresh failed", provider="openai-codex", code="codex_refresh_failed")
+
+    def unreachable(**_kw):
+        raise httpx.ConnectError("auth.openai.com unreachable")
+
+    for raiser, should_warn in ((missing, False), (broken, True), (unreachable, True)):
+        monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", raiser)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="speech.voice.live"):
+            assert live._chatgpt_sign_in(read_only=True) is None
+        assert ("GPT-Live: the ChatGPT sign-in is unavailable" in caplog.text) is should_warn

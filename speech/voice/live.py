@@ -88,7 +88,11 @@ def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
         # A refresh the login server cannot answer must not block a working API key (auto).
-        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        # A host that never signed in is not a failure either: the voice-status poll resolves
+        # every engine on each refresh, so warning there would log the same line once per poll
+        # on every install without a Codex sign-in. Only a sign-in that exists but is broken warns.
+        if not (isinstance(exc, AuthError) and exc.code == "codex_auth_missing"):
+            logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
     token = str(creds.get("api_key") or "").strip()
     base = str(creds.get("base_url") or "").strip().rstrip("/")

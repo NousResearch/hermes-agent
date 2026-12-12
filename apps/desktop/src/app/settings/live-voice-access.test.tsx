@@ -57,9 +57,9 @@ function renderPanel(config: Record<string, string>, onAuthChange = vi.fn()) {
 }
 
 const row = async (mode: string) => {
-  await screen.findByTestId('live-voice-access')
+  const panel = await screen.findByTestId('live-voice-access')
 
-  return within(document.querySelector(`[data-engine="${mode}"]`) as HTMLElement)
+  return within(panel.querySelector(`[data-engine="${mode}"]`) as HTMLElement)
 }
 
 describe('LiveVoiceAccess', () => {

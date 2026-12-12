@@ -177,5 +177,22 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
     memberRollbackFailed: (connection, bot) =>
       `Miembros no guardados, y el cambio ya hecho para ${bot} en ${connection} no se pudo deshacer: puede que ${connection} todavía lo tenga. El chat de grupo muestra lo último que informó ${connection}; vuelve a conectarlo y revisa los miembros.`,
     selectionElsewhere: connection => `Todos estos bots están en ${connection}. Añade un bot de esta conexión o cambia a ${connection} para crear un grupo con sus bots.`
+  },
+  ko: {
+    gatewayPeer: (owner, local = false) => `이 데스크톱을 닫아도 ${local ? '이 기기' : owner}에서 계속 실행됩니다. 다른 컴퓨터의 봇에는 텍스트만 전달됩니다.`,
+    pickBots: max => `봇을 2~${max}개 선택하세요.`,
+    gatewayMembership: '멤버 구성은 이 그룹 채팅을 실행하는 컴퓨터에 그룹 채팅과 함께 저장됩니다.',
+    checkingPeers: '이 그룹 채팅의 모든 컴퓨터가 준비되었는지 확인하는 중…',
+    peerCheckFailed: (connection, local = false) => `${local ? '이 기기' : connection} 확인에 실패했습니다. 해당 컴퓨터에서 Hermes가 실행 중인지 확인한 뒤 재시도하세요.`,
+    ownerUpdateRequired: place => `${place}의 Hermes가 너무 오래되어 그룹 채팅을 실행할 수 없습니다. 해당 컴퓨터에서 Hermes를 업데이트한 뒤 재시도하세요.`,
+    ownerCannotSeatPeers: place => `${place}의 Hermes는 아직 다른 컴퓨터의 봇을 참여시킬 수 없습니다. 해당 컴퓨터에서 Hermes를 업데이트하고 게이트웨이(hermes gateway run)를 실행한 뒤 재시도하세요.`,
+    peerRouteMissing: '선택한 봇의 컴퓨터가 연결되어 있지 않습니다. 다시 연결한 뒤 재시도하세요.',
+    peerGatewayChanged: place => `${place}에서는 이제 이 봇이 있던 곳과 다른 Hermes 설치본이 실행 중입니다. 다시 연결한 뒤 재시도하세요.`,
+    groupsOffline: (connection, bot) => `${connection} 연결이 끊겨 있습니다 — ${bot} 봇의 그룹을 바꾸려면 다시 연결하세요.`,
+    memberOffline: (connection, bot) => `${connection} 연결이 끊겨 있습니다 — ${bot} 봇을 제거하려면 다시 연결하세요.`,
+    memberSaveFailed: (connection, bot) => `멤버를 저장하지 못했습니다: ${connection}에서 ${bot} 봇의 변경을 받아들이지 않았습니다. 아무것도 바뀌지 않았으니 연결할 수 있게 되면 재시도하세요.`,
+    memberRollbackFailed: (connection, bot) =>
+      `멤버를 저장하지 못했고, ${connection}에서 ${bot} 봇에 이미 적용된 변경도 되돌리지 못했습니다. ${connection}에 변경 내용이 남아 있을 수 있습니다. 그룹 채팅에는 ${connection}에서 마지막으로 보고한 상태가 표시됩니다. 다시 연결한 뒤 멤버를 확인하세요.`,
+    selectionElsewhere: connection => `이 봇들은 모두 ${connection}에 있습니다. 이 연결의 봇을 추가하거나, 연결을 ${connection} 쪽으로 바꿔 해당 봇들로 그룹을 시작하세요.`
   }
 } satisfies Record<string, CrossGatewayGroupMessages>

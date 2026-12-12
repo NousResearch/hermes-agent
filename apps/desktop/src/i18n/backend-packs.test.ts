@@ -69,7 +69,7 @@ describe('syncBackendLocalePacks', () => {
     const request = backend(
       {
         languages: [
-          { id: 'ko', endonym: '한국어', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
+          { id: 'vi', endonym: 'Tiếng Việt', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
           { id: 'it', endonym: 'Italiano', rtl: false, source: 'plugin:hermes-lang-it', surfaces: ['core', 'desktop'] },
           { id: 'ja', endonym: '日本語', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
           { id: 'uk', endonym: 'Українська' }
@@ -78,12 +78,12 @@ describe('syncBackendLocalePacks', () => {
       {}
     )
 
-    await syncBackendLocalePacks(request, 'ko')
+    await syncBackendLocalePacks(request, 'vi')
 
-    // Picking ko here would only paint English: it is not offered and not renderable.
-    expect(isRegisteredLocale('ko')).toBe(false)
-    expect(isSupportedLocaleValue('ko')).toBe(false)
-    expect(languageOptions().map(option => option.id)).not.toContain('ko')
+    // Picking vi here would only paint English: it is not offered and not renderable.
+    expect(isRegisteredLocale('vi')).toBe(false)
+    expect(isSupportedLocaleValue('vi')).toBe(false)
+    expect(languageOptions().map(option => option.id)).not.toContain('vi')
     // A pack with Desktop strings, a Desktop-bundled language, and a row without `surfaces` stay.
     expect(isRegisteredLocale('it')).toBe(true)
     expect(isRegisteredLocale('ja')).toBe(true)
@@ -95,21 +95,21 @@ describe('syncBackendLocalePacks', () => {
       {
         languages: [
           {
-            id: 'ko',
-            endonym: '한국어',
+            id: 'vi',
+            endonym: 'Tiếng Việt',
             rtl: false,
-            source: 'plugin:hermes-lang-ko',
+            source: 'plugin:hermes-lang-vi',
             surfaces: ['core', 'tui', 'desktop']
           }
         ]
       },
-      { ko: { 'settings.appearance.modelPricingTitle': '모델 가격' } }
+      { vi: { 'settings.appearance.modelPricingTitle': 'Giá mô hình' } }
     )
 
-    await syncBackendLocalePacks(request, 'ko')
+    await syncBackendLocalePacks(request, 'vi')
 
-    expect(languageOptions().find(option => option.id === 'ko')).toMatchObject({ endonym: '한국어', source: 'backend' })
-    expect(resolveTranslations('ko').settings.appearance.modelPricingTitle).toBe('모델 가격')
+    expect(languageOptions().find(option => option.id === 'vi')).toMatchObject({ endonym: 'Tiếng Việt', source: 'backend' })
+    expect(resolveTranslations('vi').settings.appearance.modelPricingTitle).toBe('Giá mô hình')
   })
 
   it('is silent on a backend that predates the i18n methods and leaves the registry alone', async () => {

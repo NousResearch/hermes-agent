@@ -1267,7 +1267,12 @@ export function SimplifiedSessionList({
       }
 
       const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isSelected)
+      const { hiddenCount, visible } = visibleBranchesForCluster(
+        cluster.branches,
+        branchesExpanded,
+        isSelected,
+        cluster.nesting
+      )
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>

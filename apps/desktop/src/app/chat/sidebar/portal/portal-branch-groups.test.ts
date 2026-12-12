@@ -45,9 +45,13 @@ describe('groupPortalBranches', () => {
     const packing = makeBranch('packing', 'root', { last_active: 30, title: 'Packing list' })
     const carryOn = makeBranch('carry-on', 'packing', { last_active: 90, title: 'Carry-on only' })
     const budget = makeBranch('budget', 'root', { last_active: 60, title: 'Budget' })
+    // The same id under another profile, a branch of that profile's own chat.
+    const workRoot = makeChat('work-root', { last_active: 5, profile: 'work' })
+    const twin = makeBranch('carry-on', 'work-root', { last_active: 85, profile: 'work' })
 
     // The caller lists rows freshest first, so the grandchild comes before its own parent.
-    const [cluster] = groupPortalBranches([carryOn, budget, packing, root])
+    const clusters = groupPortalBranches([carryOn, twin, budget, packing, root, workRoot])
+    const cluster = clusters.find(c => c.parent.id === 'root')!
 
     expect(cluster.parent.id).toBe('root')
     expect(cluster.branches.map(b => [b.id, cluster.nesting.get(b.id)?.depth, cluster.nesting.get(b.id)?.parent.id])).toEqual([
@@ -55,6 +59,12 @@ describe('groupPortalBranches', () => {
       ['packing', 1, 'root'],
       ['carry-on', 2, 'packing']
     ])
+
+    // Collapsed to one row with the grandchild open, its own parent stays visible above it.
+    const shown = visibleBranchesForCluster(cluster.branches, false, row => row.id === 'carry-on', cluster.nesting, 1)
+
+    expect(shown.visible.map(b => b.id)).toEqual(['budget', 'packing', 'carry-on'])
+    expect(shown.hiddenCount).toBe(0)
   })
 
   it('pulls the parent row in as search context when only a branch matches search', () => {

@@ -49,6 +49,11 @@ function ownerBucketOf(session: Pick<SessionInfo, 'connection_id' | 'profile'>):
   return `${session.connection_id?.trim() || ''}::${(session.profile ?? '').trim() || 'default'}`
 }
 
+/** One row's identity across owners: the same session id can be live under two profiles or gateways. */
+function rowKeyOf(session: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>): string {
+  return `${ownerBucketOf(session)}::${session.id}`
+}
+
 function lineageKeyOf(session: Pick<SessionInfo, '_lineage_root_id' | 'connection_id' | 'id' | 'profile'>): string {
   return `${ownerBucketOf(session)}::${session._lineage_root_id?.trim() || session.id}`
 }
@@ -125,13 +130,13 @@ function findRootParent(
 function nestDepthFirst(
   parent: SessionInfo,
   branches: readonly SessionInfo[],
-  directParentById: ReadonlyMap<string, SessionInfo>
+  directParentByKey: ReadonlyMap<string, SessionInfo>
 ): Pick<PortalBranchCluster, 'branches' | 'nesting'> {
   const inCluster = new Set(branches.map(branch => branch.id))
   const childrenOf = new Map<string, SessionInfo[]>()
 
   for (const branch of branches) {
-    const direct = directParentById.get(branch.id)
+    const direct = directParentByKey.get(rowKeyOf(branch))
     const key = direct && inCluster.has(direct.id) ? direct.id : parent.id
     childrenOf.set(key, [...(childrenOf.get(key) ?? []), branch])
   }
@@ -179,7 +184,7 @@ export function groupPortalBranches(
 
   const clustersByParentId = new Map<string, { cluster: PortalBranchCluster; orderIndex: number }>()
   const nestedIds = new Set<string>()
-  const directParentById = new Map<string, SessionInfo>()
+  const directParentByKey = new Map<string, SessionInfo>()
   const positionById = new Map<string, number>()
 
   sessions.forEach((session, index) => {
@@ -196,7 +201,7 @@ export function groupPortalBranches(
     }
 
     nestedIds.add(session.id)
-    directParentById.set(session.id, found.direct)
+    directParentByKey.set(rowKeyOf(session), found.direct)
     const parentKey = `${ownerBucketOf(found.parent)}::${found.parent.id}`
     const existing = clustersByParentId.get(parentKey)
 
@@ -248,7 +253,7 @@ export function groupPortalBranches(
   return [...clustersByParentId.values()]
     .sort((a, b) => a.orderIndex - b.orderIndex)
     .map(({ cluster }) =>
-      cluster.branches.length ? { ...cluster, ...nestDepthFirst(cluster.parent, cluster.branches, directParentById) } : cluster
+      cluster.branches.length ? { ...cluster, ...nestDepthFirst(cluster.parent, cluster.branches, directParentByKey) } : cluster
     )
 }
 
@@ -260,24 +265,31 @@ export function countPortalTopLevelClusters(sessions: readonly SessionInfo[]): n
 /**
  * Determine which branches of a parent are visible initially and how many remain hidden.
  * Shows the first 2 branches by default, always keeping an active branch visible so the
- * open conversation is never hidden behind the overflow button.
+ * open conversation is never hidden behind the overflow button, together with the branches it
+ * descends from, so its indent never reads as belonging to an unrelated row.
  */
 export function visibleBranchesForCluster(
   branches: readonly SessionInfo[],
   expanded: boolean,
   isSelected: (row: SessionInfo) => boolean,
+  nesting: ReadonlyMap<string, PortalBranchNesting> = new Map(),
   limit = VISIBLE_BRANCHES_COLLAPSED
 ): { hiddenCount: number; visible: SessionInfo[] } {
   if (expanded || branches.length <= limit) {
     return { hiddenCount: 0, visible: [...branches] }
   }
 
-  const head = branches.slice(0, limit)
-  const activeExtra = branches.slice(limit).filter(isSelected)
-  const visible = activeExtra.length ? [...head, ...activeExtra] : head
-  const hiddenCount = Math.max(0, branches.length - visible.length)
+  const shown = new Set(branches.slice(0, limit).map(branch => branch.id))
 
-  return { hiddenCount, visible }
+  for (const active of branches.slice(limit).filter(isSelected)) {
+    for (let row: SessionInfo | undefined = active; row && !shown.has(row.id); row = nesting.get(row.id)?.parent) {
+      shown.add(row.id)
+    }
+  }
+
+  const visible = branches.filter(branch => shown.has(branch.id))
+
+  return { hiddenCount: branches.length - visible.length, visible }
 }
 
 function isAutoDerivedBranchTitle(title: string, parent?: SessionInfo | null): boolean {

@@ -138,5 +138,17 @@ describe('live voice captions', () => {
     vi.advanceTimersByTime(3_000)
 
     expect(filed).toEqual([["I'll compare the weekend weather and save the trails.", undefined]])
+
+    // Words it is in the middle of while the user goes on are its reply, not an interjection.
+    filed.length = 0
+    captions.voiceSaid(voice("I'll check ", 20_000))
+    captions.userSaid(user('and save it to a file.', 20_200, { utterance: 3 }))
+    captions.voiceSaid(voice('the weekend forecast.', 20_600))
+    vi.advanceTimersByTime(20_000)
+
+    expect(filed).toEqual([
+      ["I'll check the weekend forecast.", undefined],
+      ['and save it to a file.', 'user']
+    ])
   })
 })

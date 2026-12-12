@@ -70,6 +70,8 @@ def _triage_sweep_args(verb: str, Verb: str, noun: str):
         _arg("--tenant", help="When used with --all, restrict the sweep to this tenant"),
         _arg("--author",
              help=f"Author name recorded on the audit comment (default: $HERMES_PROFILE or '{noun}')"),
+        _arg("--force", dest="force", action="store_true",
+             help="Also promote a loop-parked card (block_loop_detected); automatic sweeps never do"),
         _json_flag(help="Emit one JSON object per task on stdout"),
     )
 

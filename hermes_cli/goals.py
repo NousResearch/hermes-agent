@@ -1693,7 +1693,7 @@ class GoalManager:
             return self._pause_decision(
                 f"judged unachievable: {reason}", "blocked", reason,
                 f"🚫 Goal judged unachievable — paused: {reason} It stays paused until you /goal resume "
-                "(e.g. once you've unblocked it), or re-scope with /goal set.",
+                "(e.g. once you've unblocked it), or /goal <new objective> to replace it.",
             )
 
         if verdict == "done":

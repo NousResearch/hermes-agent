@@ -7,7 +7,7 @@ import logging
 import re
 from contextlib import nullcontext
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor, _newest_checkpoint_carrier,
@@ -488,6 +488,49 @@ def _db_flush_failed(agent, e: Exception, batch_rows: list[dict[str, Any]], adop
     return None
 
 
+def _db_flush_replay_receipt_timeout(agent, e: Exception, batch_rows: list[dict[str, Any]],
+                                     batch_msgs: list[dict], messages: list[dict]) -> bool:
+    """Replay a worker's durable journal after ``worker_receipt_timeout``; True when the batch is canonical.
+
+    ``RuntimeSessionStore._apply`` fsyncs the entry into the private outbox BEFORE sending it, so an
+    owner whose event loop stalls past its receipt budget only delays the receipt — the row batch is on
+    disk and ``retry_pending`` re-sends it idempotently (the owner keys on execution/sequence/digest).
+    One replay almost always lands it; without this the whole turn died on ``session_persistence_failed``
+    with the work already done and its result already reported. A replay that fails again leaves the
+    batch pending for adoption and this flush fails closed exactly as before.
+    """
+    if not (isinstance(e, TimeoutError) and str(e) == "worker_receipt_timeout"):
+        return False
+    store = getattr(agent, "_session_db", None)
+    pending = getattr(store, "durable_pending", None)
+    replay = getattr(store, "retry_pending", None)
+    if not (callable(pending) and callable(replay)):
+        return False
+    if not pending("flush_messages"):  # False: the journal itself is broken — fail closed
+        return False
+    logger.warning(
+        "Session DB append hit worker_receipt_timeout; replaying the durable journal once (session=%s)",
+        getattr(agent, "session_id", None),
+    )
+    try:
+        results = replay()
+    except Exception as replay_exc:
+        logger.warning("Durable journal replay after worker_receipt_timeout failed (batch stays pending): %s",
+                       replay_exc)
+        return False
+    if results:
+        from agent.runtime_session_store import apply_row_annotations
+        latest = cast(list, results)[-1]
+        annotations = latest.get("annotations") if isinstance(latest, dict) else None
+        apply_row_annotations(batch_msgs, annotations or [{} for _ in batch_msgs])
+    sync_flushed_message_markers(batch_msgs, batch_rows)
+    _db_flush_store_uids(agent).update(uid for msg in batch_msgs if (uid := message_uid_or_none(msg)) is not None)
+    if _newest_checkpoint_carrier(batch_msgs, "codex_reasoning_items") >= 0:
+        # The (replayed) insert already rewrote the older rows on the owner; mirror it on the live list.
+        drop_shadowed_checkpoints(messages)
+    return True
+
+
 class SessionPersistenceMixin:
     """Session DB flush and trajectory persistence (see module docstring)."""
 
@@ -572,6 +615,7 @@ class SessionPersistenceMixin:
         if getattr(self, "_persist_disabled", False) or not self._session_db:
             return None
         batch_rows: list[dict[str, Any]] = []
+        batch_msgs: list[dict] = []
         try:
             if not self._session_db_created:  # retry row creation if the earlier attempt failed transiently
                 self._ensure_db_session()
@@ -579,19 +623,24 @@ class SessionPersistenceMixin:
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)
             _db_flush_write(self, batch_rows, batch_msgs, messages)
-            self._session_row_replay_pending = None
-            # Markers are now the sole truth; reset the one-shot seed so no id() outlives this flush.
-            self._flushed_db_message_ids = set()
-            self._last_flushed_db_idx = len(messages)
-            # Snapshot for the bounded scan — only on full success, so a partial list is never treated as settled.
-            self._db_flush_scan_prefix = messages[:]
-            return True
         except Exception as e:
-            retry = _db_flush_failed(self, e, batch_rows, _adoption_budget, messages)
-            if retry is None:
-                return False
-            # After a heal the pending replay re-sends the history prefix instead of stamping it durable.
-            return self._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0)
+            # A receipt timeout on the worker facade is the owner's loop stalling, not a lost
+            # write: the batch is already fsynced into the private journal and replays
+            # idempotently. One replay usually lands it — never fail the turn on the first
+            # late receipt.
+            if not _db_flush_replay_receipt_timeout(self, e, batch_rows, batch_msgs, messages):
+                retry = _db_flush_failed(self, e, batch_rows, _adoption_budget, messages)
+                if retry is None:
+                    return False
+                # After a heal the pending replay re-sends the history prefix instead of stamping it durable.
+                return self._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0)
+        self._session_row_replay_pending = None
+        # Markers are now the sole truth; reset the one-shot seed so no id() outlives this flush.
+        self._flushed_db_message_ids = set()
+        self._last_flushed_db_idx = len(messages)
+        # Snapshot for the bounded scan — only on full success, so a partial list is never treated as settled.
+        self._db_flush_scan_prefix = messages[:]
+        return True
 
     def _get_messages_up_to_last_assistant(self, messages: list[dict]) -> list[dict]:
         """Messages before the last assistant turn (rollback point for a malformed final answer); all if none."""

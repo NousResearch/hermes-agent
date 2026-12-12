@@ -526,6 +526,30 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self._session(session_id)
         self._apply('usage.auxiliary', dict(usage, task=task))
 
+    def _durable_pending(self, gate):
+        """Close-gate degradation predicate: a sticky failure with a durable journal copy on disk.
+
+        ``_apply`` fsyncs the entry into the private outbox BEFORE sending it, so a failure only
+        means the receipt never came back (the owner's event loop stalled, the link broke) — the
+        entry itself is on disk, and the next worker adopts the same outbox and replays it (the
+        owner keys on execution/sequence/digest, so the replay is idempotent). An empty journal
+        with a failure set is a different story: the durable write itself broke (outbox_full /
+        unsafe_outbox / a failed atomic write), so persistence is gone and the failure must stay
+        loud. True means this gate may WARN instead of raising.
+        """
+        if not (self.failure and self.journal['pending']):
+            return False
+        logger.warning(
+            'transcript persist pending at %s (durable journal; replayed on adoption): '
+            'pending=%d failure=%s session=%s',
+            gate, len(self.journal['pending']), self.failure, self.scope.get('session_id'),
+        )
+        return True
+
+    # Cross-module entry point (the in-turn flush gate in agent.session_persistence):
+    # the same predicate the close gates use — do not duplicate it.
+    durable_pending = _durable_pending
+
     def flush_token_counts(self, timeout=5.0):
         with self.lock:
             self._raise_if_failed()

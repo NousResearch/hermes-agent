@@ -62,7 +62,7 @@ __all__ = [
 # Every bucket of the store's error classification; consumers enumerate this tuple.
 PERSISTENCE_ERROR_CAUSES = (
     "locked", "compression", "compression_closed", "turn_lease", "corrupt", "fts_index",
-    "replaced", "deleted_wal", "disk", "session_row_missing", "unknown",
+    "replaced", "deleted_wal", "disk", "session_row_missing", "owner_receipt_timeout", "unknown",
 )
 
 

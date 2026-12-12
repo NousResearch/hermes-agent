@@ -371,19 +371,17 @@ def pending_resume_sessions() -> set[str]:
     still owes the first. Covers in-flight claims and flood waits as well as failed rows.
     Read-only and non-blocking, for the synchronous resume pass: it never creates the database
     and never waits on a writer. A failure is uncertainty, so callers defer the resume.
+    It reads on its own connection and does not take ``_DB_LOCK``: that lock only serializes this
+    process's writes, and an unrelated reply being recorded on another thread must not cancel the
+    whole resume pass.
     """
     from persistence_assembly import open_persistence_reader, store_exists
 
     scope = _scope()
     if not store_exists(scope):
         return set()
-    if not _DB_LOCK.acquire(blocking=False):
-        raise RuntimeError("delivery recovery ledger is busy")
-    try:
-        with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
-            return set(reader.coordination.list_pending_obligation_sessions())
-    finally:
-        _DB_LOCK.release()
+    with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
+        return set(reader.coordination.list_pending_obligation_sessions())
 
 
 def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:

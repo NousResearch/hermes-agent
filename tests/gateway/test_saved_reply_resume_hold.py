@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import threading
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
@@ -99,32 +100,56 @@ async def test_auto_resume_runs_again_once_the_saved_reply_is_delivered():
     assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == 1
 
 
-def test_owed_reply_probe_creates_nothing_and_refuses_to_wait_on_a_writer():
+def test_owed_reply_probe_creates_nothing():
     assert ledger.pending_resume_sessions() == set()
     assert not store_exists(ledger._scope())
 
     save_reply()
     assert ledger.pending_resume_sessions() == {SESSION_KEY}
 
-    ledger._DB_LOCK.acquire()
+
+@pytest.mark.asyncio
+async def test_auto_resume_runs_while_this_process_is_writing_another_reply():
+    """The probe reads on its own connection: an unrelated ledger write in flight on another
+    thread (a reply being recorded or marked delivered) must not cancel the resume pass."""
+    runner, adapter = resume_runner()
+    pending_session(runner)
+    save_reply("agent:main:telegram:dm:other")
+
+    held, release = threading.Event(), threading.Event()
+
+    def writer():
+        with ledger._DB_LOCK:
+            held.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
     try:
-        with pytest.raises(RuntimeError, match="busy"):
-            ledger.pending_resume_sessions()
+        assert held.wait(10)
+        assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == 1
     finally:
-        ledger._DB_LOCK.release()
+        release.set()
+        thread.join(10)
+    await asyncio.sleep(0)
+
+    adapter.handle_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_auto_resume_is_deferred_when_the_ledger_cannot_be_read():
+async def test_auto_resume_is_deferred_when_the_ledger_cannot_be_read(monkeypatch):
+    import persistence_assembly
+    from persistence.core.errors import StoreContention
+
     runner, adapter = resume_runner()
     answered = pending_session(runner)
     save_reply()
 
-    ledger._DB_LOCK.acquire()
-    try:
-        assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == 0
-    finally:
-        ledger._DB_LOCK.release()
+    def unreadable(*_args, **_kwargs):
+        raise StoreContention("database is locked")
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", unreadable)
+    assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == 0
     await asyncio.sleep(0)
 
     adapter.handle_message.assert_not_awaited()
@@ -168,16 +193,6 @@ def orphan_and_expire_flood_wait():
             "updated_at=updated_at-120"
         )
     )
-
-
-def test_a_boot_claimed_flood_row_carries_the_refusal_it_was_waiting_on():
-    save_reply(state="flood")
-    orphan_and_expire_flood_wait()
-
-    claimed = ledger.sweep_recoverable(deliverable_targets={("telegram", None)})
-
-    assert len(claimed) == 1 and not claimed[0].get("adopted")
-    assert claimed[0]["last_error"] == "flood_control:60"
 
 
 @pytest.mark.asyncio

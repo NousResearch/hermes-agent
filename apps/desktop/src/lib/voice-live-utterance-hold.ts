@@ -59,6 +59,9 @@ export class LiveUtteranceHold {
   private replySinceUser = ''
   private recoveryTimer: null | number = null
   private recovered = 0
+  /** The utterance the last recovery handed off, while it is still the newest: a delegation GPT-Live
+   *  opens for it late is the same request, never a second turn. */
+  private recoveredUtterance: null | { id: string; utterance: number } = null
   /** A delegation held while the user may still be talking: the newest id, the user utterance it
    *  is for (the voice's words inside it are not part of the request), when, and its timer. */
   private heldDelegation: null | {
@@ -88,10 +91,16 @@ export class LiveUtteranceHold {
    *  call goes to the hook as an `aside`, which decides whether it concerns that task. */
   heardUser(text: string): void {
     this.lastUserAt = Date.now()
-    this.utterance += text
-    this.unclaimed = null
-    this.replySinceUser = ''
+
+    // A late fragment of the same request keeps the voice's reply to it; a new utterance ends it.
+    if (!this.utterance && this.utteranceTimer === null) {
+      this.unclaimed = null
+      this.replySinceUser = ''
+      this.recoveredUtterance = null
+    }
+
     this.clearRecovery()
+    this.utterance += text
 
     if (this.utteranceTimer !== null) {
       window.clearTimeout(this.utteranceTimer)
@@ -141,6 +150,7 @@ export class LiveUtteranceHold {
       this.unclaimed = null
       this.recovered += 1
       const id = `${RECOVERED_DELEGATION_PREFIX}${this.recovered}`
+      this.recoveredUtterance = { id, utterance }
 
       if (!this.host.finalized()) {
         this.host.delegationRecovered(id)
@@ -154,6 +164,15 @@ export class LiveUtteranceHold {
       window.clearTimeout(this.recoveryTimer)
       this.recoveryTimer = null
     }
+  }
+
+  /** The recovered hand-off a delegation GPT-Live opened late belongs to (it answers that request
+   *  instead of starting it again), or null: no recovery is waiting for it. */
+  recoveredFor(): null | string {
+    const recovered = this.recoveredUtterance
+    this.recoveredUtterance = null
+
+    return recovered && recovered.utterance === this.utteranceId && !this.utterance ? recovered.id : null
   }
 
   /** Hand a delegation to the hook now, or hold it while the user may still be finishing their

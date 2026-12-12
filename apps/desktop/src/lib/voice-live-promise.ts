@@ -12,17 +12,21 @@
 /** The persona caps the hand-off line at twelve words; a reply much longer than that answered. */
 const PROMISE_MAX_WORDS = 16
 
-const LEAD = String.raw`^(?:\W*(?:sure|okay|ok|alright|all right|yes|yeah|yep|got it|great|right|of course)\b\W*)*`
+/** "Sure, " / "Okay. " openers; no leading quote, so a quoted word ("'Checking' is…") is not one. */
+const LEAD = String.raw`^(?:(?:sure|okay|ok|alright|all right|yes|yeah|yep|got it|great|right|of course)\b[\s,.!-]*)*`
+
+/** The work verbs of the persona's delegation policy. */
+const WORK = String.raw`(?:check|look|find|search|pull|grab|get|fetch|run|dig|take a look|compare|switch|swap|change|update|add|make|send|book|draft|write|save|set|schedule|remember|fix|open|start)`
 
 const PROMISE_RE = new RegExp(
   [
-    // "I'll check", "let me look that up", "I'm going to pull it up", "let's find out"
-    String.raw`\b(?:i'?ll|i will|let me|let's|i'?m going to|i'?m gonna)\s+(?:just\s+|quickly\s+|go\s+(?:and\s+)?)?` +
-      String.raw`(?:check|look|find|search|pull|grab|get|fetch|run|dig|take a look)\b`,
-    // "Checking that now", "Sure, looking it up", "Pulling that up", "On it."
-    LEAD + String.raw`(?:checking|on it(?!')|(?:looking|pulling) (?:it|that|this|them|those) up|looking (?:into|for)|searching|grabbing|fetching)\b`,
-    // "One moment", "Give me a sec", "Hang on."
-    String.raw`\b(?:one|just a|give me a)\s+(?:moment|sec|second|minute)\b`,
+    // "I'll check", "let me look that up", "I'm going to pull it up", "Sure, I'll compare Lisbon and Rome"
+    String.raw`\b(?:i'?ll|i will|let me|let's|i'?m going to|i'?m gonna)\s+(?:just\s+|quickly\s+|go\s+(?:and\s+)?)?` + WORK + String.raw`\b`,
+    // "Checking that now", "Okay, checking Rome", "Sure, looking it up", "On it."
+    LEAD +
+      String.raw`(?:(?:checking|comparing)(?=\s+(?!is\b|means\b|was\b)\w|\W*$)|on it(?!')|(?:looking|pulling) (?:it|that|this|them|those) up|looking (?:into|for)|searching|grabbing|fetching)\b`,
+    // "One moment.", "Give me a sec", "Hang on."
+    LEAD + String.raw`(?:one|just a|give me a)\s+(?:moment|sec|second|minute)\b(?!\s+(?:is|means|was)\b)`,
     LEAD + String.raw`(?:hang on|hold on)\b`
   ].join('|'),
   'i'

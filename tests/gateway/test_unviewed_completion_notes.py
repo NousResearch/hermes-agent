@@ -6,15 +6,20 @@ execution with no viewer attached, the executor writes the note (no model call) 
 admission. Busy sessions, queue order, owner restarts and lost acknowledgements are the admission
 contract's, not a retry budget's.
 """
+import asyncio
+import os
+
 import pytest
 
 from tests.gateway.test_completion_admission import pending
 from tests.gateway.test_session_end_delegations import _PROCESS, _admissions, _deliver, _local, _notes
 from agent.subagents import background as delegation
 from gateway.session_authority import admission_row
+from persistence.core.errors import TurnLeaseLost
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_session
+from tests.waiting import async_wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -406,3 +411,39 @@ async def test_closed_tip_lookup_defers_only_a_failed_read():
         assert await lookup(db(error), entry, 'lc7-root', pinned) == ''
     with pytest.raises(AttributeError):
         await lookup(db(AttributeError('bug')), entry, 'lc7-root', pinned)
+
+
+@pytest.mark.asyncio
+async def test_note_waits_out_a_live_turn_the_fifo_did_not_see(tmp_path, monkeypatch):
+    """#150055: a turn the route's running slot does not show (another process on the profile, a local
+    turn that did not come through this FIFO) holds the session's turn lease, so the FIFO claims the
+    note mid-turn. The write is refused; the note waits for the lease and lands once, instead of
+    failing and dropping the result."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        await _deliver(runner, authority, ref, _PROCESS)
+        coordination, messages = authority.persistence.coordination, authority.persistence.messages
+        holder = f'pid={os.getpid()}:turn={target}:unseen'
+        assert coordination.try_acquire_turn_lease(session_id=target, holder=holder)
+        write, refused = messages.append_completion_note, []
+
+        def counted(*args, **kwargs):
+            try:
+                return write(*args, **kwargs)
+            except TurnLeaseLost:
+                refused.append(True)
+                raise
+        monkeypatch.setattr(messages, 'append_completion_note', counted)
+
+        drain = asyncio.create_task(authority._drain(ref))
+        await async_wait_until(lambda: len(refused) >= 2 or drain.done(), timeout=10)
+        assert len(refused) >= 2 and not drain.done(), 'the refused note retries; it does not fail the admission'
+        assert _notes(authority, target) == []
+
+        coordination.release_turn_lease(session_id=target, holder=holder)
+        await asyncio.wait_for(drain, 10)
+        assert len(_notes(authority, target)) == 1
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed']
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)

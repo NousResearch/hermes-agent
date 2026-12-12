@@ -21,8 +21,14 @@ final result has a failed child (``wakes_parent``) is a resume too, bounded: at 
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
 """
+import asyncio
 import json
+import logging
 from functools import partial
+
+from persistence.core.errors import TurnLeaseLost
+
+logger = logging.getLogger(__name__)
 
 # ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
 # and its watch-pattern notices.
@@ -110,6 +116,34 @@ async def reopen_for_turn(authority, ref):
     await tracked_write(authority, partial(reopen, authority, ref))
 
 
+async def _write_note(authority, ref, live, write):
+    """``tracked_write(write)``, waiting out a live turn the FIFO did not see.
+
+    Every agent turn holds the session's turn lease (``agent/turn_facade_lease.py``), but
+    ``_classic_turn_holds`` only sees the route's running slot. A turn in another process on the
+    profile, or a local turn that did not come through this FIFO, holds the lease without the slot,
+    so the note is claimed mid-turn and its write refuses the live lease (``reject_active_turn_lease``).
+    The head then waits for the lease as it waits behind a classic turn, retrying on the claim's
+    storage backoff, instead of failing the admission and dropping the result (#150055). A dead or
+    expired holder does not hold it up: the guard reclaims that row. A draining runtime, a retiring
+    profile or a replaced live entry (``_drain_stopping``'s tests, without its pause) ends the wait
+    and the refusal surfaces as before.
+    """
+    from gateway.session_authority import _CLAIM_RETRY_MAX_S, _CLAIM_RETRY_MIN_S
+    from gateway.session_runtime_workers import tracked_write
+    delay = _CLAIM_RETRY_MIN_S
+    while True:
+        try:
+            return await tracked_write(authority, write)
+        except TurnLeaseLost:
+            if authority.runner._draining or authority.retiring or authority.sessions.get(ref.session_id) is not live:
+                raise
+            if delay == _CLAIM_RETRY_MIN_S:
+                logger.info('Session %s completion note waits for a live turn lease', ref.session_id)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _CLAIM_RETRY_MAX_S)
+
+
 async def note_if_unviewed(authority, ref, row):
     """The claimed *row*'s response when it was written as a note instead of running, else None.
     It is the FIFO head, so the note lands after every input committed before it and before every
@@ -120,7 +154,6 @@ async def note_if_unviewed(authority, ref, row):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
-    from gateway.session_runtime_workers import tracked_write
     if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
@@ -133,7 +166,7 @@ async def note_if_unviewed(authority, ref, row):
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)
     # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.
-    await tracked_write(authority, partial(
+    await _write_note(authority, ref, live, partial(
         authority_persistence(authority).messages.append_completion_note, target, row['admission_id'], row['payload']['text'],
         descriptor.get('display_kind', 'internal_notification'), metadata))
     refresh = getattr(authority.runner, '_refresh_agent_cache_message_count', None)

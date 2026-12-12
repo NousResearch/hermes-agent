@@ -50,13 +50,18 @@ def query(path, sql):
 @pytest.mark.parametrize("target", [t for t, passes in plan.PLANS.items() if "room-open" in passes])
 def test_first_standalone_read_installs_schema(tmp_path, target):
     (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
-    create(tmp_path / "state.db", "CREATE TABLE unrelated(note); INSERT INTO unrelated VALUES('keep');")
+    create(tmp_path / "state.db", """
+      CREATE TABLE schema_version(version INTEGER);
+      INSERT INTO schema_version VALUES (26);
+      CREATE TABLE gateway_routing(note);
+      INSERT INTO gateway_routing VALUES('keep');
+    """)
     reporter, result = execute(tmp_path, target)
     assert not result.owed
     assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [False]
     path = tmp_path / ("state.db" if target in ("0.21.0", "0.21.1") else "shared-state.db")
     assert query(path, "SELECT room_id, event_bytes FROM hosted_rooms") == []
-    assert query(tmp_path / "state.db", "SELECT * FROM unrelated") == [("keep",)]
+    assert query(tmp_path / "state.db", "SELECT * FROM gateway_routing") == [("keep",)]
     before = path.read_bytes(), path.stat().st_mtime_ns
     reporter, result = execute(tmp_path, target)
     assert not result.owed
@@ -134,6 +139,7 @@ def test_absent_source_gets_zero_receipt(tmp_path):
 
 def test_default_relay_leaves_absent_shared_store_absent(tmp_path):
     (tmp_path / "state.db").touch()
+    (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
     execute(tmp_path, "1.0.2")
     assert not (tmp_path / "shared-state.db").exists()
     assert query(tmp_path / "state.db", "SELECT room_id FROM hosted_rooms") == []
@@ -143,9 +149,10 @@ def test_later_shared_member_does_not_veto_canonical_siblings(tmp_path):
     execute(tmp_path, "0.23.1", dashboard=True)
     shared = tmp_path / "shared-state.db"
     create(shared, "DROP INDEX idx_hosted_room_events_cursor;")
+    (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
     profile = tmp_path / "profiles" / "named"
     profile.mkdir(parents=True)
-    create(profile / "state.db", "CREATE TABLE unrelated(note);")
+    create(profile / "state.db", "CREATE TABLE gateway_routing(note);")
     before = shared.read_bytes(), shared.stat().st_mtime_ns
     installation = discover(tmp_path)
     assert detect(installation).later_than("root", "shared-state.db", "0.22.1")
@@ -227,11 +234,12 @@ def test_created_store_uses_umask_but_existing_store_keeps_mode(tmp_path, target
 
 
 def test_parked_profile_and_absent_holder_are_not_opened(tmp_path):
+    (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
     parked = tmp_path / "profiles" / "parked"
     parked.mkdir(parents=True)
     (parked / "gateway.parked").touch()
     db = parked / "state.db"
-    create(db, "CREATE TABLE unrelated(note);")
+    create(db, "CREATE TABLE gateway_routing(note);")
     before = db.read_bytes(), db.stat().st_mtime_ns
     _, result = execute(tmp_path, "0.23.1")
     assert not result.owed
@@ -264,7 +272,7 @@ def test_rollback_destroyed_import_savepoint_stops_only_shared_member(tmp_path):
     execute(tmp_path, "0.21.3", dashboard=True)
     shared = tmp_path / "shared-state.db"
     create(shared, """
-      CREATE TRIGGER cancel_copy BEFORE INSERT ON hosted_rooms BEGIN
+      CREATE TRIGGER trg_hosted_room_work_records_cancel_copy BEFORE INSERT ON hosted_rooms BEGIN
         SELECT RAISE(ROLLBACK, 'cancel the outer transaction');
       END;
     """)
@@ -273,9 +281,10 @@ def test_rollback_destroyed_import_savepoint_stops_only_shared_member(tmp_path):
                                 created_at REAL, updated_at REAL);
       INSERT INTO hosted_rooms VALUES('a','source','[]',1,1);
     """)
+    (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
     profile = tmp_path / "profiles/named"
     profile.mkdir(parents=True)
-    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    create(profile / "state.db", "CREATE TABLE gateway_routing(note)")
     before = shared.read_bytes()
     _, result = execute(tmp_path, "0.22.1")
     assert any("G11" in item.message and "restore" in item.message for item in result.owed)
@@ -285,11 +294,14 @@ def test_rollback_destroyed_import_savepoint_stops_only_shared_member(tmp_path):
 
 def test_shared_and_profile_open_with_their_own_active_config(tmp_path):
     root_cfg = tmp_path / "config.yaml"
-    root_cfg.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
+    root_cfg.write_text(
+        "multiplex_profiles: true\ndashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n",
+        encoding="utf-8",
+    )
     profile = tmp_path / "profiles/named"
     profile.mkdir(parents=True)
     (profile / "config.yaml").write_text("database: {journal_mode: wal}\n", encoding="utf-8")
-    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    create(profile / "state.db", "CREATE TABLE gateway_routing(note)")
     _, result = execute(tmp_path, "0.22.1")
     assert not result.owed
     assert query(tmp_path / "shared-state.db", "PRAGMA journal_mode") == [("delete",)]
@@ -311,10 +323,11 @@ def test_a_ready_shared_read_only_path_does_not_change_journal(tmp_path):
 
 def test_failed_write_opener_does_not_stop_canonical_sibling(tmp_path, monkeypatch):
     shared = tmp_path / "shared-state.db"
-    create(shared, "CREATE TABLE unrelated(note)")
+    create(shared, "CREATE TABLE hosted_room_gateway_handoffs(room_id TEXT PRIMARY KEY, handed_at REAL)")
+    (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
     profile = tmp_path / "profiles/named"
     profile.mkdir(parents=True)
-    create(profile / "state.db", "CREATE TABLE unrelated(note)")
+    create(profile / "state.db", "CREATE TABLE gateway_routing(note)")
     before = shared.read_bytes()
     actual = room_open.apply_journal
 
@@ -329,3 +342,45 @@ def test_failed_write_opener_does_not_stop_canonical_sibling(tmp_path, monkeypat
     assert any("room-open" in item.message for item in result.owed)
     assert shared.read_bytes() == before
     assert query(profile / "state.db", "SELECT room_id FROM hosted_rooms") == []
+
+
+@pytest.mark.parametrize("version", [1, 9999])
+def test_unsupported_physical_file_blocks_component(tmp_path, version):
+    db = tmp_path / "state.db"
+    create(db, "CREATE TABLE schema_version(version INTEGER);"
+           f"INSERT INTO schema_version VALUES ({version});")
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
+    evidence = detect(discover(tmp_path))
+    assert ("root", "state.db") in (*evidence.below_floor, *evidence.too_new)
+    reporter, result = execute(tmp_path, "0.23.1")
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [True]
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("root_config", ["", "multiplex_profiles: false\n"])
+def test_undecided_multiplex_does_not_open_named_placement(tmp_path, root_config):
+    (tmp_path / "config.yaml").write_text(root_config, encoding="utf-8")
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    db = profile / "state.db"
+    create(db, "CREATE TABLE gateway_routing(note)")
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    execute(tmp_path, "0.23.1")
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("marker", ["profiles/.deleted/named", "profiles_run_elsewhere/named.json"])
+def test_explicit_multiplex_leaves_excluded_profile_unchanged(tmp_path, marker):
+    (tmp_path / "config.yaml").write_text("gateway: {multiplex_profiles: true}\n", encoding="utf-8")
+    profile = tmp_path / "profiles/named"
+    profile.mkdir(parents=True)
+    marker_path = tmp_path / marker
+    marker_path.parent.mkdir(exist_ok=True)
+    marker_path.touch()
+    db = profile / "state.db"
+    create(db, "CREATE TABLE gateway_routing(note)")
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    execute(tmp_path, "0.23.4")
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before

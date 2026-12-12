@@ -1,5 +1,6 @@
 """Prepare authority in each startup placement; import only into the root shared store."""
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -33,32 +34,56 @@ def _members(ctx: StepContext) -> Iterator[Member]:
     served = root.is_file("gateway_state.json")
     if not since(ctx.target, "0.21.2"):
         if root.store_exists(STATE_DB) and (served or _standalone_configured(root, ctx.target)):
-            yield Member(root, STATE_DB)
+            yield Member(root, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
         return
     shared_open = _standalone_configured(root, ctx.target) or (
         not since(ctx.target, "0.22.1") and served
     ) or root.info(SHARED_DB, follow_symlinks=False) is not None
     if shared_open:
-        yield Member(root, SHARED_DB)
+        yield Member(root, SHARED_DB, evidence_key=f"{SHARED_DB}:hosted_rooms")
     # v0.22.1:gateway/session_hosted_service.py:15-19,245-263;
     # v1.0.2:gateway/session_hosted_service.py:53-58 and tui_gateway/hosted_room_service.py:184-195.
     if since(ctx.target, "0.22.1"):
-        seen = {ctx.root.location(SHARED_DB)} if shared_open else set()
+        multiplex = _authored_multiplex(root, ctx.target)
+        seen = {root.location(SHARED_DB)} if shared_open else set()
         for home in ctx.homes:
-            if home.id in ctx.held or not _canonical_eligible(home, ctx.target):
+            if home.id in ctx.held or not _canonical_eligible(root, home, ctx.target, multiplex):
                 continue
             location = home.location(STATE_DB)
             if location not in seen:
                 seen.add(location)
-                yield Member(home, STATE_DB)
+                yield Member(home, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
 
 
-def _canonical_eligible(home: HomeView, target: str) -> bool:
+# Copied from hermes-agent v0.22.1 gateway/config.py:765-774; changes: persisted choices only.
+def _authored_multiplex(root: HomeView, target: str) -> bool:
+    try:
+        data = read_config(root, target)
+    except (OSError, ValueError, YAMLError, yaml.YAMLError):
+        return False
+    value = data.get("multiplex_profiles")
+    gateway = data.get("gateway")
+    if value is None and isinstance(gateway, dict):
+        value = gateway.get("multiplex_profiles")
+    return str(value).strip().lower() in {"true", "yes", "on", "1"}
+
+
+def _canonical_eligible(root: HomeView, home: HomeView, target: str, multiplex: bool) -> bool:
     if not home.store_exists(STATE_DB):
         return False  # state-open already ran; the holder owns creation.
+    name = home.id.removeprefix("profile:") if home.id != "root" else "default"
+    if since(target, "0.23.4") and root.info(
+        f"profiles_run_elsewhere/{name}.json", follow_symlinks=False
+    ) is not None:
+        return False
     if home.id == "root":
-        return True
-    if home.info("gateway.parked") is not None:
+        # The local native-gateway start is evidenced by its persisted state; a holder
+        # alone (e.g. plain CLI or the fresh driver) is not evidence that rooms opened.
+        return root.is_file("gateway_state.json") or multiplex
+    if (
+        not multiplex or name == "default" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
+        or root.info(f"profiles/.deleted/{name}") is not None or home.info("gateway.parked") is not None
+    ):
         return False
     try:
         gateway = read_config(home, target).get("gateway")
@@ -106,10 +131,14 @@ def _open_work(
             ctx.root.is_file("gateway_state.json")
             and (not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6"))
         )
-        if (key == SHARED_DB or not since(ctx.target, "0.23.3")) and (
+        policy = rooms_reconcile_authority.connection.for_target(ctx.target)
+        if (key == SHARED_DB or not policy.profile_holder) and (
             created or home.read_prefix(key, 20)[18:20] != b"\x02\x02"
         ):
-            action = journal_action(home, key, ctx.root if key == SHARED_DB else home, ctx.target, machine)
+            action = journal_action(
+                home, key, ctx.root if key == SHARED_DB else home, ctx.target, machine,
+                cross_vm=policy.cross_vm, network=policy.network,
+            )
         if not created:
             conn = home.store_reader(key)
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()

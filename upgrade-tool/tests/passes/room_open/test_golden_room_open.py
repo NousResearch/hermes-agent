@@ -65,6 +65,12 @@ def opener_input(lineage, source, target, scratch):
     # the room-open objects to their source absence by starting with the predecessor image
     # and adding the only intervening state-open write on the root file. Check both partitions.
     root = harness.stage(lineage, source, scratch)
+    if target in {"0.22.7", "0.23.1"}:
+        # DRIVER starts this named home explicitly. Select a deterministic equivalent
+        # local startup for this isolated test, without requiring the live host preflight.
+        config = root / "config.yaml"
+        original = config.read_bytes()
+        config.write_bytes(b"multiplex_profiles: true\n" + original)
     if (lineage, target) == ("0.21.4", "0.23.1"):
         # DRIVER.md:1630,1652: state-open ran first and altered SQLite's next free page.
         # Exercise that implemented predecessor pass instead of loading any target pages.
@@ -98,7 +104,10 @@ def compare(root: Path, lineage: str, source: str, target: str) -> None:
     prerequisites = [HEARTBEATS] if target == "0.21.0" else []
     harness.assert_owned_matches(root, lineage, target, owned=owned + prerequisites)
     if (lineage, target) != ("0.21.4", "0.23.1"):
-        harness.assert_rest_untouched(root, lineage, source, owned=[*owned, *prerequisites, *ENGINE])
+        fixture = [harness.Owned("config.yaml")] if target in {"0.22.7", "0.23.1"} else []
+        harness.assert_rest_untouched(
+            root, lineage, source, owned=[*owned, *prerequisites, *ENGINE, *fixture]
+        )
 
 
 @pytest.mark.parametrize("lineage,source,target", PAIRS)
@@ -106,8 +115,12 @@ def test_golden(tmp_path, lineage, source, target):
     root = opener_input(lineage, source, target, tmp_path)
     reconstructed = (lineage, target) == ("0.21.4", "0.23.1")
     before = harness.snapshot(root) if reconstructed else None
+    configured = target in {"0.22.7", "0.23.1"}
+    config_before = (root / "config.yaml").read_bytes() if configured else None
     _, result = execute(root, target)
     assert not result.owed
+    if config_before is not None:
+        assert (root / "config.yaml").read_bytes() == config_before
     compare(root, lineage, source, target)
     if before is not None:
         after = harness.snapshot(root)
@@ -138,9 +151,10 @@ def test_later_fresh_has_no_shared_startup_placement(tmp_path):
     assert not (root / "shared-state.db").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="Room-open review finding 1: core evidence vetoes dormant room DDL")
 def test_later_sessiondb_does_not_veto_dormant_room_ddl(tmp_path):
     root = harness.stage("0.22.1", "1.0.2", tmp_path)
+    (root / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
+    root.joinpath("profiles/fixture/config.yaml").unlink(missing_ok=True)
     db_path = root / "profiles/fixture/state.db"
     with closing(sqlite3.connect(db_path)) as db:
         db.execute("DROP TABLE hosted_room_owed_revokes")

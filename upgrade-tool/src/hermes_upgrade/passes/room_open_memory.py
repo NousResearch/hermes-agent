@@ -68,7 +68,10 @@ def _wal_reset_fixed(version: tuple[int, ...]) -> bool:
 # Copied from hermes-agent v0.23.1 hermes_state_wal.py:157-184,301-340 and
 # v0.23.2 hermes_state_wal.py:199-231; changes: use installation mount and overlay config;
 # omit transient lock guards, diagnostics and nonpersistent companion PRAGMAs.
-def journal_action(home: HomeView, key: str, config_home: HomeView, target: str, machine: Machine) -> str:
+def journal_action(
+    home: HomeView, key: str, config_home: HomeView, target: str, machine: Machine, *,
+    cross_vm: bool, network: bool,
+) -> str:
     try:
         database = read_config(config_home, target).get("database")
     except (OSError, ValueError, YAMLError, yaml.YAMLError):
@@ -78,14 +81,14 @@ def journal_action(home: HomeView, key: str, config_home: HomeView, target: str,
     if isinstance(explicit, str) and explicit.strip().lower() == "delete":
         return "delete"
     if not _wal_reset_fixed(machine.sqlite_version):
-        return "inherit"
-    if machine.family != "linux" or not since(target, "0.21.3"):
+        return "reset-delete"
+    if machine.family != "linux" or not cross_vm:
         return "wal"
     mount = machine.mount_type(home.location(key))
     if mount in {"virtiofs", "fuse.virtiofs", "9p", "9p2000", "9p2000.l", "9p2000.u"}:
         return "cross-vm"
     if (
-        since(target, "0.23.2") and not isinstance(explicit, str)
+        network and not isinstance(explicit, str)
         and mount in {"nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "sshfs", "fuse.sshfs"}
     ):
         return "inherit"
@@ -108,6 +111,11 @@ def apply_journal(db: sqlite3.Connection, machine: Machine, action: str) -> None
                 if mode is not None:
                     _enable_wal(db, machine)
             elif mode is not None:
+                if action == "reset-delete":
+                    # v0.23.1:hermes_state_wal.py:450-485: best effort unless DELETE was explicit.
+                    with suppress(sqlite3.OperationalError):
+                        _set_delete(db)
+                    return
                 actual = _set_delete(db)
                 if action == "delete" and actual != "delete":
                     raise sqlite3.OperationalError("SQLite refused configured journal_mode=DELETE")

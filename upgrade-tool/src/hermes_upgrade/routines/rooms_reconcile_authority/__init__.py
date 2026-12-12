@@ -1,5 +1,6 @@
 from hermes_upgrade.passes.api import Variant
 
+from . import connection as connection
 from . import since_0_21_0 as v0
 from . import since_0_21_2 as v1
 from . import since_0_22_1 as v2

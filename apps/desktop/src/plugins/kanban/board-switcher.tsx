@@ -58,9 +58,10 @@ import {
 import { PinnedBoardTabs } from './pinned-board-tabs'
 import { runExportBoardFlow, runImportBoardFlow } from './transfer'
 import type { BoardMeta, KanbanAgentProject } from './types'
-import { errText, FIELD_LABEL, useKanban } from './ui'
+import { columnLabel, errText, FIELD_LABEL, useKanban } from './ui'
 
 const NO_PROJECT = '__none__'
+const NO_MOVE = '__none__'
 const NO_CHOICE: BoardProjectChoice = { id: '', profile: '' }
 
 // Select values are strings: `<agent>/<project id>` (profile names never contain '/').
@@ -96,6 +97,8 @@ function boardChoice(board: BoardMeta, projects: readonly KanbanAgentProject[]):
 }
 /** Mirrors `kanban_db.DEFAULT_BOARD` — the board that always exists. */
 const DEFAULT_BOARD = 'default'
+/** The board's `comment_moves_to` choices; mirrors `_COMMENT_MOVE_TARGETS` in the plugin API. */
+const COMMENT_MOVE_TARGETS = ['triage', 'todo', 'ready']
 
 const NO_PROJECTS: KanbanAgentProject[] = []
 
@@ -320,12 +323,14 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
   const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
   // Set once the user picks: a later project-list refresh must not overwrite their choice.
   const [edited, setEdited] = useState(false)
+  const [moveTo, setMoveTo] = useState('')
   // Null while closed — see RenameBoardDialog on why this can't live inside
   // the mutation callback.
   const slug = board?.slug ?? ''
 
   useEffect(() => {
     setEdited(false)
+    setMoveTo(board?.comment_moves_to || '')
   }, [board])
 
   useEffect(() => {
@@ -335,9 +340,10 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
   }, [board, edited, projects])
 
   // The name lives in the rename dialog; '' clears the scope, which also
-  // drops the mirrored default_workdir on the backend.
+  // drops the mirrored default_workdir on the backend. '' also turns the
+  // comment move off.
   const save = useBoardWrite(
-    () => updateBoard(slug, projectFields(project)),
+    () => updateBoard(slug, { ...projectFields(project), comment_moves_to: moveTo }),
     onClose
   )
 
@@ -362,6 +368,22 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
         }}
         value={project}
       />
+      <label className="flex flex-col gap-1">
+        <span className={FIELD_LABEL}>{k.commentMovesTo}</span>
+        <Select onValueChange={value => setMoveTo(value === NO_MOVE ? '' : value)} value={moveTo || NO_MOVE}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_MOVE}>{k.dontMove}</SelectItem>
+            {COMMENT_MOVE_TARGETS.map(name => (
+              <SelectItem key={name} value={name}>
+                {columnLabel(k, name)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </label>
     </BoardDialog>
   )
 }

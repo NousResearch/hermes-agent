@@ -40,6 +40,7 @@ from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTi
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_runtime import run_configured_turn_runtime
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1626,6 +1627,8 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     (agent/transports/codex_app_server_session.py)."""
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
+        return _finalize_from_state(agent, s)
+    if run_configured_turn_runtime(agent, s):
         return _finalize_from_state(agent, s)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 

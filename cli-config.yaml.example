@@ -79,6 +79,11 @@ model:
   # Default model to use (can be overridden with --model flag)
   # Both "default" and "model" work as the key name here.
   default: "anthropic/claude-opus-4.6"
+  # Optional plugin-provided whole-turn runtime (registered via PluginContext.register_turn_runtime_provider).
+  # Unset runs the standard Hermes turn loop; setting an unknown/unavailable runtime fails closed.
+  # Note: AIAgent still initializes model.provider before the turn loop.
+  # turn_runtime: ""
+  # turn_runtimes: {}
   
   # Inference provider selection:
   #   "auto"         - Auto-detect from credentials (default)

@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
 import { $panesFlipped } from '@/store/layout'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import {
   $reviewDiff,
   $reviewDiffLoading,
@@ -246,7 +246,13 @@ export function ReviewPane() {
         // background — so the failure lands in a toast, not inline.
         dismissOnConfirm
         onClose={cancelRevert}
-        onConfirm={() => confirmRevert().catch(err => void notifyError(err, c.revert))}
+        onConfirm={() =>
+          confirmRevert().then(
+            trashed =>
+              void (trashed > 0 && notify({ kind: 'success', message: t.promptNotices.reviewTrashed(trashed) })),
+            err => void notifyError(err, c.revert)
+          )
+        }
         open={revertTarget !== undefined}
         title={revertingAll ? c.revertAll : c.revert}
       />

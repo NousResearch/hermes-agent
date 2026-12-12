@@ -24,6 +24,7 @@ export const zhNotices = {
     mcpReloadUnavailable: servers => `未能连接：${servers}`,
     compactedTurnUnavailable: '这条消息在压缩对话时已被概括，无法再恢复或编辑。',
     staleTurnUnavailable: '这条消息已不在此对话的历史记录中。',
+    reviewTrashed: count => `已将 ${count} 个新文件移到回收站，可从那里恢复。`,
     sessionCommands: zhSessionCommands,
     desktopCommands: zhDesktopCommands
   },

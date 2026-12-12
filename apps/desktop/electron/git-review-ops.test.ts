@@ -1143,3 +1143,38 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+// Discard sends new files to the OS Trash (recoverable) and still restores
+// tracked edits; a nested repository stays put, exactly as `git clean -fd`.
+test('reviewRevert moves untracked files to the Trash instead of deleting them', async () => {
+  const dir = makeRepo()
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+
+  tempDirs.push(trash)
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'edited\n')
+  fs.writeFileSync(path.join(dir, 'new "quoted" é.txt'), 'new\n')
+  fs.mkdirSync(path.join(dir, 'newdir'))
+  fs.writeFileSync(path.join(dir, 'newdir', 'a.txt'), 'a\n')
+  fs.mkdirSync(path.join(dir, 'nested'))
+  execFileSync('git', ['init', '-q'], { cwd: path.join(dir, 'nested') })
+
+  const trashItem = async (target: string) => fs.renameSync(target, path.join(trash, path.basename(target)))
+  const result = await reviewRevert(dir, null, 'git', { trashItem })
+
+  assert.deepEqual([...result.trashed].sort(), ['new "quoted" é.txt', 'newdir'])
+  assert.equal(fs.readFileSync(path.join(trash, 'new "quoted" é.txt'), 'utf8'), 'new\n')
+  assert.equal(fs.readFileSync(path.join(trash, 'newdir', 'a.txt'), 'utf8'), 'a\n')
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8').replace(/\r\n/g, '\n'), 'tracked\n')
+  assert.equal(fs.existsSync(path.join(dir, 'nested', '.git')), true)
+
+  // A Trash that refuses (no trash on this volume) falls back to the old permanent clean.
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'x\n')
+  const refused = await reviewRevert(dir, 'other.txt', 'git', {
+    trashItem: async () => {
+      throw new Error('no trash')
+    }
+  })
+
+  assert.deepEqual(refused.trashed, [])
+  assert.equal(fs.existsSync(path.join(dir, 'other.txt')), false)
+})

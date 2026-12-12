@@ -59,6 +59,7 @@ export const zhHantChat = {
     voiceEngineGrokLive: 'Grok Voice（全雙工，委託給 Hermes）',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice：登入或新增 xAI API 金鑰',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `使用 ${account} 登入`,
     voiceDictation: '語音聽寫',
     speakReplies: '朗讀回覆',
     stopSpeakingReplies: '停止朗讀回覆',

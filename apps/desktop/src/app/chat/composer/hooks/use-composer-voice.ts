@@ -13,13 +13,14 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { isLiveEngineMode, LIVE_ENGINE_VENDOR, type LiveEngineMode } from '@/lib/voice-live'
+import { isLiveEngineMode, LIVE_ENGINE_SIGN_IN, LIVE_ENGINE_VENDOR, type LiveEngineMode } from '@/lib/voice-live'
 import { isVoiceAsideNote, voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { startManualProviderOAuth } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import { $todosBySession } from '@/store/todos'
 import {
@@ -377,6 +378,7 @@ export function useComposerVoice({
 
     if (isLiveEngineMode(mode)) {
       const provider = engineStatusFor(status, mode)
+      const signIn = LIVE_ENGINE_SIGN_IN[mode]
 
       if (provider?.available) {
         liveMode = mode
@@ -384,7 +386,13 @@ export function useComposerVoice({
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured')
+          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
+          ...(signIn && {
+            action: {
+              label: t.composer.voiceEngineSignIn(signIn.account),
+              onClick: () => startManualProviderOAuth(signIn.provider)
+            }
+          })
         })
       }
     }

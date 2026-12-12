@@ -9,7 +9,13 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { isLiveEngineMode, LIVE_ENGINE_MODES, type LiveEngineMode, type VoiceChatMode } from '@/lib/voice-live'
+import {
+  isLiveEngineMode,
+  LIVE_ENGINE_MODES,
+  LIVE_ENGINE_SIGN_IN,
+  type LiveEngineMode,
+  type VoiceChatMode
+} from '@/lib/voice-live'
 import { notifyError } from '@/store/notifications'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
@@ -20,9 +26,6 @@ import {
   selectedVoiceChatMode,
   setVoiceChatMode
 } from '@/store/voice-live'
-
-// GPT-Live runs on the ChatGPT subscription through this sign-in, or on an OpenAI API key.
-const CHATGPT_SIGN_IN_PROVIDER = 'openai-codex'
 
 type ComposerCopy = Translations['composer']
 
@@ -54,9 +57,9 @@ const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; 
   })
 }
 
-/** Start the ChatGPT sign-in; once its flow closes, re-read readiness so GPT-Live enables. */
-function signInForGptLive(): void {
-  startManualProviderOAuth(CHATGPT_SIGN_IN_PROVIDER)
+/** Start an engine's subscription sign-in; once its flow closes, re-read readiness so the engine enables. */
+export function signInForLiveEngine(provider: string): void {
+  startManualProviderOAuth(provider)
   const stop = $desktopOnboarding.listen(state => {
     if (!state.requested) {
       stop()
@@ -81,8 +84,8 @@ function isVoiceChatMode(value: string): value is VoiceChatMode {
  * Radio rows, not a toggle: the user is choosing between named things and the
  * checked row tells them which one the next press starts; the Auto row names
  * the engine it resolves to. A live row without its key is disabled, with a
- * Settings row naming the missing keys (GPT-Live's row starts the ChatGPT
- * sign-in instead). Rendered inside whichever menu the
+ * row per engine opening its vendor key, and a sign-in row per engine a
+ * subscription covers. Rendered inside whichever menu the
  * layout has room for (the folded voice menu, or the chevron on the start
  * button), so the same rows appear in both. Hidden while the backend has not
  * answered, so we never offer a switch it would refuse.
@@ -98,6 +101,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
 
   const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode])
   const missing = engines.filter(mode => !status.engines[mode]?.available)
+  const signIns = missing.flatMap(mode => LIVE_ENGINE_SIGN_IN[mode] ?? [])
   // A backend from before the engine table knows only chained | gpt-live: no Auto row there.
   const autoKnown = status.selected === 'auto' || engines.length > 1
 
@@ -151,6 +155,18 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
       {missing.length === 0 ? null : (
         <p className="text-muted-foreground max-w-72 px-2 pb-1.5 text-xs">{c.voiceEngineNotInNous}</p>
       )}
+      {signIns.map(({ account, provider }) => (
+        <DropdownMenuItem
+          className={dropdownMenuRow}
+          key={provider}
+          onSelect={() => {
+            triggerHaptic('open')
+            signInForLiveEngine(provider)
+          }}
+        >
+          {c.voiceEngineSignIn(account)}
+        </DropdownMenuItem>
+      ))}
     </>
   )
 }

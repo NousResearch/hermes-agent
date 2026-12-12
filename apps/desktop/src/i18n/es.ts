@@ -4070,6 +4070,7 @@ export const esOverrides = {
     voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en Hermes)',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: inicia sesión o añade una clave API de xAI',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Iniciar sesión con ${account}`,
     voiceDictation: 'Dictado por voz',
     speakReplies: 'Leer las respuestas en voz alta',
     stopSpeakingReplies: 'Dejar de leer las respuestas en voz alta',

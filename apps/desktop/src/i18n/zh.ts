@@ -3536,6 +3536,7 @@ export const zhOverrides = {
     voiceEngineGrokLive: 'Grok Voice（全双工，委托给 Hermes）',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice：登录或添加 xAI API 密钥',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `使用 ${account} 登录`,
     voiceDictation: '语音听写',
     speakReplies: '朗读回复',
     stopSpeakingReplies: '停止朗读回复',

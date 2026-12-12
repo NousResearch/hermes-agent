@@ -43,7 +43,8 @@ def keys(monkeypatch):
 
     monkeypatch.setattr(live, "_resolve_credentials", lambda _s, **_kw: live.LiveCredential(
         key_for("gpt-live"), "https://openai.test/v1", live.SOURCE_API_KEY if key_for("gpt-live") else None))
-    monkeypatch.setattr(grok_live, "_credentials", lambda _s: (key_for("grok-live"), "https://xai.test/v1"))
+    monkeypatch.setattr(grok_live, "_credentials",
+                        lambda _s: [(key_for("grok-live"), "https://xai.test/v1", "api_key")] if key_for("grok-live") else [])
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     return state

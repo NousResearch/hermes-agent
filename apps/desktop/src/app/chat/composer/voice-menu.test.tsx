@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
 import { closeManualOnboarding } from '@/store/onboarding'
+import { clearPendingProviderOAuth, peekPendingProviderOAuth } from '@/store/onboarding'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
@@ -122,6 +123,38 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     // Gemini has its key: no row for it.
     expect(screen.queryByText(/^Gemini Live: sign in/)).toBeNull()
     expect(screen.getByText(/not on your Nous subscription/)).toBeTruthy()
+  })
+})
+
+describe('VoiceEngineRows Grok Voice sign-in', () => {
+  it('offers the xAI sign-in when Grok Voice has no credential', () => {
+    clearPendingProviderOAuth()
+    $voiceLiveStatus.set({
+      available: false,
+      engines: {
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', voice: 'ara' }
+      },
+      greeting: true,
+      mode: 'chained',
+      model: '',
+      reason: null,
+      selected: 'chained',
+      voice: ''
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <VoiceEngineRows disabled={false} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('Sign in with your xAI account (SuperGrok / X Premium+) or add an xAI API key')).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign in with xAI' }))
+    expect(peekPendingProviderOAuth()).toBe('xai-oauth')
+    clearPendingProviderOAuth()
   })
 })
 

@@ -2641,6 +2641,7 @@ export const jaOverrides = {
     voiceEngineGrokLive: 'Grok Voice（フルデュプレックス、Hermes に委任）',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice: サインインするか xAI API キーを追加してください',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `${account} でサインイン`,
     voiceDictation: '音声口述',
     speakReplies: '返信を読み上げる',
     stopSpeakingReplies: '返信の読み上げを停止',

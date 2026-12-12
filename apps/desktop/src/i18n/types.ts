@@ -3160,6 +3160,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineGrokLive: string
     voiceEngineGrokLiveNeedsKey: string
     voiceEngineGrokLiveShort: string
+    voiceEngineSignIn: (account: string) => string
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string

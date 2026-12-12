@@ -673,6 +673,7 @@ from hermes_cli.main_provider_setup import (
     _aux_config_menu,
     _build_provider_picker_rows,
     _clear_stale_openai_base_url,
+    _dotenv_has_provider_key,
     _is_profile_api_key_provider,
     _model_choice_save_count,
     _named_custom_provider_map,
@@ -896,14 +897,6 @@ def _termux_should_prefetch_update_check() -> bool:
     if not _is_termux_startup_environment():
         return True
     return os.environ.get("HERMES_TERMUX_PREFETCH_UPDATES") == "1"
-
-
-def _dotenv_has_provider_key(env_file: Path, provider_env_vars: set) -> bool:
-    """True if ~/.hermes/.env assigns a non-empty value to any provider key."""
-    from hermes_cli.profile_env import load_env_file
-
-    values = load_env_file(env_file)
-    return any(values.get(name, "").strip() for name in provider_env_vars)
 
 
 def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool) -> bool:
@@ -1560,6 +1553,12 @@ def cmd_chat(args):
         if emit_partial_update_hint(e):
             sys.exit(1)
         raise
+    except KeyboardInterrupt:
+        # _signal_handler_q raises KI for SIGINT during the whole cli.run()
+        # startup window, which sits outside run()'s own KI catch (#80210).
+        with contextlib.suppress(OSError):
+            print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)
 
 
 def cmd_gateway(args):

@@ -51,14 +51,17 @@ const HANDLED: Partial<Record<ComposerFeature, (claim: ActiveComposerClaim) => b
  * reach the surface's handlers; every feature it does not answer resolves to the chat it took the
  * key from, so nothing aimed at "the active composer" lands nowhere.
  */
-export function useActiveComposerClaim(surface: RefObject<HTMLElement | null>, claim: ActiveComposerClaim) {
+export function useActiveComposerClaim(
+  surface: RefObject<HTMLElement | null>,
+  claim: ActiveComposerClaim
+): { holds: () => boolean } {
   const current = useRef(claim)
   current.current = claim
   const { target } = claim
+  const releaseRef = useRef<(() => void) | null>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the live claim's release handle, not an atom mirror
   useEffect(() => {
-    let release: (() => void) | null = null
-
     const covers = (feature: ComposerFeature) =>
       Boolean(HANDLED[feature]?.(current.current)) && (current.current.available?.(feature) ?? true)
 
@@ -68,10 +71,10 @@ export function useActiveComposerClaim(surface: RefObject<HTMLElement | null>, c
 
       if (inside && room) {
         // Re-claimed on every touch: a chat may have taken the key back in between.
-        release = claimActiveComposer(target, room, covers)
-      } else if (release) {
-        release()
-        release = null
+        releaseRef.current = claimActiveComposer(target, room, covers)
+      } else if (releaseRef.current) {
+        releaseRef.current()
+        releaseRef.current = null
       }
     }
 
@@ -113,7 +116,12 @@ export function useActiveComposerClaim(surface: RefObject<HTMLElement | null>, c
       offs.forEach(off => off())
       window.removeEventListener('pointerdown', follow, true)
       window.removeEventListener('focusin', follow, true)
-      release?.()
+      releaseRef.current?.()
+      releaseRef.current = null
     }
   }, [surface, target])
+
+  // Whether the user's last click or focus was inside the surface: work that settles later (a
+  // transcript) moves focus back only while this holds, never out of the chat they moved to.
+  return { holds: () => releaseRef.current !== null }
 }

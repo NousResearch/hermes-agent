@@ -6,6 +6,14 @@ import json
 from persistence.core.errors import AuthorityRefusal
 
 
+# The digest pins the EGRESS CONTRACT (where a reply goes), not the whole route document.
+# A run can take minutes; editing a subscription's prompt/filters/toolsets while it is in flight
+# must not turn its reply into an `admission_conflict` -- that drops the response and the log only
+# shows "destination unavailable", which reads like a broken callback URL. Changing where replies
+# go, or which profile sends them, still invalidates the admission.
+_DIGEST_ROUTE_FIELDS = ("deliver", "deliver_extra", "profile", "mirror")
+
+
 def route_digest(adapter, chat_id):
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
     adapter._reload_dynamic_routes()
@@ -16,7 +24,9 @@ def route_digest(adapter, chat_id):
     route = adapter._routes.get(route_name)
     if route is None:
         raise AuthorityRefusal('not_found')
-    return hashlib.sha256(json.dumps(route, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    egress = {field: route.get(field) for field in _DIGEST_ROUTE_FIELDS}
+    egress["route"] = route_name
+    return hashlib.sha256(json.dumps(egress, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def validate_destination(delivery):

@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
@@ -228,7 +228,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
-            keep = {_key(home_key, spec) for spec in wanted}
+            keep = _refresh_timeouts(manager, home_key, wanted)
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
             _registered.difference_update(stale)
             for event in {k[1] for k in stale}:
@@ -290,6 +290,17 @@ def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], s
     return (home_key, spec.event, spec.matcher, spec.command)
 
 
+def _refresh_timeouts(manager: Any, home_key: str, specs: list[ShellHookSpec]):
+    """Keep callback identity for the plugin manager's in-flight gate. As in _wire, first entry wins."""
+    timeouts = {_key(home_key, spec): spec.timeout for spec in reversed(specs)}
+    for event in {spec.event for spec in specs}:
+        for cb in manager._hooks.get(event, []):
+            timeout = timeouts.get(getattr(cb, "shell_hook_key", None))
+            if timeout is not None:
+                cb.shell_hook_spec.timeout = timeout
+    return timeouts.keys()
+
+
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
     """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``."""
     registered = []
@@ -298,7 +309,7 @@ def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[Shell
         if key in _registered:
             continue
         callback = _make_callback(spec)
-        callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
+        callback.__dict__.update(shell_hook_key=key, shell_hook_spec=spec)
         manager._hooks.setdefault(spec.event, []).append(callback)
         _registered.add(key)
         registered.append(spec)
@@ -552,7 +563,9 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
-        return _evaluate_result(spec, _spawn(spec, _serialize_payload(spec.event, kwargs)))
+        # A re-sync during the subprocess must not change the timeout reported for this call.
+        current = replace(spec)
+        return _evaluate_result(current, _spawn(current, _serialize_payload(current.event, kwargs)))
 
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
     return _callback

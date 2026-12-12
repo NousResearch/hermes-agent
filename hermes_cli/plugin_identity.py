@@ -28,9 +28,11 @@ from typing import Any, Iterator, Optional
 
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
-# parsing it on every discovery pass only spams warnings (#101962).
+# parsing it on every discovery pass only spams warnings (#101962). superpowers 7.x adds .antigravity-plugin
+# and .muse-plugin, which also abort the poll of the venv stamp (#125702).
 _FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
-    ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin", ".kimi-plugin",
+    ".antigravity-plugin", ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin",
+    ".kimi-plugin", ".muse-plugin",
 })
 # An installer's staging copy beside the plugins it replaces (``plugins_cmd_install``): read as a category, it
 # would answer to the plugin's own name mid-install.

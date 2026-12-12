@@ -2,9 +2,11 @@ export { BUNDLED_LOCALES, isBundledLocale, TRANSLATIONS } from './catalog'
 export {
   getConfigDisplayLanguage,
   type I18nConfigClient,
+  type I18nConfigStatus,
   type I18nContextValue,
   I18nProvider,
   useI18n,
+  useI18nConfigStatus,
   withConfigDisplayLanguage
 } from './context'
 export {

@@ -1688,10 +1688,14 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  and is why plugin pane titles otherwise strand as hardcoded English. It
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
- *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`. */
+ *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
+ *  `useI18nConfigStatus` reports whether the agent's language config is still
+ *  loading or failed; it lives apart from `useI18n` so a profile switch does not
+ *  re-render every component that only reads strings. */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  type I18nConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1703,6 +1707,7 @@ export {
   type PluginTranslate,
   translateNow,
   useI18n,
+  useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */

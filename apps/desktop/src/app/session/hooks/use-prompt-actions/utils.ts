@@ -922,3 +922,33 @@ export function agentOnlyTextParam(
 ): { api_text?: string } {
   return options?.agentNote ? { api_text: text + options.agentNote } : {}
 }
+
+/** A backend older than `api_text` (v0.23.0) refusing it as an unknown key before any handler ran. */
+function isApiTextRefusal(error: unknown): boolean {
+  return (
+    error instanceof JsonRpcGatewayError &&
+    error.code === 4000 &&
+    error.message.startsWith('invalid params for prompt.submit: api_text:')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that predates `api_text` gets the send once more with the
+ * agent-only note inlined into `text`, which the chat then shows and stores, as it did before the field.
+ */
+export async function submitWithAgentNoteFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (typeof params.api_text !== 'string' || !isApiTextRefusal(error)) {
+      throw error
+    }
+
+    const { api_text: inlined, ...rest } = params
+
+    return send({ ...rest, text: inlined })
+  }
+}

@@ -60,9 +60,11 @@ __all__ = [
 ]
 
 # Every bucket of the store's error classification; consumers enumerate this tuple.
+# ``owner_unavailable`` is the owner-wire-loss bucket of the shared classifier
+# (storage_errors._OWNER_WIRE_LOSS_CAUSES): the owning gateway went away, storage is fine.
 PERSISTENCE_ERROR_CAUSES = (
     "locked", "compression", "compression_closed", "turn_lease", "corrupt", "fts_index",
-    "replaced", "deleted_wal", "disk", "session_row_missing", "unknown",
+    "replaced", "deleted_wal", "disk", "session_row_missing", "owner_unavailable", "unknown",
 )
 
 

@@ -164,9 +164,9 @@ def collect_superseded_generations(project_root: Path) -> None:
 _METADATA_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 
-def _is_read_only_gateway_status(command: list[str]) -> bool:
-    """Whether *command* is the recovery diagnostic that must not run an update tail."""
-    return command[:2] == ["gateway", "status"]
+def _is_read_only_status(command: list[str]) -> bool:
+    """Whether *command* is a recovery diagnostic that must not run an update tail."""
+    return command[:2] in (["gateway", "status"], ["cron", "status"])
 
 
 def completion_pending_path(project_root: Path) -> Path:
@@ -556,7 +556,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             # This is the recovery path shown by the Desktop when a pending update has
             # fenced the gateway. Completing that same tail first can take minutes and
             # leaves the user without the fence diagnosis or a usable restart remedy.
-            or _is_read_only_gateway_status(command)
+            or _is_read_only_status(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):

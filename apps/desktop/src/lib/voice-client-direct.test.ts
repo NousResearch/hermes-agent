@@ -506,6 +506,78 @@ describe('synthesizeSpeechClientDirect', () => {
     expect((init.headers as Record<string, string>)['xi-api-key']).toBe('sk_tts')
   })
 
+  it('gives up on a provider that never answers after 60 s instead of speaking forever', async () => {
+    vi.useFakeTimers()
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            })
+        )
+      )
+
+      const pending = synthesizeSpeechClientDirect(openaiTts, 'Hi.')
+      const settled = vi.fn()
+
+      pending.then(settled, settled)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(settled).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(pending).rejects.toThrow(/Speech synthesis timed out after 60s \(openai did not answer\)/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stream that has started answering keeps playing past the 60 s answer deadline', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let signal: AbortSignal | undefined
+      let push!: (chunk: Uint8Array) => void
+      let end!: () => void
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          signal = init?.signal ?? undefined
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              push = chunk => controller.enqueue(chunk)
+              end = () => controller.close()
+            }
+          })
+
+          return new Response(body, { status: 200 })
+        })
+      )
+
+      const chunks: Uint8Array[] = []
+      const drained = (async () => {
+        for await (const chunk of streamSpeechClientDirect(openaiTts, 'A long sentence.')) {
+          chunks.push(chunk)
+        }
+      })()
+
+      await vi.advanceTimersByTimeAsync(0)
+      push(new Uint8Array([0, 0]))
+      await vi.advanceTimersByTimeAsync(90_000)
+      push(new Uint8Array([1, 1]))
+      end()
+      await drained
+
+      expect(signal?.aborted ?? false).toBe(false)
+      expect(chunks).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('throws on provider rejection', async () => {
     vi.stubGlobal(
       'fetch',

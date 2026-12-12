@@ -9,6 +9,7 @@ import psutil
 from hermes_cli.process_identity import worker_birth
 from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
 from tests.gateway.fixtures.agent_persistence_worker import writable_fds
+from tests.gateway.fixtures.wait_warnings import install as install_wait_warnings
 
 
 def _publish(path, text):
@@ -21,6 +22,8 @@ def _publish(path, text):
 def main():
     command = json.loads(sys.stdin.readline())
     home = Path(command['home'])
+    if command.get('warnings'):
+        install_wait_warnings(command['warnings'])
     opens = []
     import traceback
     sys.addaudithook(lambda event, args: opens.append({'path': str(args[0]), 'stack': traceback.format_stack(limit=18)})
@@ -59,6 +62,9 @@ def main():
         if command.get('restart'):
             _publish(command['ready'], json.dumps(dict(session_id=agent.session_id, epoch=store.scope['epoch'])))
             assert sys.stdin.readline().strip() == 'outage'
+            # The parent restarts the daemon inside our patience window (t_62260c49): announce
+            # that the next store call is about to block, so it spawns after we start waiting.
+            _publish(command['waiting'], 'waiting')
             try:
                 store.touch_session_activity(agent.session_id, description='surviving rotated worker')
                 raise AssertionError('owner outage accepted a mutation')

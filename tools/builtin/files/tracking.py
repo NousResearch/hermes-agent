@@ -291,7 +291,19 @@ def _file_metadata(resolved: str) -> tuple | None:
 
 
 def _file_version(resolved: str) -> tuple | None:
-    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
+    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host.
+
+    The metadata half must stay comparable with :func:`_file_metadata` (which reads ``os.stat``
+    only), so ``ctime_ns`` is taken from the path-based ``stat`` rather than the handle-based
+    ``fstat``. Requiring the two to agree made this function return ``None`` for every file that had
+    been written earlier in the session on Windows: ``os.fstat`` reports the NTFS change time while
+    ``os.stat`` reports the creation time, and for a file modified after creation the two differ by
+    milliseconds forever. A ``None`` version reads to the write guard as "only a partial view was
+    read", which refused every overwrite of an existing file however completely it had been read.
+
+    Content changes are still covered by the digest, so dropping the fstat/stat ctime equality does
+    not weaken the snapshot: a same-size, mtime-restored rewrite yields a different digest.
+    """
     if not _on_host(resolved):
         return None
     try:
@@ -304,11 +316,14 @@ def _file_version(resolved: str) -> tuple | None:
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
             after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        # st_ctime_ns is deliberately NOT part of the fstat/stat equality check: the two sources
+        # disagree by construction on Windows (change time vs creation time). Take stat's value, the
+        # one ``_file_metadata`` uses, so the tuples stay field-by-field comparable.
+        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
         version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
-            return (*version, digest)
-        return None
+        if version != tuple(getattr(after, name) for name in fields):
+            return None
+        return (*version, after.st_ctime_ns, digest)
     except OSError:
         return None
 

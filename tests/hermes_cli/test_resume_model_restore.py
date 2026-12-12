@@ -557,6 +557,56 @@ def test_restore_session_model_restores_billing_provider_fallback():
     assert stub.provider == "minimax"
 
 
+def test_stored_session_route_heals_a_deleted_named_provider_to_the_serving_entry(monkeypatch):
+    """#75128 CLI twin for a NAMED entry: a row whose stored ``custom:<name>`` was deleted/renamed
+    (here the chat ran on ``custom:glm-old`` and the endpoint moved) must not hard-fail agent init
+    with "Unknown provider 'custom:glm-old'". Heal to the live entry that declares the stored model
+    and run on that entry's own endpoint/wire, never on the dead URL."""
+    from hermes_cli.cli_model_switch_mixin import stored_session_route
+    _custom_config(monkeypatch, {"name": "glm", "base_url": GLM_NEW, "api_key": "***", "model": "GLM-5.3"})
+    meta = _row(model="GLM-5.3", model_config={"gateway_runtime": {
+        "provider": "custom:glm-old", "base_url": GLM_OLD, "model": "GLM-5.3",
+        "api_mode": "chat_completions"}})
+
+    route = stored_session_route(meta, current_model="claude-opus-5-5", current_provider="anthropic")
+
+    assert route is not None
+    assert route[:3] == ("GLM-5.3", "custom:glm", None)  # healed to the live entry; stale URL dropped
+    assert route[4] is True
+
+
+def test_stored_session_route_drops_a_deleted_named_provider_nothing_serves(monkeypatch):
+    """No remaining entry serves the stored model: drop the provider so resume opens on the
+    configured default and the user can re-pick, instead of bricking the session."""
+    from hermes_cli.cli_model_switch_mixin import stored_session_route
+    _custom_config(monkeypatch)  # no custom_providers at all
+    meta = _row(model="GLM-5.3", model_config={"gateway_runtime": {
+        "provider": "custom:glm-old", "base_url": GLM_OLD, "model": "GLM-5.3",
+        "api_mode": "chat_completions"}})
+
+    route = stored_session_route(meta, current_model="claude-opus-5-5", current_provider="anthropic")
+
+    assert route is not None
+    assert route[:4] == ("GLM-5.3", None, None, None)  # provider + stale URL + wire cleared
+    assert route[4] is False
+
+
+def test_stored_session_route_keeps_a_live_named_provider_untouched(monkeypatch):
+    """Guard against over-healing: a still-routable ``custom:<name>`` resumes on that exact entry —
+    it must NOT be re-resolved through the identity ladder, so its endpoint/wire survive."""
+    from hermes_cli.cli_model_switch_mixin import stored_session_route
+    _custom_config(monkeypatch, {"name": "glm", "base_url": GLM_NEW, "api_key": "***", "model": "GLM-5.3"})
+    meta = _row(model="GLM-5.3", model_config={"gateway_runtime": {
+        "provider": "custom:glm", "base_url": GLM_NEW, "model": "GLM-5.3",
+        "api_mode": "chat_completions"}})
+
+    route = stored_session_route(meta, current_model="claude-opus-5-5", current_provider="anthropic")
+
+    assert route is not None
+    assert route[1] == "custom:glm"  # the live named entry, unchanged
+    assert route[4] is True
+
+
 def test_stored_session_route_heals_an_empty_provider_row_unless_the_main_slot_serves_it(monkeypatch):
     """#132648, CLI twin of the TUI heal. A row with a model but no provider resumes on the entry that
     declares the model, with that entry's own URL and wire (the row's may be stamps from turns that went to

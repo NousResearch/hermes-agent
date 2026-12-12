@@ -38,6 +38,10 @@ class _Provider:
     hosts: tuple[str, ...] = ()
 
 
+# Google AI Ultra plan slugs (canonical + legacy aliases) share subscription-upgrade guidance
+# and must match before the generativelanguage.googleapis.com pay-per-token AI Studio host fallback.
+_GOOGLE_AI_ULTRA_SLUGS = ("google-ai-ultra", "google-account", "solstice", "solstice-oauth")
+
 # Single source of truth: slug(s) + base_url host(s) → curated "add credits" page.
 # Hosts back the OpenAI-compatible fallback where the slug is a generic bucket but
 # base_url reveals the real upstream. Unknown providers get a readable label, no URL.
@@ -52,7 +56,7 @@ _PROVIDERS: tuple[_Provider, ...] = (
     _Provider("Together AI", "https://api.together.ai/settings/billing", ("together",), ("api.together.ai", "api.together.xyz")),
     _Provider("Fireworks AI", "https://fireworks.ai/account/billing", ("fireworks",), ("fireworks.ai",)),
     _Provider("Perplexity", "https://www.perplexity.ai/settings/api", ("perplexity",), ("perplexity.ai",)),
-    _Provider("Google AI Ultra plan", "https://ai.dev/ultra", ("google-ai-ultra", "google-account")),
+    _Provider("Google AI Ultra plan", "https://ai.dev/ultra", _GOOGLE_AI_ULTRA_SLUGS),
     _Provider("Google AI", "https://aistudio.google.com/app/billing", ("google", "gemini"), ("generativelanguage.googleapis.com",)),
     _Provider("Cohere", "https://dashboard.cohere.com/billing", ("cohere",)),
     _Provider("Moonshot AI", "https://platform.moonshot.ai/console/pay", ("moonshot",)),
@@ -101,7 +105,7 @@ def format_provider_billing_guidance(*, provider: str, base_url: str, model: str
     """Actionable text guidance for a third-party billing/entitlement failure."""
     slug = (provider or "").strip().lower()
     model_label = (model or "").strip() or "the selected model"
-    if slug in ("google-ai-ultra", "google-account"):
+    if slug in _GOOGLE_AI_ULTRA_SLUGS:
         return "\n".join([
             f"A Google AI Ultra plan is required to use {model_label} with your Google Account.",
             "Upgrade at https://ai.dev/ultra, or switch to a Gemini API key or another provider with "

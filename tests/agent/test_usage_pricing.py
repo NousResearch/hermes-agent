@@ -525,6 +525,48 @@ class TestSubscriptionIncludedNotes:
         assert result.amount_usd == Decimal(0)
         assert len(result.notes) > 0
 
+    @pytest.mark.parametrize("provider", [
+        "google-ai-ultra",
+        "  Google-AI-Ultra ",
+        "google-account",
+        "solstice",
+        "solstice-oauth",
+    ])
+    def test_google_ai_ultra_routes_resolve_as_subscription_included(self, provider):
+        """Google AI Ultra subscription routes hit generativelanguage.googleapis.com but are
+        billed via per-user subscription quota, not pay-per-token API rates."""
+        base_url = "https://generativelanguage.googleapis.com/v1beta"
+        route = resolve_billing_route("gemini-4-neon", provider=provider, base_url=base_url)
+        assert route.provider == "google-ai-ultra"
+        assert route.billing_mode == "subscription_included"
+
+        entry = get_pricing_entry("gemini-4-neon", provider=provider, base_url=base_url)
+        assert entry is not None
+        assert entry.source == "none"
+        assert entry.pricing_version == "included-route"
+        assert entry.input_cost_per_million == Decimal(0)
+        assert entry.output_cost_per_million == Decimal(0)
+        assert entry.cache_read_cost_per_million == Decimal(0)
+        assert entry.cache_write_cost_per_million == Decimal(0)
+
+        usage = CanonicalUsage(
+            input_tokens=100_000,
+            output_tokens=2_000,
+            cache_read_tokens=50_000,
+            cache_write_tokens=0,
+            reasoning_tokens=0,
+        )
+        result = estimate_usage_cost("gemini-4-neon", usage, provider=provider, base_url=base_url)
+        assert result.status == "included"
+        assert result.amount_usd == Decimal(0)
+        assert result.label == "included"
+        assert len(result.notes) > 0
+
+        # Pay-per-token AI Studio on the same host still uses the Google docs snapshot.
+        api_route = resolve_billing_route("gemini-4-neon", provider="gemini", base_url=base_url)
+        assert api_route.provider == "google"
+        assert api_route.billing_mode == "official_docs_snapshot"
+
 
 def test_normalize_usage_reads_kimi_top_level_cached_tokens():
     """Kimi/Moonshot's native API reports context-cache hits as a top-level

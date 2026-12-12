@@ -154,3 +154,32 @@ def test_openai_gpt55_pro_warns_for_nous_portal_pricing(monkeypatch):
     assert warning.input_cost_per_million == Decimal("25.000000")
     assert warning.output_cost_per_million == Decimal("125.000000")
     assert "did you mean to select openai/gpt-5.5?" in warning.message
+
+
+@pytest.mark.parametrize("provider,models_dev_provider", [
+    ("google-ai-ultra", "google"),
+    ("solstice", "google"),
+    ("openai-codex", "openai"),
+])
+def test_subscription_included_routes_skip_pay_per_token_expensive_model_warning(
+    monkeypatch, provider, models_dev_provider
+):
+    info = ModelInfo(
+        id="expensive/subscription-model",
+        name="expensive/subscription-model",
+        family="",
+        provider_id=models_dev_provider,
+        cost_input=50.0,
+        cost_output=200.0,
+    )
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda *_args, **_kwargs: info)
+
+    assert (
+        expensive_model_warning(
+            "expensive/subscription-model",
+            provider=provider,
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+            model_info=info,
+        )
+        is None
+    )

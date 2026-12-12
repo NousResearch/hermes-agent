@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { PetThumb } from '@/components/pet/pet-thumb'
 import { SearchField } from '@/components/ui/search-field'
@@ -87,11 +87,27 @@ export function PortalPetAvatarPicker({ disabled = false, onPick, owner }: Porta
     [request]
   )
 
+  // Only the latest pick of a picker still on screen lands. A thumbnail that arrives after the
+  // user picked another pet, or closed this gallery for artwork, never overwrites that newer choice.
+  const pickSeq = useRef(0)
+
+  useEffect(
+    () => () => {
+      pickSeq.current += 1
+    },
+    []
+  )
+
   const pick = async (slug: string, url?: string) => {
+    const seq = ++pickSeq.current
     setPicking(slug)
 
     try {
       const icon = await loadThumb(slug, url)
+
+      if (seq !== pickSeq.current) {
+        return
+      }
 
       if (icon) {
         onPick(icon)
@@ -99,7 +115,9 @@ export function PortalPetAvatarPicker({ disabled = false, onPick, owner }: Porta
         notifyError(null, t.errors.genericFailure)
       }
     } finally {
-      setPicking(null)
+      if (seq === pickSeq.current) {
+        setPicking(null)
+      }
     }
   }
 

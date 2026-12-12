@@ -27,6 +27,7 @@ import {
 import { exportSession } from '@/lib/session-export'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
 import { fmtDateTime } from '@/lib/time'
+import { totalTokens } from '@/lib/token-usage'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
@@ -45,6 +46,7 @@ import { OverlayView } from '../overlays/overlay-view'
 
 import { CommandCenterHeader, type UsagePeriod } from './header'
 import { MaintenancePanel } from './maintenance'
+import { UsageTokenChart } from './usage-token-chart'
 
 export type CommandCenterSection = 'maintenance' | 'sessions' | 'system' | 'usage'
 
@@ -600,14 +602,6 @@ export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePa
   const byModel = usage?.by_model ?? []
   const topSkills = usage?.skills?.top_skills ?? []
 
-  const maxTokens = useMemo(() => {
-    if (!daily.length) {
-      return 1
-    }
-
-    return daily.reduce((acc, entry) => Math.max(acc, (entry.input_tokens || 0) + (entry.output_tokens || 0)), 1)
-  }, [daily])
-
   if (!totals) {
     return (
       <div className="min-h-0 flex-1">
@@ -641,61 +635,11 @@ export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePa
         <UsageStat label={cc.statApiCalls} value={compactNumber(totals.total_api_calls)} />
         <UsageStat
           label={cc.statTokens}
-          value={`${compactNumber(totals.total_input)} / ${compactNumber(totals.total_output)}`}
+          value={`${compactNumber((totals.total_input || 0) + (totals.total_cache_read || 0) + (totals.total_cache_write || 0))} / ${compactNumber(totals.total_output)}`}
         />
       </div>
 
-      <section>
-        <div className="mb-2 flex items-baseline justify-between">
-          <span className="text-[0.625rem] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)">
-            {cc.dailyTokens}
-          </span>
-          <span className="flex items-center gap-3 text-[0.65rem] text-(--ui-text-tertiary)">
-            <span className="inline-flex items-center gap-1 capitalize">
-              <span className="size-2 rounded-[1px] bg-[color:var(--dt-primary)]/60" /> {cc.input}
-            </span>
-            {/* The output series' chart hue (with its bars below), not a success status. */}
-            <span className="inline-flex items-center gap-1 capitalize">
-              <span className="size-2 rounded-[1px] bg-emerald-500/70" /> {cc.output}
-            </span>
-          </span>
-        </div>
-        {daily.length === 0 ? (
-          <div className="grid h-24 place-items-center text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-            {cc.noDailyActivity}
-          </div>
-        ) : (
-          <>
-            <div className="flex h-24 items-end gap-px">
-              {daily.map(entry => {
-                const inputH = Math.round(((entry.input_tokens || 0) / maxTokens) * 96)
-                const outputH = Math.round(((entry.output_tokens || 0) / maxTokens) * 96)
-
-                return (
-                  <div
-                    className="group relative flex h-24 min-w-0 flex-1 flex-col justify-end"
-                    key={entry.day}
-                    title={`${entry.day} · in ${compactNumber(entry.input_tokens)} · out ${compactNumber(entry.output_tokens)}`}
-                  >
-                    <div
-                      className="w-full rounded-t-[1px] bg-[color:var(--dt-primary)]/50"
-                      style={{ height: Math.max(inputH, entry.input_tokens > 0 ? 1 : 0) }}
-                    />
-                    <div
-                      className="w-full bg-emerald-500/60"
-                      style={{ height: Math.max(outputH, entry.output_tokens > 0 ? 1 : 0) }}
-                    />
-                  </div>
-                )
-              })}
-            </div>
-            <div className="mt-1 flex justify-between text-[0.6rem] text-(--ui-text-tertiary)">
-              <span>{daily[0]?.day}</span>
-              <span>{daily[daily.length - 1]?.day}</span>
-            </div>
-          </>
-        )}
-      </section>
+      <UsageTokenChart daily={daily} />
 
       <div className="grid min-h-0 gap-x-8 gap-y-5 pt-1 sm:grid-cols-2">
         <UsageList
@@ -703,7 +647,7 @@ export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePa
           rows={byModel.slice(0, 6).map(entry => ({
             key: entry.model,
             label: entry.model,
-            value: `${compactNumber((entry.input_tokens || 0) + (entry.output_tokens || 0))}`
+            value: compactNumber(totalTokens(entry))
           }))}
           title={cc.topModels}
         />

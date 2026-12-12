@@ -297,6 +297,31 @@ The bar along the bottom of the chat shows live session state and exposes quick 
 
 Chatting against a Hermes instance on another machine instead of the bundled local backend? See [Connecting to a remote backend](#connecting-to-a-remote-backend) below — and for the full sign-in provider reference (Nous Portal OAuth, username/password, deployment session tokens, self-hosted OIDC, and `webapp.public_url`), see [Webapp Authentication](./features/webapp-auth.md).
 
+#### Token usage
+
+**Settings → Usage** (or **Command Center → Usage** in the classic layout) shows
+input and output tokens for the selected period and agents. Input includes
+non-cached input, cache reads and cache writes. Model totals include those input
+buckets plus output; reasoning tokens are already part of output and are not
+added again.
+
+The daily chart stacks four separate buckets on the same scale:
+
+| Color | Series | Meaning |
+|-------|--------|---------|
+| Blue | Uncached input | Input outside the provider's cache-read and cache-write buckets. |
+| Amber | Cache read | Input reused from a stored prompt prefix. |
+| Violet | Cache write | Input used to create a cached prefix; this is not a cache hit. |
+| Green | Output | Newly generated tokens, including reasoning when the provider counts it in output. |
+
+![Daily token usage with separate colors for uncached input, cache reads, cache writes and output (example data).](/img/docs/desktop-cache-usage.png)
+
+An output can become cacheable input when it is included in a later request.
+The legend names each series; hover a day's bar for its exact counts. Cache-heavy conversations
+therefore remain visible in both the chart and totals, rather than appearing to
+use only the small non-cached portion. These are cumulative request counts,
+not the current context-window size or a price estimate.
+
 #### Fonts
 
 Two independent font settings live in **Settings → Appearance**, both stored per agent in `config.yaml`:

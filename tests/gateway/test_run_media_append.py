@@ -72,3 +72,19 @@ def test_echoed_prompt_path_is_neither_delivered_nor_counted_as_delivered():
     assert later not in _collect_history_media_paths(history)
     reply = _append(history + _video_turn("c2", later), history)
     assert reply.splitlines()[-1] == f"MEDIA:{later}"
+
+
+def test_restated_tts_media_tag_keeps_the_voice_bubble_directive():
+    """A model that writes the TTS file's MEDIA: tag itself still gets a voice bubble, sent once."""
+    from gateway.platforms.base import BasePlatformAdapter
+
+    voice = "/home/u/.hermes/audio_cache/reply.ogg"
+    turn = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "text_to_speech", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": json.dumps(
+            {"success": True, "file_path": voice, "media_tag": f"[[audio_as_voice]]\nMEDIA:{voice}"})},
+    ]
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        f"Here you go.\nMEDIA:{voice}", {"messages": turn}, [], set())
+    assert BasePlatformAdapter.extract_media(reply)[0] == [(voice, True)]

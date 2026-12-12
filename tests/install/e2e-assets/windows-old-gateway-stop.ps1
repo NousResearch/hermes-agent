@@ -14,7 +14,8 @@ param(
     [Parameter(Mandatory = $true)][xml]$Manifest,
     [Parameter(Mandatory = $true)][string]$ProofDir,
     [string]$AliasDir = (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
-    # A healthy stop takes seconds; a stuck one fails here instead of using up the leg's clock.
+    # A healthy stop takes seconds; a stuck one fails here instead of using up the leg's clock
+    # (unbounded, it once held a live leg until the job timed out).
     [int]$StopTimeoutSeconds = 120
 )
 $ErrorActionPreference = 'Stop'
@@ -34,19 +35,6 @@ function Get-CliAlias {
     throw "OLD's manifest has no app execution alias for $launcher"
 }
 
-function Get-ProcessTree([int]$RootId) {
-    $all = @(Get-CimInstance Win32_Process)
-    $ids = @($RootId)
-    $tree = @()
-    for ($i = 0; $i -lt $ids.Count; $i++) {
-        foreach ($child in @($all | Where-Object { $_.ParentProcessId -eq $ids[$i] })) {
-            $ids += $child.ProcessId
-            $tree += Format-ProcessRecord $child
-        }
-    }
-    return $tree
-}
-
 $payload = Join-Path $OldInstallLocation 'app/resources/agent-payload'
 $drainModule = Join-Path (Join-Path $payload $Stamp.runtime.repoDir) 'hermes_cli/windows_package_update_gateways.py'
 $report = [ordered]@{
@@ -57,7 +45,6 @@ $report = [ordered]@{
     stopped     = $false
     exitCode    = $null
     timedOut    = $false
-    stuck       = @()
 }
 New-Item -ItemType Directory -Force -Path $ProofDir | Out-Null
 try {
@@ -67,34 +54,41 @@ try {
     }
     $report.cli = Get-CliAlias
     Write-Host "::notice title=OLD gateway stopped before the update::OLD $($Stamp.tag) has no package-update gateway drain (#168133), so its background gateway would hold the package (0x80073D02). Running what its users are told: $(Split-Path -Leaf $report.cli) gateway stop"
-    $stdin = Join-Path $ProofDir 'old-gateway-stop.stdin'
     $stdout = Join-Path $ProofDir 'old-gateway-stop.out.log'
     $stderr = Join-Path $ProofDir 'old-gateway-stop.err.log'
-    Set-Content -LiteralPath $stdin -Value $null
-    $saved = [Environment]::GetEnvironmentVariable('PYTHONUNBUFFERED')
-    $env:PYTHONUNBUFFERED = '1'
+    # If the CLI's Python hangs, it writes every thread's stack here (sitecustomize runs at startup).
+    $stacks = Join-Path $ProofDir 'old-gateway-stop.stacks.txt'
+    $site = Join-Path $ProofDir 'old-gateway-stop-site'
+    New-Item -ItemType Directory -Force -Path $site | Out-Null
+    Set-Content -LiteralPath (Join-Path $site 'sitecustomize.py') -Encoding ASCII -Value @(
+        'import faulthandler',
+        "faulthandler.dump_traceback_later($([Math]::Max(1, $StopTimeoutSeconds - 15)), file=open(r'$stacks', 'w'))"
+    )
+    # A job keeps the wait bounded whatever the CLI does; its input is empty, so a prompt reads
+    # end-of-file instead of waiting on the runner's stdin.
+    $job = Start-Job -ArgumentList $report.cli, $stdout, $stderr, $site -ScriptBlock {
+        param($Cli, $Out, $Err, $Site)
+        $env:PYTHONUNBUFFERED = '1'
+        $env:PYTHONPATH = $Site
+        $null | & $Cli gateway stop > $Out 2> $Err
+        $LASTEXITCODE
+    }
     try {
-        # No console input: a prompt reads end-of-file instead of waiting on the runner's stdin.
-        $stop = Start-Process -FilePath $report.cli -ArgumentList @('gateway', 'stop') -PassThru -NoNewWindow `
-            -RedirectStandardInput $stdin -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    } finally {
-        [Environment]::SetEnvironmentVariable('PYTHONUNBUFFERED', $saved)
-    }
-    # Start-Process returns a process with no open handle; once it exits, ExitCode reads as $null.
-    $null = $stop.Handle
-    if (-not $stop.WaitForExit($StopTimeoutSeconds * 1000)) {
-        $report.timedOut = $true
-        $report.stuck = @(Get-ProcessTree $stop.Id)
-        foreach ($record in $report.stuck) { Write-Host "  [old gateway] still running: $(Format-ProcessLine $record)" }
-        & taskkill.exe /T /F /PID $stop.Id | Out-Null
-    }
-    foreach ($log in @($stdout, $stderr)) {
+        $finished = [bool](Wait-Job $job -Timeout $StopTimeoutSeconds)
+        if ($finished) { $report.exitCode = [int]@(Receive-Job $job)[-1] }
+    } finally { Remove-Job $job -Force }
+    foreach ($log in @($stdout, $stderr, $stacks)) {
         Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  [old gateway stop] $_" }
     }
-    if ($report.timedOut) { throw "OLD's gateway stop did not finish within ${StopTimeoutSeconds}s" }
-    $report.exitCode = $stop.ExitCode
-    if ($stop.ExitCode -ne 0) { throw "OLD's gateway stop exited $($stop.ExitCode)" }
+    if (-not $finished) {
+        $report.timedOut = $true
+        $prefix = $OldInstallLocation.TrimEnd('\') + '\'
+        Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { Write-Host "  [old gateway] still running: $(Format-ProcessLine (Format-ProcessRecord $_))" }
+        throw "OLD's gateway stop did not finish within ${StopTimeoutSeconds}s"
+    }
+    if ($report.exitCode -ne 0) { throw "OLD's gateway stop exited $($report.exitCode)" }
     $report.stopped = $true
 } finally {
-    ConvertTo-Json -InputObject $report -Depth 4 | Set-Content -LiteralPath (Join-Path $ProofDir 'old-gateway.json') -Encoding UTF8
+    ConvertTo-Json -InputObject $report | Set-Content -LiteralPath (Join-Path $ProofDir 'old-gateway.json') -Encoding UTF8
 }

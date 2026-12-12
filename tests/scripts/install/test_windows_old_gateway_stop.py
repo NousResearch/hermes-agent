@@ -103,12 +103,11 @@ def test_a_failed_stop_fails_the_leg_and_records_the_exit_code(tmp_path):
     assert report["stopped"] is False and report["exitCode"] == 3
 
 
-def test_a_stuck_stop_fails_within_its_bound_and_names_what_still_runs(tmp_path):
+def test_a_stuck_stop_fails_within_its_bound(tmp_path):
     result, calls, report = _run(tmp_path, _package(tmp_path, has_drain=False, hang=True), timeout_seconds=3)
 
     combined = result.stdout + result.stderr
     assert result.returncode != 0
     assert calls == ["gateway", "stop"]
     assert "did not finish within 3s" in combined
-    assert "still running:" in combined and "PING.EXE" in combined.upper()
     assert report["timedOut"] is True and report["stopped"] is False

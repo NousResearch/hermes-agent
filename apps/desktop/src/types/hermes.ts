@@ -672,6 +672,8 @@ export interface SessionInfo {
   scheduler_owned?: boolean
   /** Cron run rows only: the scheduler execution this run session belongs to. */
   cron_execution_id?: null | string
+  /** Run-history row only: verdict from its own matched terminal execution. */
+  execution_outcome?: { delivery_outcome?: string; status: string }
   last_active: number
   message_count: number
   model: null | string

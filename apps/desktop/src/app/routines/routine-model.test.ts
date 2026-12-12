@@ -149,6 +149,53 @@ describe('run chips', () => {
     expect(runChip(run({}), job({}))).toBeNull()
   })
 
+  it('uses each older run’s matched outcome instead of the newest attempt or a status-shaped chat title', () => {
+    const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
+
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-failed',
+          execution_outcome: { status: 'failed' },
+          title: 'COMPLETED · a misleading chat title'
+        }),
+        subject
+      )
+    ).toBe('failed')
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-delivery',
+          execution_outcome: { delivery_outcome: 'failed', status: 'completed' },
+          title: 'Older chat'
+        }),
+        subject
+      )
+    ).toBe('delivery')
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-completed',
+          execution_outcome: { status: 'completed' },
+          title: 'Older successful chat'
+        }),
+        subject
+      )
+    ).toBe('succeeded')
+  })
+
+  it('keeps a same-attempt delivery failure when either the row or the job refreshed first', () => {
+    const queued = { delivery_outcome: 'queued', status: 'completed' }
+    const failed = { delivery_outcome: 'failed', status: 'completed' }
+    const chip = (outcome: typeof queued, latest: NonNullable<CronJob['latest_execution']>) =>
+      runChip(run({ cron_execution_id: 'exec-1', execution_outcome: outcome }), job({ latest_execution: latest }))
+
+    expect(chip(queued, { ...failed, id: 'exec-1' })).toBe('delivery')
+    expect(chip(failed, { ...queued, id: 'exec-1' })).toBe('delivery')
+    expect(chip(failed, { id: 'exec-1', status: 'running' })).toBe('delivery')
+    expect(chip(queued, { ...failed, id: 'exec-2' })).toBe('succeeded')
+  })
+
   it('reads the status the backend titled a session-less run with', () => {
     const output = run({ source: 'cron_output', title: 'FAILED · Script exited with code 1\nstderr: …' })
 

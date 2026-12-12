@@ -58,6 +58,7 @@ import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
 import { remarkTranscriptDirectives } from '@/lib/transcript-directives'
 import { cn } from '@/lib/utils'
+import { ProseFenceRescueContext } from '@/store/prose-fence-rescue'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
@@ -95,16 +96,17 @@ const REMARK_PLUGINS = [
   remarkWrittenListNumbers
 ]
 
-// Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
-// flush) with a tail-bounded repair. Must stay module-scope so the prop
-// identity is stable across renders.
-function preprocessWithTailRepair(text: string): string {
+// Replaces Streamdown's full-text remend with a tail-bounded repair.
+function preprocessWithTailRepair(text: string, rescueProseFences: boolean): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    return tailBoundedRemend(preprocessMarkdown(text, rescueProseFences))
   } catch {
     return text
   }
 }
+
+const preprocessRescued = (text: string) => preprocessWithTailRepair(text, true)
+const preprocessLiteral = (text: string) => preprocessWithTailRepair(text, false)
 
 function MediaAttachment({ path }: { path: string }) {
   // Never auto-read UNC or remote-host file:// media on render (triggers
@@ -634,6 +636,8 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  const rescueProseFences = useContext(ProseFenceRescueContext)
+
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -642,13 +646,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} rescueProseFences={rescueProseFences} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} rescueProseFences={rescueProseFences} />}
       language={props.language}
       streaming={streaming}
     />
@@ -671,6 +675,7 @@ function MarkdownTextSurface({
   // render sees an unchanged part and bails out; all text work (preprocess,
   // split, parse) runs only in the interruptible deferred render.
   const { status, text } = useDeferredValue(useMessagePartText())
+  const rescueProseFences = useContext(ProseFenceRescueContext)
   // List/quote boxes resolve from content under Auto (see the ul/ol/blockquote
   // notes below); an explicit choice replaces that vote rather than nesting it.
   const boxDir = textDirection ?? 'auto'
@@ -776,11 +781,7 @@ function MarkdownTextSurface({
         ),
         img: previewOnly ? ({ alt }: ComponentProps<'img'>) => <span>{alt}</span> : MarkdownImage,
         SyntaxHighlighter: (props: SyntaxHighlighterProps) => (
-          <MarkdownCodeBlock
-            {...props}
-            artifacts={!(disableArtifacts || previewOnly || scratchpad)}
-            previewOnly={previewOnly}
-          />
+          <MarkdownCodeBlock {...props} artifacts={!(disableArtifacts || previewOnly || scratchpad)} previewOnly={previewOnly} />
         )
       }) as StreamdownTextComponents,
     [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
@@ -831,7 +832,7 @@ function MarkdownTextSurface({
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
             plugins={PLUGINS}
-            preprocess={preprocessWithTailRepair}
+            preprocess={rescueProseFences ? preprocessRescued : preprocessLiteral}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

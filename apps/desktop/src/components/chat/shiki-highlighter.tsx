@@ -45,6 +45,7 @@ export { SHIKI_THEME } from '@/components/chat/shiki-config'
  */
 interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   defer?: boolean
+  rescueProseFences?: boolean
 }
 
 const MAX_HIGHLIGHT_CHARS = 150_000
@@ -221,7 +222,8 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   components: { Pre },
   language,
   code,
-  defer = false
+  defer = false,
+  rescueProseFences = true
 }) => {
   const { t } = useI18n()
   // Preserve the parser payload for both display and copy, including whitespace.
@@ -233,7 +235,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
     return null
   }
 
-  if (isLikelyProseCodeBlock(language, content)) {
+  if (rescueProseFences && isLikelyProseCodeBlock(language, content)) {
     return <div className="aui-prose-fence whitespace-pre-wrap wrap-anywhere text-foreground">{content}</div>
   }
 

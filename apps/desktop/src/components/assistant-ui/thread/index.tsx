@@ -20,6 +20,7 @@ import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $webappSignedOut } from '@/store/boot'
 import { notifyError } from '@/store/notifications'
+import { ProseFenceRescueContext, useSessionProseFenceRescue } from '@/store/prose-fence-rescue'
 
 type ThreadLoadingState = 'response' | 'session'
 
@@ -81,6 +82,7 @@ export const Thread = memo(function Thread({
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
+  const rescueProseFences = useSessionProseFenceRescue()
   const { isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // Messages mount again from the session once the tab signs back in.
@@ -216,7 +218,7 @@ export const Thread = memo(function Thread({
         data-slot="thread"
       >
         {!signedOut && (
-          <>
+          <ProseFenceRescueContext value={rescueProseFences}>
             <ThreadMessageList
               clampToComposer={clampToComposer}
               components={messageComponents}
@@ -229,7 +231,7 @@ export const Thread = memo(function Thread({
             />
             {showSessionSpinner && <CenteredThreadSpinner />}
             <ThreadTimeline />
-          </>
+          </ProseFenceRescueContext>
         )}
         <ConfirmDialog
           confirmLabel={copy.restoreConfirm}

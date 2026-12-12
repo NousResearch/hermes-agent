@@ -45,6 +45,7 @@ from cron.jobs import (
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.prompt_scan import _scan_cron_prompt
+from cron.jobs_invariants import resolve_new_script_target
 from cron.job_args import (
     _apply_continuity,
     _canonical_skills,
@@ -60,6 +61,7 @@ from cron.job_args import (
     _resolve_cron_context_deliver,
     _split_monitor_arg,
     _validate_bot_chat_deliver,
+    _validate_backend_script_path,
     _validate_context_from_refs,
     _validate_cron_base_url,
     _validate_cron_script_path)
@@ -696,7 +698,7 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
 
 
 def _action_create(a: dict[str, Any]) -> str:
-    prompt, script = a["prompt"], a["script"]
+    prompt, script = a["prompt"], _normalize_optional_job_value(a["script"])
     deliver = _normalize_deliver_param(a["deliver"])
     if not a["schedule"]:
         return tool_error("schedule is required for create", success=False)
@@ -714,9 +716,14 @@ def _action_create(a: dict[str, Any]) -> str:
                 success=False)
     elif not prompt and not canonical_skills:
         return tool_error("create requires either prompt or at least one skill", success=False)
+    try:
+        target = resolve_new_script_target(a["target"], script)
+    except ValueError as exc:
+        return tool_error(str(exc), success=False)
     error = (
         (prompt and _scan_cron_prompt(prompt))
-        or (script and _validate_cron_script_path(script))
+        or (script and (_validate_cron_script_path(script) if target == "scheduler"
+                        else _validate_backend_script_path(script, a["workdir"])))
         or (a["monitor_script"] and _validate_cron_script_path(a["monitor_script"]))
         # A model-supplied base_url must not route a named provider's stored credential
         # to an attacker endpoint.
@@ -747,7 +754,7 @@ def _action_create(a: dict[str, Any]) -> str:
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
-            script=_normalize_optional_job_value(script), context_from=context_from,
+            script=script, target=target, context_from=context_from,
             # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
             enabled_toolsets=a["enabled_toolsets"] if a["enabled_toolsets"] is not None else None,
             workdir=_normalize_optional_job_value(a["workdir"]),
@@ -946,9 +953,21 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
 def _update_script_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
     """script / monitor_script / monitor_url (empty string clears); returns an error string or None."""
     monitor_script, monitor_url = a["monitor_script"], a["monitor_url"]
+    target = a["target"] if a["target"] is not None else job.get("target") or "scheduler"
+    if target not in {"scheduler", "backend"}:
+        return "target must be 'scheduler' or 'backend'."
+    if a["target"] is not None:
+        updates["target"] = target
+    script = a["script"] if a["script"] is not None else job.get("script")
+    workdir = a["workdir"] if a["workdir"] is not None else job.get("workdir")
+    if script and (a["script"] is not None or a["target"] is not None or a["workdir"] is not None):
+        error = (_validate_backend_script_path(script, workdir) if target == "backend"
+                 else _validate_cron_script_path(script))
+        if error:
+            return error
     for field, value in (("script", a["script"]), ("monitor_script", monitor_script)):
         if value is not None:
-            if value:
+            if value and field == "monitor_script":
                 path_error = _validate_cron_script_path(value)
                 if path_error:
                     return path_error
@@ -1132,7 +1151,8 @@ def cronjob(
     pinned: Optional[bool] = None,
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
-    grace_minutes: Optional[int | str] = None) -> str:
+    grace_minutes: Optional[int | str] = None,
+    target: Optional[str] = None) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:
@@ -1157,8 +1177,9 @@ def cronjob(
 
 def _script_description(home: str) -> str:
     return (f"Optional script run each tick; stdout is injected into the agent's prompt as context (with no_agent=True "
-            f"the script IS the job). Relative paths resolve under {home}/scripts/; .sh/.bash via bash, else Python. "
-            "On update, '' clears.")
+            f"the script IS the job). New script jobs default to the configured terminal backend: use an absolute "
+            f"backend-visible path. For target='scheduler', use a relative path under {home}/scripts/. "
+            ".sh/.bash via bash, else Python. On update, '' clears.")
 
 
 def _cronjob_schema_overrides() -> dict:
@@ -1235,9 +1256,11 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "type": "string",
                 "description": _script_description("the profile HERMES_HOME")
             },
+            "target": {"type": "string", "enum": ["scheduler", "backend"],
+                       "description": "New script jobs default to backend (configured terminal backend; absolute script path). Select scheduler explicitly for files in the profile scripts directory. Existing jobs retain their saved target or legacy scheduler behavior."},
             "monitor": {
                 "type": "string",
-                "description": "Optional change-detector that gates the agent: an http(s) URL (fetched each tick) or a script path (same rules as `script`, run each tick) — cheap, no LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
+                "description": "Optional change-detector that gates the agent: an http(s) URL or a scheduler-local script relative to the profile scripts directory, checked each tick without using an LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
             },
             "no_agent": {
                 "type": "boolean",
@@ -1260,7 +1283,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "workdir": {
                 "type": "string",
-                "description": "Optional absolute existing path to run the job from: injects that directory's AGENTS.md/context files and anchors terminal/file tools there. On update, '' clears."
+                "description": "Optional absolute working directory. For scheduler targets this is a host path; for backend targets it is a backend path and may not provide host project-context files. On update, '' clears."
             },
             "timezone": {
                 "type": "string",
@@ -1297,7 +1320,7 @@ def check_cronjob_requirements() -> bool:
 # different model. Programmatic callers of cronjob() itself retain the parameters.
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
-    "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
+    "script", "target", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
     "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response")
 
 

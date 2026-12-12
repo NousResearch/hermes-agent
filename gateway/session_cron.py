@@ -103,6 +103,14 @@ def _actor(authority, actor):
     return SessionActor(CRON_PRINCIPAL_ID, authority.profile_id, actor.capabilities, actor.transport_id)
 
 
+def _host_launch_workdir(job):
+    """A backend-only workdir is for terminal execution, not host admission."""
+    workdir = job.get('workdir')
+    if workdir and job.get('target') == 'backend' and not Path(workdir).is_dir():
+        return None
+    return workdir
+
+
 def _create(authority, actor, params):
     from cron.jobs import get_job
     from persistence.authority.bindings import local_session_id
@@ -135,8 +143,8 @@ def _create(authority, actor, params):
     config = _load_gateway_config()
     private = {}
     launch = {'source': 'cli', 'request_id': request_id, 'toolsets': []}
-    if job.get('workdir'):
-        launch['cwd'] = job['workdir']
+    if workdir := _host_launch_workdir(job):
+        launch['cwd'] = workdir
     policy = build_policy(launch, config, private_secrets=private)
     policy = replace(policy, source='cron', platform='cron', model=_load_cron_job_config(job, jid, job.get('name') or jid).model,
                      request_json=json.dumps({'cron_job': job, 'extra_prompt': extra, 'request_id': request_id}))

@@ -67,7 +67,7 @@ else:
 Set up the cron job:
 
 ```bash
-/cron add "every 1h" "If the script output says CHANGE DETECTED, summarize what changed on the page and why it might matter. If it says NO_CHANGE, respond with just [SILENT]." --script ~/.hermes/scripts/watch-site.py --name "Pricing monitor" --deliver telegram
+hermes cron create "every 1h" "If the script output says CHANGE DETECTED, summarize what changed on the page and why it might matter. If it says NO_CHANGE, respond with just [SILENT]." --target scheduler --script watch-site.py --name "Pricing monitor" --deliver telegram
 ```
 
 :::tip[The [SILENT] Trick]
@@ -166,14 +166,14 @@ for r in recent[-6:]:
 ```
 
 ```bash
-/cron add "every 1h" "Analyze the price data from the script output. Report:
+hermes cron create "every 1h" "Analyze the price data from the script output. Report:
 1. Current prices
 2. Trend direction over the last 6 data points (up/down/flat)
 3. Any notable movements (>5% change)
 
 If prices are flat and nothing notable, respond with [SILENT].
 If there's a significant move, explain what happened." \
-  --script ~/.hermes/scripts/collect-prices.py \
+  --target scheduler --script collect-prices.py \
   --name "Price tracker" \
   --deliver telegram
 ```

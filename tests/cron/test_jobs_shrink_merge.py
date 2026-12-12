@@ -38,7 +38,7 @@ def test_stale_empty_save_preserves_concurrent_no_agent_create(hermes_env):
     job = create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",
@@ -73,7 +73,7 @@ def test_remove_other_job_preserves_concurrent_create(hermes_env):
     watchdog = create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",
@@ -93,7 +93,7 @@ def test_intentional_remove_still_deletes(hermes_env):
     job = create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",
@@ -109,7 +109,7 @@ def test_replace_flag_allows_wholesale_rewrite(hermes_env):
     create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",
@@ -130,7 +130,7 @@ def test_sibling_write_inside_section_is_merged(hermes_env):
     job = create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",
@@ -156,7 +156,7 @@ def test_merge_does_not_mutate_caller_list(hermes_env):
     create_job(
         prompt=None,
         schedule="every 2m",
-        script="watch.sh",
+        target="scheduler", script="watch.sh",
         no_agent=True,
         deliver="local",
         name="watchdog",

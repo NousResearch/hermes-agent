@@ -171,7 +171,7 @@ class TestUnverifiedDeliveryVisibility:
 
 class TestCronDoctor:
     def test_doctor_reports_cron_health_issues(self, tmp_cron_dir, capsys):
-        job = create_job(prompt="Daily digest", schedule="every 1h", script="missing.py")
+        job = create_job(prompt="Daily digest", schedule="every 1h", target="scheduler", script="missing.py")
         jobs = load_jobs()
         jobs[0]["last_status"] = "error"
         jobs[0]["last_error"] = "Provider returned error"
@@ -193,7 +193,7 @@ class TestCronDoctor:
         scripts_dir = tmp_cron_dir / "scripts"
         scripts_dir.mkdir()
         (scripts_dir / "ok.py").write_text("print('ok')\n", encoding="utf-8")
-        create_job(prompt="Daily digest", schedule="every 1h", script="ok.py")
+        create_job(prompt="Daily digest", schedule="every 1h", target="scheduler", script="ok.py")
 
         rc = cron_command(Namespace(cron_command="doctor"))
 

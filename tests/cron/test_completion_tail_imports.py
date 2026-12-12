@@ -56,7 +56,7 @@ def run_job_then_move_tree(*args, **kwargs):
         armed[0] = True
 sched.run_job = run_job_then_move_tree
 
-job = create_job(None, "30m", name="weekly", script="job.py", no_agent=True, deliver=deliver)
+job = create_job(None, "30m", name="weekly", script="job.py", target="scheduler", no_agent=True, deliver=deliver)
 execution = create_execution(job["id"], source="direct")
 os.environ["_HERMES_CRON_EXTERNAL_WORKER"] = execution["id"]
 processed = sched.run_one_job(dict(get_job(job["id"]), execution_id=execution["id"]))

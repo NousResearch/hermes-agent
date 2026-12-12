@@ -1,0 +1,32 @@
+name: ctrl-enter-send
+repo: https://gitlab.com/kaede-work/hermes-plugin-ctrl-enter-send
+sha: af78051c9f8d967ae993470722594c0a55e6b023
+title: "Ctrl+Enter to Send"
+description: 'Swaps the chat composer chords: Enter inserts a newline, Ctrl+Enter (Cmd+Enter
+  on macOS) sends, and Shift+Enter keeps inserting a newline. The composer sends on a plain
+  Enter by default, which fights anyone who types in an IME language (Japanese, Chinese,
+  Korean) or writes multi-line prompts: one stray Enter fires a half-typed message. This
+  plugin makes the send chord explicit. It ignores IME composition events, leaves Enter
+  alone while the mention/slash suggestion list is open so Enter still picks a suggestion,
+  and queues the follow-up instead of sending while a turn is already running. Desktop-only
+  (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks, middleware, env
+  vars, network calls, or stored credentials. It intercepts the keydown at document capture
+  and calls the composer form''s own submit, so it never patches Hermes code or markup: a
+  composer rewrite stops it from working rather than breaking the app, and a configurable
+  send shortcut upstream would make it unnecessary.'
+maintainer: kaede
+tier: community
+category: desktop
+version: "1.0.0"
+requires_hermes: ">=1.0.0"
+docs_url: https://gitlab.com/kaede-work/hermes-plugin-ctrl-enter-send
+readme: true
+known_issues:
+  - "Intercepts the composer at the DOM level: a future composer rewrite can stop it from working until the plugin is updated."
+  - "The durable fix belongs upstream as a configurable send shortcut; this plugin is the interim."
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

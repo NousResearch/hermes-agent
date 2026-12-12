@@ -234,7 +234,9 @@ def _load_batch_report(report_file: Path) -> dict[str, dict[str, Any]]:
         return {}
     try:
         raw = json.loads(report_file.read_text(encoding="utf-8-sig"))
-        return raw if isinstance(raw, dict) else {}
+        if isinstance(raw, dict) and all(isinstance(entry, dict) for entry in raw.values()):
+            return raw
+        return {}
     except (OSError, ValueError):
         return {}
 
@@ -326,6 +328,11 @@ def _entry_unfinished(entry: dict[str, Any]) -> bool:
     return completed < collected
 
 
+def _entry_finalized(entry: dict[str, Any]) -> bool:
+    collected = entry.get("collected", 0)
+    return collected > 0 and entry.get("finished", 0) == collected
+
+
 def _split_batch_outcomes(
     runner_mod: Any,
     batch: list[Path],
@@ -336,6 +343,7 @@ def _split_batch_outcomes(
     repo_root: Path,
 ) -> tuple[list[FileOutcome], list[Path]]:
     """Classify batch files into ``(clean_passed, needs_check_or_failed)``."""
+    timed_out = rc == 124
     passed_rows: list[FileOutcome] = []
     failed_files: list[Path] = []
     if report:
@@ -347,13 +355,17 @@ def _split_batch_outcomes(
                     passed_rows.append(FileOutcome(fpath, 0, "", {}, wall / max(1, len(batch))))
                 else:
                     failed_files.append(fpath)
-            elif _entry_failed(ent) or (rc != 0 and _entry_unfinished(ent)):
+            elif _entry_failed(ent) or (
+                not _entry_finalized(ent) if timed_out else rc != 0 and _entry_unfinished(ent)
+            ):
                 failed_files.append(fpath)
             else:
                 passed_rows.append(
                     FileOutcome(fpath, 0, "", _entry_to_summary(ent), float(ent.get("duration_s", 0.0)))
                 )
         if rc != 0 and not failed_files:
+            if timed_out:
+                return passed_rows[:-1], [passed_rows[-1].file]
             # Session exited non-zero after every file's reported tests passed (e.g.
             # session-teardown error): drop clean rows so no file is counted twice.
             return [], list(batch)
@@ -366,6 +378,31 @@ def _split_batch_outcomes(
             passed_rows.append(FileOutcome(fpath, 0, "", parsed if idx == 0 else {}, per_file_wall))
         return passed_rows, []
     return [], list(batch)
+
+
+def _pooled_timeout_outcomes(
+    files: list[Path],
+    output: str,
+    report: dict[str, dict[str, Any]],
+    repo_root: Path,
+) -> list[FileOutcome]:
+    entries = {file: report.get(_rel_posix(file, repo_root), {}) for file in files}
+    unresolved = [file for file, entry in entries.items() if not _entry_finalized(entry)]
+    active = next((file for file in unresolved if entries[file].get("started")), None)
+    timeout_row = active or (unresolved[0] if unresolved else files[-1])
+    results = []
+    for file, entry in entries.items():
+        finalized = _entry_finalized(entry)
+        summary = _entry_to_summary(entry) if finalized else {"pooled_unresolved": 1}
+        detail = "No finalized result before the pooled worker timeout."
+        if file == timeout_row:
+            summary["pooled_timeout"] = 1
+            location = f"Last active file: {_rel_posix(active, repo_root)}" if active else "No active file was identified."
+            detail = f"{location}\n{output}"
+        elif finalized:
+            detail = "\n".join(entry.get("failed_nodeids") or []) or "File failed before the pooled worker timeout."
+        results.append(FileOutcome(file, 124, detail, summary, float(entry.get("duration_s", 0))))
+    return results
 
 
 def _handle_failed_batch_files(
@@ -382,6 +419,8 @@ def _handle_failed_batch_files(
     strict_pooled: bool,
 ) -> list[FileOutcome]:
     """Fail immediately on kills/timeouts/strict/zero-retries, else retry solo."""
+    if batch_rc == 124:
+        return _pooled_timeout_outcomes(failed_files, batch_output, batch_report, repo_root)
     killed = _is_killed_or_timed_out(batch_rc)
     if killed or args.file_retries <= 0 or strict_pooled:
         results: list[FileOutcome] = []

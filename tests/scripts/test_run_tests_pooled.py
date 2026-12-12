@@ -91,11 +91,12 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     (tests_dir / "conftest.py").write_text(
         "from tests._fixtures.pooled_hooks import (\n"
         "    flush_pooled_report, maybe_shuffle_items, record_collected_items, record_collectreport,\n"
-        "    record_logreport,\n"
+        "    record_logreport, record_logstart,\n"
         ")\n"
         "def pytest_collection_modifyitems(config, items):\n"
         "    maybe_shuffle_items(items)\n"
         "    record_collected_items(items)\n"
+        "def pytest_runtest_logstart(nodeid): record_logstart(nodeid)\n"
         "def pytest_runtest_logreport(report): record_logreport(report)\n"
         "def pytest_collectreport(report): record_collectreport(report)\n"
         "def pytest_sessionfinish(session, exitstatus): flush_pooled_report()\n",
@@ -134,11 +135,39 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     )
     assert res.returncode == 1, res.stdout + res.stderr
     assert "test_planted_red_canary" in res.stdout and "canary-boom" in res.stdout, res.stdout
-    durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8"))
+    recorded = json.loads((root / "test_durations.json").read_text(encoding="utf-8"))
+    durations = {Path(name).as_posix(): duration for name, duration in recorded.items()}
     assert "tests/test_root_ok.py" in durations
     assert "tests/pkg/deep/test_deep_ok.py" in durations
     assert "tests/pkg/deep/test_deep_env_cleared.py" in durations, res.stdout
     assert "tests/pkg/deep/test_deep_fail.py" not in durations
+
+    timeout_dir = tests_dir / "timeout"
+    timeout_dir.mkdir()
+    (timeout_dir / "test_a_done.py").write_text("def test_done(): pass\n", encoding="utf-8")
+    (timeout_dir / "test_b_teardown.py").write_text(
+        "import os\nimport pytest\n"
+        "@pytest.fixture\ndef interrupted_teardown():\n    yield\n    os._exit(124)\n"
+        "def test_interrupted(interrupted_teardown): pass\n",
+        encoding="utf-8",
+    )
+    (timeout_dir / "test_c_pending.py").write_text(
+        "def test_pending(): raise AssertionError('pending file ran')\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [
+            sys.executable, str(scripts_dir / "run_tests_parallel.py"),
+            "--pooled", "--batch-size", "10", "-j", "1", "--file-retries", "2",
+            "--paths", str(timeout_dir),
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "1 tests passed, 0 failed" in res.stdout, res.stdout
+    assert "1 pooled worker timeout, 2 files with no finalized result" in res.stdout, res.stdout
+    assert "Last active file: tests/timeout/test_b_teardown.py" in res.stdout, res.stdout
+    assert "pending file ran" not in res.stdout
 
 
 def test_real_conftest_hook_shuffles_items_when_wal_is_usable(monkeypatch):
@@ -190,11 +219,20 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
     args = SimpleNamespace(batch_size=10, shuffle=None, strict_pooled=False, jobs=1, file_timeout=60, file_retries=2)
 
     # 1. Timeout/signal kill (rc=124) must NOT trigger solo retries.
-    monkeypatch.setattr(rp, "_run_one_batch", lambda *_a: ([f1, f2], 124, "timed out", {}, 1.0))
+    report_file = tmp_path / "partial-report.json"
+    assert rp._load_batch_report(report_file) == {}
+    report_file.write_text('{"unfinished":', encoding="utf-8")
+    monkeypatch.setattr(
+        rp, "_run_one_batch",
+        lambda *_a: ([f1, f2], 124, "timed out", rp._load_batch_report(report_file), 1.0),
+    )
     recorded: list[tuple[Path, int, dict[str, int]]] = []
     rp.execute_pooled_work(fake_runner, [f1, f2], args, [], tmp_path, lambda p, rc, _o, s, _w: recorded.append((p, rc, s)))
     assert solo_calls == []
-    assert [(p, rc, s.get("crashed")) for p, rc, s in recorded] == [(f1, 124, 1), (f2, 124, 1)]
+    assert [rc for _, rc, _ in recorded] == [124, 124]
+    assert sum(s.get("pooled_timeout", 0) for _, _, s in recorded) == 1
+    assert all(s.get("pooled_unresolved") == 1 for _, _, s in recorded)
+    assert all("crashed" not in s for _, _, s in recorded)
 
     # 2. Unexpected worker exception (e.g. mkdtemp/Popen OSError) fails every file in batch.
     def _boom(*_a):
@@ -221,3 +259,44 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
     passed_rows, failed_files = rp._split_batch_outcomes(fake_runner, [f1, f2], 1, "session teardown error", clean_report, 0.3, tmp_path)
     assert passed_rows == []
     assert failed_files == [f1, f2]
+
+
+def test_pooled_timeout_preserves_only_finalized_file_results(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import run_tests_pooled as rp
+
+    test_dir = tmp_path / "tests" / "pkg"
+    test_dir.mkdir(parents=True)
+    done, active, pending = [
+        test_dir / f"test_{name}.py" for name in ("a_done", "b_active", "c_pending")
+    ]
+    files = [done, active, pending]
+    for path in files:
+        path.write_text("def test_it(): pass\n", encoding="utf-8")
+    report = {
+        done.relative_to(tmp_path).as_posix(): {"started": True, "collected": 1, "finished": 1, "passed": 1},
+        active.relative_to(tmp_path).as_posix(): {"started": True, "collected": 1, "finished": 0, "passed": 1},
+        pending.relative_to(tmp_path).as_posix(): {"collected": 1, "finished": 0},
+    }
+
+    def unexpected_retry(*_args):
+        raise AssertionError("retry after timeout")
+
+    def timed_out_batch(_runner, batch, *_args):
+        assert batch == files
+        return batch, 124, "timed out", report, 1.0
+
+    runner = SimpleNamespace(_load_durations=lambda _root: {}, _run_one_file=unexpected_retry)
+    args = SimpleNamespace(batch_size=10, shuffle=None, strict_pooled=False, jobs=1, file_timeout=60, file_retries=2)
+    monkeypatch.setattr(rp, "_run_one_batch", timed_out_batch)
+    results = {}
+    rp.execute_pooled_work(
+        runner, files, args, [], tmp_path,
+        lambda path, rc, output, summary, _wall: results.update({path: (rc, output, summary)}),
+    )
+    assert results[done] == (0, "", {"passed": 1})
+    assert results[active][0] == 124
+    assert active.name in results[active][1]
+    assert results[active][2] == {"pooled_timeout": 1, "pooled_unresolved": 1}
+    assert results[pending][0] == 124
+    assert results[pending][2] == {"pooled_unresolved": 1}

@@ -46,6 +46,7 @@ from hermes_cli.kanban_db.deployer_seat import (  # facade surface: callers use 
     DeployerSeatVerdictError, try_decider_handoff, synthetic_route_run_fields,
     _prior_reviewer,
 )
+from hermes_cli.kanban_db.changelog_prompt import maybe_fire_changelog_prompt
 from hermes_cli.kanban_db.live_claims import (  # facade surface: callers use kb.LiveClaimError etc.
     LiveClaimError, _claim_is_live, _prefence_live_claim,
 )
@@ -2599,13 +2600,12 @@ def complete_task(
             run_id=run_id,
         )
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
-    # Success wipes the breaker counter (history stays on the event log).
-    _clear_failure_counter(conn, task_id)
+    _clear_failure_counter(conn, task_id)  # success wipes the breaker counter; history stays on the event log
     recompute_ready(conn)  # separate txn so children see ``done``
+    maybe_fire_changelog_prompt(conn, task_id)  # feature group closed -> one changelog-entry card for the seat
     _cleanup_workspace(conn, task_id)
-    _done_task = get_task(conn, task_id)
-    if fire_lifecycle_hook:
-        _fire_task_hook("kanban_task_completed", _done_task, task_id, run_id, summary=handoff_summary)
+    if fire_lifecycle_hook:  # the row read happens only when an observer runs
+        _fire_task_hook("kanban_task_completed", get_task(conn, task_id), task_id, run_id, summary=handoff_summary)
     return True
 
 

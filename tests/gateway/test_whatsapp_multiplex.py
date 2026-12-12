@@ -47,8 +47,7 @@ async def test_secondary_ports_and_foreign_listener(tmp_path, monkeypatch):
             adapter = WhatsAppAdapter(PlatformConfig())
         adapter._hermes_profile_name = name
         adapter._runtime_status_platform_key = f"{name}:whatsapp"
-        monkeypatch.setattr(adapter, "_preflight", lambda: True)
-        monkeypatch.setattr(adapter, "_ensure_bridge_deps", lambda path: False)
+        monkeypatch.setattr(adapter, "_preflight", lambda: False)
         await adapter.connect()
         adapters.append(adapter)
         if name == "a":
@@ -62,7 +61,6 @@ async def test_secondary_ports_and_foreign_listener(tmp_path, monkeypatch):
         explicit._hermes_profile_name = "b"
         explicit._runtime_status_platform_key = "b:whatsapp"
         monkeypatch.setattr(explicit, "_preflight", lambda: True)
-        monkeypatch.setattr(explicit, "_ensure_bridge_deps", lambda path: True)
         probe = AsyncMock(side_effect=AssertionError("must not probe foreign bridge"))
         monkeypatch.setattr(explicit, "_probe_bridge_health", probe)
         def no_kill(*args):
@@ -218,7 +216,6 @@ async def test_live_old_bridge_does_not_authorize_a_different_port(tmp_path, mon
         adapter = WhatsAppAdapter(PlatformConfig(extra={"bridge_port": foreign_port}))
     adapter._runtime_status_platform_key = "d:whatsapp"
     monkeypatch.setattr(adapter, "_preflight", lambda: True)
-    monkeypatch.setattr(adapter, "_ensure_bridge_deps", lambda path: True)
     adapter._session_path.mkdir(parents=True, exist_ok=True)
     _write_bridge_pidfile(adapter._session_path, os.getpid(), old_port)
     reuse = AsyncMock(side_effect=AssertionError("must not probe or adopt a foreign endpoint"))
@@ -301,6 +298,7 @@ def test_concurrent_bridge_workers_install_once(tmp_path, monkeypatch):
     import plugins.platforms.whatsapp.adapter as module
 
     (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "package-lock.json").write_text("{}")
     first, second = (WhatsAppAdapter(PlatformConfig()) for _ in range(2))
     installing, second_reached = Event(), Event()
     installs = []
@@ -321,6 +319,7 @@ def test_concurrent_bridge_workers_install_once(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(module, "_bridge_token_lock", observe_lock)
+    monkeypatch.setattr("pm.lazy_installs_allowed", lambda: True)
     monkeypatch.setattr("pm.npm_command", lambda: ("npm", {}))
     monkeypatch.setattr(subprocess, "run", install)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -333,15 +332,17 @@ def test_concurrent_bridge_workers_install_once(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure, current", [("open", True), ("open", False), ("acquire", True), ("acquire", False)])
 def test_bridge_lock_failure_never_installs_unlocked(tmp_path, monkeypatch, failure, current):
+    from gateway.platforms.whatsapp_common import record_whatsapp_bridge_dependency_fingerprint
     import plugins.platforms.whatsapp.adapter as module
 
     adapter = WhatsAppAdapter(PlatformConfig())
     package = tmp_path / "package.json"
     package.write_text("{}")
+    (tmp_path / "package-lock.json").write_text("{}")
     modules = tmp_path / "node_modules"
     modules.mkdir()
-    stamp = module._file_content_hash(package) if current else "stale"
-    (modules / ".hermes-pkg-hash").write_text(stamp)
+    if current:
+        assert record_whatsapp_bridge_dependency_fingerprint(tmp_path)
     lock_path = tmp_path / ".hermes-npm-install.lock"
     if failure == "open":
         lock_path.mkdir()  # Cannot open as a file, even though its parent is writable.
@@ -350,6 +351,7 @@ def test_bridge_lock_failure_never_installs_unlocked(tmp_path, monkeypatch, fail
             raise OSError("lock busy")
 
         monkeypatch.setattr(module, "_bridge_token_lock", busy)
+    monkeypatch.setattr("pm.lazy_installs_allowed", lambda: True)
     monkeypatch.setattr("pm.npm_command", lambda: pytest.fail("must not install unlocked"))
 
     ready = adapter._ensure_bridge_deps(tmp_path)

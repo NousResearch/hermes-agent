@@ -570,6 +570,34 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
     assert "Updated 1 skill(s)" in sink.getvalue()
 
 
+def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeypatch):
+    """#163537: a pinned update of a slash-free lock identifier must not go back through
+    short-name search. The source already fetched it for ``skills check``; when the
+    search came back empty, the update printed "No skill named ... found" and skipped."""
+    import hermes_cli.skills_hub as cli_hub
+    import tools.skills_hub as hub
+    import tools.skills_hub_search as search
+
+    class ClawHubSource:
+        def source_id(self):
+            return "clawhub"
+
+    fetched = []
+    monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [ClawHubSource()])
+    monkeypatch.setattr(search, "unified_search", lambda *_a, **_k: pytest.fail("update searched the hub"))
+    monkeypatch.setattr(
+        cli_hub, "_resolve_source_meta_and_bundle",
+        lambda identifier, sources: fetched.append(identifier) or (None, None, None))
+    console, sink = _sink_console()
+
+    do_install("skillopt", console=console, skip_confirm=True, reinstall_existing=True,
+               name_override="skillopt", source_id="clawhub")
+
+    assert fetched == ["skillopt"]
+    assert "No skill named" not in sink.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # Stale index entry messages (#3259)
 # ---------------------------------------------------------------------------

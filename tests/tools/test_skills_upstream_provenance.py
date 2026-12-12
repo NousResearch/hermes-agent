@@ -53,7 +53,7 @@ def test_unprompted_install_still_discloses_upstream_repo(monkeypatch, tmp_path,
     bundle = _upstream_bundle(monkeypatch, SAFE_SKILL_MD)
     monkeypatch.setattr("tools.skills_sync_bundled_ops.bundled_skill_for_install", lambda _ident: None)
     monkeypatch.setattr(hub_cli, "_pinned_sources", lambda *_a: [])
-    monkeypatch.setattr(hub_cli, "_full_identifier", lambda ident, *_a: ident)
+    monkeypatch.setattr(hub_cli, "_full_identifier", lambda ident, *_a, **_k: ident)
     from tools.skills_hub_official import OptionalSkillSource
     monkeypatch.setattr(hub_cli, "_resolve_source_meta_and_bundle",
                         lambda *_a: (None, bundle, OptionalSkillSource()))

@@ -318,8 +318,10 @@ binary** on that snapshot and attaches its browsing engine to it. Launching the
 real binary (instead of a bundled Chromium with mock-keychain switches) is what
 keeps OS-encrypted cookies decryptable — on macOS, Chrome cookies are encrypted
 through the Keychain, and a mock-keychain launch would silently drop every one
-of them, opening signed out. Your live browser profile is **never opened
-directly**: the
+of them, opening signed out. On macOS the binary runs from a copy-on-write clone
+of the app, kept in `~/.hermes/browser-profile/apps/`, so clicking your browser's
+Dock icon still opens your own browser while the agent is browsing. Your live
+browser profile is **never opened directly**: the
 snapshot is a separate directory, so it doesn't fight your running browser for
 the profile lock and it sidesteps Chrome 136+'s block on remote-debugging the
 default profile directory. The auth files (cookies/logins/preferences) are

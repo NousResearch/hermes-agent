@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
@@ -176,6 +177,27 @@ describe('SessionsSettings archive load', () => {
 
     await act(async () => resolveRows([archivedMatrixSession]))
     fireEvent.click(screen.getByRole('button', { name: copy.view }))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SessionsSettings archive load in classic', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('reads the archive only when View archive opens it there too', async () => {
+    $shellChoice.set(false)
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    const view = await screen.findByRole('button', { name: copy.view })
+
+    expect(listEveryArchivedSession).not.toHaveBeenCalled()
+
+    fireEvent.click(view)
 
     expect(await screen.findByText('archived room')).toBeTruthy()
     expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)

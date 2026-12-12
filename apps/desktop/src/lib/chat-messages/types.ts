@@ -27,6 +27,9 @@ export interface TimelinePartMetadata {
   unpairedStoredToolResult?: boolean
   /** Actual completed tool name when the assistant called a wrapper such as tool_call. */
   storedResultToolName?: string
+  /** A clarify result `request.cancel` projected ahead of the tool's own
+   * completion, which still owns the row and replaces it in place. */
+  provisionalResult?: boolean
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
   /** The source row is compaction-archived: shown from display history, but no longer in the

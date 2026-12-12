@@ -63,7 +63,12 @@ import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
 import { bindReceiptUserRows } from './receipt-user-rows'
-import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
+import {
+  currentResponseParts,
+  mergeCurrentResponseText,
+  settlesPersistedRow,
+  stripCurrentResponseText
+} from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
 import { completionErrorText, delegateTaskPayloads, streamFlushFloor } from './utils'
 
@@ -934,7 +939,7 @@ export function useMessageStream({
             return withPersistedIdentity({
               ...settled,
               error: completionError,
-              parts: settled.parts.filter(part => part.type !== 'text')
+              parts: stripCurrentResponseText(settled.parts)
             })
           }
 
@@ -1057,26 +1062,16 @@ export function useMessageStream({
             // interim instead of painting a second bubble for one row
             // (#124128). A frame with no receipt keeps the rules below, so a
             // genuinely distinct reply still appends its own bubble.
-            const finalRowId = persistedTurn?.final_assistant_row_id
-
-            const settlesPersistedRow =
-              existing.interim === true &&
-              existing.rowId === undefined &&
-              typeof finalRowId === 'number' &&
-              Number.isSafeInteger(finalRowId) &&
-              finalRowId > 0
+            const rewrittenFinal = Boolean(responsePreviewed || responseTransformed)
 
             if (
               existing.pending ||
               failureRepeatsErrorCard ||
-              settlesPersistedRow ||
+              settlesPersistedRow(existing, persistedTurn?.final_assistant_row_id, rewrittenFinal) ||
               (!interimBoundaryPending && finalText && existingText === finalText)
             ) {
               nextMessages = settleAt(index)
-            } else if (
-              (interimBoundaryPending && (responsePreviewed || responseTransformed)) ||
-              finalContinuesInterim
-            ) {
+            } else if ((interimBoundaryPending && rewrittenFinal) || finalContinuesInterim) {
               // Settle the interim in place instead of creating a duplicate —
               // the DB has one row, so the live UI must agree. Three distinct
               // settle paths with different boundary requirements:

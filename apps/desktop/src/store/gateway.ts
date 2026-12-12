@@ -25,7 +25,7 @@ import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machi
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
-import { publishActiveConnection, republishPrimaryConnection } from '@/store/gateway-active-connection'
+import { publishActiveConnection, publishRider, republishPrimaryConnection } from '@/store/gateway-active-connection'
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
@@ -476,8 +476,8 @@ function activateSharedPrimary(
   batch(() => {
     activated = applyActive(g.primaryProfile, activationEpoch, normKey(shownProfile))
 
-    if (activated && connection) {
-      publishActiveConnection(connection)
+    if (activated) {
+      publishRider(connection)
     }
   })
 

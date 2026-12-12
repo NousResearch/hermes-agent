@@ -4,9 +4,11 @@ export {
   type I18nConfigClient,
   type I18nConfigStatus,
   type I18nContextValue,
+  type I18nContextWithConfigStatus,
   I18nProvider,
   useI18n,
   useI18nConfigStatus,
+  useI18nWithConfigStatus,
   withConfigDisplayLanguage
 } from './context'
 export {

@@ -103,3 +103,35 @@ describe('returning to the primary after a shared-primary agent was shown', () =
     expect(seen).toEqual(['beta/beta', 'default/default'])
   })
 })
+
+// A remote route probe that fails still rides the primary (#96493) but resolves
+// no descriptor. The window must not keep the previous agent's descriptor
+// published: Electron would record it, and New Window would open that agent.
+describe('riding the shared primary without a resolved descriptor', () => {
+  it('republishes the primary descriptor instead of keeping the last agent', async () => {
+    setPrimaryGatewayConnectionId('remote-1', 'remote')
+    const remote = (profile: string) =>
+      ({
+        ...descriptor(profile),
+        connectionId: 'remote-1',
+        mode: 'remote',
+        sharedPrimary: false,
+        sharedRemote: true
+      }) as HermesConnection
+    const getConnectionFor = vi.fn(async ({ profile }: { profile: string }) => {
+      if (profile === 'gamma') {
+        throw new Error('probe failed')
+      }
+
+      return remote(profile)
+    })
+    ;(window as unknown as { hermesDesktop: { getConnectionFor: unknown } }).hermesDesktop.getConnectionFor =
+      getConnectionFor
+
+    await expect(ensureGatewayForAgent('remote-1', 'beta')).resolves.toBe(true)
+    await expect(ensureGatewayForAgent('remote-1', 'gamma')).resolves.toBe(true)
+
+    expect($connection.get()?.profile).toBe('default')
+    expect($profile.get()).toBe('gamma')
+  })
+})

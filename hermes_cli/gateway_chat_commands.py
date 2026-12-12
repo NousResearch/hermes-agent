@@ -151,7 +151,7 @@ async def _new(view, rest):
 
 
 async def _usage(view, rest):
-    if rest:  # `/usage reset` redeems a credit: the owner decides (and refuses it for local sessions)
+    if rest:  # `/usage reset` redeems a credit: the owner runs it for the local session's own route
         return await forward(view, "usage", rest)
     await forward(view, "usage", "")
     admission = next(reversed(view.completions), None)

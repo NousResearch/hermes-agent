@@ -77,6 +77,10 @@ installation under the writer lock and actively test writability before changing
    `.hermes-upgrade-*/backup/`. `finalize` permanently removes the backups. After that `rollback`
    refuses with “No retained baseline; rollback is unavailable after finalize.”
 
+A migration that cannot repair a staged file or store can abandon that edit and keep its
+separately staged diagnostic backup. The original, including any SQLite recovery sidecars,
+is not replaced by the failed repair.
+
 ### Machine output
 
 `--json` writes one document to stdout except for `run`, which streams one JSON object per line.

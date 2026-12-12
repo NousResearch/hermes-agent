@@ -365,6 +365,8 @@ class View:
             if probe.resolve() != probe:
                 raise ValueError(f'unsafe probe directory: {probe}')
             conn = reader(p, probe)
+            if p in self.overlay.stages:
+                self.overlay.stage_readers.setdefault(p, []).append(conn)
         else:
             installation = self.installation or Installation(self.home.path, (self.home,))
             conn = reader(p, self.probe_dir, installation=installation)
@@ -425,6 +427,11 @@ class View:
         """Stream the visible source into a new staged file, preserving bytes and mode."""
         overlay, target = self._write(dst)
         overlay.copy(self._resolve(src), target, self.home)
+
+    def discard(self, rel: str) -> None:
+        """Drop only this file's stage and its SQLite recovery sidecars."""
+        overlay, p = self._write(rel)
+        overlay.discard(p)
 
     def store(self, rel: str) -> sqlite3.Connection:
         """Open only a staged copy, including all original recovery sidecars."""

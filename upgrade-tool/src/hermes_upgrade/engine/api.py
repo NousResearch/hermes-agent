@@ -169,6 +169,15 @@ class HomeView(Protocol):
         """
         ...
 
+    def discard(self, rel: str) -> None:
+        """Abandon the staged file at rel, following links as writable does.
+
+        Close its staged store connection and unhide its original sidecars. Other
+        staged files (including copied backups) remain. An unstaged file is a no-op;
+        a structurally edited stage cannot be discarded independently.
+        """
+        ...
+
     def store(self, rel: str) -> sqlite3.Connection:
         """A read-write connection to the staged copy of a store (created when missing).
 

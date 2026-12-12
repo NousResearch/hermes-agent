@@ -99,6 +99,8 @@ class Overlay:
         self.txn = txn
         self.withheld: tuple[Path, ...] = ()
         self.ops: list[Operation] = []
+        self.next_slot = 0
+        self.stage_modes: dict[Path, tuple[Home, ModeChange]] = {}
         self.modes: dict[Path, tuple[Home, ModeChange]] = {}
         self.chmod_stages: set[Path] = set()
         # Physical pre-images, including files reached through an earlier overlay MOVE.
@@ -111,6 +113,7 @@ class Overlay:
         self.replacements: dict[Path, Path] = {}
         self.stores: set[Path] = set()
         self.connections: dict[Path, sqlite3.Connection] = {}
+        self.stage_readers: dict[Path, list[sqlite3.Connection]] = {}
 
     def mode(self, p: Path, default: int) -> int:
         return self.modes[p][1]['after'] if p in self.modes else default
@@ -211,7 +214,8 @@ class Overlay:
             base = existing_parent(p.parent) / f'.hermes-upgrade-{self.txn}'
         label = 'root' if home.profile is None else 'profile-' + home.profile
         rel = p.relative_to(home.path) if p.is_relative_to(home.path) else Path(p.name)
-        slot = Path(label) / str(len(self.ops)) / rel
+        slot = Path(label) / str(self.next_slot) / rel
+        self.next_slot += 1
         op = Operation(kind=kind, path=str(p), home=home.id, rel=rel.as_posix(), base=str(base),
                        stage=str(base / 'stage' / slot), backup=str(base / 'backup' / slot), parents=[])
         for slot_name in ('stage', 'backup'):
@@ -219,14 +223,19 @@ class Overlay:
         if dst is not None:
             op['dst'] = str(dst)
         if kind in ('CREATE', 'MOVE'):
-            for parent in (dst or p).parents:
-                if self._exists(parent):
-                    q = self.lookup(parent)
-                    if q is not None and q.exists() and not q.is_dir():
-                        raise NotADirectoryError(parent)
-                    break
-                op['parents'].append(str(parent))
+            op['parents'] = self._parents(dst or p)
         return op
+
+    def _parents(self, p: Path) -> list[str]:
+        missing = []
+        for parent in p.parents:
+            if self._exists(parent):
+                q = self.lookup(parent)
+                if q is not None and q.exists() and not q.is_dir():
+                    raise NotADirectoryError(parent)
+                break
+            missing.append(str(parent))
+        return missing
 
     def stage(self, p: Path, home: Home, *, create: bool, store: bool = False,
               copy_from: Path | None = None, directory_mode: int | None = None) -> Path:
@@ -259,7 +268,8 @@ class Overlay:
             self.preimages[s] = digest, q.stat().st_mode & 0o7777
             self.replacements[q] = s
             if p in self.modes:
-                s.chmod(self.modes.pop(p)[1]['after'])
+                self.stage_modes[s] = self.modes.pop(p)
+                s.chmod(self.stage_modes[s][1]['after'])
                 self.chmod_stages.add(s)
         elif directory_mode is not None:
             s.mkdir(mode=directory_mode)
@@ -326,6 +336,59 @@ class Overlay:
         self.ops.append(self._op('MOVE', a, home, b))
         self.modes = {b / q.relative_to(a) if q.is_relative_to(a) else q: v
                       for q, v in self.modes.items()}
+
+    def discard(self, p: Path) -> None:
+        """Unregister a stage; pre-intent cleanup still owns its reserved slot."""
+        if any(p.is_relative_to(h) for h in self.withheld):
+            raise ReadOnlyViewError(f'path overlaps held home: {p}')
+        s = self.lookup(p)
+        candidates = [op for op in self.ops if op['path'] == str(p) and op['kind'] in ('CREATE', 'REPLACE')]
+        if not candidates:
+            if s in self.stages:
+                raise UpgradeError(f'cannot discard a relocated stage: {p}')
+            return
+        if len(candidates) != 1 or s is None or s != Path(candidates[0]['stage']) or s in self.directories:
+            raise UpgradeError(f'cannot discard a directory or structurally edited stage: {p}')
+        op = candidates[0]
+        sides = self.sidecar_deletes.get(s, [])
+        if not self._independent(op, sides):
+            raise UpgradeError(f'cannot discard a structurally edited stage or reused sidecar: {p}')
+        self.close_store(s)
+        original = self.stages.pop(s)
+        if original is not None and self.replacements.get(original) == s:
+            del self.replacements[original]
+        if pending_mode := self.stage_modes.pop(s, None):
+            self.modes[p] = pending_mode
+        self.preimages.pop(s, None)
+        self.sidecar_deletes.pop(s, None)
+        self.text_copies.pop(s, None)
+        self.stores.discard(s)
+        self.verbatim.discard(s)
+        self.chmod_stages.discard(s)
+        # The discarded CREATE may have supplied an implicit parent to a later operation.
+        previous, self.ops = self.ops, []
+        for current in previous:
+            if current is op or any(current is side for side in sides):
+                continue
+            if current['kind'] in ('CREATE', 'MOVE'):
+                current['parents'] = self._parents(Path(current.get('dst', current['path'])))
+            self.ops.append(current)
+
+    def _independent(self, op: Operation, sides: list[Operation]) -> bool:
+        paths = {Path(o['path']) for o in (op, *sides)}
+        for later in self.ops[self.ops.index(op) + 1:]:
+            if any(later is side for side in sides):
+                continue
+            endpoints = (Path(later['path']), Path(later.get('dst', later['path'])))
+            if any(p.is_relative_to(q) or q.is_relative_to(p) for p in paths for q in endpoints):
+                return False
+        return True
+
+    def close_store(self, stage: Path) -> None:
+        for reader in self.stage_readers.pop(stage, ()):
+            reader.close()
+        if conn := self.connections.pop(stage, None):
+            conn.close()
 
     def store(self, p: Path, home: Home) -> sqlite3.Connection:
         """Let SQLite recover all sidecars on a private copy; tombstone original sidecars together."""

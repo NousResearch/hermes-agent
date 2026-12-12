@@ -234,6 +234,7 @@ class _FakeSandbox:
         self.forward_failures = 0  # connections through the port forward that never reached Chromium
         self.browser_id = "abc"  # a relaunch on the same port gets a new /devtools/browser/<id>
         self.launches = 0
+        self.launch_cmds = []  # the setsid command line of each launch
         self.port_published = True  # False: the launched Chromium never writes DevToolsActivePort
         self.timeouts = set()  # argv[0] of execs ("cat", "kill") whose docker/ssh exec times out
         self.probe_barrier = None  # holds each liveness probe until a rival session probes too
@@ -247,6 +248,7 @@ class _FakeSandbox:
         if "setsid" in cmd:
             self.running = 4242
             self.launches += 1
+            self.launch_cmds.append(cmd)
             return _Completed(0, b"4242 777\n")  # pid, start time
         if argv[0] == "cat" and not self.port_published:
             return _Completed(1)
@@ -304,6 +306,14 @@ def fake_sandbox(monkeypatch, isolated_sessions):
 
 class TestSandboxSharedBrowser:
     """Every session placed in the terminal sandbox shares the one in-sandbox Chromium on the dock's profile."""
+
+    def test_the_sandbox_browser_publishes_its_page_to_computer_use(self, fake_sandbox):
+        """Regression for #147973: the in-sandbox Chromium always opens a window on the sandbox's screen, so it
+        starts with --force-renderer-accessibility like the dock's Browser; without it Chromium publishes no
+        page over AT-SPI until its window has been active, and the agent drives it in the background."""
+        from browser.session_sandbox import create_sandbox_session
+        create_sandbox_session("task-A")
+        assert fake_sandbox.launch_cmds and "--force-renderer-accessibility" in fake_sandbox.launch_cmds[0]
 
     def test_the_sandbox_browser_is_stopped_only_after_its_last_session_tears_down(self, fake_sandbox,
                                                                                  isolated_sessions):

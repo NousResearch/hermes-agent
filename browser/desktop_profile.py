@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from bots.desktop import runtime
+from browser import session_cloud
 
 DISK_CACHE_BYTES = 256 * 1024 * 1024
 
@@ -84,6 +85,19 @@ def dock_launch() -> Optional[tuple[str, str]]:
 # grows for months toward a hosted instance's 6 GB).
 SHARED_PROFILE_ARGS = ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}")
 
+# Flags for every Chromium that opens a window on the Bot Desktop. computer_use reads a page's elements over
+# AT-SPI, and without --force-renderer-accessibility Chromium publishes them only once its window has been the
+# active one: a browser the agent drives in the background lists its toolbar and no page (#147973). The
+# launcher's org.a11y.Status switch is the other half, and it must be on before Chromium starts.
+SCREEN_ARGS = ("--force-renderer-accessibility",)
+
+
+def screen_args() -> tuple[str, ...]:
+    """``SCREEN_ARGS`` for a Chromium this host launches now, else ``()``. It opens a window on this profile's
+    Bot Desktop exactly when ``browser.headed`` is on and the screen is published (``desktop_env`` hands the
+    browser that DISPLAY); a headless browser has no window to read and would pay for the tree for nothing."""
+    return SCREEN_ARGS if session_cloud.is_headed_mode() and runtime.host_published_env().get("DISPLAY") else ()
+
 
 def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
     """Command the dock's Browser icon runs. ``--remote-debugging-port=0`` makes a human-started
@@ -92,7 +106,7 @@ def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = 
     is the launcher's (root, Docker, AppArmor userns): the human's Browser is the bot's browser."""
     from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
     return [exe, f"--user-data-dir={user_data_dir}", "--remote-debugging-port=0", "--no-first-run",
-            "--no-default-browser-check", *SHARED_PROFILE_ARGS,
+            "--no-default-browser-check", *SHARED_PROFILE_ARGS, *SCREEN_ARGS,
             *(CHROMIUM_SANDBOX_BYPASS_ARGS if (needs_chromium_sandbox_bypass() if sandbox_bypass is None
                                               else sandbox_bypass) else ())]
 

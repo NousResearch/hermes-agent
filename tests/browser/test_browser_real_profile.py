@@ -316,6 +316,31 @@ class TestRealProfileCdpLaunch:
         running = launcher.get_browser(rp.real_profile_key())
         assert running is not None and running.owned and not running.ephemeral
 
+    @pytest.mark.parametrize(("headed", "screen", "flagged"), [(True, ":37", True), (True, None, False),
+                                                                (False, ":37", False)])
+    def test_a_real_profile_window_on_the_bot_desktop_publishes_its_page(self, tmp_path, monkeypatch, headed,
+                                                                          screen, flagged):
+        """Regression for #147973: a headed real-profile browser opens on the Bot Desktop while that screen is
+        published, so like the screen's other browsers it starts with --force-renderer-accessibility (Chromium
+        otherwise publishes no page over AT-SPI until its window has been active). A headless one, or one on
+        the user's own seat, is left as it was."""
+        from bots.desktop import runtime
+        launches: list = []
+        monkeypatch.setattr(bs, "ensure_screen_for_headed_chromium", lambda: None)
+        monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": screen} if screen else {})
+        monkeypatch.setattr(launcher, "launch_chromium", lambda key, **kw: launches.append(kw) or (
+            SimpleNamespace(cdp_url="ws://127.0.0.1:41000/devtools/browser/x", http_url="http://127.0.0.1:41000",
+                            user_data_dir=str(tmp_path)), None))
+        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+             patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \
+             patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+             patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(tmp_path)), \
+             patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/chrome"), \
+             patch.object(bs_cloud, "is_headed_mode", return_value=headed):
+            assert rp.real_profile_cdp() == ("ws://127.0.0.1:41000/devtools/browser/x", None)
+        assert ("--force-renderer-accessibility" in launches[0]["extra_args"]) is flagged
+        assert set(rp._REAL_PROFILE_EXTRA_FLAGS) <= set(launches[0]["extra_args"])
+
     @pytest.mark.parametrize(("survivors", "purged"), [(0, True), (20, False)])
     def test_a_copy_whose_cookies_chrome_deleted_reports_signed_out(self, tmp_path, monkeypatch,
                                                                     survivors, purged):

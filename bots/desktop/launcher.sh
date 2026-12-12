@@ -28,7 +28,11 @@ export XDG_CONFIG_HOME="$HERMES_BD_CONFIG_HOME"
 export XDG_CACHE_HOME="${HERMES_BD_CACHE_HOME:-$HERMES_BD_CONFIG_HOME/.cache}"
 export XDG_DATA_HOME="${HERMES_BD_DATA_HOME:-$HERMES_BD_CONFIG_HOME/.local-share}"
 export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE
-export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=none
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
+# NO_AT_BRIDGE=1 / GTK_A11Y=none are GTK 3's and GTK 4's accessibility off switches. Every app on the screen
+# inherits them, and computer_use reads each app's elements over AT-SPI, so with them set a capture lists
+# bare windows (#147973). The session below sets them only on a host without an AT-SPI bus.
+unset NO_AT_BRIDGE GTK_A11Y
 export LANG="${LANG:-C.UTF-8}"
 # Inheriting a login session's bus/session manager yields "Another session manager is already
 # running" / "Unable to contact settings server".
@@ -338,6 +342,22 @@ dbus-run-session -- bash -c '
   printf "DISPLAY=%s\nXAUTHORITY=%s\nDBUS_SESSION_BUS_ADDRESS=%s\nXDG_CONFIG_HOME=%s\nXDG_CACHE_HOME=%s\nXDG_DATA_HOME=%s\n" \
     "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" \
     > "$HERMES_BD_ENV_FILE.tmp" && mv -f "$HERMES_BD_ENV_FILE.tmp" "$HERMES_BD_ENV_FILE"
+  # AT-SPI accessibility bus (at-spi2-core): computer_use reads app element trees from it. Ask the session
+  # bus for it before the first Xfce component starts, so every app finds it, then switch it on
+  # (org.a11y.Status.IsEnabled). Chromium, and so every Electron app, reads that switch once, at startup: one
+  # started while it is off publishes only its window frame for the rest of its life, even after cua-driver
+  # turns the switch on at its first call. GTK and Qt apps publish their trees either way. D-Bus
+  # activation finds the bus launcher wherever the distro installs it, and the bus starts its registry the
+  # same way, so no systemd is involved (a container has none).
+  if command -v dbus-send >/dev/null 2>&1 && dbus-send --session --print-reply --reply-timeout=5000 \
+      --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress >/dev/null 2>&1; then
+    dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set \
+      string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null 2>&1 || true
+  else
+    # No bus on this host (at-spi2-core missing): the bridge has nothing to talk to, and every GTK app would
+    # log "AT-SPI: Error retrieving accessibility bus address". Turn it off, as before this bus was started.
+    export NO_AT_BRIDGE=1 GTK_A11Y=none
+  fi
   xfsettingsd --sm-client-disable --daemon 2>/dev/null || true
   xfwm4 --compositor=off --sm-client-disable &
   for _ in $(seq 1 50); do xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; done

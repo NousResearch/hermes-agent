@@ -54,6 +54,25 @@ def test_the_image_bakes_the_same_apt_packages_the_runtime_would_install() -> No
     assert baked - required <= {"chromium"}, f"unexpected extra packages: {sorted(baked - required)}"
 
 
+# Which package in each distro list ships the AT-SPI bus, and which ships the dbus-send the launcher uses to
+# start it and switch it on.
+ACCESSIBILITY_PACKAGES = {
+    "apt": {"bus": "at-spi2-core", "dbus-send": "dbus-x11"},  # dbus-x11 depends on dbus-bin, which ships it
+    "dnf": {"bus": "at-spi2-core", "dbus-send": "dbus-tools"},
+    "pacman": {"bus": "at-spi2-core", "dbus-send": "dbus"},
+}
+
+
+@pytest.mark.parametrize("pm", sorted(runtime.PACKAGES))
+def test_every_distro_list_installs_the_accessibility_bus(pm):
+    """Regression for #137284: without the AT-SPI bus the screen starts and captures work, but every app's
+    element tree is empty, so computer_use can only click by pixel. Nothing reports the gap, so the install
+    line itself has to carry the bus, and the dbus-send the launcher starts it with."""
+    assert set(ACCESSIBILITY_PACKAGES[pm].values()) <= set(runtime.PACKAGES[pm])
+    # Degraded, never refused: a host without the bus still gets a working screen.
+    assert not {"dbus-send", "at-spi-bus-launcher"} & set(runtime.REQUIRED_BINARIES)
+
+
 def test_no_running_screen_returns_none_without_grabbing(monkeypatch):
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":99"})
     monkeypatch.setattr(runtime, "_launcher_pid", lambda: None)

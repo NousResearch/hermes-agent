@@ -115,7 +115,7 @@ def _link(local_bin: Path, name: str, target: Path) -> Path:
     return local_bin / name
 
 
-def _inspect_linux(tmp_path: Path, home: Path, monkeypatch):
+def _inspect(tmp_path: Path, home: Path, monkeypatch, platform="linux"):
     import hermes_cli.bundle_migration.inspect as inspect_mod
     import hermes_cli.bundle_migration.launchers as launchers_mod
     from hermes_cli.bundle_migration.inspect import inspect_source_install
@@ -126,7 +126,7 @@ def _inspect_linux(tmp_path: Path, home: Path, monkeypatch):
     )
     bundle = tmp_path / "Applications" / "Hermes Agent.app" / "Contents" / "Resources" / "agent-payload" / "hermes-agent"
     bundle = bundle if bundle.is_dir() else _fake_bundle_root(tmp_path)
-    return inspect_source_install(home, running_bundle_root=bundle, platform="linux").to_dict()
+    return inspect_source_install(home, running_bundle_root=bundle, platform=platform).to_dict()
 
 
 @pytest.mark.parametrize("case", ["active_unrelated_root_missing_venv", "missing_unrelated_root", "retained_checkout"])
@@ -142,22 +142,23 @@ def test_unmanaged_or_retained_targets_are_never_repaired(case, env, monkeypatch
         root.mkdir()  # the managed checkout was kept, so its launcher is not ours to remove
     shim = _link(fake_home / ".local" / "bin", "hermes", root / "venv" / "bin" / "hermes")
 
-    report = _inspect_linux(tmp_path, home, monkeypatch)
+    report = _inspect(tmp_path, home, monkeypatch)
     assert str(shim) in report["dangling_shims"] and report["repairable_shims"] == []
     result = _repair(home, "linux")
     assert result.ok is True and result.status == "nothing_to_migrate"
     assert shim.is_symlink() and os.readlink(shim) == str(root / "venv" / "bin" / "hermes")
 
 
-def test_managed_missing_target_is_reported_repairable_and_removed(env, monkeypatch):
+@pytest.mark.parametrize("venv", ["venv", ".venv"])
+def test_managed_missing_target_is_reported_repairable_and_removed(env, monkeypatch, venv):
     tmp_path, fake_home, home = env
-    shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
-    report = _inspect_linux(tmp_path, home, monkeypatch)
+    shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / venv / "bin" / "hermes")
+    report = _inspect(tmp_path, home, monkeypatch)
     assert report["repairable_shims"] == [str(shim)] and str(shim) in report["dangling_shims"]
     command = _payload_command(tmp_path)
     result = _repair_posix(home, command.parent)
     assert result.ok is True and result.removed_shims == (str(shim),) and os.readlink(shim) == str(command)
-    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == []
+    assert _inspect(tmp_path, home, monkeypatch)["repairable_shims"] == []
 
 
 def test_ownership_requires_own_user_folder(env, tmp_path):
@@ -203,15 +204,18 @@ def test_unavailable_secondary_cli_does_not_block_main_cli(env):
 
 
 def test_renamed_exe_never_overwrites_an_earlier_backup(env, monkeypatch):
-    import hermes_cli.bundle_migration.shim_repair as repair_mod
+    from zipfile import ZipFile
+
+    from hermes_cli._launchers import _launcher_script
 
     _, _, home = env
     exe = home / "bin" / "hermes.exe"
     exe.parent.mkdir()
-    exe.write_bytes(b"stale")
+    with ZipFile(exe, "w") as archive:
+        archive.writestr("__main__.py", _launcher_script("hermes", home / "hermes-agent", None))
+    stale = exe.read_bytes()
     earlier = exe.with_name(f"hermes.exe.migrated.{os.getpid()}")
     earlier.write_bytes(b"earlier")
-    monkeypatch.setattr(repair_mod, "is_repairable_managed_shim", lambda s, _h, _p: s == exe and s.exists())
     real_unlink = Path.unlink
     monkeypatch.setattr(
         Path, "unlink", lambda path, *a, **kw: (_ for _ in ()).throw(PermissionError("in use")) if path == exe else real_unlink(path, *a, **kw)
@@ -219,7 +223,7 @@ def test_renamed_exe_never_overwrites_an_earlier_backup(env, monkeypatch):
     result = _repair(home, "win32")
     assert result.ok is True and not exe.exists()
     assert earlier.read_bytes() == b"earlier"
-    assert exe.with_name(f"hermes.exe.migrated.{os.getpid()}.1").read_bytes() == b"stale"
+    assert exe.with_name(f"hermes.exe.migrated.{os.getpid()}.1").read_bytes() == stale
 
 
 def test_unproven_bundled_cli_fails_closed_and_keeps_launcher(env):
@@ -335,6 +339,68 @@ def _repair_posix(home: Path, payload_bin: Path, fn=_available):
     )
 
 
+@pytest.mark.parametrize("suffix", [".ps1", ".cmd", ""], ids=["powershell", "cmd", "posix"])
+def test_custom_wrapper_mentioning_managed_command_survives_inspection_and_repair(env, monkeypatch, suffix):
+    tmp_path, fake_home, home = env
+    platform = "win32" if suffix else "linux"
+    shim = (home / "bin" if suffix else fake_home / ".local" / "bin") / f"hermes{suffix}"
+    shim.parent.mkdir(parents=True)
+    managed = home / "hermes-agent"
+    other = tmp_path / "other-checkout" / "bin" / "hermes.exe"
+    if suffix == ".ps1":
+        stale = f'& "{managed}/.hermes/bin/hermes.exe" @args\n'
+        custom = f'# & "{managed}/venv/Scripts/hermes.exe" @args\n& "{other}" @args\n'
+    elif suffix == ".cmd":
+        stale = f'@echo off\n"{managed}/venv/Scripts/hermes.exe" %*\n'
+        custom = f'@echo off\nrem "{managed}/venv/Scripts/hermes.exe" %*\n"{other}" %*\n'
+    else:
+        stale = f'#!/bin/sh\nexec "{managed}/.hermes/bin/hermes" "$@"\n'
+        custom = f'#!/bin/sh\nprintf "%s" "{managed}/.hermes/bin/hermes"\nexec /bin/echo custom "$@"\n'
+    payload_bin = _payload_command(tmp_path).parent
+
+    def change_wrapper(_platform, path):
+        # The launcher changed between the locked scan and the final ownership check.
+        path.write_bytes(custom.encode())
+
+    shim.write_bytes(custom.encode())
+    shim.chmod(0o755)
+    assert _inspect(tmp_path, home, monkeypatch, platform)["repairable_shims"] == []
+    result = _repair(home, platform) if suffix else _repair_posix(home, payload_bin)
+    assert result.status == "nothing_to_migrate" and shim.read_bytes() == custom.encode()
+
+    shim.write_bytes(stale.encode())
+    assert _inspect(tmp_path, home, monkeypatch, platform)["repairable_shims"] == [str(shim)]
+    if suffix:
+        _repair(home, platform, change_wrapper)
+    else:
+        _repair_posix(home, payload_bin, change_wrapper)
+    assert shim.is_file() and not shim.is_symlink() and shim.read_bytes() == custom.encode()
+
+
+def test_windows_forwarder_and_minted_cmd_are_repaired(env, monkeypatch):
+    from hermes_cli import _launchers
+
+    tmp_path, _, home = env
+    managed = home / "hermes-agent"
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setattr(_launchers, "_is_windows", lambda: True)
+    monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
+    monkeypatch.setattr(_launchers, "_store_script_maker", lambda _py: None)
+    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, tmp_path / "Python Tools" / "python.exe", None)
+    assert cmd is not None and cmd == bin_dir / "hermes.cmd"
+    ps1 = bin_dir / "hermes.ps1"
+    ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+    # Discovery can decode the embedded checkout even in a commented-out .cmd.
+    original = cmd.read_bytes()
+    cmd.write_bytes(original.replace(b'"', b'rem "', 1) + b'"C:\\other\\hermes.exe" %*\r\n')
+    assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
+    cmd.write_bytes(original)
+    assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(cmd), str(ps1)]
+    assert _repair(home, "win32").removed_shims == (str(cmd), str(ps1))
+    assert not cmd.exists() and not ps1.exists()
+
+
 def test_commented_managed_path_in_working_custom_wrapper_is_never_repaired(env, monkeypatch):
     from hermes_cli.bundle_migration.launchers import is_repairable_managed_shim
 
@@ -350,21 +416,27 @@ def test_commented_managed_path_in_working_custom_wrapper_is_never_repaired(env,
     payload_bin = _payload_command(tmp_path).parent
 
     assert is_repairable_managed_shim(shim, home, "linux") is False
-    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == []
+    assert _inspect(tmp_path, home, monkeypatch)["repairable_shims"] == []
     result = _repair_posix(home, payload_bin)
     assert result.ok is True and result.status == "nothing_to_migrate"
     assert shim.read_bytes() == body.encode() and not shim.is_symlink()
 
 
-def test_real_managed_wrapper_is_replaced_by_bundled_command(env, monkeypatch):
+@pytest.mark.parametrize("entry", [".hermes/bin/hermes", "venv/bin/hermes", "venv/bin/python"])
+def test_real_managed_wrapper_is_replaced_by_bundled_command(env, monkeypatch, entry):
     tmp_path, fake_home, home = env
     shim = fake_home / ".local" / "bin" / "hermes"
     shim.parent.mkdir(parents=True)
-    shim.write_text(f'#!/bin/sh\nexec {home}/hermes-agent/.hermes/bin/hermes "$@"\n', encoding="utf-8")
+    managed = home / "hermes-agent"
+    command_line = f"{managed}/{entry}"
+    if entry == "venv/bin/python":
+        command_line = f'"{managed}/{entry}" "{managed}/hermes"'
+    prefix = "unset PYTHONPATH\nunset PYTHONHOME\n" if entry.startswith("venv/") else ""
+    shim.write_text(f'#!/bin/sh\n{prefix}exec {command_line} "$@"\n', encoding="utf-8")
     shim.chmod(0o755)
     command = _payload_command(tmp_path)
 
-    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == [str(shim)]
+    assert _inspect(tmp_path, home, monkeypatch)["repairable_shims"] == [str(shim)]
     result = _repair_posix(home, command.parent)
     assert result.ok is True and result.status == "cleaned_dangling_shims"
     assert shim.is_symlink() and os.readlink(shim) == str(command) and os.access(shim, os.X_OK)

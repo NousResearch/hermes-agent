@@ -75,6 +75,7 @@ class BuildPrint:
     config: str
     env: Optional[str] = None
     ready: Optional[bool] = None
+    plugin: str = ""  # owner + revision alone, for explicit configs that do not track file edits
 
     def differs(self, other: BuildPrint) -> bool:
         return self.config != other.config or (
@@ -158,14 +159,15 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
     config = _digest([settings, registered, owner, revision])
+    plugin = _digest([owner, revision]) if revision else ""
     if home is None:
-        return BuildPrint(config)
+        return BuildPrint(config, plugin=plugin)
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
     owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
-    return BuildPrint(config, _digest(owned), _requirements_met(entry))
+    return BuildPrint(config, _digest(owned), _requirements_met(entry), plugin)
 
 
 @dataclass(frozen=True)
@@ -486,12 +488,12 @@ class GatewayPlatformReconcileMixin:
             return await self._reconcile_primary_locked(primary, signature, reason)
 
     async def _reconcile_primary_locked(self, primary: str, signature, reason: str) -> dict:
-        if not self._primary_config_is_file_backed():
-            self._primary_platform_signature = signature
-            return self._recorded(_receipt(primary, [], [], [], self._primary_platform_states(),
-                                           dict(getattr(self, "_primary_blocked_platforms", None) or {}), []))
         try:
-            plan, installed, own_write = await self._apply_primary_platform_plan(reason)
+            if self._primary_config_is_file_backed():
+                plan, installed, own_write = await self._apply_primary_platform_plan(reason)
+            else:
+                plan = await self._refresh_explicit_plugins(reason)
+                installed, own_write = [], None
         except PlatformConfigUnreadable as exc:
             # Not acknowledged: the edit that makes it readable again is applied as usual.
             self._note_unreadable_platform_config(primary, signature, exc)
@@ -712,6 +714,29 @@ class GatewayPlatformReconcileMixin:
                     os.environ[key] = value
             self._primary_dotenv = previous
         return _undo
+
+    async def _refresh_explicit_plugins(self, reason: str) -> PlatformPlan:
+        """Only plugin code is reloadable for --config and caller-supplied settings.
+        Never apply home config or dotenv edits, or adopt unmanaged adapters."""
+        config = getattr(self, "config", None)
+        if config is None or reason not in ("plugin-reloaded", "reload-plugins"):
+            return PlatformPlan((), (), ())
+        items = []
+        built = getattr(self, "_primary_build_prints", None) or {}
+        for platform, previous in list(built.items()):
+            settings = config.platforms.get(platform)
+            if not previous.plugin or settings is None:
+                continue
+            current = await asyncio.to_thread(self._primary_build_print, platform, settings)
+            if current.plugin and previous.plugin != current.plugin:
+                items.append((platform, settings, current))
+        plan = PlatformPlan((), tuple(p for p, _, _ in items), ())
+        if plan:
+            self._primary_platform_plan = plan
+            for platform in plan.restart:
+                await self._retire_primary_platform(platform)
+            await self._hot_start_primary_platforms(items)
+        return plan
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
         """``(plan applied, plugins installed first, config signature after their install marker or None)``."""

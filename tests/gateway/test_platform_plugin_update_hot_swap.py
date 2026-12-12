@@ -103,14 +103,14 @@ def _print(home: Path):
     return platform_build_print(platform, load_gateway_config().platforms[platform], home)
 
 
-async def _boot(home: Path):
+async def _boot(home: Path, config=None):
     """Boot's real prepare/connect path for the launch profile, with the plugin re-wire subscription."""
     from gateway.config import load_gateway_config
     from gateway.run import GatewayRunner
     from gateway.run_platform_reconcile import _credential_print
     from hermes_cli.plugins import get_plugin_manager
 
-    runner = GatewayRunner(load_gateway_config())
+    runner = GatewayRunner(config or load_gateway_config())
     aborted, _count, _skipped, pending = await runner._start_prefilter_platforms()
     assert not aborted
     raw = await runner._start_connect_pending(pending)
@@ -155,6 +155,42 @@ def test_an_updated_platform_plugin_gets_its_adapter_rebuilt_from_the_new_code(h
 
     runner = asyncio.run(scenario())
     assert runner._primary_build_prints[platform] == _print(home).built()
+
+
+def test_explicit_config_rebuilds_only_the_updated_plugin_without_reading_home_settings(home, monkeypatch):
+    import os
+    from gateway import run_plugin_rewire
+    from gateway.config import GatewayConfig, PlatformConfig
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import discover_plugins
+
+    monkeypatch.setattr(run_plugin_rewire, "_reconcile_plugin_mcp_servers", lambda *_a: None)
+    monkeypatch.setenv("PUSHCHAT_SETTING", "launch")
+    (home / "plugins/bystander/__init__.py").write_text(
+        textwrap.dedent(_PLATFORM_PLUGIN.format(code="stable")).replace("pushchat", "otherchat"), encoding="utf-8")
+    discover_plugins(force=True)
+    platform, other = Platform(_NAME), Platform("otherchat")
+    settings = PlatformConfig(enabled=True, extra={"source": "explicit"})
+    config = GatewayConfig(multiplex_profiles=False, platforms={platform: settings, other: PlatformConfig(enabled=True)})
+
+    async def scenario():
+        runner = await _boot(home, config)
+        old, steady = runner.adapters[platform], runner.adapters[other]
+        (home / "config.yaml").write_text("plugins:\n  enabled: [pushchat-connector, bystander]\nplatforms: {}\n",
+                                          encoding="utf-8")
+        (home / ".env").write_text("PUSHCHAT_SETTING=edited\n", encoding="utf-8")
+        _write_platform_plugin(home, "v2")
+        answer = await _reload(runner)
+        assert answer["platforms_restarted"] == [_NAME], answer
+        assert not old.is_connected and runner.adapters[platform].code == "v2"
+        assert runner.adapters[platform].config is settings and settings.extra["source"] == "explicit"
+        assert runner.adapters[other] is steady and steady.is_connected
+        assert os.environ["PUSHCHAT_SETTING"] == "launch"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        platform_registry.unregister("otherchat")
 
 
 def test_updating_another_plugin_leaves_the_platform_adapter_running(home, monkeypatch):

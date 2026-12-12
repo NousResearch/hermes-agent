@@ -38,9 +38,9 @@ def source_digest(root: Any) -> str:
         return digest.hexdigest()[:16]
     for dirpath, dirnames, filenames in os.walk(base):  # followlinks=False: linked directories are not entered
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
-        for filename in sorted(filenames):
-            if not filename.endswith(".py") and filename not in _MANIFESTS:
-                continue
+        links = [name for name in dirnames if Path(dirpath, name).is_symlink()]
+        sources = sorted(name for name in filenames if name.endswith(".py") or name in _MANIFESTS)
+        for filename in (*links, *sources):
             path = Path(dirpath, filename)
             try:
                 status = path.lstat()

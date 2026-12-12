@@ -26,6 +26,27 @@ const COUNT_METRICS = new Set([
 
 const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_frames_33'])
 
+// The regression rule. A metric regresses only when the head median clears BOTH a relative
+// threshold and an absolute floor; improvements mirror it. Floors are sized from an A/A run
+// (one commit against itself, 3 interleaved runs per side, blacksmith-4vcpu under xvfb: run
+// 48960993819): each is at least the widest single-run swing seen there, so one noisy
+// instance cannot trip a metric even before the median absorbs it.
+//   counts (render-churn): > +15% and > +5. Deterministic to within 11 per run in the A/A
+//     (`commits`), so they keep this tight rule, not the timing floors.
+//   event counts (slow frames, slow keystrokes, long tasks): > 1.5x and > +30 (A/A swing: 30).
+//   timings: > +30% and > the floor below (A/A single-run swing in brackets).
+const TIMING_FLOORS_MS = {
+  frame_p95_ms: 12, // [10.5]; #165125 was +26.6
+  frame_p99_ms: 13, // [12.4]
+  intermut_p95_ms: 20, // [19.9]
+  keystroke_p50_ms: 7, // [0.8]
+  keystroke_p95_ms: 7, // [6.9]
+  keystroke_p99_ms: 7 // [1.7]
+}
+// Unlisted timings: 12 ms below a 100 ms baseline [11.0 transcript_longtask_max_ms],
+// 45 ms from 100 ms up [41.5 reveal_max_ms, 31 transcript_longtask_ms].
+const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100 ? 45 : 12)
+
 function classifyMetricDelta(metric, base, head) {
   const delta = Math.round((head - base) * 10) / 10
   const deltaPct = base > 0 ? Math.round(((head - base) / base) * 1000) / 10 : null
@@ -38,14 +59,13 @@ function classifyMetricDelta(metric, base, head) {
   }
 
   if (EVENT_SPIKE_METRICS.has(metric)) {
-    const regressed = head - base >= 5 && head > base * 1.5
-    const improved = base - head >= 5 && head < base * 0.67
+    const regressed = head - base > 30 && head > base * 1.5
+    const improved = base - head > 30 && head < base * 0.67
 
     return { delta, deltaPct, status: regressed ? 'REGRESSED' : improved ? 'improved' : 'ok' }
   }
 
-  // Timing metrics (*_ms): tolerate small VM noise while catching real jumps.
-  const absFloor = base >= 100 ? 25 : 4
+  const absFloor = timingFloorMs(metric, base)
   const regressed = head > base * 1.3 && head - base > absFloor
   const improved = base > 0 && head < base * 0.75 && base - head > absFloor
 

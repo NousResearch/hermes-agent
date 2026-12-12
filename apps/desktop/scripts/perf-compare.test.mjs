@@ -66,6 +66,48 @@ describe('desktop perf same-VM comparator', () => {
     expect(md).toContain('No Regressions')
   })
 
+  // Per-run numbers from the A/A calibration run (48960993819): one commit against itself,
+  // head run 3 an outlier instance. Nothing here is a regression.
+  const aaRuns = {
+    base: [
+      { frame_p95_ms: 24.5, intermut_p95_ms: 49, slow_frames_33: 1, mf95: 23, mslow: 0, reveal: 165.1 },
+      { frame_p95_ms: 30.5, intermut_p95_ms: 41, slow_frames_33: 1, mf95: 23, mslow: 0, reveal: 159.7 },
+      { frame_p95_ms: 23.7, intermut_p95_ms: 42.1, slow_frames_33: 0, mf95: 23, mslow: 1, reveal: 155 }
+    ],
+    head: [
+      { frame_p95_ms: 24.7, intermut_p95_ms: 48.6, slow_frames_33: 0, mf95: 23, mslow: 1, reveal: 165.1 },
+      { frame_p95_ms: 24.6, intermut_p95_ms: 36.5, slow_frames_33: 1, mf95: 22.9, mslow: 0, reveal: 163.6 },
+      { frame_p95_ms: 28.9, intermut_p95_ms: 56.4, slow_frames_33: 15, mf95: 33.4, mslow: 30, reveal: 196.5 }
+    ]
+  }
+
+  const toReport = ({ frame_p95_ms, intermut_p95_ms, slow_frames_33, mf95, mslow, reveal }) => ({
+    results: [
+      { metrics: { frame_p95_ms, intermut_p95_ms, slow_frames_33 }, name: 'stream' },
+      { metrics: { frame_p95_ms: mf95, reveal_max_ms: reveal, slow_frames_33: mslow }, name: 'multitab' }
+    ]
+  })
+
+  it('keeps an A/A run clean, per run and as medians', () => {
+    const medians = compareRuns(mergeReports(aaRuns.base.map(toReport)), mergeReports(aaRuns.head.map(toReport)))
+    expect(medians.regressed).toBe(false)
+
+    // Even the outlier instance alone against the calmest base run stays under every floor.
+    const worst = compareRuns(toReport(aaRuns.base[0]), toReport(aaRuns.head[2]))
+    expect(worst.scenarios.flatMap(s => s.rows).filter(r => r.status === 'REGRESSED')).toEqual([])
+  })
+
+  it('still trips on a real regression past the A/A floors', () => {
+    const slower = aaRuns.head.map(run => ({ ...run, intermut_p95_ms: run.intermut_p95_ms + 25, mf95: run.mf95 + 14 }))
+    const comparison = compareRuns(mergeReports(aaRuns.base.map(toReport)), mergeReports(slower.map(toReport)))
+    const status = (scenario, metric) =>
+      comparison.scenarios.find(s => s.name === scenario).rows.find(r => r.metric === metric).status
+
+    expect(status('stream', 'intermut_p95_ms')).toBe('REGRESSED') // 42.1 -> 73.6
+    expect(status('multitab', 'frame_p95_ms')).toBe('REGRESSED') // 23 -> 37
+    expect(status('stream', 'frame_p95_ms')).toBe('ok')
+  })
+
   it('flags deterministic render-churn regressions tightly', () => {
     const base = {
       results: [

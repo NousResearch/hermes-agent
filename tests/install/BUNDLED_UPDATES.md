@@ -30,6 +30,15 @@ On Windows, `windows-bundled-helpers.mjs pin` admits the manifest without downlo
 
 The native drivers run only on disposable GitHub Actions hosts. They verify old installation identity/provenance, click the actual in-app Update control, and observe native package replacement plus automatic relaunch. The driver must not launch the new app or manually start the relaunch waiter as the pass signal. New process identity, payload provenance, version/commit, backend health, and preserved user/plugin state must all agree. Recordings and logs use the existing per-leg artifact/report conventions.
 
+### Windows: an OLD without the gateway drain
+
+The background gateway the app starts (`gateway ensure`) outlives the app and runs from inside the package, so Windows refuses the swap with `0x80073D02` while it runs. Since #168133 the app pauses that gateway before it quits for an update, and the relaunch waiter waits for it. The swap is performed by OLD's code, so a release without that drain (v1.0.0 to v1.0.2) cannot be fixed by NEW. Right before pressing Update now, the Windows leg reads OLD's installed tree (`windows-old-gateway-stop.ps1`):
+
+- If OLD has `hermes_cli/windows_package_update_gateways.py`, its gateway keeps running, so the leg exercises the real drain.
+- Otherwise the leg does what those users are told to do: it runs `hermes gateway stop` with OLD's own packaged CLI, then continues the normal update and data checks. A non-zero exit fails the leg.
+
+The job log has a `::notice title=OLD gateway stopped before the update::` line when the stop runs, and `proof/old-gateway.json` records `hasDrain`, `stopped` and the exit code. Once the published stable release has the drain, the stop no longer runs.
+
 ## When an arm fails
 
 Both drivers record the OLD app's own stdout and stderr (`old-app-output.log` on macOS, `proof/app-output.log` on Windows). When the macOS update phase fails, `update-evidence/` in its artifact holds what separates OLD crashing on quit, NEW crashing at launch and a swap that never ran: ShipIt's logs and a listing of its cache (from the sandbox and the runner's real home), crash reports written since the phase began, the installed bundle's version, stamp, signature and Gatekeeper verdict, the app's Hermes logs, matching processes and the unified log for ShipIt, the app and ReportCrash. The job log prints a summary of the same.

@@ -198,6 +198,9 @@ try {
     # NEW is published only now, after OLD's chat (see above).
     Wait-Download $newDownload $m.new 30
     Descriptor $m.new @('--bundle', 'new.msixbundle')
+    # Right before Update now: an OLD without the package-update drain gets its gateway stopped
+    # by hand, as its users are told to (windows-old-gateway-stop.ps1 says why).
+    & (Join-Path $Assets 'windows-old-gateway-stop.ps1') -OldInstallLocation $oldInstallLocation -Stamp $old.stamp -ProofDir $Proof
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json

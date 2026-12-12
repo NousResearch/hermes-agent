@@ -732,11 +732,21 @@ that no longer fits, manual `/compress`, focus compaction, provider-overflow rec
 compactions where a memory provider contributes summary context (the first such compaction also stops
 further passes for that agent, since each would be thrown away). A running pass overtaken by compaction or a session
 boundary (including a rebind to another session id on `/resume` or `/branch`) is cancelled: it
-cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown. State is per compressor and in memory only, so a gateway agent
-eviction or process restart simply means the next compaction runs inline; releasing the agent (cache
-eviction, a rewind, `close()`) also cancels a running pass. A held summary therefore helps only an
-agent that lives across turns (interactive CLI, TUI/Desktop and messaging sessions); a `-q --resume`
-chain builds a new agent per run and gets no head start. Pass log lines carry `session=<id>`, and
+cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown.
+
+A completed summary survives its chat closing. When the agent is released (gateway cache or idle
+eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, or the
+compressor is rebound to another session, the summary, its window and the message fingerprints the
+splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
+`prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
+profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
+once, deleting the row, and its next automatic compaction splices it under the rules above; a
+transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the
+first tool batch or compaction. `/new` and `/reset` drop the summary and delete any saved copy for
+the session they leave. A running pass is still cancelled at close. A summary no smaller than the
+window it would replace (planned when the window was smaller) never splices: the commit would refuse
+it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
+fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
 Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.

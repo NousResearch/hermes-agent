@@ -344,6 +344,10 @@ class GatewaySessionCommandsMixin:
         # keeps the slot from becoming a zombie that silently drops all later messages (#28686). Idempotent,
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
+        # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
+        from agent.prepared_compaction import forget_for_agent
+        from gateway.run import _cached_agent_for_hygiene
+        forget_for_agent(_cached_agent_for_hygiene(self, session_key))
         await self._cleanup_old_agent_for_reset(session_key)
         self._evict_cached_agent(session_key)
         # Conversation boundary: ALL conversation-scoped per-session state + security state in one

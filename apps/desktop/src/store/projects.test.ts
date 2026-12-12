@@ -8,7 +8,7 @@ import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
 import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaultProjectDir } from '@/store/session'
 import { deferred } from '@/test/deferred'
-import type { ProjectInfo } from '@/types/hermes'
+import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
 import {
@@ -1533,6 +1533,32 @@ describe('tombstone pruning', () => {
     await refreshProjectTree()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
+  })
+
+  it('drops a removed chat from cached Portal pages when its tombstone is pruned, so it never flashes back (HADESK-744)', async () => {
+    const { $portalProjectSessions, portalProjectCacheKey } = await import('./portal-projects')
+    const owner = { connectionId: null, profile: 'default' }
+    const key = portalProjectCacheKey(owner, 'p_atlas')
+    const row = (id: string) => ({ id, started_at: 1, title: id }) as SessionInfo
+
+    // An expanded project page cached the chat before the user archived it.
+    $portalProjectSessions.set({
+      [key]: { failed: false, loading: false, sessionCount: 2, sessionIds: ['sess-1', 'sess-2'], sessions: [row('sess-1'), row('sess-2')] }
+    })
+    tombstoneSessions(['sess-1'])
+    beginSessionMutation(['sess-1'])
+    endSessionMutation(['sess-1'])
+
+    // The backend already dropped it: this refresh prunes the tombstone that was hiding the cached copy.
+    openGatewayReturning([])
+    await refreshProjectTree()
+
+    const entry = $portalProjectSessions.get()[key]
+
+    expect($removedSessionIds.get().has('sess-1')).toBe(false)
+    expect(entry?.sessions?.map(session => session.id)).toEqual(['sess-2'])
+    expect(entry?.sessionIds).toEqual(['sess-2'])
+    $portalProjectSessions.set({})
   })
 
   it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {

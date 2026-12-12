@@ -46,9 +46,12 @@ import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
 import {
+  isPrimaryRegistryRoute,
   isPrimaryRider,
   notePrimaryRider,
+  primaryBackendRoute,
   type PrimaryIdentity,
+  ridesPrimaryBackend,
   sharedPrimaryConnection,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
@@ -274,61 +277,6 @@ function traceAgentRoute(scope: string, via: string): void {
   traceIdentityChange('gateway-route', scope, `via=${via} primary=${primaryConnectionId() ?? '-'}/${g.primaryProfile}`)
 }
 
-function isPrimaryRegistryRoute(connectionId: null | string, profile: string): boolean {
-  const id = String(connectionId ?? '').trim()
-
-  return normKey(profile) === g.primaryProfile && Boolean(id) && id === primaryConnectionId()
-}
-
-/** True when `connectionId` is the window's already-attached source AND main
- *  says `profile` rides the backend that source's primary socket is already
- *  connected to — a one-host-many-profiles remote (`sharedRemote`, #96493) or
- *  the one local host backend that serves every local profile under
- *  multiplex-only (`sharedPrimary`, #118246). Either way a registry secondary
- *  would be a SECOND WebSocket to the SAME process: on a remote it accept/closes
- *  in ~30ms and never runs `session.create`; on the local host backend it joins
- *  the chat's transport fan-out and the renderer receives every event twice
- *  (garbled streaming text + a duplicate interim bubble, #120005). Isolated
- *  SSH/pooled backends (neither flag) still get their own secondary. */
-async function ridesPrimaryBackend(connectionId: null | string, profile: string): Promise<boolean> {
-  const id = String(connectionId ?? '').trim()
-  const key = normKey(profile)
-
-  if (!id || id !== primaryConnectionId()) {
-    return false
-  }
-
-  if (isPrimaryRegistryRoute(id, key)) {
-    return false
-  }
-
-  const desktop = window.hermesDesktop
-
-  if (!desktop?.getConnectionFor) {
-    return false
-  }
-
-  // Local owner routes need the pooled registry dial's budget: keep one probe alive rather than
-  // timing out and repeating the same dial. Remote probe failures still ride the primary.
-  try {
-    const conn = await withTimeout(
-      desktop.getConnectionFor({ connectionId: id, profile: key }),
-      $primaryGatewayRoute.get().mode === 'local' ? SOURCE_SWITCH_DIAL_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
-      `Timed out resolving the backend route for "${key}"`
-    )
-
-    return conn?.sharedRemote === true || conn?.sharedPrimary === true
-  } catch (error) {
-    // A failed remote probe rides primary to avoid a ghost socket (#96493).
-    // A local probe must fail closed: guessing primary can mint a session on the
-    // wrong owner (#101416), while a second dial can duplicate the host socket (#120005).
-    if ($primaryGatewayRoute.get().mode === 'local') {
-      throw error
-    }
-
-    return true
-  }
-}
 
 async function requestOnPrimaryGateway<T>(
   method: string,
@@ -1610,11 +1558,30 @@ export async function ensureGatewayForAgent(
   }
 
   const activationEpoch = beginGatewayActivation()
+  const primaryRoute = await primaryBackendRoute(connectionId, profile)
 
-  if (await ridesPrimaryBackend(connectionId, profile)) {
+  if (primaryRoute.rides) {
     // A retained primary can be open while the foreground still points at a
     // different source. Reusing its socket must also move the active route.
-    return Boolean(isOpen(g.primaryGateway) && !signal?.aborted && applyActive(g.primaryProfile, activationEpoch))
+    if (!isOpen(g.primaryGateway) || signal?.aborted) {
+      return false
+    }
+
+    // Show the agent, with its own descriptor, in the frame that selects the
+    // socket, as a dedicated secondary does below. Publishing the primary's
+    // profile first moved every profile-scoped surface (locale reload, status,
+    // config, sidebar) to the primary and back on each chat open of an agent.
+    let activated = false
+
+    batch(() => {
+      activated = applyActive(g.primaryProfile, activationEpoch, normKey(profile))
+
+      if (activated && primaryRoute.connection) {
+        publishActiveConnection(primaryRoute.connection)
+      }
+    })
+
+    return activated
   }
 
   if (!window.hermesDesktop?.getConnectionFor) {

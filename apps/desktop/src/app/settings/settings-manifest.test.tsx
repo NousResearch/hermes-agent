@@ -65,6 +65,18 @@ describe('the redesign’s settings in search', () => {
     }
   })
 
+  it('finds the prompt pin row by sticky-message words in the redesign only', () => {
+    for (const query of ['sticky', 'pin latest message', 'scroll']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.promptPin)
+    }
+
+    expect(target(SETTING_IDS.appearance.promptPin).label).toBe(appearanceAdvancedCopy('en').promptPin[0])
+    expect(settingsSubpageForTarget('config:appearance', undefined, SETTING_IDS.appearance.promptPin)).toBe('general')
+
+    $shellChoice.set(false)
+    expect(matchedIds('sticky')).not.toContain(SETTING_IDS.appearance.promptPin)
+  })
+
   it('finds Interface mode by either mode name, whichever mode is active', () => {
     for (const query of ['advanced', 'advanced mode', 'simple', 'simple mode', 'switch to simple mode']) {
       expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.interfaceMode)

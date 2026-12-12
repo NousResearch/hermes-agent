@@ -485,26 +485,23 @@ function CornerPromptPin({ offered, touch }: { offered: boolean; touch: boolean 
   return offered && !touch ? <PromptPinButton /> : null
 }
 
-/** Sticky human bubbles clamp with a soft fade so a long prompt doesn't
- *  dominate the viewport while the response streams underneath. On a mouse the
- *  clamp lifts only in the edit composer (see styles.css), never on hover.
- *  Touch and watch windows open no editor on tap, so there an explicit
- *  `expanded` toggle lifts the clamp instead. We measure the *unclamped* inner
- *  wrapper so the ResizeObserver only fires on real content / width changes,
- *  not on every frame while the outer max-height animates open, and compare it
- *  with the clamp's own max-height so the fade and toggle only appear when
- *  text is actually hidden. */
+/** Human bubbles clamp with a soft fade so a long prompt stays readable beside
+ *  the response. On a mouse the clamp lifts only in the edit composer (see
+ *  styles.css), never on hover. Touch and watch windows open no editor on tap,
+ *  so there an explicit `expanded` toggle lifts the clamp instead. We measure
+ *  the *unclamped* inner wrapper so the ResizeObserver only fires on real
+ *  content / width changes, not on every frame while the outer max-height
+ *  animates open, and compare it with the clamp's own max-height so the fade
+ *  and toggle only appear when text is actually hidden. */
 function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   const clampInnerRef = useRef<HTMLDivElement | null>(null)
   const [bodyClamped, setBodyClamped] = useState(false)
   const lastClampHeightRef = useRef(-1)
   const clampHeightRef = useRef(0)
   const [expanded, setExpanded] = useState(false)
-  // The clamp keeps a pinned prompt from covering the reply; an unpinned one
-  // scrolls away with its turn, so it shows whole. syncClamp still learns the
-  // limit while unpinned, so pinning again needs no new measurement.
-  const pinned = usePromptPinActive()
-  const clampActive = pinned && !(expanded && (readOnly || touch))
+  // Keep long prompts readable at every width; pinning only affects whether
+  // the bubble stays sticky in the viewport.
+  const clampActive = !(expanded && (readOnly || touch))
 
   const syncClamp = useCallback((measuredHeight?: number, force = false) => {
     const inner = clampInnerRef.current
@@ -574,7 +571,7 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
     [syncClamp]
   )
 
-  return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
+  return { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
 export const UserMessage: FC<{

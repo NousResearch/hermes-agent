@@ -32,6 +32,7 @@ import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
+import { $promptPinned, setPromptPinned } from '@/store/prompt-pin'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
@@ -1242,6 +1243,22 @@ function ComposerPopoutRow() {
   )
 }
 
+function PromptPinRow() {
+  const { locale } = useI18n()
+  const [label, description] = appearanceAdvancedCopy(locale).promptPin
+  const pinned = useStore($promptPinned)
+
+  return (
+    <ToggleRow
+      checked={pinned}
+      description={description}
+      id={settingElementId(ids.promptPin)}
+      label={label}
+      onChange={setPromptPinned}
+    />
+  )
+}
+
 function ReactionsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1394,6 +1411,7 @@ export function AppearanceAdvancedSettings() {
         <CollapseThinkingRow copy={copy.collapseThinking} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
+        <PromptPinRow />
         {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
         <BubbleRow copy={copy.bubble} />
       </AdvancedGroup>

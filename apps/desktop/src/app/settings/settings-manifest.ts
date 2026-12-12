@@ -284,6 +284,12 @@ export const SETTINGS_MANIFEST = {
       'reactions',
       'reactions'
     ),
+    promptPin: {
+      subpage: 'general',
+      keywords: ['sticky', 'pin', 'pinned', 'prompt', 'latest message', 'scroll', 'transcript', 'bubble'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('promptPin', locale)
+    },
     vibeHearts: {
       ...redesignedAppearanceSetting(
         'chat-display',

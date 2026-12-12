@@ -319,18 +319,48 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     for key, scopes in _store.tool_scopes.items():
         if scope in scopes and _key_name(key) == name and key in _store.servers:
             return key
+    # An ACP session that borrows editor MCP servers runs under its own session tool scope; its
+    # profile's config servers live under the profile's key (bare outside a multiplexer). Only the
+    # bound session scope falls back, and only to the profile serving this turn (#143502): a
+    # profile overlay scope never reaches another profile's connection (#106005).
+    from tools.registry import current_session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if scope == current_session_tool_scope():
+        profile = _profile_scope()
+        if profile != scope:
+            if profile is not None:
+                return _resolve_server_key(name, profile, current=False)
+            return name if name in _store.servers or name in _store.lazy_configs else own
     return own
+
+
+def _profile_scope() -> Optional[str]:
+    """The registry scope of the profile serving the current task, ignoring a bound session tool
+    scope: the profile overlay key under a multiplexer, else None (bare-name connections)."""
+    from agent.secret_scope import serves_routed_profile  # health: allow PLC0415 -- lazy runtime scope
+
+    if not serves_routed_profile():
+        return None
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return registry.current_scope_key()
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
     scope = _mcp_registry_scope()
     if scope is None:
         return None
+    from tools.registry import current_session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    profile = _profile_scope() if scope == current_session_tool_scope() else scope
     with _store.lock:
         key = next((k for k, live in _store.servers.items() if live is server), None)
         if key is None:
             key = _resolve_server_key(name, scope, current=False)
         if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+            return None
+        # A session tool scope's own profile connection (see ``_resolve_server_key``) is not foreign.
+        if profile != scope and (_key_scope(key) == profile or _store.scope_keys.get(key) == profile):
             return None
         return key, _store.adopted_identities.get(key, {}).get(scope)
 

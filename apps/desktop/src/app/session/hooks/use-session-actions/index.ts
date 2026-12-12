@@ -145,7 +145,7 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
-import { branchThroughRowId } from './branch-boundary'
+import { branchThroughRowId, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
@@ -233,7 +233,6 @@ import {
   resolveSessionProfile,
   resolveStoredSession,
   restoreListedSession,
-  selectBranchMessages,
   sessionMatchesStoredId,
   sessionShouldHaveTranscript,
   toBranchMessages,
@@ -2742,6 +2741,7 @@ export function useSessionActions({
       busy,
       contextDrift,
       cwd,
+      historyRowId,
       messageId,
       messages,
       owner,
@@ -2808,7 +2808,7 @@ export function useSessionActions({
         return false
       }
 
-      const branchMessages = messageId ? selectBranchMessages(messages, authoritativeMessages, messageId) : []
+      const branchMessages = selectMessageBranch(messages, authoritativeMessages, messageId, historyRowId)
 
       if (messageId && !branchMessages.length) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNoText })
@@ -2837,13 +2837,14 @@ export function useSessionActions({
   // chat (often another profile); without it the fork copied the wrong history
   // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string, target?: BranchTarget): Promise<boolean> => {
+    (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
       if (target && target.runtimeId !== activeSessionIdRef.current) {
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
           busy: state?.busy ?? false,
           cwd: state?.cwd,
+          historyRowId,
           messageId,
           messages: state?.messages ?? [],
           owner: target.owner,
@@ -2866,17 +2867,14 @@ export function useSessionActions({
             nowSelectedStoredId: selectedStoredSessionIdRef.current
           })
 
-          if (drift) {
-            return drift
-          }
-
-          if (activeSessionIdRef.current !== runtimeId) {
-            return 'runtime-changed'
+          if (drift || activeSessionIdRef.current !== runtimeId) {
+            return drift || 'runtime-changed'
           }
 
           return selectedStoredSessionIdRef.current === storedSessionId ? null : 'selection-changed'
         },
         cwd: $currentCwd.get(),
+        historyRowId,
         messageId,
         messages: $messages.get(),
         runtimeId,

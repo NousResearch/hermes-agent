@@ -45,9 +45,13 @@ if [ -L "$GATEWAY_SCANDIR" ]; then
 fi
 mkdir -p "$GATEWAY_SCANDIR"
 chown hermes:hermes "$GATEWAY_SCANDIR"
-chmod 0755 "$GATEWAY_SCANDIR"
 
-# Skip the drop when already non-root.
-[ "$(/usr/bin/id -u)" = 0 ] || exec /usr/bin/env PATH="$hermes_path" /opt/hermes/.venv/bin/python -m hermes_cli.container_boot
-exec /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" \
+# Without CAP_FOWNER only the directory owner can chmod it, including on a
+# repeat pass where the scandir already belongs to hermes before mkdir.
+set --
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    set -- /command/s6-setuidgid hermes
+fi
+"$@" /bin/chmod 0755 "$GATEWAY_SCANDIR"
+exec "$@" /usr/bin/env PATH="$hermes_path" \
     /opt/hermes/.venv/bin/python -m hermes_cli.container_boot

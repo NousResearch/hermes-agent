@@ -20,6 +20,8 @@ under UID 10000 while the root ``/run/service`` stays root-owned.
 """
 from __future__ import annotations
 
+import subprocess
+
 from tests.docker.conftest import docker_exec, start_container
 
 
@@ -34,6 +36,26 @@ S6ServiceManager().register_profile_gateway("phase3test")
 print("REGISTERED")
 """
 
+
+def test_reconcile_without_fowner(product_image: str) -> None:
+    """Both a fresh boot and a repeat pass must leave a usable profile scandir."""
+    probe = """
+        chown hermes:hermes /opt/data
+        for pass in fresh existing; do
+            if [ "$pass" = existing ]; then
+                /command/s6-setuidgid hermes /bin/chmod 0700 /run/hermes-service
+            fi
+            /bin/sh /etc/cont-init.d/02-reconcile-profiles
+            test "$(stat -c '%U:%G:%a' /run/hermes-service)" = hermes:hermes:755
+        done
+    """
+    result = subprocess.run(
+        ["docker", "run", "--rm", "--network=none", "--cap-drop=FOWNER",
+         "--tmpfs", "/opt/data", "--tmpfs", "/run", "-e", "HERMES_DISABLE_LAZY_INSTALLS=1",
+         "--entrypoint", "/bin/sh", product_image, "-ec", probe],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_s6_register_creates_service_dir_in_live_container(

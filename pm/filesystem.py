@@ -107,6 +107,27 @@ def unlock_fd(fd: int) -> None:
             fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+def open_lock_file(path: Path) -> int:
+    """Open the lock file at *path*, created if missing, for every account that shares the install.
+
+    The file holds no data and guards nothing a reader could change, so its mode must not decide
+    who may take the lock: it is created readable (whatever the umask), and an account that may
+    read it but not write it locks through a read-only descriptor. An account that may not even
+    read it gets the original ``PermissionError``.
+    """
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    except PermissionError as denied:
+        try:
+            return os.open(path, os.O_RDONLY)
+        except OSError:
+            raise denied from None
+    # Only the owner may chmod; a group member that can write the file just keeps its mode.
+    with suppress(PermissionError):
+        os.fchmod(fd, 0o644)
+    return fd
+
+
 def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
               read_only: bool = False) -> int | None:
     """Open *path* (created if missing), wait up to ``timeout`` for its byte lock and return the
@@ -121,12 +142,11 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
     process may not write.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
-    flags = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
     while True:
         if create_dir:
             path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(path, flags, 0o600)
+            fd = os.open(path, os.O_RDONLY) if read_only else open_lock_file(path)
         except FileNotFoundError:
             # Only a parent removed between mkdir and open is worth another try; anything else
             # (a dangling symlink at *path*) fails the same way every time.
@@ -191,6 +211,10 @@ def moved_lock(old: Path, new: Path, *, timeout: float | None):
 
     Processes started on a release from before the move lock only *old*. Taking it too keeps
     them and this process on one mutex, and taking it first keeps the order fixed.
+
+    A caller with a ``timeout`` can carry on without the lock, and so does one that may not open
+    it: an account that can only read the install state still starts. A caller that waits forever
+    cannot be skipped, so the ``PermissionError`` reaches it.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     held: list[int] = []
@@ -200,7 +224,12 @@ def moved_lock(old: Path, new: Path, *, timeout: float | None):
             if fd >= 0:
                 held.append(fd)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-            fd = lock_path(new, timeout=remaining, create_dir=True)
+            try:
+                fd = lock_path(new, timeout=remaining, create_dir=True)
+            except PermissionError:
+                if timeout is None:
+                    raise
+                fd = None
             if fd is not None:
                 held.append(fd)
             else:

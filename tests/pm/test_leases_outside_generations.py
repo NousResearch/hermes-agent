@@ -277,6 +277,37 @@ def test_old_install_lock_this_process_cannot_open_is_skipped(install):
             assert held is True
 
 
+@pytest.mark.platforms("posix")
+@non_root
+@pytest.mark.parametrize("mode, held", [(0o444, True), (0o000, False)], ids=["read-only", "unopenable"])
+def test_install_lock_another_account_made_does_not_stop_a_launch(install, mode, held):
+    """Accounts sharing an install may be unable to write, or even read, a lock another account
+    created. The lock holds no data: a launch locks it read-only or goes on without it. The
+    kernel refuses this process these modes exactly as it refuses a second account."""
+    project, state = install
+    lock = state / "locks" / "install.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    lock.chmod(mode)
+    with runtime_lock(project, timeout=0.2) as taken:
+        assert taken is held
+    if not held:
+        with pytest.raises(PermissionError), runtime_lock(project, timeout=None):
+            pass  # a writer that waits forever cannot be skipped
+
+
+@pytest.mark.platforms("posix")
+def test_install_lock_is_created_readable_by_other_accounts(install):
+    project, state = install
+    previous = os.umask(0o077)
+    try:
+        with runtime_lock(project, timeout=0.2):
+            pass
+    finally:
+        os.umask(previous)
+    assert (state / "locks" / "install.lock").stat().st_mode & 0o044 == 0o044
+
+
 @pytest.mark.platforms("any")
 @pytest.mark.parametrize("where", ["new", "old"])
 def test_prepare_lock_held_in_either_place_defers_runtime_collection(install, where):

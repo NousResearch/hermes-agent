@@ -144,6 +144,9 @@ function playbackClock() {
         stop: () => undefined
       }
     }
+    createGain() {
+      return { connect: () => undefined, gain: { value: 1 } }
+    }
     close() {
       return Promise.resolve()
     }
@@ -161,6 +164,8 @@ function micRig() {
   }
 
   const channelOf = new Map<Capture, number>()
+  /** Gain nodes of the 24 kHz playback context (the voice's output level). */
+  const voiceGains: Array<{ value: number }> = []
   let processor: { onaudioprocess: ((event: unknown) => void) | null } | null = null
 
   const getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
@@ -189,7 +194,13 @@ function micRig() {
       return processor
     }
     createGain() {
-      return { connect: () => undefined, gain: { value: 1 } }
+      const gain = { value: 1 }
+
+      if (this.sampleRate === 24_000) {
+        voiceGains.push(gain)
+      }
+
+      return { connect: () => undefined, gain }
     }
     createBuffer(_channels: number, length: number, rate: number) {
       return { duration: length / rate, getChannelData: () => new Float32Array(length) }
@@ -201,6 +212,9 @@ function micRig() {
       return Promise.resolve()
     }
   }
+
+  /** The voice is audible (its output gain is up). */
+  const voiceAudible = () => voiceGains.every(gain => gain.value > 0)
 
   const hear = (cancelled: number, uncancelled: number) => {
     const level = (channel: number) => {
@@ -214,7 +228,7 @@ function micRig() {
     })
   }
 
-  return { FakeAudioContext, getUserMedia, hear }
+  return { FakeAudioContext, getUserMedia, hear, voiceAudible }
 }
 
 /** Peak sample of each mic frame sent since `from`. */
@@ -622,7 +636,8 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     }
   })
 
-  it('over headphones a barge-in reaches the server from its first word; over speakers the mic stays echo-cancelled', async () => {
+  it('over headphones a barge-in reaches the server from its first word and silences the voice at once; over speakers the mic stays echo-cancelled', async () => {
+    vi.useFakeTimers()
     const legs = async (echo: number) => {
       const rig = micRig()
       vi.stubGlobal('AudioContext', rig.FakeAudioContext)
@@ -644,15 +659,29 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       // The user talks over it: the canceller mutes their first words.
       const from = socket.sent.length
       rig.hear(0, 0.2)
+      // Before the server's VAD says a word, the voice has gone quiet.
+      const audible = rig.voiceAudible()
+      // No speech_started follows (a cough): the voice comes back.
+      vi.advanceTimersByTime(2_000)
+      const back = rig.voiceAudible()
       session.close()
 
-      return sentPeaks(socket, from)
+      return { audible, back, peaks: sentPeaks(socket, from) }
     }
 
-    // No echo path (headphones): the words go out as spoken.
-    expect(Math.min(...(await legs(0)))).toBeGreaterThan(6_000)
-    // Speakers: the voice's echo is on the uncancelled capture, so only the cancelled one is sent.
-    expect(Math.max(...(await legs(0.1)))).toBe(0)
+    try {
+      // No echo path (headphones): the words go out as spoken and the voice stops for them.
+      const headphones = await legs(0)
+      expect(Math.min(...headphones.peaks)).toBeGreaterThan(6_000)
+      expect(headphones).toMatchObject({ audible: false, back: true })
+      // Speakers: the voice's echo is on the uncancelled capture, so only the cancelled one is sent,
+      // and nothing the mic hears can silence the voice before the server does.
+      const speakers = await legs(0.1)
+      expect(Math.max(...speakers.peaks)).toBe(0)
+      expect(speakers.audible).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a cut-off reply ending after the user stopped talking does not start work before their answer', async () => {

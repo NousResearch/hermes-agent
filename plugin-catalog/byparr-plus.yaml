@@ -1,0 +1,18 @@
+name: byparr-plus
+repo: https://github.com/anpicasso/hermes-byparr-plus
+sha: f19e956afa6ad9fa69029f5a67f24b76e4833ce2
+subdir: plugin
+description: "Browser tools for Hermes backed by a self-hosted ByparrPlus instance. Adds `byparr_exec` — model-written Python with full Playwright access (browser/context/page plus goto, click, fill, press, snapshot, evaluate, screenshot, cookies, tabs, new_tab and wait_for helpers) through the instance's WebSocket endpoint, opened lazily on first use and reused across calls — plus a fail-open `tool_execution` middleware: a web_extract result that is an error page (HTTP 403 and similar) is retried once through the instance's full-browser rendering, and a browser_exec error of the same kind is replaced by a plain note pointing at byparr_exec; in both cases the raw error text is rewritten before the model sees it. Disclosure: the plugin talks HTTP to the ByparrPlus base URL you configure (server_url, default http://127.0.0.1:8191; BYPARR_PLUS_URL overrides it per host) and opens a Playwright WebSocket connection to the instance's browser endpoint (default ws://127.0.0.1:9223/byparr) — both are services you run yourself; the WebSocket endpoint is unauthenticated and grants full browser control, so bind it to loopback. It pins playwright==1.61.0 to match the instance's bundled Playwright version. The Python written by the model executes inside the plugin's event loop with full access to that browsing session; tool output (page text, snapshots, screenshots) reaches only your configured model."
+maintainer: anpicasso
+tier: community
+category: web
+version: "0.1.0"
+docs_url: https://github.com/anpicasso/hermes-byparr-plus/tree/main/plugin
+capabilities:
+  provides_tools:
+    - byparr_exec
+  provides_hooks: []
+  provides_middleware:
+    - tool_execution
+  requires_env: []
+requires_hermes: ">=0.21.4"

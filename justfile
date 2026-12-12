@@ -88,6 +88,12 @@ lint-docker:
 check-plugin-catalog:
     scripts/hermes-python scripts/validate_plugin_catalog.py plugin-catalog/
 
+# Validate scripts/ci/quarantined_tests.json schema, referenced test files, and 14-day SLA
+[group('check')]
+[positional-arguments]
+check-quarantine *args:
+    scripts/hermes-python scripts/ci/check_quarantine_manifest.py "$@"
+
 # Run the flake's checks (needs nix with flakes)
 [group('check')]
 check-nix:

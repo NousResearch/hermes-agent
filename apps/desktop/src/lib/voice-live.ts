@@ -259,6 +259,10 @@ export function wrapUpInstruction(fullAnswer: string, remainingItems: number): s
   )
 }
 
+function appendText(content: string): string {
+  return content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+}
+
 /** Split a reply into append-sized chunks on sentence boundaries. */
 export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): string[] {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -388,6 +392,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private analyser: null | AnalyserNode = null
   private audioContext: null | AudioContext = null
   private lastSpeaking = false
+  /** The newest task note, held until the user next speaks (see `think`). */
+  private heldNote: null | { delegationId: null | string; text: string } = null
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -578,6 +584,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         this.handlers.onTranscript?.(fragment)
 
+        if (fragment.speaker === 'user') {
+          this.deliverHeldNote()
+        }
+
         return
       }
 
@@ -615,18 +625,35 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
   }
 
-  /** Quiet progress for the live model ("Hermes is running the tests…"). */
+  /** Quiet task state for the live model ("Hermes is running the tests…"). Held, not sent: live,
+   *  GPT-Live answers every thinking append it gets while idle with an unprompted line, although
+   *  the vendor documents it as "not spoken on append" and offers no flag to suppress a reply. The
+   *  newest note goes out when the user starts talking, the one moment it may be asked for. */
   think(delegationId: null | string, content: string): void {
-    const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+    const text = appendText(content)
 
     if (text) {
-      this.send({
-        content: text,
-        delegation_id: delegationId,
-        event_id: this.nextEventId('think'),
-        type: 'session.thinking.append'
-      })
+      this.heldNote = { delegationId, text }
     }
+  }
+
+  /** GPT-Live has no speech-started event: the first input transcript delta is the earliest sign. */
+  private deliverHeldNote(): void {
+    const note = this.heldNote
+
+    if (note) {
+      this.heldNote = null
+      this.appendThinking(note.delegationId, note.text)
+    }
+  }
+
+  private appendThinking(delegationId: null | string, text: string): void {
+    this.send({
+      content: text,
+      delegation_id: delegationId,
+      event_id: this.nextEventId('think'),
+      type: 'session.thinking.append'
+    })
   }
 
   /** A result the voice should say aloud (paraphrased). */
@@ -645,7 +672,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  commentary aloud, so the note inside it was read out word for word. A thinking append that
    *  asks for one line is the vendor's documented way to get a reply without dictating it. */
   progress(delegationId: null | string, note: null | string): void {
-    this.think(delegationId, progressInstruction(note))
+    this.appendThinking(delegationId, appendText(progressInstruction(note)))
   }
 
   wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {

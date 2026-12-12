@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
-import { voiceProgressNote } from './voice-progress'
+import { progressInstruction, type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
+import { voiceFinishedNote, voiceProgressNote } from './voice-progress'
 
 // GPT-Live speaks (paraphrases) every `session.commentary.append`; `session.thinking.append` is
 // context it may use later without saying it. A Hermes status note must only ever travel as
@@ -16,9 +16,12 @@ const handlers: VoiceLiveHandlers = {
 
 async function connected() {
   const sent: Record<string, unknown>[] = []
+  const listeners: Record<string, (event: { data: string }) => void> = {}
 
   const channel = {
-    addEventListener: () => undefined,
+    addEventListener: (type: string, listener: (event: { data: string }) => void) => {
+      listeners[type] = listener
+    },
     readyState: 'open' as const,
     send: (raw: string) => sent.push(JSON.parse(raw))
   }
@@ -49,7 +52,10 @@ async function connected() {
   const session = new VoiceLiveSession(handlers)
   await session.start([])
 
-  return { sent, session }
+  const userSays = (delta: string) =>
+    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
+
+  return { sent, session, userSays }
 }
 
 afterEach(() => {
@@ -65,11 +71,54 @@ const NOTE = voiceProgressNote({
 
 const REPLY = 'Here are three solid downtown options: La Condesa, Roaring Fork and Perry’s Steakhouse.'
 
+const thinking = (sent: Record<string, unknown>[]) => sent.filter(frame => frame.type === 'session.thinking.append')
+
 describe('GPT-Live status notes', () => {
-  it('a progress note goes out as a silent thinking item worded as a status record, never as speech', async () => {
-    const { sent, session } = await connected()
+  // Live, GPT-Live answered every thinking append that reached it while idle with an unprompted
+  // line ("Still on it…", "That's done."). Notes wait for the user to speak.
+  it('a note arriving while idle sends nothing; the newest goes out once when the user starts talking', async () => {
+    const { sent, session, userSays } = await connected()
+
+    session.think('d1', 'Status (do not read out): older note.')
+    session.think('d1', NOTE!)
+    expect(sent).toEqual([])
+
+    userSays('how is')
+    userSays(' it going')
+
+    expect(thinking(sent)).toEqual([
+      { content: NOTE, delegation_id: 'd1', event_id: 'think_1', type: 'session.thinking.append' }
+    ])
+  })
+
+  it('the finished note is held the same way and replaces the status note it follows', async () => {
+    const { sent, session, userSays } = await connected()
+    const finished = voiceFinishedNote('Booked a table at La Condesa for 7 PM.')
 
     session.think('d1', NOTE!)
+    session.think('d1', finished)
+    expect(sent).toEqual([])
+
+    userSays('so')
+
+    expect(thinking(sent).map(frame => frame.content)).toEqual([finished])
+  })
+
+  it('the spoken progress line still goes out at once, as a thinking instruction', async () => {
+    const { sent, session } = await connected()
+
+    session.progress('d1', NOTE)
+
+    expect(sent).toEqual([
+      { content: progressInstruction(NOTE), delegation_id: 'd1', event_id: 'think_1', type: 'session.thinking.append' }
+    ])
+  })
+
+  it('a progress note goes out as a silent thinking item worded as a status record, never as speech', async () => {
+    const { sent, session, userSays } = await connected()
+
+    session.think('d1', NOTE!)
+    userSays('hey')
     session.progress('d1', NOTE)
 
     expect(sent[0]).toEqual({
@@ -85,9 +134,10 @@ describe('GPT-Live status notes', () => {
   })
 
   it("the result's spoken frame carries only the reply text, whatever notes went before it", async () => {
-    const { sent, session } = await connected()
+    const { sent, session, userSays } = await connected()
 
     session.think('d1', NOTE!)
+    userSays('any news')
     session.progress('d1', NOTE)
     session.speak('d1', REPLY)
 

@@ -747,9 +747,10 @@ class SessionAuthority:
             if waiter is not None and not waiter.done():
                 waiter.set_exception(AuthorityRefusal(reason))
 
-    async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None):
+    async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, check=None):
         from gateway.session_automation import admit_automation
-        return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay)
+        return await admit_automation(self, adapter, event, identity, replaces, fold,
+                                      replay=replay, check=check)
 
     async def admit_native(self, event):
         """Await current connector policy, then commit before ACK or scheduling execution."""
@@ -1262,12 +1263,12 @@ class SessionAuthority:
         self._schedule(ref)
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, report_delivery=False):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
-        live, agent = self.sessions[ref.session_id], None
+        live, agent, delivery = self.sessions[ref.session_id], None, 'none'
         if handle.execution_state == 'running':
             # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
             # agent is called: an adoption racing the call consumes them. The agent is called outside it.
@@ -1283,8 +1284,10 @@ class SessionAuthority:
                         # Accepted for this exact claim before its turn adopted an agent: whatever agent
                         # the turn adopts for this generation must not run the work as if no Stop arrived.
                         self.pending_stops[ref.session_id] = generation
+                        delivery = 'pending'
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                    delivery = 'agent'
         # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
         # turn: they keep running and report back; `/stop` and session close/reset end them.
         from agent.interrupt_compat import request_hard_interrupt
@@ -1292,7 +1295,7 @@ class SessionAuthority:
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
-        return self._handle(ref)
+        return delivery if report_delivery else self._handle(ref)
 
     async def _classic_turn_holds(self, route):
         """The route's running slot is held by a turn this FIFO did not claim (the drain is serial:

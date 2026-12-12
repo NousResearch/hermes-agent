@@ -72,16 +72,28 @@ def refresh_fence_state(entry: PooledCredential) -> tuple[str, int, float]:
     return "reconnect_required", generation, 0
 
 
+def strict_refresh_availability(entry: PooledCredential, strict: bool, now: float, refresh: bool) -> tuple[bool, bool]:
+    """Whether an OAuth row can participate in selection, and whether it can submit refresh."""
+    if entry.auth_type != "oauth" or not (strict or REFRESH_FENCE in entry.extra):
+        return True, refresh
+    if not strict:
+        return False, False
+    state, _, deadline = refresh_fence_state(entry)
+    if state in ("in_flight", "reconnect_required"):
+        return False, False
+    rotate = refresh and (state != "cooldown_until" or now >= deadline)
+    return rotate or (entry.expires_at_ms or 0) > int(now * 1000), rotate
+
+
 def refresh_fenced_row(
     pool: CredentialPool, entry: PooledCredential, post: Callable[[PooledCredential], Any], *,
     allow_post: bool, failed_key: Optional[str],
 ) -> Optional[PooledCredential]:
     """Rotate a single-use pair under the pool's already-held owner lock."""
     from agent.credential_pool import _MARK_OK, AUTH_TYPE_OAUTH, STATUS_DEAD, PooledCredential
-    from agent.credential_pool_selection import borrowed_pool_root
     from hermes_cli import auth
 
-    root = borrowed_pool_root(pool.provider)
+    root = pool._strict_borrowed_root if entry.id in pool._borrowed_root_ids else None
     store = auth._load_auth_store(root)
     pools = store.get("credential_pool", {})
     rows = pools.get(pool.provider, []) if isinstance(pools, dict) else []
@@ -98,7 +110,7 @@ def refresh_fenced_row(
 
     def commit(updated: PooledCredential) -> PooledCredential:
         rows[index] = updated.to_dict()
-        auth._save_auth_store(store, target_path=root)
+        auth._save_auth_store(store, target_path=root, strict_fsync=True)
         pool._replace_entry(entry, updated)
         return updated
 
@@ -107,7 +119,8 @@ def refresh_fenced_row(
             stored, access_token="", refresh_token=None, expires_at=None, expires_at_ms=None,
             agent_key=None, agent_key_expires_at=None,
             last_status=STATUS_DEAD, last_status_at=time.time(),
-            extra={**stored.extra, REFRESH_FENCE: {"state": "reconnect_required", "generation": generation}},
+            extra={**stored.extra, "revoke_refresh_token": stored.refresh_token,
+                   REFRESH_FENCE: {"state": "reconnect_required", "generation": generation}},
         )
         with contextlib.suppress(OSError):
             commit(terminal)

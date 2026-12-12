@@ -23,7 +23,7 @@ from agent.context_default_record import mark_context_defaulted, mark_context_un
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
-from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
+from agent.model_metadata_auth import models_probe_identity, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
@@ -998,8 +998,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
     normalized = _normalize_base_url(base_url)
     if not normalized or base_url_host_matches(normalized, "openrouter.ai"):
         return {}
-    local = is_local_endpoint(normalized)
-    api_key = probe_api_key(api_key, normalized)  # resolved before the memo, so the slot is the sending account's
+    normalized, api_key, oauth = models_probe_identity(normalized, api_key)
+    local = not oauth and is_local_endpoint(normalized)
     memo_key = probe_memo_key(normalized, api_key)
     if not force_refresh:
         cached = _endpoint_model_metadata_cache.get(memo_key)
@@ -1012,8 +1012,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
     if _endpoint_blackholed(normalized):
         return {}
     alternate = normalized[:-3].rstrip("/") if normalized.endswith("/v1") else normalized + "/v1"
-    candidates = [normalized] + ([alternate] if alternate != normalized else [])
-    headers = _auth_headers(api_key, normalized)
+    candidates = [normalized] + ([alternate] if not oauth and alternate != normalized else [])
+    headers = probe_headers(api_key, normalized, models_oauth=oauth) if oauth else _auth_headers(api_key, normalized)
     verify = model_metadata_http.resolve_verify(normalized)
     last_error: Optional[Exception] = None
     if local:
@@ -1024,14 +1024,14 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
             last_error = exc
             _note_if_connect_timeout(exc, normalized)
     for candidate in candidates:
-        # A connect timeout condemns the host, not the path.
         if _endpoint_blackholed(normalized):
             break
         request_candidate = _localhost_to_ipv4(candidate)  # cache keys stay unrewritten; only the target is IPv4
         url = request_candidate.rstrip("/") + "/models"
         try:
             params = _MODELS_QUERY_BY_HOST.get(base_url_hostname(normalized))
-            with model_metadata_http.stream(url, headers=headers, params=params, timeout=(5, 10), verify=verify) as response:
+            with model_metadata_http.stream(url, headers=headers, params=params, timeout=(5, 10), verify=verify,
+                                            **({"oauth_profile": oauth} if oauth else {})) as response:
                 if response.status_code in (401, 403):
                     logger.debug("Model metadata probe received HTTP %s from %s; stopping candidate probing", response.status_code, url)
                     break
@@ -1039,7 +1039,7 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
                 response.read()
                 payload = response.json()
             cache = _parse_models_payload(payload)
-            if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
+            if not oauth and any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
                 with contextlib.suppress(Exception):
                     _apply_llamacpp_props(cache, request_candidate, headers, verify)
             if cache and not local and (disk_slot := _endpoint_disk_slot(memo_key)):

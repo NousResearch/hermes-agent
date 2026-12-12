@@ -267,6 +267,29 @@ def close_shared_transports() -> int:
     return len(transports)
 
 
+def ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
+    """Supply required provider headers on rebuild without overriding caller headers."""
+    from agent.provider_route_hooks import route_answer
+
+    required = route_answer("client_headers", provider=provider, base_url=str(client_kwargs.get("base_url", "")),
+                            api_key=str(client_kwargs.get("api_key", "") or ""))
+    if required:
+        existing = dict(client_kwargs.get("default_headers") or {})
+        existing_lower = {k.lower() for k in existing}
+        existing.update({k: v for k, v in required.items() if k.lower() not in existing_lower})
+        client_kwargs["default_headers"] = existing
+
+
+def bound_oauth_credential_id(provider: str, api_key: Any) -> str:
+    if not isinstance(api_key, str) or not api_key:
+        return ""
+    from hermes_cli.auth import read_credential_pool
+
+    return next((row["id"] for row in read_credential_pool(provider)
+                 if isinstance(row, dict) and isinstance(row.get("id"), str)
+                 and row.get("auth_type") == "oauth" and row.get("access_token") == api_key), "")
+
+
 def bound_oauth_profile(provider: str, api_key: Any, pool: Any = None):
     """Recognize the OAuth bearer without treating API keys on the same origin as OAuth."""
     from providers import get_provider_profile
@@ -276,12 +299,7 @@ def bound_oauth_profile(provider: str, api_key: Any, pool: Any = None):
         return None
     if pool is not None and any(row.auth_type == "oauth" and row.access_token == api_key for row in pool.entries()):
         return profile
-    from hermes_cli.auth import read_credential_pool
-
-    if any(isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("access_token") == api_key
-           for row in read_credential_pool(profile.name)):
-        return profile
-    return None
+    return profile if bound_oauth_credential_id(profile.name, api_key) else None
 
 
 def install_bound_oauth_request_policy(client: Any, profile: Any, *, async_mode: bool = False) -> None:

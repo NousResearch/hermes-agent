@@ -301,13 +301,15 @@ def _make_pkce_callback_handler(
                         )
                     except OAuthLoginCancelled:
                         pass
-                    except AuthError:
+                    except AuthError as exc:
                         err_val = "invalid_request"
                         status = 400
+                        if exc.code in ("oauth_state_mismatch", "oauth_issuer_mismatch"):
+                            callback = None
                     if result:
                         err_val = "invalid_request"
                         status = 400
-                    else:
+                    elif callback is not None:
                         result.update(callback)
                 else:
                     result.update(callback)

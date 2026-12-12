@@ -142,7 +142,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 # Set by ``bind_route_entry`` before the client install and not covered by the route snapshot.
 _INSTALL_ROLLBACK_FIELDS = (
     "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
-    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
+    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id", "auth_mode",
 )
 
 

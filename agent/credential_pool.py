@@ -27,7 +27,10 @@ from hermes_cli.config import load_env
 from agent.secret_scope import get_secret as _get_secret, get_secret_str
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
-from agent.credential_pool_plugin import apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh
+from agent.credential_pool_plugin import (apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh,
+                                          refresh_fenced_row, strict_refresh_availability, strict_refresh_enabled)
+from agent.credential_pool_store import persist_pool_entries as persist_pool_entries
+from agent.credential_pool_store import persist_pool_snapshot, strict_pool_snapshot
 from agent.credential_persistence import (
     fingerprint_secret_value,
     is_borrowed_credential_source,
@@ -807,87 +810,6 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
     return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root) if root else contextlib.nullcontext()
 
 
-def _update_root_pool_rows(
-    provider: str, payloads: list[dict[str, Any]], global_path: Path,
-    *, status_cleared_ids: Optional[Iterable[str]] = None,
-    token_bases: Optional[dict[str, tuple[Any, Any]]] = None, preserve_disk_order: bool = False,
-) -> list[dict[str, Any]]:
-    """UPDATE-ONLY merge of *payloads* into the root store's rows for *provider*.
-
-    A borrower may refresh the root's rows (rotation, cooldown state) but
-    never add or delete them — the root owns their lifecycle. In particular a
-    profile's singleton-prune (it has no ``.anthropic_oauth.json`` of its own)
-    must not delete the root grant, so ``removed_ids`` is ignored by callers.
-    """
-    with _auth_store_lock(target_path=global_path):
-        store = _load_auth_store(global_path)
-        pool = store.get("credential_pool")
-        if not isinstance(pool, dict):
-            pool = {}
-            store["credential_pool"] = pool
-        existing = pool.get(provider)
-        existing_list = existing if isinstance(existing, list) else []
-        incoming_by_id = auth_mod._entry_ids(payloads)
-        cleared = {cid for cid in (status_cleared_ids or ()) if cid}
-        bases = token_bases or {}
-        merged: list[dict[str, Any]] = []
-        changed = False
-        for disk_entry in existing_list:
-            did = disk_entry.get("id") if isinstance(disk_entry, dict) else None
-            incoming = incoming_by_id.get(did) if did else None
-            if incoming is None:
-                merged.append(disk_entry)
-                continue
-            updated = auth_mod._merge_pool_row_generation(
-                incoming, disk_entry, provider, base_pair=bases.get(did), status_cleared=did in cleared)
-            if preserve_disk_order and "priority" in disk_entry:  # a runtime write keeps the root's newer order
-                updated = {**updated, "priority": disk_entry["priority"]}
-            if updated != disk_entry:
-                changed = True
-            merged.append(updated)
-        if changed:
-            pool[provider] = merged
-            _save_auth_store(store, target_path=global_path)
-        return merged
-
-
-def persist_pool_entries(
-    provider: str,
-    payloads: list[dict[str, Any]],
-    *,
-    removed_ids: Optional[Iterable[str]] = None,
-    status_cleared_ids: Optional[Iterable[str]] = None,
-    token_bases: Optional[dict[str, tuple[Any, Any]]] = None, preserve_disk_order: bool = False,
-) -> Optional[list[dict[str, Any]]]:
-    """Persist a provider's pool rows to the store that OWNS them.
-
-    A named profile that sees a single-use-refresh provider (see
-    ``SINGLE_USE_REFRESH_POOL_PROVIDERS``) only through the global-root fallback must not
-    materialize a local ``credential_pool.<provider>`` copy: that copy forks
-    the single-use refresh token, the first profile to rotate commits the new
-    pair only to its own file, and root plus every sibling die with
-    ``invalid_grant`` (#100339). Such rows are written back to the root store
-    (under the root lock); everything else goes to the active store.
-    """
-    global_path = borrowed_pool_root(provider)
-    if global_path is not None:
-        try:
-            return _update_root_pool_rows(
-                provider, payloads, global_path, status_cleared_ids=status_cleared_ids,
-                token_bases=token_bases, preserve_disk_order=preserve_disk_order)
-        except Exception as exc:
-            # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
-            # The in-memory pool still holds the rotated pair for this process.
-            logger.warning(
-                "%s pool: write-through of borrowed root grant failed (%s); "
-                "not materializing a profile-local copy",
-                provider, exc,
-            )
-        return None
-    return write_credential_pool(  # owned rows: the caller takes the store's order under its lock before writing
-        provider, payloads, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids, token_bases=token_bases)
-
-
 # --- Per-provider singleton refresh plumbing -------------------------------
 #
 # Providers whose OAuth singleton lives in auth.json ``providers.<id>.tokens`` (Codex, xAI): log names (sync-message
@@ -948,6 +870,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Ids of rows read via the global-root fallback (single-use OAuth
         # providers only); set by load_pool(), consumed by add_entry().
         self._borrowed_root_ids: set[str] = set()
+        self._strict_borrowed_root: Optional[Path] = None
         self._persisted_token_pairs: dict[str, tuple[Any, Any]] = {}
         self._strategy = get_pool_strategy(provider)
         # RLock: _replace_entry/_persist self-acquire it so the DEFERRED single-use-token refresh path (network I/O
@@ -1086,10 +1009,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
-            written = persist_pool_entries(
-                self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
-                status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
-                preserve_disk_order=preserve_disk_order)
+            written = persist_pool_snapshot(self, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids,
+                                            preserve_disk_order=preserve_disk_order)
             if written is not None:
                 self._adopt_written_rows(written)
 
@@ -1440,12 +1361,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
-        from agent.credential_pool_plugin import refresh_fenced_row, strict_refresh_enabled
-
-        if entry.auth_type == AUTH_TYPE_OAUTH and (post := plugin_refresh_hook(self.provider)) is not None:
-            if strict_refresh_enabled(self.provider):
-                with self._refresh_locked(self._single_use_refresh_lock_timeout()):
-                    return refresh_fenced_row(self, entry, post, allow_post=allow_post, failed_key=failed_key)
+        if entry.auth_type == AUTH_TYPE_OAUTH and strict_refresh_enabled(self.provider) and (post := plugin_refresh_hook(self.provider)):
+            with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+                return refresh_fenced_row(self, entry, post, allow_post=allow_post, failed_key=failed_key)
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
             if force:
                 self._mark_exhausted(entry, None)
@@ -1956,20 +1874,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
-        from agent.credential_pool_plugin import refresh_fence_state, strict_refresh_enabled
-
         strict = strict_refresh_enabled(self.provider)
         for entry in self._entries:
-            if entry.auth_type == AUTH_TYPE_OAUTH and (strict or "refresh_fence" in entry.extra):
-                if not strict:  # managed credentials cannot be leased without the plugin that owns their policy
-                    continue
-                state, _, deadline = refresh_fence_state(entry)
-                if state in ("in_flight", "reconnect_required") or (
-                    state == "cooldown_until" and now < deadline
-                ):
-                    continue
-                if not refresh and (entry.expires_at_ms or 0) <= int(now * 1000):
-                    continue
+            lease, rotate = strict_refresh_availability(entry, strict, now, refresh)
+            if not lease:
+                continue
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
@@ -2017,7 +1926,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     entry = self._find(lambda e, i=entry.id: e.id == i) or entry
                     entry = self._adopt(entry, persist=False, **_MARK_OK)
                     cleared_any = True
-            if refresh and self._entry_needs_refresh(entry):
+            if rotate and self._entry_needs_refresh(entry):
                 if self.provider in _TOKENS_SINGLETON_PROVIDERS:
                     pending_refresh.append(entry)
                     continue
@@ -2800,7 +2709,7 @@ def load_pool(provider: str) -> CredentialPool:
         # One-time heal for installs that forked this grant across profiles
         # before the clone-strip / root write-through existed (#100339).
         auth_mod.heal_forked_single_use_oauth_grants(provider)
-    raw_entries = read_credential_pool(provider)
+    raw_entries, strict_root = strict_pool_snapshot(provider)
     disk_ids = {e.get("id") for e in raw_entries if isinstance(e, dict) and e.get("id")}
     # Ownership (auth.json read) after the heal above; re-read at the tail only if _persist() ran.
     owns_provider: Optional[bool] = None
@@ -2836,7 +2745,7 @@ def load_pool(provider: str) -> CredentialPool:
         # ``load_pool()`` is a non-destructive read for env-seeded entries
         # (#9331); file-backed singletons still prune when their file is gone.
         if uses_single_use_refresh_grants(provider) and disk_ids:
-            owns_provider = _profile_owns_pool_provider(provider)
+            owns_provider = not strict_root if strict_refresh_enabled(provider) else _profile_owns_pool_provider(provider)
         if owns_provider is False:
             # Rows read through the global-root fallback are seeded from the
             # ROOT's singleton files, which this profile cannot see; pruning
@@ -2856,13 +2765,17 @@ def load_pool(provider: str) -> CredentialPool:
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
-    pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
+    pool._strict_borrowed_root = strict_root
+    if strict_root is not None:
+        pool._borrowed_root_ids = set(disk_ids)
+    pool._store_seen = seen_in_store(raw_entries) if (owns_provider if owns_provider is not None else
+                                                     _profile_owns_pool_provider(provider)) else None
     if changed:
         pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     # Remember the root's borrowed rows so a later ``add_entry`` in this
     # profile leaves them out of the profile's own store (#100339).
     # No disk rows -> nothing borrowed; the ``set()`` default already applies.
-    if uses_single_use_refresh_grants(provider) and disk_ids:
+    if strict_root is None and not strict_refresh_enabled(provider) and uses_single_use_refresh_grants(provider) and disk_ids:
         # Reuse the pre-persist ownership answer unless _persist() just rewrote
         # the store (it can give the profile its own rows); nothing else between
         # the two checks touches auth.json.

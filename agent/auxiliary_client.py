@@ -39,6 +39,7 @@ from agent.auxiliary_custom_credentials import (
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
+from agent.auxiliary_oauth import _pool_cache_hint as _pool_cache_hint, _resolve_api_key_branch, cached_pool as _cached_pool
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
@@ -2690,7 +2691,7 @@ def _runtime_main_value(field: str) -> Any:
 def set_runtime_main(
     provider: str, model: str, *, requested_provider: str = "", base_url: str = "",
     api_key: Any = "", api_mode: str = "", auth_mode: str = "", session_id: str = "",
-    cache_scope: str = "",
+    cache_scope: str = "", credential_id: str = "",
 ) -> contextvars.Token:
     """Record the current context's live main runtime for auxiliary routing.
 
@@ -2710,6 +2711,7 @@ def set_runtime_main(
         "auth_mode": (auth_mode or "").strip().lower(),
         "session_id": (session_id or "").strip(),
         "cache_scope": (cache_scope or "").strip(),
+        "credential_id": (credential_id or "").strip(),
     }
     return _RUNTIME_MAIN_CONTEXT.set(runtime)
 
@@ -3027,7 +3029,7 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
 
 _MAIN_RUNTIME_FIELDS = ("provider", "model", "base_url", "api_key", "api_mode", "auth_mode")
 _MAIN_RUNTIME_CONTEXT_FIELDS = _MAIN_RUNTIME_FIELDS + (
-    "requested_provider", "session_id", "cache_scope",
+    "requested_provider", "session_id", "cache_scope", "credential_id",
 )
 
 
@@ -3324,59 +3326,6 @@ def _evict_cached_client_instance(target: Any) -> bool:
                 del _client_cache[key]
                 evicted = True
     return evicted
-
-
-def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
-    """Secret-safe digest over the runtime key(s) backing the cache hint.
-
-    When ``entry`` (the peeked selection) carries a key, only THAT key is digested: rotating a
-    sibling account must not churn this entry's cached client. Otherwise every pool entry
-    contributes, taken WITHOUT availability filters (``pool.entries()``, not ``peek()``): an entry
-    benched by a per-model cooldown still counts, so a token rotated while the cooldown is active
-    changes the digest too (#113022 point 5). Only the blake2b of the keys enters the cache key.
-    """
-    keys = [k for k in (_pool_runtime_api_key(entry),) if k] if entry is not None else []
-    if not keys:
-        try:
-            entries_fn = getattr(pool, "entries", None)
-            entries = entries_fn() if callable(entries_fn) else []
-        except Exception as exc:
-            logger.debug("Auxiliary client: could not list pool entries for digest: %s", exc)
-            return ""
-        keys = sorted(k for k in (_pool_runtime_api_key(e) for e in entries or ()) if k)
-    if not keys:
-        return ""
-    digest = hashlib.blake2b(digest_size=16)
-    for key in keys:
-        digest.update(key.encode("utf-8"))
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None) -> str:
-    """Return a cache discriminator that follows the pooled credential, not just its entry id.
-
-    ``<provider>:<entry id>:<digest of that entry's key>`` when ``peek()`` names an entry,
-    ``<provider>::<digest of every entry's key>`` when every entry is filtered out (cooldown)
-    but keyed entries exist. A token rotated or
-    refreshed by another process yields a new client instead of a 401 round trip on the cached
-    one; the stale entry ages out through the non-closing FIFO cap (#113022).
-    """
-    normalized = _normalize_aux_provider(provider)
-    if normalized == "auto":
-        runtime = _normalize_main_runtime(main_runtime)
-        normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
-    if normalized in {"", "auto", "custom"}:
-        return ""
-    pool = _load_pool_with_credentials(normalized, " (cache hint)")
-    if pool is None:
-        return ""
-    entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool) or _peek_pool_entry(normalized, pool)
-    digest = _pool_credential_digest(pool, entry)
-    entry_id = str(getattr(entry, "id", "") or "").strip() if entry is not None else ""
-    if not entry_id and not digest:
-        return ""
-    return f"{normalized}:{entry_id}:{digest}"
 
 
 # Ordered (host, provider) tables for inferring a backend from a client base URL (then profile ``hostnames``).
@@ -4336,6 +4285,7 @@ def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[st
 
 def _try_main_provider_route(
     main_provider: str, main_model: str, runtime_base_url: str, runtime_api_key: Any, runtime_api_mode: str,
+    *, main_runtime: Optional[dict[str, Any]] = None,
 ) -> Optional[tuple[Any, str, str]]:
     """Step 1: route aux onto the main provider + main model; None if unusable."""
     if not (main_provider and main_model and main_provider not in {"auto", ""}):
@@ -4375,6 +4325,7 @@ def _try_main_provider_route(
     client, resolved = resolve_provider_client(
         resolved_provider, main_model, explicit_base_url=explicit_base_url,
         explicit_api_key=explicit_api_key, api_mode=runtime_api_mode or None,
+        **({"main_runtime": main_runtime} if main_runtime else {}),
     )
     if client is None:
         return None
@@ -4432,13 +4383,8 @@ def _resolve_auto_route(
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
-    if runtime.get("auth_mode") == "oauth":
-        from providers import get_provider_profile
-
-        profile = get_provider_profile(main_provider)
-        if profile and profile.oauth_base_url:
-            base_url, api_key = profile.oauth_base_url, ""
-    routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
+    pinned = {"main_runtime": runtime} if runtime.get("auth_mode") == "oauth" and runtime.get("credential_id") else {}
+    routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode, **pinned)
     if routed is not None:
         return routed
     if task:
@@ -5040,90 +4986,6 @@ def _api_key_profile_supplied_client(provider: str, *, auxiliary_chain: bool = F
         return None
 
 
-def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: Callable) -> _ResolveResult:
-    """PROVIDER_REGISTRY ``api_key`` providers (Anthropic via its own resolver), honouring explicit overrides."""
-    provider = req.provider
-    if provider == "anthropic":
-        client, default_model = _try_anthropic(explicit_api_key=req.explicit_api_key,
-                                               explicit_base_url=req.explicit_base_url, requested_model=req.model)
-        return _route_or_warn(req, client, default_model,
-                              "resolve_provider_client: anthropic requested but no Anthropic credentials found")
-    from providers import get_provider_profile
-    from agent.process_bootstrap import bound_oauth_profile
-
-    profile = get_provider_profile(provider)
-    creds = resolve_creds(provider)
-    api_key = str(creds.get("api_key", "")).strip()
-    if profile and profile.oauth_base_url:
-        from hermes_cli.config import load_config_readonly
-        from hermes_cli.runtime_provider import choose_pool_key, endpoint_oauth_mode, oauth_credential_pool
-
-        config = load_config_readonly().get("model")
-        model_cfg = config if isinstance(config, dict) else {}
-        explicit_key = _normalize_api_key(req.explicit_api_key)
-        known_oauth = bound_oauth_profile(provider, explicit_key)
-        if known_oauth and req.explicit_base_url and req.explicit_base_url.rstrip("/") != profile.oauth_base_url:
-            return None, None
-        mode = endpoint_oauth_mode(provider, model_cfg, has_api_key=bool(explicit_key or api_key),
-                                   explicit_base_url=req.explicit_base_url or "")
-        if known_oauth or (not explicit_key and mode == "oauth"):
-            pool = oauth_credential_pool(load_pool(provider), "oauth")
-            if pool is not None:
-                picked = choose_pool_key(pool, provider, model=req.model, mode="choose" if _aux_probe_active() else "select")
-                if picked is None:
-                    return None, None
-                model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
-                headers = _endpoint_default_headers(profile.oauth_base_url, provider, is_vision=req.is_vision, xai=True)
-                client = _create_openai_client(api_key=picked.api_key, base_url=profile.oauth_base_url,
-                                               bound_oauth=profile, default_headers=headers or {})
-                return _route_client(req, client, model)
-            if known_oauth or model_cfg.get("auth_mode") == "oauth":
-                return None, None
-    # Explicit api_key override (fallback_model / custom_providers entry) lets callers
-    # authenticate where no built-in credential is registered for this alias.
-    api_key = _normalize_api_key(req.explicit_api_key) or api_key
-    raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-    if req.explicit_base_url:
-        raw_base_url = req.explicit_base_url.strip().rstrip("/")
-    if req.pool_choice is not None and not req.explicit_api_key:
-        picked = req.pool_choice.choose(req.original_provider, provider, req.model, raw_base_url)
-        api_key = picked.api_key if picked is not None else api_key
-    if provider == "actual":
-        with contextlib.suppress(Exception):
-            from hermes_cli.auth import (
-                ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, is_actual_local_base_url, normalize_actual_base_url
-            )
-            raw_base_url = normalize_actual_base_url(raw_base_url)
-            if not api_key and is_actual_local_base_url(raw_base_url):
-                api_key = ACTUAL_LOCAL_NOAUTH_PLACEHOLDER
-    if not api_key:
-        logger.debug("resolve_provider_client: provider %s has no API key configured (tried: %s)",
-                     provider, ", ".join(pconfig.api_key_env_vars))
-        return None, None
-    base_url = _to_openai_base_url(raw_base_url)
-    # Explicit base_url override: a fallback_model/custom_providers entry pointing a built-in name elsewhere.
-    if req.explicit_base_url and provider != "actual":
-        base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
-    final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
-    # Consulted before the built-in OpenAI ladder so a registered native transport wins (#112384).
-    profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
-    if profile_client is not None:
-        logger.debug("resolve_provider_client: %s native client from provider profile (%s)", provider, final_model)
-        return _route_client(req, profile_client, final_model)
-    headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
-    client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
-    from agent.provider_route_hooks import model_api_mode  # a Responses-only model: call_llm() streams responses
-    profile = profile if final_model and not req.raw_codex else None
-    if profile is not None and model_api_mode(profile, final_model) == "codex_responses":
-        logger.debug("resolve_provider_client: %s model %s needs Responses API — wrapping", provider, final_model)
-        client = CodexAuxiliaryClient(client, final_model)
-    # api_mode handling for any API-key provider (direct OpenAI + codex model) and Anthropic-wire
-    # endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
-    client = _wrap_transport(req, client, final_model, raw_base_url, api_key)
-    logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
-    return _route_client(req, client, final_model)
-
-
 def _resolve_external_process_branch(req: _ResolveRequest, creds: dict[str, Any]) -> _ResolveResult:
     """PROVIDER_REGISTRY ``external_process`` providers, served via their registered profile."""
     provider = req.provider
@@ -5579,7 +5441,7 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
+    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime, base_url=base_url, api_key=api_key)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     model_key = model or runtime.get("model", "")
@@ -5839,13 +5701,10 @@ def _get_cached_client(
     # Build outside the lock. For pool-backed providers derive the key from the pool entry:
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
-    from providers import get_provider_profile
     effective_api_key = api_key
-    normalized = _normalize_aux_provider(provider)
-    profile = get_provider_profile(normalized)
-    if not effective_api_key and normalized != "anthropic" and not (profile and profile.oauth_base_url):
+    if not effective_api_key and _normalize_aux_provider(provider) != "anthropic":
         from hermes_cli.runtime_provider import choose_pool_key
-        _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
+        _pool = _cached_pool(provider, base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
             if (_row := main_pool_row(provider, runtime, _pool)) is not None:  # the main turn's row, as the cache key
                 effective_api_key = _pool_runtime_api_key(_row) or api_key

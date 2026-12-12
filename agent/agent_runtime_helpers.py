@@ -696,6 +696,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
+    agent.auth_mode = rt.get("auth_mode", "")
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
     agent._client_kwargs = dict(rt["client_kwargs"])
@@ -1461,23 +1462,6 @@ def _profile_for_base_url(base_url: str) -> Any | None:
     return None
 
 
-def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
-    """Defense-in-depth: recovery/restore rebuild from a snapshot without re-running header
-    wiring, and a route whose provider requires its client headers (integration ids) 400s
-    without them. Only ADD missing keys, never override."""
-    from agent.provider_route_hooks import route_answer
-    required = route_answer("client_headers", provider=provider, base_url=str(client_kwargs.get("base_url", "")),
-                            api_key=str(client_kwargs.get("api_key", "") or ""))
-    if not required:
-        return
-    existing = dict(client_kwargs.get("default_headers") or {})
-    existing_lower = {k.lower() for k in existing}
-    for hk, hv in required.items():
-        if hk.lower() not in existing_lower:
-            existing[hk] = hv
-    client_kwargs["default_headers"] = existing
-
-
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
         _to_openai_base_url,
@@ -1569,7 +1553,8 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
     # double-retry inside it (#26293). auxiliary_client keeps its own retry policy.
     client_kwargs.setdefault("max_retries", 0)
-    _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
+    from agent.process_bootstrap import ensure_route_client_headers
+    ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
     # All primary construction and recovery paths must identify Hermes to the official Codex
     # endpoint, including snapshots with custom header overrides.
     from agent.codex_headers import apply_required_codex_headers
@@ -1581,8 +1566,8 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
     provider = str(getattr(agent, "provider", "") or "")
-    bound = process_bootstrap.bound_oauth_profile(
-        provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None))
+    bound = (profile if profile and profile.oauth_base_url and getattr(agent, "auth_mode", "") == "oauth" else
+             process_bootstrap.bound_oauth_profile(provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None)))
     if bound is not None:
         process_bootstrap.install_bound_oauth_request_policy(client_kwargs.get("http_client"), bound)
         agent.auth_mode = "oauth"

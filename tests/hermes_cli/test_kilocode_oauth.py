@@ -247,6 +247,7 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     assert not auth.resolve_api_key_provider_credentials("kilocode").get("api_key")
     status = auth.get_auth_status("kilocode")
     assert status["logged_in"] and status["base_url"] == GATEWAY
+    assert auth.resolve_provider("auto") == "kilocode"
     cli("auth", "status", "kilocode")
     assert "logged in" in capsys.readouterr().out
     cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
@@ -383,6 +384,8 @@ def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):
     assert seen == [{"state": "in_flight", "generation": 0}]
     cooldown = oauth_rows()[0]["refresh_fence"]
     assert cooldown["state"] == "cooldown_until" and cooldown["deadline"] > time.time() + 40
+    assert load_pool("kilocode").select().access_token == "inference-1"
+    assert backend.seq == 1
     backend.token_failure = None
     cli("auth", "reset", "kilocode")
     assert _force_refresh(initial["id"]) is None
@@ -414,9 +417,163 @@ def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatc
     terminal, = oauth_rows()
     assert terminal["refresh_fence"]["state"] == "reconnect_required"
     assert not terminal.get("refresh_token") and not terminal["access_token"]
+    assert terminal["revoke_refresh_token"] == "refresh-1"
     cli("auth", "reset", "kilocode")
     assert _force_refresh(row["id"]) is None
     assert len([r for r in backend.requests if r[0] == "/token"]) == 2
+    cli("auth", "logout", "kilocode")
+    assert next(form for path, _, form in backend.requests if path == "/revoke") == {"token": "refresh-1"}
+
+
+def test_fsync_failure_prevents_refresh_post(kilo, monkeypatch):
+    import os
+    import stat
+
+    backend, _, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    row, = oauth_rows()
+    original_sync = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        return original_sync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert _force_refresh(row["id"]) is None
+    assert backend.seq == 1
+
+
+def test_borrowed_pool_never_forks_after_named_profile_adds_a_row(kilo, tmp_path, monkeypatch):
+    from agent.credential_pool import PooledCredential
+
+    backend, _, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    root_id = oauth_rows()[0]["id"]
+    root = auth._auth_file_path()
+    with monkeypatch.context() as profile:
+        profile.setenv("HERMES_HOME", str(tmp_path / "named"))
+        profile.setattr(auth, "_global_auth_file_path", lambda: root)
+        borrowed = load_pool("kilocode")
+        own_pool = load_pool("kilocode")
+        own_pool.add_entry(PooledCredential("kilocode", "own-api", "Own", "api_key", 0, "manual", "local-key"))
+        borrowed.reset_status(root_id)
+        assert not oauth_rows()
+        assert borrowed.try_refresh_matching(credential_id=root_id).access_token == "inference-2"
+        cli("logout", "--provider", "kilocode")
+        assert not any(path == "/revoke" for path, _, _ in backend.requests)
+        assert auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "local-key"
+    assert oauth_rows()[0]["refresh_token"] == "refresh-2"
+
+
+def test_revoke_releases_store_lock_before_network(kilo):
+    backend, _, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    original_reply = backend.reply
+    observed = []
+
+    def reply(request):
+        if request.url.path == "/revoke":
+            with auth._auth_store_lock(timeout_seconds=0.25):
+                observed.append(not oauth_rows())
+        return original_reply(request)
+
+    backend.reply = reply
+    cli("logout")
+    assert observed == [True]
+
+
+def test_metadata_oauth_never_follows_redirect_or_tries_fallback_path(kilo, monkeypatch):
+    from agent import model_metadata
+
+    backend, _, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    original_client = httpx.Client
+    seen = []
+
+    def send(request):
+        seen.append((str(request.url), request.headers.get("authorization"),
+                     request.headers.get("X-KiloCode-OrganizationId")))
+        return httpx.Response(307, headers={"location": "https://ai-gateway.kilo.ai/api/models"})
+
+    def client(**kwargs):
+        return original_client(transport=httpx.MockTransport(send), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr("agent.model_metadata_auth._configured_headers",
+                        lambda *_: {"x-kIlOcOdE-OrGaNiZaTiOnId": "wrong-org"})
+    metadata = model_metadata.fetch_endpoint_model_metadata("https://proxy.invalid/v1", "inference-1", force_refresh=True)
+    assert not metadata
+    assert seen == [(f"{GATEWAY}/models", "Bearer inference-1", None)]
+    assert backend.seq == 1
+
+
+def test_auto_and_vision_follow_pinned_oauth_rotation_even_with_mixed_pool(kilo, monkeypatch):
+    from agent import auxiliary_client as aux
+    from hermes_cli.model_setup import persist_model_selection
+
+    backend, _, client = kilo
+    cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    first, pinned = oauth_rows()
+    persist_model_selection("kilo/test-model", "kilocode", base_url=GATEWAY, auth_mode="oauth")
+    monkeypatch.setattr(aux, "_openai_http_client_kwargs", lambda *_a, **_kw: {"http_client": client()})
+    monkeypatch.setattr(aux, "_resolve_provider_vision_default", lambda *_: "kilo/test-model")
+    monkeypatch.setattr(aux, "_main_model_supports_vision", lambda *_: True)
+    runtime = {"provider": "kilocode", "model": "kilo/test-model", "base_url": GATEWAY, "auth_mode": "oauth",
+               "credential_id": pinned["id"], "api_key": pinned["access_token"]}
+    auto, _ = aux._get_cached_client("auto", "kilo/test-model", main_runtime=runtime)
+    assert auto.api_key == "inference-2"
+    assert _force_refresh(pinned["id"]) == "inference-3"
+    latest, _ = aux._get_cached_client("auto", "kilo/test-model", main_runtime=runtime)
+    assert latest is not auto and latest.api_key == "inference-3"
+    vision, _ = aux._vision_main_provider_client("kilocode", "kilo/test-model", runtime, None, None)
+    assert vision.api_key == "inference-3"
+    vision.chat.completions.create(model="kilo/test-model", messages=[],
+                                   extra_headers={"X-KiloCode-OrganizationId": "fixture-org"})
+    assert "x-kilocode-organizationid" not in backend.requests[-1][1]
+    cli("auth", "logout", "kilocode", "--sub", pinned["id"])
+    assert aux._get_cached_client("auto", "kilo/test-model", main_runtime=runtime)[0] is None
+    assert [row["id"] for row in oauth_rows()] == [first["id"]]
+
+
+def test_fallback_oauth_choice_records_usage_only_when_committed(kilo, monkeypatch):
+    from agent import auxiliary_client as aux
+    from agent.route_binding import resolve_route_entry_client
+
+    _, _, client = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    monkeypatch.setattr(aux, "_openai_http_client_kwargs", lambda *_a, **_kw: {"http_client": client()})
+    route = resolve_route_entry_client({"base_url": GATEWAY}, "kilocode", "kilo/test-model")
+    assert route.client.api_key == "inference-1"
+    assert route.pool_choice.picked.entry.id == oauth_rows()[0]["id"]
+    assert oauth_rows()[0]["request_count"] == 0
+    route.pool_choice.commit()
+    assert oauth_rows()[0]["request_count"] == 1
+
+
+def test_api_key_only_auxiliary_prefers_pool_over_env(kilo, monkeypatch):
+    from agent import auxiliary_client as aux
+
+    cli("auth", "add", "kilocode", "--api-key", "pool-api-key")
+    monkeypatch.setenv("KILOCODE_API_KEY", "environment-api-key")
+    client, _ = aux._get_cached_client("kilocode", "kilo/test-model")
+    assert client.api_key == "pool-api-key"
+
+
+def test_startup_never_prints_any_part_of_oauth_bearer(kilo, monkeypatch, capsys):
+    from agent import agent_init
+
+    bearer = "unique-prefix.jwt.unique-suffix"
+    agent = SimpleNamespace(provider="kilocode", model="kilo/test-model", quiet_mode=False, auth_mode="oauth",
+                            _create_openai_client=lambda *a, **k: object())
+    monkeypatch.setattr(agent_init, "_explicit_client_kwargs", lambda *_: {"api_key": bearer, "base_url": GATEWAY})
+    monkeypatch.setattr(agent_init, "_apply_openai_header_policy", lambda *_: None)
+    agent_init._init_openai_client(agent, bearer, GATEWAY, None, None)
+    output = capsys.readouterr().out
+    assert "Authentication: OAuth" in output
+    assert "unique" not in output and "suffix" not in output
 
 
 def test_logout_racing_refresh_revokes_current_generation_and_not_borrowed_rows(kilo, tmp_path, monkeypatch):

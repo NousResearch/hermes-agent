@@ -195,6 +195,7 @@ def _profile_label(client: httpx.Client, bearer: str | None) -> tuple[str, str |
 def sign_in(args: Any):
     from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
     from agent.credential_pool_plugin import REFRESH_FENCE
+    from hermes_cli.auth import mark_provider_active_if_unset
 
     try:
         with _client() as client:
@@ -222,6 +223,7 @@ def sign_in(args: Any):
         expires_at_ms=int((issued_at + grant.expires_in) * 1000),
         extra={REFRESH_FENCE: {"state": "ready", "generation": 0}, "kilo_account_id": sub},
     ))
+    mark_provider_active_if_unset(PROVIDER)
     priority = getattr(args, "priority", None)
     if priority is not None:
         load_pool(PROVIDER).move_entry(entry.id, int(priority))
@@ -271,23 +273,23 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
         if not matches:
             return {"removed": 0, "revoked": None}
         pools[PROVIDER] = [row for row in rows if row not in matches]
-        auth._save_auth_store(store)
-        revoked = True
-        try:
-            with _client() as client:
-                for row in matches:
-                    try:
-                        token = _token(row.get("refresh_token"))
-                        response = _post(client, "/revoke", {"token": token})
-                        revoked &= response.status_code == 200
-                    except AuthError:
-                        revoked = False
-        except (httpx.HTTPError, OSError, KeyboardInterrupt):
-            revoked = False
-        outcome = {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": revoked}
-        if not revoked:
-            outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."
-        return outcome
+        auth._save_auth_store(store, strict_fsync=True)
+    revoked = True
+    try:
+        with _client() as client:
+            for row in matches:
+                try:
+                    token = _token(row.get("refresh_token") or row.get("revoke_refresh_token"))
+                    response = _post(client, "/revoke", {"token": token})
+                    revoked &= response.status_code == 200
+                except AuthError:
+                    revoked = False
+    except (httpx.HTTPError, OSError, KeyboardInterrupt):
+        revoked = False
+    outcome = {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": revoked}
+    if not revoked:
+        outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."
+    return outcome
 
 
 def classify_api_error(error: Exception, *, status_code: int | None, **_: Any) -> dict[str, Any] | None:

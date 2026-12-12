@@ -777,13 +777,13 @@ def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **du
     atomic_json_write(target, data, mode=0o600, fsync_dir=fsync_dir, **dump_kwargs)
 
 
-def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = None) -> Path:
+def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = None, *, strict_fsync: bool = False) -> Path:
     """Atomically persist *auth_store* (0o600, parent tightened to 0o700) to the active store, or to
     an explicit *target_path* (e.g. the global-root write-through for rotating xAI OAuth grants)."""
     auth_file = target_path if target_path is not None else _auth_file_path()
     auth_store["version"] = AUTH_STORE_VERSION
     auth_store["updated_at"] = datetime.now(UTC).isoformat()
-    _save_private_json(auth_file, auth_store, fsync_dir=True)
+    _save_private_json(auth_file, auth_store, fsync_dir=True, **({"strict_fsync": True} if strict_fsync else {}))
     if target_path is not None:
         # A write-through to the global root must not be masked by the mtime memo: on coarse-mtime
         # filesystems a read-after-write in the same tick would keep serving the pre-write store.
@@ -962,7 +962,7 @@ _POOL_TOKEN_GENERATION_FIELDS = (
     "agent_key_obtained_at", "agent_key_reused",
     # Refresh-coupled metadata: a Nous refresh rewrites scope and the validated
     # inference route together with the new pair, so they travel with it.
-    "scope", "inference_base_url",
+    "scope", "inference_base_url", "revoke_refresh_token",
 )
 
 
@@ -2324,52 +2324,6 @@ def _update_config_for_provider(
     return config_path
 
 
-def _get_config_provider() -> Optional[str]:
-    """Return model.provider from config.yaml, normalized, if present."""
-    try:
-        config = read_raw_config()
-    except Exception:
-        return None
-    model = config.get("model") if config else None
-    provider = model.get("provider") if isinstance(model, dict) else None
-    return (provider.strip().lower() or None) if isinstance(provider, str) else None
-
-
-def _should_reset_config_provider_on_logout(provider_id: Optional[str]) -> bool:
-    """True when logout should reset model.provider (a registry provider config.yaml selects)."""
-    normalized = (provider_id or "").strip().lower()
-    return normalized in PROVIDER_REGISTRY and _get_config_provider() == normalized
-
-
-def _logout_default_provider_from_config() -> Optional[str]:
-    """Fallback logout target when auth.json has no active provider but config.yaml still selects an
-    OAuth provider (e.g. openai-codex) — otherwise logout said "No provider is currently logged in"
-    and never reset model.provider."""
-    provider = _get_config_provider()
-    if _PROVIDER_ALIASES.get(provider or "", provider) == "kilocode":
-        return "kilocode"
-    flow = OAUTH_PROVIDER_FLOWS.get(provider or "")
-    return provider if flow and flow.logout_from_config else None
-
-
-def _reset_config_provider() -> Path:
-    """Reset config.yaml provider back to auto after logout."""
-    config_path = get_config_path()
-    if not config_exists(config_path):
-        return config_path
-    require_readable_config_before_write(config_path)
-    config = read_raw_config()
-    if not config:
-        return config_path
-    model = config.get("model")
-    if isinstance(model, dict):
-        model["provider"] = "auto"
-        if "base_url" in model:
-            model["base_url"] = OPENROUTER_BASE_URL
-    atomic_config_replace(config_path, config)
-    return config_path
-
-
 def login_command(args) -> None:
     """Deprecated: use 'hermes model' or 'hermes setup' instead."""
     print("The 'hermes login' command has been removed.\nUse 'hermes auth' to manage credentials,\n"
@@ -2392,42 +2346,5 @@ def get_minimax_oauth_auth_status() -> dict[str, Any]:
 
 
 def logout_command(args) -> None:
-    """Clear auth state for a provider."""
-    provider_id = getattr(args, "provider", None)
-    if provider_id and not is_known_auth_provider(provider_id):
-        print(f"Unknown provider: {provider_id}")
-        raise SystemExit(1)
-    target = provider_id or get_active_provider() or _logout_default_provider_from_config()
-    if not target:
-        print("No provider is currently logged in.")
-        return
-    if _PROVIDER_ALIASES.get(target, target) == "kilocode":
-        from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
-
-        if dispatch_plugin_auth("logout", args, "kilocode"):
-            return
-        raise AuthError("The Kilo provider is unavailable; no credentials were changed.", provider="kilocode")
-    if target == "nous":
-        from hermes_cli.anon_auth import FREE_TIER_NOT_SIGNED_IN, is_guest_state
-        if is_guest_state(get_provider_auth_state("nous")):
-            # Free tier is not a login; there is nothing to log out of and nothing is cleared.
-            print(FREE_TIER_NOT_SIGNED_IN)
-            return
-    should_reset_config = _should_reset_config_provider_on_logout(target)
-    provider_name = get_auth_provider_display_name(target)
-    if not (clear_provider_auth(target) or should_reset_config):
-        print(f"No auth state found for {provider_name}.")
-        return
-    if target == "nous":
-        # A profile logout must not be re-adopted from the cross-profile store on the next boot.
-        from hermes_cli.auth_nous import _clear_shared_nous_state
-        _clear_shared_nous_state("logout")
-    if should_reset_config:
-        _reset_config_provider()
-    print(f"Logged out of {provider_name}.")
-    if not should_reset_config:
-        print("Model provider configuration was unchanged.")
-    elif os.getenv("OPENROUTER_API_KEY"):
-        print("Hermes will use OpenRouter for inference.")
-    else:
-        print("Run `hermes model` or configure an API key to use Hermes.")
+    from hermes_cli.subcommands.logout import logout_command as run_logout
+    run_logout(args)

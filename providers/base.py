@@ -372,6 +372,7 @@ class ProviderProfile:
     # no-profile-fork handling as the built-in single-use-refresh providers.
     single_use_refresh_token: bool = False
     strict_refresh_fence: bool = False
+    owns_logout: bool = False
     oauth_base_url: str = ""
     oauth_stripped_headers: tuple[str, ...] = ()
     # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step

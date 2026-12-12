@@ -32,7 +32,6 @@ from tests.waiting import wait_until
                                     ("https://issuer.test", "https://issuer.test")])
 def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkeypatch, issuers):
     from urllib.error import HTTPError
-    from urllib.request import urlopen
 
     idp = FakeIdP().start()
     idp.callback_issuers = issuers
@@ -45,6 +44,11 @@ def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkey
                     seen.append((reply.status, reply.read()))
             except HTTPError as exc:
                 seen.append((exc.code, exc.read()))
+            if seen[0][0] == 400:
+                assert not idp.token_requests
+                idp.callback_issuers = ("https://issuer.test",)
+                with urlopen(url, timeout=3) as reply:
+                    seen.append((reply.status, reply.read()))
         worker = threading.Thread(target=request)
         worker.start()
         browsers.append(worker)
@@ -55,14 +59,12 @@ def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkey
     cfg = pkce.OAuthPKCEConfig("cid", idp.base + "/authorize", idp.base + "/token",
                              expected_issuer="https://issuer.test", timeout_seconds=3)
     try:
-        with pytest.raises(AuthError) as rejected:
-            pkce.login("test-issuer", cfg)
-        assert rejected.value.code == "oauth_issuer_mismatch"
-        assert not idp.token_requests
+        assert pkce.login("test-issuer", cfg)["access_token"]
         for worker in browsers:
             worker.join(timeout=4)
-        assert len(seen) == 1 and seen[0][0] == 400
+        assert [status for status, _ in seen] == [400, 200]
         assert b"Authorization received." not in seen[0][1]
+        assert len(idp.token_requests) == 1
     finally:
         idp.stop()
 

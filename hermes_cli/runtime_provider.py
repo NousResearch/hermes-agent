@@ -852,6 +852,8 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
         entry = pool.select(model=model, **where)
     elif mode == "choose":
         entry = pool.choose(model=model, as_called=as_called, **where)
+    elif mode == "prepare":
+        entry = pool.choose_for_request(model=model)
     else:
         entry = pool.peek(model=model, **where)
     if entry is None:
@@ -904,6 +906,12 @@ class PoolChoice:
         self._endpoint_url = endpoint_url
         return self.picked
 
+    def choose_oauth(self, pool: CredentialPool, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
+        self.model = model or self.model
+        self._endpoint_url = endpoint_url
+        self.picked = choose_pool_key(pool, provider, model=self.model, mode="prepare")
+        return self.picked
+
     def commit(self) -> None:
         """Record the chosen entry as used (request count, round-robin order), as a direct pick does."""
         if self.picked is None:
@@ -914,12 +922,14 @@ class PoolChoice:
             logger.info("Credential pool entry %s left the pool before its first request", self.picked.entry.id)
 
 
-def oauth_credential_pool(pool: Optional[CredentialPool], auth_type: str) -> Optional[CredentialPool]:
+def oauth_credential_pool(
+    pool: Optional[CredentialPool], auth_type: str, *, credential_id: str = "",
+) -> Optional[CredentialPool]:
     """Restrict a mixed pool's leases and recovery to the chosen authentication method."""
     if pool is None:
         return None
     rows = pool.entries()
-    kept = [row for row in rows if row.auth_type == auth_type]
+    kept = [row for row in rows if row.auth_type == auth_type and (not credential_id or row.id == credential_id)]
     if not kept:
         return None
     if len(kept) == len(rows):
@@ -928,6 +938,7 @@ def oauth_credential_pool(pool: Optional[CredentialPool], auth_type: str) -> Opt
     view._persisted_token_pairs = pool._persisted_token_pairs
     view._store_seen = pool._store_seen
     view._borrowed_root_ids = pool._borrowed_root_ids
+    view._strict_borrowed_root = pool._strict_borrowed_root
     return view
 
 

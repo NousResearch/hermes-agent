@@ -622,6 +622,7 @@ def _publish_runtime_main(agent: Any) -> None:
                 "requested_provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id"
             )},
             cache_scope=_cache_scope,
+            credential_id=_str_attr(agent, "_credential_pool_entry_id"),
         )
 
 

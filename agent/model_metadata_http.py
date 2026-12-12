@@ -71,7 +71,7 @@ def resolve_verify(base_url: str = ""):
 
 
 @contextmanager
-def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
+def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None, oauth_profile=None):
     import httpx
     from agent.deadline import DeadlineExpired, run_bounded_sync
     from hermes_cli.urllib_security import url_origin
@@ -91,9 +91,13 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     with httpx.Client(
         verify=resolve_verify() if verify is None else verify,
         timeout=timeout,
-        follow_redirects=True,
+        follow_redirects=oauth_profile is None,
         event_hooks={"request": [scope_credentials]},
     ) as client:
+        if oauth_profile is not None:
+            from agent.process_bootstrap import install_bound_oauth_request_policy
+
+            install_bound_oauth_request_policy(client, oauth_profile)
         def fetch():
             response = client.send(client.build_request("GET", url, headers=headers, params=params), stream=True)
             if response.is_success:  # a rejection closes on its headers, never waits for a body

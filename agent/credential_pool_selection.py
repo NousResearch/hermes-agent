@@ -167,11 +167,15 @@ class CredentialPoolSelectionMixin:
     def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
         """The active store's lock, then root's when this profile borrows root's single-use rows."""
         from agent.credential_pool import _pool_owner_lock
+        from agent.credential_pool_plugin import strict_refresh_enabled
         from hermes_cli.auth import _auth_store_lock
         stores = contextlib.ExitStack()
         try:
             stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
-            stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
+            if (root := self._strict_borrowed_root) is not None:
+                stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds, target_path=root))
+            elif not strict_refresh_enabled(self.provider):
+                stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
         except BaseException:
             stores.close()
             raise
@@ -532,6 +536,12 @@ class CredentialPoolSelectionMixin:
         ``select`` may pick another entry."""
         with self._lock:
             available = _serving(self._available_entries(model=model)[0], endpoint_url, as_called)
+            return self._strategy_pick(available) if available else None
+
+    def choose_for_request(self, *, model: Optional[str] = None) -> Optional[PooledCredential]:
+        """Resolve a live OAuth row without committing the pool pick."""
+        with self._lock, self._store_synced(counters=True):
+            available, _ = self._available_entries(refresh=True, model=model)
             return self._strategy_pick(available) if available else None
 
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,

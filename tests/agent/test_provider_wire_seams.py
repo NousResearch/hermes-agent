@@ -72,7 +72,7 @@ def test_api_mode_for_model_decides_responses_routing_per_model(wire_profile):
 
 
 def test_custom_route_to_profile_host_gets_client_headers_and_max_tokens_param(wire_profile):
-    from agent.agent_runtime_helpers import _ensure_route_client_headers
+    from agent.process_bootstrap import ensure_route_client_headers as _ensure_route_client_headers
 
     agent = _agent("custom", HOST, model="llama-3.1-8b")
     assert agent._client_kwargs["default_headers"]["X-Wire"] == "1"
@@ -88,7 +88,7 @@ def test_custom_route_to_profile_host_gets_client_headers_and_max_tokens_param(w
 
 
 def test_other_endpoints_keep_generic_behaviour(wire_profile):
-    from agent.agent_runtime_helpers import _ensure_route_client_headers
+    from agent.process_bootstrap import ensure_route_client_headers as _ensure_route_client_headers
 
     agent = _agent("custom", "https://llm.example.test/v1", model="llama-3.1-8b")
     assert "X-Wire" not in (agent._client_kwargs.get("default_headers") or {})

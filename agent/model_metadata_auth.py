@@ -108,6 +108,28 @@ def _live_credential_source_serves(base_url: str) -> bool:
     return not live_url or _same_endpoint(live_url, base_url)
 
 
+def _bound_probe_profile(api_key: object):
+    if not isinstance(api_key, str) or not api_key:
+        return None
+    from agent.process_bootstrap import bound_oauth_profile
+    from providers import get_provider_profile, list_providers
+
+    aux = sys.modules.get("agent.auxiliary_client")
+    if aux is not None and aux._runtime_main_value("auth_mode") == "oauth":
+        if api_key == aux._runtime_main_value("api_key"):
+            profile = get_provider_profile(aux._runtime_main_value("provider"))
+            if profile and profile.oauth_base_url:
+                return profile
+    return next((profile for profile in list_providers()
+                 if profile.oauth_base_url and bound_oauth_profile(profile.name, api_key)), None)
+
+
+def models_probe_identity(base_url: str, api_key: object):
+    key = probe_api_key(api_key, base_url)
+    profile = _bound_probe_profile(key)
+    return (profile.oauth_base_url, key, profile) if profile else (base_url, key, None)
+
+
 def probe_api_key(api_key: object, base_url: str) -> object:
     """*api_key* when the caller supplied a credential (a token source included), else the configured
     one, unless a live credential source serves *base_url* (then none: a probe never mints a token)."""
@@ -116,10 +138,15 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
-def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
+def probe_headers(api_key: object, base_url: str, *, models_oauth=None) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
     token = materialize_probe_api_key(probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
+    if models_oauth is not None:
+        excluded = {"authorization", *(name.lower() for name in models_oauth.oauth_stripped_headers)}
+        return {"Authorization": f"Bearer {token}", **{k: v for k, v in headers.items() if k.lower() not in excluded}}
+    if _bound_probe_profile(token) is not None:
+        return {}
     return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
 
 

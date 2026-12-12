@@ -163,6 +163,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
         agent.client, agent._client_kwargs = None, {}
         return
     agent.api_key = credential
+    from providers import get_provider_profile
+    profile = get_provider_profile(fb_provider)
+    if profile and profile.oauth_base_url:
+        agent.auth_mode = "oauth" if getattr(fb_client, "_hermes_bound_oauth", None) is profile else "api_key"
     agent.client = fb_client
     # Keep provider headers resolve_provider_client() baked into fb_client (SDK: _custom_headers), else
     # later request-client rebuilds drop them and User-Agent-sentinel providers (Kimi Coding) 403.

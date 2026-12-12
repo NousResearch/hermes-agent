@@ -21,7 +21,7 @@ from typing import TextIO
 
 from pm.filesystem import long_root, native
 from pm.index_config import TIMEOUT_HINT, bridged_index_settings, is_forwarded, is_index_redirect
-from pm.package import InstallError
+from pm.package import InstallError, dedup_path
 from pm.progress import LiveTail, TextSink, verbose_output
 from pm.store import current_target
 
@@ -363,7 +363,7 @@ def _prepend_installed_git(build_env: dict[str, str], *, explicit_env: bool) -> 
             ordered.append(entry)
     rest = [entry for entry in existing.split(os.pathsep)
             if entry and os.path.normcase(entry) not in seen]
-    build_env[key] = os.pathsep.join([*ordered, *rest])
+    build_env[key] = dedup_path(os.pathsep.join([*ordered, *rest]))
 
 
 def managed_environment(destination: Path, *, python: Path | None = None,

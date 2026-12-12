@@ -66,6 +66,30 @@ class InstallError(RuntimeError):
         super().__init__(f"{package}: {cause} — {self.remedy}")
 
 
+def dedup_path(value: str) -> str:
+    """PATH with repeated entries removed, first occurrence winning.
+
+    Shell profiles that re-prepend the machine PATH leave the same dirs in
+    several times; composing over that grows PATH without bound, and past
+    ~8k chars cmd.exe drops PATH entirely (its 8192-char limit), so every
+    program a script spawns by name -- pnpm's lifecycle ``node`` included --
+    stops being found. Duplicates are inert (first match wins), so dropping
+    later ones changes nothing but the length.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for entry in value.split(os.pathsep):
+        core = entry.rstrip("/\\") if len(entry) > 1 else entry
+        if len(core) == 2 and core[1] == ":":  # a Windows drive root, not "C:"
+            core = entry
+        key = os.path.normcase(core or entry)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return os.pathsep.join(out)
+
+
 def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str]:
     """Dependents win over their dependencies for every key: diffs arrive
     deps-first, later ones take precedence — npm's pinned shim must shadow
@@ -85,11 +109,14 @@ def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str
         for key, value in diff.items():
             if key != "PATH":
                 env[key] = native(str(value))
+    key = next((k for k in env if k.upper() == "PATH"), None)
     if path_dirs:
-        key = next((k for k in env if k.upper() == "PATH"), "PATH")
+        key = key or "PATH"
         existing = env.get(key, "")
         prefix = os.pathsep.join(path_dirs)
         env[key] = f"{prefix}{os.pathsep}{existing}" if existing else prefix
+    if key is not None and key in env:
+        env[key] = dedup_path(env[key])
     return env
 
 

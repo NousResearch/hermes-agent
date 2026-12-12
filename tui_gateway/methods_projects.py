@@ -136,12 +136,29 @@ def _(rid, params, pdb, conn) -> dict:
         "branch": git_probe.branch(cwd)})
 
 
+def _configured_no_project_dirs() -> list[str]:
+    """``desktop.no_project_dirs``: exact paths that never auto-promote to an AUTO project.
+
+    Exact-match only: a session root like ``~/workspace`` keeps its own rows in Home while
+    ``~/workspace/<repo>`` descendants still get their explicit/auto projects.
+    """
+    try:
+        cfg = _load_cfg()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        raw = (cfg.get("desktop") or {}).get("no_project_dirs")
+    except Exception:  # health: allow BLE001 -- an unreadable config must not break the tree
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [p.strip() for p in raw if isinstance(p, str) and p.strip()]
+
+
 def _non_workspace_dirs() -> set[str]:
     """Never-a-workspace dirs: ``/``, the user's home, the dir homes live in, plus both POSIX
     spellings on every host (remote shells hand back Linux paths; promoting one mints a
-    catch-all project)."""
+    catch-all project). ``desktop.no_project_dirs`` adds user-configured ones."""
     home = os.path.realpath(os.path.expanduser("~"))
-    candidates = (os.sep, home, os.path.dirname(home), "/home", "/Users")
+    candidates = [os.sep, home, os.path.dirname(home), "/home", "/Users"]
+    candidates.extend(os.path.expanduser(p) for p in _configured_no_project_dirs())
     return {os.path.normcase(os.path.realpath(path)) for path in candidates if path}
 
 

@@ -626,7 +626,6 @@ gateway:
     channel_join_permissions: "Failed to join voice channel. Check bot permissions (Connect + Speak)."
     channel_joined: "Joined voice channel **{name}**.\nI'll speak my replies and listen to you. Use /voice leave to disconnect."
     channel_pipeline_supervisor: "Voice pipeline: **realtime supervisor (grok)** — instant replies, real work delegated to Hermes."
-    channel_pipeline_ears: "Voice pipeline: **realtime transcription (grok ears)**."
     channel_pipeline_classic: "Voice pipeline: **classic transcription** (record → STT → agent → TTS)."
     channel_not_joined: "Not in a voice channel."
     channel_left: "Left voice channel."
@@ -1274,7 +1273,6 @@ platform:
       ack_4: "Give me a sec."
       ack_5: "On it."
       left_inactivity: "Left voice channel (inactivity timeout)."
-      realtime_greeting: "I'm here."
       realtime_lost: "*Realtime voice lost — falling back to classic transcription.*"
     security:
       unauthorized_slash_alert: "⚠️ Unauthorized Discord slash attempt\nUser: {user_name} ({user_id})\nChannel: {chan_id} (guild {guild_id})\nCommand: {command_text}\nReason: {reason}"
@@ -2371,7 +2369,6 @@ cli:
       state_failed: "failed (classic fallback active)"
       state_idle: "enabled (not active)"
       brain_supervisor: "supervisor (grok chats, Hermes consults)"
-      brain_ears: "ears (every utterance → Hermes)"
 
   render:
     response_transformed: "[Response transformed after streaming]"

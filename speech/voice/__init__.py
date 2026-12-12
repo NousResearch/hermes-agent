@@ -5,6 +5,7 @@
 - ``live_policy``: the persona, delegation policy, hand-off tools and greeting every live engine shares.
 - ``live`` / ``grok_live`` / ``gemini_live``: the GPT-Live, Grok Voice and Gemini Live engines.
 - ``client_config``: the resolver behind ``/api/audio/voice-config``.
-- ``realtime/``: xAI realtime speech-to-speech voice (settings and the live session).
+- ``grok_live_client``: the Python client of Grok Voice for the CLI and Discord voice channels.
+- ``live_delegation``: live-voice hand-offs to Hermes turns for those Python surfaces.
 - ``wake_gate``: the wake-name gate for shared voice channels.
 """

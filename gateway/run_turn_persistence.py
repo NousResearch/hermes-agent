@@ -808,7 +808,7 @@ class GatewayTurnPersistenceMixin:
         # Realtime supervisor consult: hand the result back to the voice model (it speaks its
         # own summary) instead of TTS-ing the reply.
         _rt_consumed = False
-        _rt_controller = self._voice_realtime_controller_for_event(event)
+        _rt_controller = self._voice_realtime_controller_for_event(event)  # ty: ignore[missing-attribute]
         if _rt_controller is not None:
             try:
                 # A steer interrupts the running consult turn; when the steered follow-up is
@@ -823,7 +823,7 @@ class GatewayTurnPersistenceMixin:
             # reply OVER it (classic playback can't be interrupted by voice), and the text posts
             # to the bound channel only when mirrored.
             event.voice_reply_consumed = True
-            if self._voice_discord_text_mirror(_rt_controller):
+            if self._voice_discord_text_mirror(_rt_controller):  # ty: ignore[missing-attribute]
                 event.voice_text_mirror = True
             logger.info("[%s] consult reply handed to the realtime voice model (%d chars, text mirror %s)",
                         source.platform.value, len(response or ""), event.voice_text_mirror)

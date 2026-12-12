@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "Theip ar dhul isteach sa chainéal gutha. Seiceáil ceadanna an bhota (Connect + Speak)."
     channel_joined: "Chuaigh mé isteach sa chainéal gutha **{name}**.\nLabhróidh mé mo fhreagraí agus éistfidh mé leat. Úsáid /voice leave chun dícheangal."
     channel_pipeline_supervisor: "Píblíne gutha: **maoirseoir fíor-ama (grok)** — freagraí láithreacha, tarmligtear an fíorobair chuig Hermes."
-    channel_pipeline_ears: "Píblíne gutha: **traschríobh fíor-ama (grok ears)**."
     channel_pipeline_classic: "Píblíne gutha: **traschríobh clasaiceach** (taifeadadh → STT → gníomhaire → TTS)."
     channel_not_joined: "Níl mé i gcainéal gutha."
     channel_left: "D'fhág mé an cainéal gutha."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "Tabhair soicind dom."
       ack_5: "Táim air."
       left_inactivity: "D'fhág an cainéal gutha (teorainn ama neamhghníomhaíochta)."
-      realtime_greeting: "Táim anseo."
       realtime_lost: "*Cailleadh an guth fíor-ama — ag filleadh ar an traschríobh clasaiceach.*"
     security:
       unauthorized_slash_alert: "⚠️ Iarracht slais Discord gan údarú\nÚsáideoir: {user_name} ({user_id})\nCainéal: {chan_id} (guild {guild_id})\nOrdú: {command_text}\nCúis: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "theip air (cúltaca clasaiceach gníomhach)"
       state_idle: "cumasaithe (gan a bheith gníomhach)"
       brain_supervisor: "supervisor (comhráiteann grok, téitear i gcomhairle le Hermes)"
-      brain_ears: "ears (gach caint → Hermes)"
   render:
     response_transformed: "[Freagra claochlaithe tar éis an tsruthaithe]"
     banner_tagline: "{name} - Creatlach Gníomhaire IS"

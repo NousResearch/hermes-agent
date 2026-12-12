@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "音声チャンネルに参加できませんでした。ボットの権限 (接続 + 発言) を確認してください。"
     channel_joined: "音声チャンネル **{name}** に参加しました。\n返答は音声で読み上げ、あなたの声を聞き取ります。切断するには /voice leave を使ってください。"
     channel_pipeline_supervisor: "音声パイプライン: **リアルタイム監督 (grok)** — 即座に応答し、実際の作業は Hermes に任せます。"
-    channel_pipeline_ears: "音声パイプライン: **リアルタイム文字起こし (grok ears)**。"
     channel_pipeline_classic: "音声パイプライン: **従来の文字起こし** (録音 → STT → エージェント → TTS)。"
     channel_not_joined: "音声チャンネルに参加していません。"
     channel_left: "音声チャンネルから退出しました。"
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "少しお待ちください。"
       ack_5: "了解です。"
       left_inactivity: "ボイスチャンネルから退出しました (無操作タイムアウト)。"
-      realtime_greeting: "ここにいます。"
       realtime_lost: "*リアルタイム音声が切断されました — 従来の文字起こしに切り替えます。*"
     security:
       unauthorized_slash_alert: "⚠️ 未承認の Discord スラッシュコマンド試行\nユーザー: {user_name} ({user_id})\nチャンネル: {chan_id} (ギルド {guild_id})\nコマンド: {command_text}\n理由: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "失敗（従来方式にフォールバック中）"
       state_idle: "有効（未起動）"
       brain_supervisor: "supervisor（grok が会話し、Hermes に相談）"
-      brain_ears: "ears（すべての発話 → Hermes）"
   render:
     response_transformed: "[ストリーミング後に応答が変換されました]"
     banner_tagline: "{name} - AI エージェントフレームワーク"

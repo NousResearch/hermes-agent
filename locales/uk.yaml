@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "Не вдалося приєднатися до голосового каналу. Перевірте дозволи бота (Connect + Speak)."
     channel_joined: "Приєднався до голосового каналу **{name}**.\nЯ озвучуватиму відповіді та слухатиму вас. Використайте /voice leave, щоб від'єднатися."
     channel_pipeline_supervisor: "Голосовий конвеєр: **супервізор у реальному часі (grok)** — миттєві відповіді, справжню роботу доручено Hermes."
-    channel_pipeline_ears: "Голосовий конвеєр: **транскрипція в реальному часі (grok ears)**."
     channel_pipeline_classic: "Голосовий конвеєр: **класична транскрипція** (запис → STT → агент → TTS)."
     channel_not_joined: "Не в голосовому каналі."
     channel_left: "Голосовий канал покинуто."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "Секундочку."
       ack_5: "Вже роблю."
       left_inactivity: "Вийшов із голосового каналу (тайм-аут бездіяльності)."
-      realtime_greeting: "Я тут."
       realtime_lost: "*Голос у реальному часі втрачено — повертаюся до класичної транскрипції.*"
     security:
       unauthorized_slash_alert: "⚠️ Неавторизована спроба slash-команди в Discord\nКористувач: {user_name} ({user_id})\nКанал: {chan_id} (сервер {guild_id})\nКоманда: {command_text}\nПричина: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "збій (активний класичний режим)"
       state_idle: "увімкнено (не активно)"
       brain_supervisor: "supervisor (спілкується grok, завдання виконує Hermes)"
-      brain_ears: "ears (кожна фраза → Hermes)"
   render:
     response_transformed: "[Відповідь перетворено після потокового виведення]"
     banner_tagline: "{name} - фреймворк AI-агентів"

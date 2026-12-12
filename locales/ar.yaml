@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "فشل الانضمام إلى القناة الصوتية. تحقّق من صلاحيات البوت (Connect + Speak)."
     channel_joined: "انضممت إلى القناة الصوتية **{name}**.\nسأنطق ردودي وأستمع إليك. استخدم /voice leave لقطع الاتصال."
     channel_pipeline_supervisor: "مسار الصوت: **المشرف الفوري (grok)** — ردود فورية، والعمل الفعلي يُفوَّض إلى Hermes."
-    channel_pipeline_ears: "مسار الصوت: **النسخ الفوري (grok ears)**."
     channel_pipeline_classic: "مسار الصوت: **النسخ التقليدي** (تسجيل → STT → الوكيل → TTS)."
     channel_not_joined: "لست في قناة صوتية."
     channel_left: "خرجت من القناة الصوتية."
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "أمهلني ثانية."
       ack_5: "أعمل عليه."
       left_inactivity: "تمت مغادرة القناة الصوتية (انتهت مهلة عدم النشاط)."
-      realtime_greeting: "أنا هنا."
       realtime_lost: "*انقطع الصوت في الوقت الفعلي — جارٍ الرجوع إلى النسخ التقليدي.*"
     security:
       unauthorized_slash_alert: "⚠️ محاولة أمر مائل غير مصرّح بها على Discord\nالمستخدم: {user_name} ({user_id})\nالقناة: {chan_id} (الخادم {guild_id})\nالأمر: {command_text}\nالسبب: {reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "فشل (البديل الكلاسيكي نشط)"
       state_idle: "مفعّل (غير نشط)"
       brain_supervisor: "supervisor (يتحدث grok ويُستشار Hermes)"
-      brain_ears: "ears (كل عبارة → Hermes)"
   render:
     response_transformed: "[تم تحويل الرد بعد البث]"
     banner_tagline: "{name} - إطار عمل وكلاء الذكاء الاصطناعي"

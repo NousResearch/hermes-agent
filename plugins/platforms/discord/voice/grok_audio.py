@@ -1,6 +1,6 @@
-"""Audio bridges between Discord voice channels and the xAI realtime session.
+"""Audio bridges between Discord voice channels and the Grok Voice session.
 
-The realtime backend (:mod:`speech.voice.realtime.session`) is transport-agnostic: it
+The session (:mod:`speech.voice.grok_live_client`) is transport-agnostic: it
 takes a ``mic_factory`` (frames in) and a ``playout_sink_factory`` (speech
 out). This module supplies the Discord implementations:
 
@@ -21,12 +21,9 @@ scipy/ffmpeg per frame.
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
-try:
-    from .voice_mixer import StreamSpeechChild, _require_numpy
-except ImportError:
-    from voice_mixer import StreamSpeechChild, _require_numpy
+from plugins.platforms.discord.voice_mixer import StreamSpeechChild, _require_numpy
 
 # 3 stereo int16 frames (L,R × 3) collapse into one mono output sample.
 _DOWNSAMPLE_GROUP_BYTES = 12
@@ -131,7 +128,7 @@ class DiscordMicBridge:
 
 
 class MixerPlayoutSink:
-    """Realtime playout sink that streams speech through the guild mixer.
+    """Grok Voice playout sink that streams speech through the guild mixer.
 
     Implements the optional sink extensions the session honors:
     ``clear()`` drops buffered audio on barge-in and ``pending()`` reports
@@ -143,7 +140,7 @@ class MixerPlayoutSink:
     per-connection and may be replaced across VC reconnects.
     """
 
-    def __init__(self, mixer_getter: Callable[[], Optional[object]], *, gain: float = 1.0):
+    def __init__(self, mixer_getter: Callable[[], Any], *, gain: float = 1.0):
         self._mixer_getter = mixer_getter
         self._gain = float(gain)
         self._child: Optional[StreamSpeechChild] = None

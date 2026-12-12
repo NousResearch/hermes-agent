@@ -581,7 +581,7 @@ class CLITuiRuntimeMixin:
         # release is not left to a daemon thread the interpreter may not wait for.
         with suppress(Exception):
             _rt_sess = getattr(self, "_voice_rt_session", None)
-            self._voice_realtime_stop()
+            self._voice_realtime_stop()  # ty: ignore[missing-attribute]
             if _rt_sess is not None:
                 _rt_sess.stop()
         with suppress(Exception):

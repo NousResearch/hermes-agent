@@ -622,7 +622,6 @@ gateway:
     channel_join_permissions: "加入語音頻道失敗。請檢查 bot 權限（Connect + Speak）。"
     channel_joined: "已加入語音頻道 **{name}**。\n我會以語音說出回覆並聆聽你的聲音。使用 /voice leave 可中斷連線。"
     channel_pipeline_supervisor: "語音管線：**即時監督 (grok)** — 即時回覆，實際工作交給 Hermes。"
-    channel_pipeline_ears: "語音管線：**即時轉錄 (grok ears)**。"
     channel_pipeline_classic: "語音管線：**傳統轉錄**（錄音 → STT → 代理 → TTS）。"
     channel_not_joined: "目前不在語音頻道中。"
     channel_left: "已離開語音頻道。"
@@ -1224,7 +1223,6 @@ platform:
       ack_4: "等我一下。"
       ack_5: "馬上處理。"
       left_inactivity: "已離開語音頻道（閒置逾時）。"
-      realtime_greeting: "我在。"
       realtime_lost: "*即時語音已中斷 — 改用傳統轉錄。*"
     security:
       unauthorized_slash_alert: "⚠️ 未授權的 Discord 斜線指令嘗試\n使用者：{user_name}（{user_id}）\n頻道：{chan_id}（guild {guild_id}）\n指令：{command_text}\n原因：{reason}"
@@ -2278,7 +2276,6 @@ cli:
       state_failed: "失敗（已改用傳統模式）"
       state_idle: "已啟用（未執行）"
       brain_supervisor: "supervisor（grok 負責對話，向 Hermes 諮詢）"
-      brain_ears: "ears（每句話 → Hermes）"
   render:
     response_transformed: "[回應在串流結束後已轉換]"
     banner_tagline: "{name} - AI 代理框架"

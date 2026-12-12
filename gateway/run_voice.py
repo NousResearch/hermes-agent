@@ -282,16 +282,11 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             adapter._voice_sources[guild_id] = event.source.to_dict()
         self._apply_voice_mode(adapter, self._voice_key_for_source(event.source),
                                event.source.chat_id, "all")
-        # Say which voice pipeline actually engaged — the realtime start falls back to
-        # classic silently (deps/creds/config); otherwise the only evidence is a log line.
-        brain_getter = getattr(adapter, "voice_realtime_brain", None)
-        brain = brain_getter(guild_id) if callable(brain_getter) else ""
-        if brain == "supervisor":
-            pipeline = t("gateway.voice.channel_pipeline_supervisor")
-        elif brain == "ears":
-            pipeline = t("gateway.voice.channel_pipeline_ears")
-        else:
-            pipeline = t("gateway.voice.channel_pipeline_classic")
+        # Say which voice pipeline actually engaged: Grok Voice falls back to classic silently
+        # (deps, credential, config); otherwise the only evidence is a log line.
+        session_for = getattr(adapter, "voice_realtime_session", None)
+        live = callable(session_for) and session_for(guild_id) is not None
+        pipeline = t("gateway.voice.channel_pipeline_supervisor" if live else "gateway.voice.channel_pipeline_classic")
         joined, _, usage = t("gateway.voice.channel_joined", name=voice_channel.name).partition("\n")
         return "\n".join(part for part in (joined, pipeline, usage) if part)
 
@@ -436,7 +431,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         source = self._voice_input_source(adapter, guild_id, user_id, text_ch_id)
         from gateway.session_identity import clear_identity
         clear_identity(source)
-        self._canonicalize(source, transport_profile=getattr(adapter, "_owner_profile", None))
+        self._canonicalize(source, transport_profile=getattr(adapter, "_owner_profile", None))  # ty: ignore[missing-attribute]
         return source
 
     async def _handle_voice_channel_input(
@@ -508,7 +503,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         # Synthetic MessageEvent for the normal pipeline; the SimpleNamespace raw_message lets
         # _get_guild_id() extract guild_id so _send_voice_reply() plays audio in the voice channel.
         # Stamped up front so the typing indicator and the final text send agree: a consult
-        # is voice-only unless voice.realtime.discord_text_mirror opts its reply into the channel.
+        # is voice-only unless voice.grok_live.discord_text_mirror opts its reply into the channel.
         text_mirror = False
         if consult:
             controller = self._voice_realtime_controller(adapter, guild_id)
@@ -520,6 +515,39 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             channel_prompt=channel_prompt, auto_skill=auto_skill,
             voice_consult=consult, voice_text_mirror=text_mirror)
         await adapter.handle_message(event)
+
+    def _run_agent_start_streaming_tts(
+        self, source: SessionSource, message_type: Optional[str],
+        _status_thread_metadata: Optional[dict[str, Any]], streaming_tts_consumer_holder: list,
+    ) -> None:
+        """Start the streaming-TTS consumer for a voice-input turn on an auto-TTS chat.
+
+        Created on the gateway loop thread (not run_sync's executor); an inactive consumer leaves
+        the holder None so the whole-file fallback path runs."""
+        # Skip when streaming TTS already delivered audio for this turn (#60671).
+        # This avoids a cross-scope NameError: the outer interrupt / finalisation paths reference the
+        # consumer via ``streaming_tts_consumer_holder[0]``. Gates: voice input, auto-TTS enabled for this
+        # chat, adapter supports streaming, and a usable streaming TTS provider configured. See #60671.
+        _stts_adapter = self._delivery_adapter_for(source)
+        _is_voice_input = (
+            message_type is not None
+            and str(getattr(message_type, "value", message_type)).lower() == "voice"
+        )
+        if _stts_adapter is None or not _is_voice_input or not _stts_adapter._should_auto_tts_for_chat(source.chat_id):
+            return
+        try:
+            from gateway.streaming_tts_consumer import StreamingTTSConsumer
+            from tools.tts_tool import _load_tts_config
+            _stts_consumer = StreamingTTSConsumer(
+                adapter=_stts_adapter, chat_id=source.chat_id, tts_config=_load_tts_config(),
+                loop=self._gateway_loop or asyncio.get_event_loop(),
+                metadata=_status_thread_metadata,
+            )
+            if _stts_consumer.active:
+                streaming_tts_consumer_holder[0] = _stts_consumer
+                _stts_consumer.start()
+        except Exception as _stts_err:
+            logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
 
     def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
         """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;

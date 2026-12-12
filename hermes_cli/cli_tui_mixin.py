@@ -834,7 +834,7 @@ class CLITuiMixin:
         if not self._voice_mode:
             return
         # Realtime: the key toggles pause/resume of the always-on listener.
-        if self._voice_realtime_handle_record_key(event.app):
+        if self._voice_realtime_handle_record_key(event.app):  # ty: ignore[missing-attribute]
             return
         if self._voice_recording:
             # Always allow STOPPING (even while the agent runs); manual stop ends continuous
@@ -954,7 +954,7 @@ class CLITuiMixin:
         # Realtime voice session: Ctrl+C ends the voice chat, not Hermes. Skipped when
         # this press already cleared an overlay (that press falls through to the
         # agent interrupt, #14026).
-        if not overlay_cleared and self._voice_realtime_handle_ctrl_c(event.app):
+        if not overlay_cleared and self._voice_realtime_handle_ctrl_c(event.app):  # ty: ignore[missing-attribute]
             return
         if self._agent_running and self.agent and not (event.app.current_buffer.text or self._attached_images):
             if now - self._last_ctrl_c_time < 2.0:
@@ -1870,7 +1870,7 @@ class CLITuiMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # most recently spoken TTS text (echo guard, #75780)
         self._voice_barge_phase = None  # "generation" or "playback" phase of the last barge trip
-        self._init_voice_realtime_state()
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             self._install_tool_callbacks()

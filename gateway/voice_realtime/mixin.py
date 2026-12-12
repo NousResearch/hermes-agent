@@ -1,10 +1,10 @@
-"""Realtime (xAI S2S) supervisor-voice methods for ``GatewayRunner``.
+"""Grok Voice hand-off methods for ``GatewayRunner`` (Discord voice channels).
 
 ``GatewayVoiceMixin`` (``gateway/run_voice.py``) composes this mixin, so ``GatewayRunner`` gets
 the realtime glue through its voice mixin and ``gateway/run.py`` does not grow. ``self.*``
 resolves via the MRO; nothing here imports ``gateway.run``, so there is no import cycle.
 
-The mixin owns the per-(profile, guild) supervisor-controller lifecycle plus
+The mixin owns the per-(profile, guild) hand-off controller lifecycle plus
 the speaker-ownership predicates the reply/ack/TTS paths consult. Every
 predicate resolves the Discord adapter from the SOURCE (``_adapter_for_source``),
 never from ``self.adapters`` directly: under ``gateway.multiplex_profiles`` a
@@ -17,12 +17,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from agent.voice_supervisor import VoiceSupervisorController
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.voice_realtime.bridge import DiscordVoiceTurnRunner
 from hermes_cli.config import read_raw_config
-from speech.voice.realtime.config import RealtimeConfig, load_realtime_config
+from speech.voice.grok_live_client import GrokVoiceSurfaceConfig, load_surface_config
+from speech.voice.live_delegation import LiveDelegationController
 
 logger = logging.getLogger("gateway.run")  # log-record parity with the runner's other voice glue
 
@@ -37,9 +37,9 @@ def _voice_controller_key(adapter: Any, guild_id: int) -> ControllerKey:
 
 
 class GatewayVoiceRealtimeMixin:
-    """Mixin holding GatewayRunner's realtime supervisor-voice glue."""
+    """Mixin holding GatewayRunner's Grok Voice hand-off glue."""
 
-    def _voice_realtime_controller_map(self) -> dict[ControllerKey, VoiceSupervisorController]:
+    def _voice_realtime_controller_map(self) -> dict[ControllerKey, LiveDelegationController]:
         """The live controllers, created on first use: ``GatewayRunner.__init__`` does not set them.
         Read-only fast paths elsewhere test ``getattr(runner, "_voice_realtime_controllers", None)``
         so a gateway without realtime voice never allocates the map."""
@@ -70,7 +70,7 @@ class GatewayVoiceRealtimeMixin:
     def _handle_voice_channel_function_call(
         self, guild_id: int, name: str, call_id: str, args_json: str, *, adapter=None
     ) -> None:
-        """Dispatch a consult/steer tool call from a realtime voice session.
+        """Dispatch a hand-off tool call from a Grok Voice session.
 
         Registered as the Discord adapter's ``_voice_function_call_callback``
         (bound to that adapter, like ``_voice_input_callback``: under
@@ -96,7 +96,7 @@ class GatewayVoiceRealtimeMixin:
         the adapter's session changed (VC reconnects create fresh sessions).
         ``adapter`` is the Discord adapter whose session fired the call."""
         if adapter is None:
-            adapter = self.adapters.get(Platform.DISCORD)
+            adapter = self.adapters.get(Platform.DISCORD)  # ty: ignore[missing-attribute]
         if adapter is None or not hasattr(adapter, "voice_realtime_session"):
             return None
         controllers = self._voice_realtime_controller_map()
@@ -120,21 +120,19 @@ class GatewayVoiceRealtimeMixin:
         if loop is None:
             return None
         runner = DiscordVoiceTurnRunner(self, adapter, guild_id, loop)
-        controller = VoiceSupervisorController(
-            session, runner, narrate=self._session_realtime_config(session).narrate_progress
-        )
+        controller = LiveDelegationController(session, runner)
         controllers[key] = controller
         return controller
 
     @staticmethod
-    def _voice_realtime_config() -> RealtimeConfig:
-        """The ``voice.realtime`` section as the gateway reads it (raw YAML, not ``DEFAULT_CONFIG``)."""
-        return load_realtime_config((read_raw_config() or {}).get("voice"))
+    def _voice_realtime_config() -> GrokVoiceSurfaceConfig:
+        """The ``voice`` section as the gateway reads it (raw YAML, not ``DEFAULT_CONFIG``)."""
+        return load_surface_config((read_raw_config() or {}).get("voice"))
 
-    def _session_realtime_config(self, session: Any) -> RealtimeConfig:
-        """The config *session* was started with (its own profile's ``voice.realtime``), else the
-        gateway's. Callers on a session thread must not read the ambient profile's config."""
-        cfg = getattr(session, "_cfg", None)
+    def _session_realtime_config(self, session: Any) -> GrokVoiceSurfaceConfig:
+        """The config *session* was started with (its own profile's ``voice``), else the gateway's.
+        Callers on a session thread must not read the ambient profile's config."""
+        cfg = getattr(session, "config", None)
         return cfg if cfg is not None else self._voice_realtime_config()
 
     def _voice_discord_text_mirror(self, controller=None, *, reload: bool = True) -> bool:
@@ -145,7 +143,7 @@ class GatewayVoiceRealtimeMixin:
         hits disk and treats "no session" as voice-only.
         """
         session = getattr(controller, "session", None)
-        if not reload and getattr(session, "_cfg", None) is None:
+        if not reload and getattr(session, "config", None) is None:
             return False
         return self._session_realtime_config(session).discord_text_mirror
 
@@ -158,10 +156,10 @@ class GatewayVoiceRealtimeMixin:
             return None
         if event.message_type != MessageType.VOICE and not event.voice_consult:
             return None
-        guild_id = self._get_guild_id(event)
+        guild_id = self._get_guild_id(event)  # ty: ignore[missing-attribute]
         if not guild_id:
             return None
-        return self._voice_realtime_controller(self._adapter_for_source(event.source), guild_id)
+        return self._voice_realtime_controller(self._adapter_for_source(event.source), guild_id)  # ty: ignore[missing-attribute]
 
     def _voice_realtime_controller_for_ack(self, ctx):
         """The controller owning a running turn's voice-ack guild (``ctx._voice_ack_guild``), or
@@ -170,11 +168,11 @@ class GatewayVoiceRealtimeMixin:
         guild_id = ack[0] if ack else None
         if guild_id is None:
             return None
-        adapter = self._adapter_for_source(getattr(ctx, "source", None))
+        adapter = self._adapter_for_source(getattr(ctx, "source", None))  # ty: ignore[missing-attribute]
         return self._voice_realtime_controller(adapter, guild_id)
 
     def _notify_voice_realtime_blocked(self, ctx, text: str) -> None:
-        """Speak a blocking prompt while a Discord supervisor consult runs."""
+        """Speak a blocking prompt while a Discord hand-off runs."""
         controller = self._voice_realtime_controller_for_ack(ctx)
         if controller is not None and controller.consult_active:
             controller.notify(text)
@@ -189,7 +187,7 @@ class GatewayVoiceRealtimeMixin:
         """
         if getattr(source, "platform", None) != Platform.DISCORD:
             return None
-        adapter = self._adapter_for_source(source)
+        adapter = self._adapter_for_source(source)  # ty: ignore[missing-attribute]
         chat_id = str(getattr(source, "chat_id", "") or "")
         text_channels = getattr(adapter, "_voice_text_channels", None) if adapter else None
         if isinstance(text_channels, dict):
@@ -204,22 +202,20 @@ class GatewayVoiceRealtimeMixin:
         return binding[1] if binding is not None else None
 
     def _voice_supervisor_owns_chat(self, source) -> bool:
-        """True when a live realtime-supervisor session owns this chat's
-        speaker. grok-voice speaks its own replies and consult summaries;
-        classic TTS (typed-message replies included) would talk over it and
-        cannot be interrupted by voice. The ears brain returns False — it
-        relies on classic TTS for every reply."""
+        """True when a live Grok Voice session owns this chat's speaker. The voice speaks its own
+        replies and Hermes' answers; classic TTS (typed-message replies included) would talk over
+        it and cannot be interrupted by voice."""
         binding = self._voice_realtime_binding_for_chat(source)
         if binding is None:
             return False
         adapter, guild_id = binding
-        brain_getter = getattr(adapter, "voice_realtime_brain", None)
-        return callable(brain_getter) and brain_getter(guild_id) == "supervisor"
+        session_for = getattr(adapter, "voice_realtime_session", None)
+        return callable(session_for) and session_for(guild_id) is not None
 
     def _voice_consult_owns_turn(self, source, message_type, message) -> bool:
-        """True when this turn is an active realtime-supervisor consult.
+        """True when this turn is a running Grok Voice hand-off.
 
-        The voice model speaks for that turn (ack, narration, summary) —
+        The voice speaks for that turn (its acknowledgement and Hermes' answer):
         every classic TTS path must stay silent, including streaming TTS
         which starts before the turn completes. Resolves the guild through
         the adapter's text-channel binding since ``_run_agent_inner`` has no

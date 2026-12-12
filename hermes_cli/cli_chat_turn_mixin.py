@@ -417,7 +417,7 @@ class CLIChatTurnMixin:
         # macOS via the bare except below (#84046).
         # Supervisor brain owns the speaker: grok-voice speaks its own replies and the
         # consult summaries, so classic TTS stays silent.
-        if self._voice_tts and not self._voice_realtime_supervisor_active():
+        if self._voice_tts and not self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
             try:
                 from tools.tts_tool import check_tts_requirements
                 from speech.synthesis.speaker import stream_tts_to_speaker
@@ -489,6 +489,13 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        # A Grok Voice hand-off keeps the session's model but takes the voice reasoning and the
+        # spoken-delegation note, as a Desktop live-engine delegation does.
+        if getattr(self, "_voice_rt_ctrl", None) is not None and self._voice_realtime_owns_turn(message):  # ty: ignore[missing-attribute]
+            from speech.voice.live_policy import voice_live_turn_note
+            self.agent._voice_reasoning_only_pending = True  # ty: ignore[missing-attribute]
+            prior = getattr(self.agent, "_gateway_turn_context_notes", "") or ""  # ty: ignore[missing-attribute]
+            self.agent._gateway_turn_context_notes = "\n\n".join(n for n in (prior, voice_live_turn_note()) if n)  # ty: ignore[missing-attribute]
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
@@ -779,7 +786,7 @@ class CLIChatTurnMixin:
         # mixin's state has no controller and so no consult.
         _consult_handled = False
         if getattr(self, "_voice_rt_ctrl", None) is not None:
-            _consult_handled = self._voice_realtime_consult_complete(
+            _consult_handled = self._voice_realtime_consult_complete(  # ty: ignore[missing-attribute]
                 turn.message, response, interrupted=bool(turn.result and turn.result.get("interrupted")))
 
         # Batch TTS unless streaming TTS already spoke the response — and never while
@@ -790,7 +797,7 @@ class CLIChatTurnMixin:
             and response
             and not turn.use_streaming_tts
             and not _consult_handled
-            and not self._voice_realtime_supervisor_active()
+            and not self._voice_realtime_supervisor_active()  # ty: ignore[missing-attribute]
         ):
             self._voice_speak_response_async(response)
 

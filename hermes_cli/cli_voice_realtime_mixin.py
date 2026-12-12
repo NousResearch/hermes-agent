@@ -1,8 +1,9 @@
-"""Realtime (xAI S2S) voice-mode handlers for the interactive CLI.
+"""Grok Voice in the interactive CLI: ``/voice on`` with ``voice.voice_chat_mode: grok-live``.
 
-Lifted out of ``cli.py`` so the god-file does not grow another 400 lines of
-session glue. ``HermesCLI`` inherits ``CLIVoiceRealtimeMixin``; methods
-resolve unchanged via the MRO.
+The xAI realtime voice holds the conversation and hands real work to Hermes through the shared
+hand-off tools (``speech.voice.live_delegation``); the session is the Python client of the same
+Grok Voice engine the Desktop uses (``speech.voice.grok_live_client``). ``HermesCLI`` inherits
+``CLIVoiceRealtimeMixin``; methods resolve unchanged via the MRO.
 
 Import discipline mirrors ``hermes_cli.cli_billing_mixin``:
   * this module never imports ``cli`` at load time
@@ -14,7 +15,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from agent.i18n import t
 from agent.memory_provider import spawn_context_thread
@@ -29,7 +30,7 @@ def _ui():
 
 
 class _CLIVoiceTurnRunner:
-    """TurnRunner for the voice supervisor: turns ride the CLI input queue."""
+    """TurnRunner for live-voice hand-offs: turns ride the CLI input queue."""
 
     def __init__(self, cli):
         self._cli = cli
@@ -59,36 +60,46 @@ class _CLIVoiceTurnRunner:
 
 
 class CLIVoiceRealtimeMixin:
-    """Mixin holding interactive-CLI realtime voice session glue."""
+    """Mixin holding interactive-CLI Grok Voice session glue."""
+
+    # Provided by HermesCLI and its other mixins (CLIVoiceMixin, the modal and TUI state).
+    _app: Any
+    _voice_mode: bool
+    _voice_continuous: bool
+    _voice_recording: bool
+    _voice_recorder: Any
+    _voice_lock: threading.Lock
+    _voice_tts_done: threading.Event
+    _voice_tts_stop: Optional[threading.Event]
+    _clarify_state: Any
+    _sudo_state: Any
+    _approval_state: Any
+    _slash_confirm_state: Any
+    _no_speech_count: int
+    _voice_start_recording: Callable[[], None]
+    _disable_voice_mode: Callable[[], None]
+    _voice_record_key_label: Callable[[], str]
+    _voice_beeps_enabled: Callable[[], bool]
 
     def _init_voice_realtime_state(self) -> None:
-        """Realtime (xAI S2S) input backend state — see _voice_realtime_start."""
+        """Grok Voice session state — see _voice_realtime_start."""
         self._voice_rt_session = None
         self._voice_rt_lock = threading.Lock()
         self._voice_rt_failed = False
         self._voice_rt_playback_t0 = None
         self._voice_rt_reconnect_notified = False
-        self._voice_rt_barge_enabled = True
         self._voice_rt_barge_grace_s = 0.5
-        self._voice_rt_supervisor = False
         self._voice_rt_ctrl = None
-        self._voice_rt_narrate = False
         self._voice_rt_full_duplex = False
         self._voice_rt_output_ended_at = None
 
-    # ── Realtime voice input backend (xAI Grok S2S) ──────────────────────
-    # speech/voice/realtime/session.py owns the session. While it is alive it owns the
-    # mic — classic recorder and RMS listener must not run.
+    # ── Grok Voice (speech/voice/grok_live_client.py owns the session) ────
+    # While the session is alive it owns the mic: the classic recorder and RMS listener must not run.
 
     def _voice_realtime_config_enabled(self) -> bool:
-        """True when ``voice.realtime.enabled`` is on in config (shape-safe; unreadable config → off)."""
-        from speech.voice.realtime.config import realtime_voice_enabled
-        return realtime_voice_enabled(_config_section("voice"))
-
-    def _voice_realtime_configured_supervisor(self) -> bool:
-        """The brain ``/voice on`` WOULD start (config, not a live session)."""
-        from speech.voice.realtime.config import load_realtime_config
-        return load_realtime_config(_config_section("voice")).supervisor
+        """True when ``voice.voice_chat_mode`` is ``grok-live`` (unreadable config → off)."""
+        from speech.voice.grok_live_client import cli_grok_voice_selected
+        return cli_grok_voice_selected(_config_section("voice"))
 
     # The predicates below are hooks on shared CLI paths (chat turn, stream, TUI keys); like the
     # rest of cli_voice_mixin they tolerate a HermesCLI built without __init__.
@@ -97,8 +108,13 @@ class CLIVoiceRealtimeMixin:
         return sess is not None and sess.alive
 
     def _voice_realtime_supervisor_active(self) -> bool:
-        """True while a supervisor-brain (grok chats, Hermes consults) session lives."""
-        return getattr(self, "_voice_rt_supervisor", False) and self._voice_realtime_session_alive()
+        """True while a Grok Voice session lives: it owns the speaker for every turn."""
+        return self._voice_realtime_session_alive()
+
+    def _voice_realtime_history(self) -> list:
+        """Recent turns for the voice's prior-context brief (read at each connect)."""
+        history = getattr(self, "conversation_history", None)
+        return list(history[-16:]) if isinstance(history, list) else []
 
     def _voice_realtime_start(self) -> bool:
         """Ensure the realtime session exists and is armed (idempotent).
@@ -115,45 +131,35 @@ class CLIVoiceRealtimeMixin:
                 return True
             if self._voice_rt_failed:
                 return False
-            from speech.voice.realtime.config import RealtimeVoiceError, load_realtime_config
-            from speech.voice.realtime.session import RealtimeVoiceSession
+            from speech.voice.grok_live_client import GrokVoiceError, GrokVoiceSession, load_surface_config
+            from speech.voice.live_delegation import LiveDelegationController
             voice_cfg = _config_section("voice")
-            rt_cfg = load_realtime_config(voice_cfg)
-            self._voice_rt_barge_enabled = rt_cfg.barge_in
+            rt_cfg = load_surface_config(voice_cfg)
             try:
                 self._voice_rt_barge_grace_s = max(
                     0.0, float(voice_cfg.get("barge_in_grace_seconds", 0.5))
                 )
             except (TypeError, ValueError):
                 self._voice_rt_barge_grace_s = 0.5
-            self._voice_rt_supervisor = rt_cfg.supervisor
             self._voice_rt_full_duplex = rt_cfg.full_duplex
             self._voice_rt_output_ended_at = None
-            self._voice_rt_narrate = rt_cfg.narrate_progress
-            sess = RealtimeVoiceSession(
+            sess = GrokVoiceSession(
                 rt_cfg,
                 on_transcript=self._voice_realtime_on_transcript,
-                on_speech_started=self._voice_realtime_on_speech_started,
+                on_reply_text=self._voice_realtime_on_reply_text,
                 on_speech_stopped=self._voice_realtime_on_speech_stopped,
                 on_state=self._voice_realtime_on_state,
                 on_idle_pause=self._voice_realtime_on_idle_pause,
                 input_gate=self._voice_realtime_gate,
                 activity_hold=self._voice_realtime_activity_hold,
                 on_function_call=self._voice_realtime_on_function_call,
+                history=self._voice_realtime_history,
             )
-            if rt_cfg.supervisor:
-                from agent.voice_supervisor import VoiceSupervisorController
-                self._voice_rt_ctrl = VoiceSupervisorController(
-                    sess,
-                    _CLIVoiceTurnRunner(self),
-                    narrate=self._voice_rt_narrate,
-                    on_event=self._voice_realtime_on_supervisor_event,
-                )
-            else:
-                self._voice_rt_ctrl = None
+            self._voice_rt_ctrl = LiveDelegationController(
+                sess, _CLIVoiceTurnRunner(self), on_event=self._voice_realtime_on_supervisor_event)
             try:
                 sess.start()
-            except RealtimeVoiceError as e:
+            except GrokVoiceError as e:
                 self._voice_rt_failed = True
                 _cprint(f"\n{_DIM}{t('cli.voice.realtime.start_failed', error=e)}{_RST}")
                 return False
@@ -213,7 +219,6 @@ class CLIVoiceRealtimeMixin:
             ctrl, self._voice_rt_ctrl = self._voice_rt_ctrl, None
             if ctrl is not None:
                 ctrl.reset()
-            self._voice_rt_supervisor = False
         with self._voice_lock:
             if self._voice_recorder is None:
                 # No classic recorder to stop — "listening" flag clears here.
@@ -222,14 +227,12 @@ class CLIVoiceRealtimeMixin:
             spawn_context_thread(sess.stop, name="voice-rt-stop").start()
 
     def _voice_realtime_gate(self) -> bool:
-        """Input gate polled by the session; closed → frames/events dropped.
+        """Input gate polled by the session; closed → frames and speech events are dropped.
 
-        Supervisor brain: half-duplex by default — the mic is muted while
-        speech plays (+ a short tail hangover) so open speakers can't feed
-        the assistant its own voice; ``full_duplex: true`` keeps it hot
-        (headphones). Hermes working in the background never mutes the mic.
-        Ears brain keeps classic rules: half-duplex when barge-in is off, a
-        grace window after playback onset. No capture during modal prompts.
+        Half-duplex by default: the mic is muted while the voice speaks (plus a short tail) so open
+        speakers cannot feed the voice its own words; ``voice.grok_live.full_duplex: true`` keeps it
+        hot (headphones). Hermes working in the background never mutes the mic. No capture during
+        modal prompts.
         """
         if not (self._voice_mode and self._voice_continuous):
             return False
@@ -244,42 +247,25 @@ class CLIVoiceRealtimeMixin:
         from speech.voice.mode import is_audio_output_active
         output_active = not self._voice_tts_done.is_set() or is_audio_output_active()
         now = time.monotonic()
-
-        if self._voice_rt_supervisor:
-            _sess = self._voice_rt_session
-            if _sess is not None and _sess.barge_active:
-                return True  # loud-barge window: user talked over the speech
-            if output_active:
-                self._voice_rt_output_ended_at = None
-                if not self._voice_rt_full_duplex:
-                    return False
-                t0 = self._voice_rt_playback_t0
-                if t0 is None:
-                    self._voice_rt_playback_t0 = t0 = now
-                return now - t0 >= self._voice_rt_barge_grace_s
-            self._voice_rt_playback_t0 = None
-            if not self._voice_rt_full_duplex:
-                # Speaker tail can outlive the playback refcount — hold the
-                # gate briefly so the echo can't commit an utterance.
-                ended = self._voice_rt_output_ended_at
-                if ended is None:
-                    self._voice_rt_output_ended_at = ended = now
-                if now - ended < 0.35:
-                    return False
-            return True
-
-        barge = self._voice_rt_barge_enabled
+        _sess = self._voice_rt_session
+        if _sess is not None and _sess.barge_active:
+            return True  # loud barge-in window: the user talked over the speech
         if output_active:
-            if not barge:
+            self._voice_rt_output_ended_at = None
+            if not self._voice_rt_full_duplex:
                 return False
             t0 = self._voice_rt_playback_t0
             if t0 is None:
                 self._voice_rt_playback_t0 = t0 = now
-            if now - t0 < self._voice_rt_barge_grace_s:
-                return False
-        else:
-            self._voice_rt_playback_t0 = None
-            if getattr(self, "_agent_running", False) and not barge:
+            return now - t0 >= self._voice_rt_barge_grace_s
+        self._voice_rt_playback_t0 = None
+        if not self._voice_rt_full_duplex:
+            # The speaker tail can outlive the playback refcount: hold the gate briefly so the
+            # echo cannot commit an utterance.
+            ended = self._voice_rt_output_ended_at
+            if ended is None:
+                self._voice_rt_output_ended_at = ended = now
+            if now - ended < 0.35:
                 return False
         return True
 
@@ -294,10 +280,9 @@ class CLIVoiceRealtimeMixin:
         return is_audio_output_active()
 
     def _voice_realtime_on_transcript(self, transcript: str) -> None:
-        """Finished utterance: ears brain submits it as a Hermes turn;
-        supervisor brain only prints it (grok answers) + stop-phrase check."""
+        """The user's finished utterance: shown, and checked for the stop phrase. The voice
+        heard the audio itself and answers or hands off; nothing is submitted here."""
         _cprint, _DIM, _ACCENT, _RST = _ui()
-        from cli import _VoiceInputMessage
         transcript = (transcript or "").strip()
         if not transcript:
             return
@@ -307,43 +292,16 @@ class CLIVoiceRealtimeMixin:
             self._disable_voice_mode()
             return
         self._no_speech_count = 0
-        if self._voice_realtime_supervisor_active():
-            # grok heard the audio itself; the sidecar ASR only serves
-            # the stop-phrase check above.
-            return
-        self._attached_images.clear()
-        self._pending_input.put(_VoiceInputMessage(transcript))
+        _cprint(f"\n{_DIM}🎙 {transcript}{_RST}")
         if hasattr(self, '_app') and self._app:
             self._app.invalidate()
 
-    def _voice_realtime_on_speech_started(self) -> None:
-        """Barge-in trigger (same semantics as the full-duplex listener):
-        cut TTS during playback, interrupt the turn during generation.
-        Runs on a session thread, which logs anything this raises."""
+    def _voice_realtime_on_reply_text(self, text: str) -> None:
+        """What the voice said, shown under the user's words."""
         _cprint, _DIM, _ACCENT, _RST = _ui()
-        if self._voice_realtime_supervisor_active():
-            # The session already dropped queued grok speech, and the server
-            # interrupts its own response. Hermes keeps working — chatting
-            # over a background consult must never cancel it.
-            return
-        from speech.voice.mode import is_audio_output_active, stop_playback
-        output_active = not self._voice_tts_done.is_set() or is_audio_output_active()
-        if output_active:
-            logger.debug("TTS CUT: realtime speech_started during playback")
-            from speech.synthesis.streaming import mark_speech_interrupted
-            mark_speech_interrupted()
-            _pipe_stop = getattr(self, "_voice_tts_stop", None)
-            if _pipe_stop is not None:
-                _pipe_stop.set()
-            stop_playback()
-        elif getattr(self, "_agent_running", False):
-            logger.debug("realtime speech_started during generation — interrupting turn")
-            _pipe_stop = getattr(self, "_voice_tts_stop", None)
-            if _pipe_stop is not None:
-                _pipe_stop.set()  # never let the stale reply speak
-            if self.agent is not None:
-                _cprint(f"\n{_DIM}{t('cli.voice.interjection')}{_RST}")
-                self.agent.interrupt()
+        _cprint(f"{_ACCENT}🔊{_RST} {_DIM}{text}{_RST}")
+        if hasattr(self, '_app') and self._app:
+            self._app.invalidate()
 
     def _voice_realtime_on_speech_stopped(self) -> None:
         """Utterance endpointed — audible capture cue while idle-listening."""
@@ -422,12 +380,7 @@ class CLIVoiceRealtimeMixin:
         if not self._voice_realtime_session_alive():
             return False
         sess = self._voice_rt_session
-        if (
-            self._voice_rt_supervisor
-            and self._voice_recording
-            and sess is not None
-            and sess.speaking
-        ):
+        if self._voice_recording and sess is not None and sess.speaking:
             # Mid-speech: cut the audio, keep listening. A second press
             # (once quiet) pauses as usual.
             sess.clear_playout()
@@ -465,8 +418,8 @@ class CLIVoiceRealtimeMixin:
         if not self._voice_realtime_config_enabled():
             return False
         _cprint, _DIM, _ACCENT, _RST = _ui()
-        from speech.voice.realtime.config import check_realtime_requirements
-        ok, detail = check_realtime_requirements()
+        from speech.voice.grok_live_client import check_requirements
+        ok, detail = check_requirements(_config_section("voice"))
         if not ok:
             _cprint(f"\n{_DIM}{t('cli.voice.realtime.configured_unavailable', detail=detail)}{_RST}")
             return False
@@ -485,19 +438,15 @@ class CLIVoiceRealtimeMixin:
                 listening=t("cli.voice.realtime.state_listening" if sess.armed
                             else "cli.voice.realtime.state_paused"),
             )
-            supervisor = self._voice_rt_supervisor
         else:
             state = t("cli.voice.realtime.state_failed" if self._voice_rt_failed
                       else "cli.voice.realtime.state_idle")
-            # No live session: report the brain config would start, not the last session's.
-            supervisor = self._voice_realtime_configured_supervisor()
-        brain = t("cli.voice.realtime.brain_supervisor" if supervisor else "cli.voice.realtime.brain_ears")
-        return t("cli.voice.realtime.status_line", state=state, brain=brain)
+        return t("cli.voice.realtime.status_line", state=state, brain=t("cli.voice.realtime.brain_supervisor"))
 
-    # -- supervisor brain: grok-voice chats, Hermes consults in background --
+    # -- hand-offs: the voice chats, Hermes works in the background --
 
     def _voice_realtime_on_function_call(self, name: str, call_id: str, args_json: str) -> None:
-        """grok-voice tool call → the shared supervisor controller."""
+        """A hand-off tool call → the delegation controller."""
         ctrl = self._voice_rt_ctrl
         if ctrl is not None:
             ctrl.on_function_call(name, call_id, args_json)
@@ -509,19 +458,24 @@ class CLIVoiceRealtimeMixin:
         if hasattr(self, '_app') and self._app:
             self._app.invalidate()
 
+    def _voice_realtime_owns_turn(self, message) -> bool:
+        """True when ``message`` is the running hand-off's turn."""
+        ctrl = getattr(self, "_voice_rt_ctrl", None)
+        return ctrl is not None and ctrl.owns_turn(message)
+
     def _voice_realtime_consult_complete(
         self, message, response: str, *, interrupted: bool = False
     ) -> bool:
-        """Report a finished consult turn to the voice session.
-        True → the caller must skip local TTS (grok speaks the summary).
-        An interrupted turn (steer) never completes the consult."""
+        """Report a finished hand-off turn to the voice session.
+        True → the caller must skip local TTS (the voice speaks the answer).
+        An interrupted turn (steer) never completes the hand-off."""
         ctrl = getattr(self, "_voice_rt_ctrl", None)
         if ctrl is None:
             return False
         return ctrl.on_turn_complete(message, response, interrupted=interrupted)
 
     def _voice_realtime_narrate_tool(self, function_name: str) -> None:
-        """Throttled spoken progress while a consult runs (never raises)."""
+        """Throttled silent status note to the voice while a hand-off runs."""
         ctrl = getattr(self, "_voice_rt_ctrl", None)
         if ctrl is not None:
             ctrl.narrate_tool(function_name)

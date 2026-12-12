@@ -707,6 +707,36 @@ it('lands a transcript that settles after the user moved into the chat without t
   }
 })
 
+it('lands a transcript that settles while a menu is open over the room without taking focus from the menu', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  let transcribed = () => {}
+  mic.gate = new Promise<void>(resolve => { transcribed = resolve })
+  const menu = window.document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const item = window.document.createElement('button')
+  menu.append(item)
+
+  try {
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    act(() => focus.requestComposerDictation())
+
+    // While it transcribes, a menu opens over the room and takes focus; the room keeps the key.
+    window.document.body.append(menu)
+    fireEvent.pointerDown(item)
+    act(() => item.focus())
+    await act(async () => transcribed())
+
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(window.document.activeElement).toBe(item)
+  } finally {
+    menu.remove()
+    mic.gate = Promise.resolve()
+    restore()
+  }
+})
+
 it('lets a plugin insert into the room\'s composer while the room holds the active composer, and sends what it cannot take to the chat', async () => {
   const { composerHost } = await import('@/sdk/composer')
   const { chat, composer, focus, restore } = await splitWithBusyChat()

@@ -1,4 +1,4 @@
-import { type ComposerFeature, type ComposerInsertMode, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+import { type ComposerFeature, type ComposerInsertMode, OVERLAY_SURFACE_SELECTOR, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
 
 import { focusComposerEnd } from './group-chat-parts'
@@ -53,9 +53,10 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
   const claim = useRef<{ holds: () => boolean } | null>(null)
 
   // Work that settles later (a transcript) refocuses the room only while the user is still in it,
-  // never pulling focus out of the chat they moved to meanwhile.
+  // never pulling focus out of the chat they moved to meanwhile, nor out of a menu or dialog open
+  // over the room (that would close it before the user picks).
   const focusIfHeld = () => {
-    if (claim.current?.holds()) {
+    if (claim.current?.holds() && !document.activeElement?.closest(OVERLAY_SURFACE_SELECTOR)) {
       focusEnd()
     }
   }
@@ -99,7 +100,7 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
     heldTyped.current = ''
     setDraft(value => (words ? insertIntoRoomDraft(value + typed, words, 'inline') : value + typed))
 
-    if (claim.current?.holds()) {
+    if (claim.current?.holds() && !document.activeElement?.closest(OVERLAY_SURFACE_SELECTOR)) {
       focusComposerEnd(composer)
     }
   }, [composer, locked, setDraft])

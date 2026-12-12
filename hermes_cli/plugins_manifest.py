@@ -299,14 +299,15 @@ def _detect_kind_from_source(source_text: str) -> Optional[str]:
     return None
 
 
-def _read_source_from_origin(origin: Optional[str], limit: int = 8192) -> str:
-    """First ``limit`` chars of a module's source (``.pyc`` mapped back to ``.py``); "" on failure."""
+def _read_source_from_origin(origin: Optional[str]) -> str:
+    """A module's source head (``.pyc`` mapped back to ``.py``) as the directory sniffs read it; "" on failure."""
     try:
         if origin and origin.endswith((".pyc", ".pyo")):
             origin = importlib.util.source_from_cache(origin)
         if not origin or not origin.endswith(".py"):
             return ""
-        return Path(origin).read_text(encoding="utf-8-sig", errors="replace")[:limit]
+        from plugins.plugin_loader import read_module_head
+        return read_module_head(Path(origin))
     except Exception:
         return ""
 
@@ -348,9 +349,9 @@ def resolve_module_origin(module_name: str) -> Optional[str]:
         return None
 
 
-def _resolve_module_source(module_name: str, limit: int = 8192) -> str:
-    """First ``limit`` chars of a module's source without importing it ("" when unresolvable)."""
-    return _read_source_from_origin(resolve_module_origin(module_name), limit)
+def _resolve_module_source(module_name: str) -> str:
+    """A module's source head without importing it ("" when unresolvable)."""
+    return _read_source_from_origin(resolve_module_origin(module_name))
 
 
 def manifest_key(manifest: PluginManifest) -> str:
@@ -542,8 +543,8 @@ def _manifest_kind(data: Mapping, key: str, plugin_dir: Path) -> str:
     init_file = plugin_dir / "__init__.py"
     if kind == "standalone" and "kind" not in data and init_file.exists():
         with suppress(Exception):
-            source_text = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
-            detected = _detect_kind_from_source(source_text)
+            from plugins.plugin_loader import read_module_head
+            detected = _detect_kind_from_source(read_module_head(init_file))
             if detected:
                 kind = detected
                 logger.debug("Plugin %s: detected %s, treating as kind='%s'", key, detected, detected)

@@ -30,8 +30,9 @@ from hermes_cli.process_identity import own_process_groups, release_process_grou
 from gateway import systemd_scope
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
+from terminal_backends import local_env_policy as _local_env_policy
 from terminal_backends.local_env_policy import (
-    _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
+    _always_strip_folded,
     _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
@@ -432,7 +433,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
     # Secret-source bootstrap tokens are Tier 1 at call time: a plugin source registers after
     # the frozen sets snapped, so its token must strip even under inherit_credentials (#161034).
-    strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
+    strip_folded = (_always_strip_folded() | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
@@ -1800,3 +1801,16 @@ class LocalEnvironment(BaseEnvironment):
                 os.unlink(f)
         if (handoff := getattr(self, "_secret_handoff", None)) is not None:
             handoff.forget()
+
+
+_LAZY_POLICY_EXPORTS = frozenset({
+    "_ALWAYS_STRIP_FOLDED", "_ALWAYS_STRIP_KEYS", "_HERMES_PROVIDER_ENV_BLOCKLIST",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_POLICY_EXPORTS:
+        value = getattr(_local_env_policy, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

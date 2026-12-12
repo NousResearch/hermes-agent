@@ -214,10 +214,22 @@ def _build_adapter_secret_env() -> frozenset:
 
 
 # Provider blocklist first: it imports hermes_cli.auth before hermes_cli.config, whose import
-# discovers provider plugins that expect a fully initialized auth registry.
-_PROVIDER_ENV_BLOCKLIST = _build_provider_env_blocklist()
-_ADAPTER_SECRET_ENV = _build_adapter_secret_env()
-_HERMES_PROVIDER_ENV_BLOCKLIST = _PROVIDER_ENV_BLOCKLIST | _ADAPTER_SECRET_ENV
+# discovers provider plugins that expect a fully initialized auth registry. Built lazily on first
+# env scrub rather than at import (~150 ms saved across run_agent, gateway.run, and tui_gateway).
+@functools.lru_cache(maxsize=1)
+def _provider_env_blocklist() -> frozenset:
+    return _build_provider_env_blocklist()
+
+
+@functools.lru_cache(maxsize=1)
+def _adapter_secret_env() -> frozenset:
+    _provider_env_blocklist()  # preserve auth-before-config import order
+    return _build_adapter_secret_env()
+
+
+@functools.lru_cache(maxsize=1)
+def _hermes_provider_env_blocklist() -> frozenset:
+    return _provider_env_blocklist() | _adapter_secret_env()
 
 _HOME_ADAPTER_SECRET_CACHE: dict[str, tuple] = {}
 
@@ -237,7 +249,7 @@ def _home_adapter_secret_env() -> frozenset:
     cached = _HOME_ADAPTER_SECRET_CACHE.get(key)
     if cached is None or cached[0] is None or cached[0] != stamp:
         names, complete = platform_manifest_secret_scan(home)
-        names -= _ADAPTER_SECRET_ENV
+        names -= _adapter_secret_env()
         if not complete and cached is not None:
             names |= cached[1]
         cached = (stamp if complete else None, names)
@@ -325,14 +337,15 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     names (adapter secrets, config-declared key holders) default to :func:`_per_call_secret_env`;
     loops pass ``_registered`` so they are read once per env, not once per key."""
     upper = name.upper()
-    if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
+    blocklist = _hermes_provider_env_blocklist()
+    if name in blocklist or upper in blocklist:
         return True
     if _registered is None:
         _registered = _per_call_secret_env()
     if upper in _registered:
         return True
     base = _NUMBERED_SIBLING_RE.sub("", upper)
-    return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
+    return base != upper and (base in blocklist or base in _registered)
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -749,7 +762,7 @@ def _is_op_vault_auth(key: str) -> bool:
 # Tier-1 secrets: stripped from EVERY spawned subprocess even under inherit_credentials
 # (claude/codex/gemini). Not provider credentials — no child needs them and they are the
 # highest-value secrets to keep from a compromised dependency. Provider keys = Tier 2.
-_ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
+_STATIC_ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     # GitHub auth
     "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_APP_INSTALLATION_ID",
@@ -775,11 +788,39 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "HERMES_PROXY_TOKEN",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
-}) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
-# ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
-_ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)
+})
+
+
+@functools.lru_cache(maxsize=1)
+def _always_strip_keys() -> frozenset[str]:
+    # Every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1.
+    return (_STATIC_ALWAYS_STRIP_KEYS | _adapter_secret_env()
+            | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV)
+
+
+@functools.lru_cache(maxsize=1)
+def _always_strip_folded() -> frozenset[str]:
+    return frozenset(k.upper() for k in _always_strip_keys())
 
 
 def _is_always_strip(key: str) -> bool:
     """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names."""
-    return key.upper() in _ALWAYS_STRIP_FOLDED or _is_op_vault_auth(key)
+    return key.upper() in _always_strip_folded() or _is_op_vault_auth(key)
+
+
+_LAZY_ENV_SETS = {
+    "_PROVIDER_ENV_BLOCKLIST": _provider_env_blocklist,
+    "_ADAPTER_SECRET_ENV": _adapter_secret_env,
+    "_HERMES_PROVIDER_ENV_BLOCKLIST": _hermes_provider_env_blocklist,
+    "_ALWAYS_STRIP_KEYS": _always_strip_keys,
+    "_ALWAYS_STRIP_FOLDED": _always_strip_folded,
+}
+
+
+def __getattr__(name: str):
+    builder = _LAZY_ENV_SETS.get(name)
+    if builder is not None:
+        value = builder()
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -1538,6 +1538,18 @@ def _oversized_message_content_rejection(body: Any) -> bool:
     return False
 
 
+def _400_rate_limit_text(c: _Ctx) -> str:
+    """Text a 400 must state to count as rate limiting: the provider's own message, not the raw body.
+
+    ``c.msg`` embeds ``str(error)``, which for SDK errors carries the whole body, so an inner
+    ``code: rate_limit_exceeded`` beside a generic "Request rejected" read as throttling and the
+    identical 400 was replayed (#166986). A ``Retry-After`` header still counts as throttling."""
+    if c.headers and any(str(k).lower() == "retry-after" for k in c.headers):
+        return c.msg
+    body_msg = next((m.strip().lower() for m in _body_message_candidates(c.body) if isinstance(m, str) and m.strip()), "")
+    return body_msg or c.msg
+
+
 def _classify_400(c: _Ctx) -> Verdict:
     """400 Bad Request — image/tool shapes, request-shape rejections, overflow, or generic."""
     msg, code = c.msg, c.code
@@ -1618,7 +1630,9 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(msg, _400_TAIL_RULES)
+    rate_limit_text = _400_rate_limit_text(c)
+    verdict = next((v for rule in _400_TAIL_RULES
+                    if (v := _first_match(rate_limit_text if rule[0] is _RATE_LIMIT_PATTERNS else msg, (rule,))) is not None), None)
     if verdict is not None:
         return verdict
     # Generic 400 + large session → probable overflow (Anthropic can return a

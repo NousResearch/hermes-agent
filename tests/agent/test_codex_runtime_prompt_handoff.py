@@ -141,10 +141,10 @@ def test_runtime_gives_no_approval_callback_when_nobody_can_answer(monkeypatch):
     assert single_query._codex_session._approval_callback is None
 
 
-def test_turn_context_rides_the_codex_turn_input(monkeypatch):
-    """The codex thread takes no api_content sidecar: this turn's injected context (pre_llm_call
-    context and the must-deliver notes merged into it, e.g. the spoken-reply note) rides the input
-    codex receives, while ``original_user_message`` stays the words the user sent."""
+def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
+    """The codex thread takes no api_content sidecar and keeps every input it is sent, so only the
+    spoken-reply note rides it; per-turn pre_llm_call context stays off it, as before, instead of
+    piling up in the thread. ``original_user_message`` stays the words the user sent."""
     from agent import conversation_loop, turn_recovery
 
     sent = []
@@ -155,8 +155,10 @@ def test_turn_context_rides_the_codex_turn_input(monkeypatch):
 
     monkeypatch.setattr(turn_recovery, "activate_codex_app_server_fallback", lambda agent, result: False)
     agent = SimpleNamespace(_run_codex_app_server_turn=_run)
-    for context in ("[Voice: reply briefly]", ""):
+    turns = (("[Recalled memory]\n\n[Voice: reply briefly]", "[Voice: reply briefly]"), ("[Recalled memory]", ""), ("", ""))
+    for context, spoken in turns:
         state = SimpleNamespace(user_message="hi", original_user_message="hi", _plugin_user_context=context,
-                                messages=[], effective_task_id="t", _should_review_memory=False, turn_id=1)
+                                _spoken_reply_note=spoken, messages=[], effective_task_id="t",
+                                _should_review_memory=False, turn_id=1)
         conversation_loop._codex_app_server_turn(agent, state)
-    assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi")]
+    assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]

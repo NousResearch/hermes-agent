@@ -430,23 +430,6 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
   return { connectionId: activeGatewayConnectionId(), profile: activeRouteProfile() }
 }
 
-/**
- * Registry connections currently served by a live (open-socket) secondary.
- * Used by the reconnect path when the restarted primary's own registry
- * identity is unknown: Bot runtimes owned by these connections are provably
- * NOT the restarted backend and keep their bindings; everything else re-resumes.
- */
-export function liveSecondaryConnectionIds(): Set<string> {
-  return new Set(
-    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
-  )
-}
-
-/** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */
-export function liveSecondaryGatewayScopes(): Set<string> {
-  return new Set([...g.secondaries.values()].filter(e => isOpen(e.gateway)).map(e => e.scope))
-}
-
 // Mirror a backend's connection state into the composer state only for the backend the user is
 // looking at, so a background reconnect never flips the foreground enabled/disabled state.
 function reportGatewayState(profile: string, state: ConnectionState): void {
@@ -1949,8 +1932,7 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the
 // socket. Caller handles removal from the map.
 function disposeSecondary(entry: Secondary): void {
-  // Even a parked entry (wantOpen already off) leaves the map after this call.
-  retireConnectionSocket(entry.gateway)
+  retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
 
   if (!entry.wantOpen) {
     return

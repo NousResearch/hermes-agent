@@ -5,7 +5,15 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
@@ -215,7 +223,9 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
   // A pinned model that has left the catalog stays visible and re-selectable rather than blank.
   const known =
     value === MODEL_DEFAULT ||
-    providers.some(provider => (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value))
+    providers.some(provider =>
+      (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === value)
+    )
 
   return (
     <Field htmlFor="routine-model" label={copy.model}>

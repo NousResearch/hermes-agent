@@ -579,9 +579,25 @@ class TestPlayAudioFile:
         clip.write_bytes(b"ID3")
         monkeypatch.setattr(mode, "_system_player_candidates", lambda path: [
             ["sleep", "30"], ["touch", str(replayed)]])
-        threading.Timer(0.5, mode.stop_playback).start()
+        playing, register = threading.Event(), mode._set_active_playback
 
-        assert mode.play_audio_file(str(clip)) is True
+        def _register(proc):
+            register(proc)
+            if proc is not None:
+                playing.set()
+
+        monkeypatch.setattr(mode, "_set_active_playback", _register)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(mode.play_audio_file(str(clip))), daemon=True)
+        worker.start()
+        try:
+            assert playing.wait(10), "the player never started"
+            mode.stop_playback()
+            worker.join(10)
+        finally:
+            mode.stop_playback()
+
+        assert not worker.is_alive() and result == [True]  # cut, not the 30 s clip
         assert not replayed.exists()
 
     @pytest.mark.platforms("linux")

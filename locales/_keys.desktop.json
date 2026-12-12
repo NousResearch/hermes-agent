@@ -5317,6 +5317,7 @@
     "sidebar.projects.menu",
     "sidebar.projects.menuAddFolder",
     "sidebar.projects.menuAppearance",
+    "sidebar.projects.menuClearActive",
     "sidebar.projects.menuDelete",
     "sidebar.projects.menuRename",
     "sidebar.projects.menuSetActive",

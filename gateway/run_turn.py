@@ -1733,7 +1733,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 with suppress(asyncio.CancelledError):
                     await stream_task
             else:
-                await self._await_stream_task(stream_task)
+                with suppress(Exception):  # a consumer that died must not skip the settle below
+                    await self._await_stream_task(stream_task)
 
         # Abort + bounded wait for streaming TTS: covers paths where normal finalisation was skipped.
         _stts_finally = turn_ctx.streaming_tts_consumer_holder[0]
@@ -1744,9 +1745,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _stts_finally.wait_complete(timeout=2.0)
 
         tracking_task.cancel()
+        await self._settle_carried_completions(turn_ctx.agent_holder[0], final=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin  # uncarried -> next turn
         if session_key:
-            # Release the slot only if this run's generation still owns it (/stop or /new may have
-            # installed its own state).
+            # Release the slot only if this run's generation still owns it (/stop, /new may replace it).
             self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
         if self._draining:
             self._update_runtime_status("draining")
@@ -1757,8 +1758,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     await task
                 except asyncio.CancelledError:
                     pass
-                except Exception:
-                    # A background task that died of a real error must not abort the cleanup path.
+                except Exception:  # a task that died of a real error must not abort the cleanup path
                     logger.debug("background turn task failed during cleanup", exc_info=True)
 
     async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:

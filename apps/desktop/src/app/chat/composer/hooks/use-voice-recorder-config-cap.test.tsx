@@ -231,7 +231,7 @@ describe('dictation cap from voice.max_recording_seconds', () => {
     await expectCap(120)
   })
 
-  it('a failed read keeps the owner\'s last known 900 s cap', async () => {
+  it("a failed read keeps the owner's last known 900 s cap", async () => {
     const recorder = await finishTake(900)
 
     api.mockRejectedValue(new Error('offline'))

@@ -26,7 +26,14 @@ export type { HermesOpenTarget }
 // Native OS notifications (Electron `Notification`), separate from the in-app
 // toast feed in `notifications.ts`. Each kind toggles independently.
 export type NativeNotificationKind =
-  'approval' | 'backgroundDone' | 'credits' | 'inbox' | 'input' | 'plugin' | 'turnDone' | 'turnError'
+  | 'approval'
+  | 'backgroundDone'
+  | 'credits'
+  | 'inbox'
+  | 'input'
+  | 'plugin'
+  | 'turnDone'
+  | 'turnError'
 
 export const NATIVE_NOTIFICATION_KINDS: readonly NativeNotificationKind[] = [
   'approval',
@@ -288,7 +295,11 @@ export interface NativeNotificationInput {
 
 /** Every guard dispatch applies before its throttle: the preference and kind, the post-connect quiet
  *  interval and the focus/active-session condition. Reads only, so it can be asked ahead of time. */
-function nativeNotificationPasses({ global, kind, sessionId }: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>) {
+function nativeNotificationPasses({
+  global,
+  kind,
+  sessionId
+}: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>) {
   const prefs = $nativeNotifyPrefs.get()
 
   return prefs.enabled && prefs.kinds[kind] && !withinNativeNotifyBaseline() && shouldFire(kind, sessionId, global)
@@ -296,7 +307,10 @@ function nativeNotificationPasses({ global, kind, sessionId }: Pick<NativeNotifi
 
 // Main's answer to whether it can show an OS notification, asked once per window (bridge); false
 // until it arrives.
-const hostNotifySupport = new WeakMap<NonNullable<Window['hermesDesktop']>, { known: Promise<void>; supported: boolean }>()
+const hostNotifySupport = new WeakMap<
+  NonNullable<Window['hermesDesktop']>,
+  { known: Promise<void>; supported: boolean }
+>()
 
 /** Ask main, once per window, whether it can show OS notifications. Resolves when the answer is in
  *  (never rejects); undefined where there is nothing to ask (no bridge, or a browser, which checks
@@ -371,9 +385,7 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   const title =
     namedKey && input.sessionId
       ? withSessionLabel(namedKey, input.sessionId)
-      : input.sessionId &&
-          TURN_COMPLETION_KINDS.has(input.kind) &&
-          input.sessionId !== $activeSessionId.get()
+      : input.sessionId && TURN_COMPLETION_KINDS.has(input.kind) && input.sessionId !== $activeSessionId.get()
         ? `${input.title} — ${sessionLabel(input.sessionId)}`
         : input.title
 

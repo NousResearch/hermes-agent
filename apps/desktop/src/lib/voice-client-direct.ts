@@ -558,7 +558,9 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
     })
   } catch (error) {
     if (deadline.signal.aborted && !signal?.aborted) {
-      throw new Error(`Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`)
+      throw new Error(
+        `Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`
+      )
     }
 
     throw error

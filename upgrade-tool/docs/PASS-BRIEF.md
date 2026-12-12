@@ -102,6 +102,22 @@ target release, which passes exist and which slots each has.
   WHICH STARTS COUNT for (a) (the project owner's decision, 2026-12-12): a gateway or scheduler
   start is modelled only where data stored in the installation establishes one (the launch
   premise of `docs/catalogue/gateway.md` and `cron.md`); never an assumed default-home boot.
+- FURTHER DECISIONS OF THE PROJECT OWNER (2026-12-12):
+  A LIBRARY THE RELEASES PIN AT TWO VERSIONS (`croniter` 6.0.0 through 0.22.5, 6.2.4 from 0.22.6):
+  the tool depends on the newer version only. Where the version the target pins could give a
+  different result for a stored input, the result is unknown and the object is left untouched;
+  the set of such inputs is derived from the two versions' source and stated in the catalogue.
+  THE UPDATER'S PRE-UPDATE SNAPSHOTS are neither created nor pruned by the tool.
+  A NOTICE may substitute a stored INTEGER (a version stamp, a count), never a string.
+  WHAT THE RELEASE ITSELF LOSES IS LOST: where the tagged conversion folds or drops stored data
+  (two sign-ins of one account at 0.21.1), the pass does the same and reports the affected object
+  by name.
+  THE ADMINISTRATOR'S FILES outside the home (`/etc/hermes`, `$HERMES_MANAGED_DIR`) may be read,
+  read-only, through `Machine.managed_input`, to decide what the release reads; nothing from them
+  is copied into user data, a log or a report.
+  A LAZY CONVERSION INSIDE A CALLER'S WRITE (a telemetry event that first converts an older row):
+  the conversion and what depends on it are done for every stored object the tagged call could
+  select; the caller's own event (today's latch, a counter) is never synthesised.
 - A (b) VERDICT NEEDS THE LONG-JUMP PROOF (`docs/DESIGN.md` rule 6, 'Nothing left to Hermes may be
   lost'): work the pass does not do must still be done by Hermes later, so show with tagged lines
   that the routine still exists at EVERY later target through 1.0.2 and still accepts the oldest

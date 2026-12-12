@@ -9,6 +9,7 @@ import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/sess
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { carryFindQuery } from '@/store/find-in-page'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
@@ -349,6 +350,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         return
       }
 
+      carryFindQuery(trimmedQuery, id)
       props.onResumeSession(id, row)
     },
     onDeleteSession: props.onDeleteSession,
@@ -403,6 +405,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }))
     }
 
+    carryFindQuery(trimmedQuery, id)
     props.onResumeSession(id, row)
   }
 

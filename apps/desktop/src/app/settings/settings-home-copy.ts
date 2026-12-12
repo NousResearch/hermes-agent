@@ -1,5 +1,5 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { useI18n } from '@/i18n'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** Every destination row on the full-page Settings home (HADESK-440), keyed by destination. */
 export type SettingsHomeRowId =
@@ -46,7 +46,7 @@ export interface SettingsHomeCopy {
   rows: Record<SettingsHomeRowId, string>
 }
 
-const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+const COPY: BundledLocaleCopy< SettingsHomeCopy> = {
   en: {
     description: {
       firstVisit:

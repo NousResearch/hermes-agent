@@ -53,7 +53,7 @@ import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
-export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
+export type BundledLocale = 'en' | 'pl' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase
@@ -1466,6 +1466,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateDetail: (next: string, current: string) => string
       updateSameBuildDetail: (tag: string) => string
       updateAction: string
+      /** Toast when a newer local engine build is available. */
+      updateToast?: (next: string) => string
       updating: string
       upToDateTitle: string
       upToDateDetail: (tag: string, backend: string) => string

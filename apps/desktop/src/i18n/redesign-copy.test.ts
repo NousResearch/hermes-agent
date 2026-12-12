@@ -48,6 +48,10 @@ describe('redesign copy and language packs', () => {
     expect(copy.rows.about).toBe(settingsHomeCopy('en').rows.about)
   })
 
+  it('uses the English module copy when a bundled locale has no module-specific translation', () => {
+    expect(settingsHomeCopy('pl').rows.appearance).toBe(settingsHomeCopy('en').rows.appearance)
+  })
+
   it('every exported redesign key reaches its module, functions and tuple slots included', () => {
     const keys = flattenMessageKeys(redesignCopyEnglish())
 

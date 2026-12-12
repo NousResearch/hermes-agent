@@ -54,9 +54,9 @@ describe('per-shell wording', () => {
     expect(resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
 
     // A pack-only language starts from English, so it reads the English redesign.
-    registerAppLocale('pl', { translations: { 'common.save': 'Zapisz' } })
-    expect(resolveTranslations('pl', 'redesign').sidebar.sessions).toBe('Chats')
-    expect(resolveTranslations('pl', 'classic').sidebar.sessions).toBe('Sessions')
+    registerAppLocale('pack-only-test', { translations: { 'common.save': 'Zapisz' } })
+    expect(resolveTranslations('pack-only-test', 'redesign').sidebar.sessions).toBe('Chats')
+    expect(resolveTranslations('pack-only-test', 'classic').sidebar.sessions).toBe('Sessions')
   })
 
   it('lets a registered pack win over both shells', () => {

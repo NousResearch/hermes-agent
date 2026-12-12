@@ -1,5 +1,4 @@
-import type { BundledLocale } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 interface AppearanceOverviewCopy {
   intro: string
@@ -15,7 +14,7 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY: BundledLocaleCopy< AppearanceOverviewCopy> = {
   en: {
     intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
     reading: 'Reading & display',

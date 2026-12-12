@@ -112,4 +112,16 @@ export const ROSTER_CHROME = {
     currentGateway: "البوابة الحالية",
     hidden: "مخفي"
   },
+  'pl': {
+    title: "Bots",
+    toastsOn: "Activity toasts on — click to silence",
+    toastsOff: "Activity toasts off — click to enable",
+    newMenu: "New…",
+    filter: "Filter roster",
+    filtersActive: count => `Filter roster, ${count} active`,
+    allGateways: "All gateways",
+    currentGateway: "Current gateway",
+    hidden: "Hidden"
+    },
+
 } satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, RosterChromeMessages>

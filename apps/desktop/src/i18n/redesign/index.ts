@@ -28,7 +28,7 @@ import { zhHantRedesign } from './zh-hant'
 
 export type { RedesignOverlay } from './types'
 
-export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
+export const REDESIGN_OVERLAYS: Partial<Record<BundledLocale, RedesignOverlay>> & { en: RedesignOverlay } = {
   en: enRedesign,
   zh: zhRedesign,
   'zh-hant': zhHantRedesign,

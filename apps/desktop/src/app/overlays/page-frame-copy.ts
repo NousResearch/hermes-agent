@@ -1,6 +1,5 @@
 import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** The redesign's page descriptions for routed pages whose heading had none (or only a raw count),
  *  and titles that used to carry a count. Counts move to the heading row's quiet meta slot. */
@@ -12,7 +11,7 @@ export interface PageFrameCopy {
   webhooksTitle: string
 }
 
-const COPY: Record<BundledLocale, PageFrameCopy> = {
+const COPY: BundledLocaleCopy< PageFrameCopy> = {
   en: {
     agentsDescription:
       'Every agent on this device and the machines you connect. Open one to see and change its settings.',

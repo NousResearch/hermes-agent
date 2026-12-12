@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { BUNDLED_LOCALES } from '@/i18n/catalog'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
@@ -31,7 +31,7 @@ export interface EditorCopy {
   descriptions: Record<Exclude<AgentSettingsSection, 'tools-advanced'>, string>
 }
 
-const copy = {
+const copy: BundledLocaleCopy<EditorCopy> = {
   en: {
     general: 'General',
     access: 'Access',
@@ -439,9 +439,9 @@ const copy = {
       limits: 'مكان تنفيذ أوامر هذا الوكيل وحدود كل تشغيل.'
     }
   }
-} satisfies Record<BundledLocale, EditorCopy>
+} satisfies BundledLocaleCopy< EditorCopy>
 
-const duplicate = {
+const duplicate: BundledLocaleCopy<string> = {
   en: 'Duplicate',
   fr: 'Dupliquer',
   de: 'Duplizieren',
@@ -451,7 +451,7 @@ const duplicate = {
   'zh-hant': '複製',
   ru: 'Дублировать',
   ar: 'تكرار'
-} satisfies Record<BundledLocale, string>
+}
 
 interface GeneralCopy {
   identity: string
@@ -475,7 +475,7 @@ interface GeneralCopy {
   isDefaultAgentDescription: string
 }
 
-const general = {
+const general: BundledLocaleCopy<GeneralCopy> = {
   en: {
     identity: 'Identity',
     nameDescription: 'Shown in the agent list and chat headers.',
@@ -662,12 +662,12 @@ const general = {
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
     isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
   }
-} satisfies Record<BundledLocale, GeneralCopy>
+}
 
 const editorCopy = (locale: BundledLocale) => ({
-  ...copy[locale],
-  duplicate: duplicate[locale],
-  generalPage: general[locale]
+  ...(copy[locale] ?? copy.en),
+  duplicate: duplicate[locale] ?? duplicate.en,
+  generalPage: general[locale] ?? general.en
 })
 
 export const agentSettingsEditorCopy = redesignCopy(

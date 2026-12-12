@@ -1,10 +1,10 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { useI18n } from '@/i18n'
+import { type BundledLocaleCopy, redesignCopy } from '@/i18n/redesign-copy'
 
 /** The redesigned Capabilities heading's description (Figma 919:9095). */
 // What the page is, then the hand-off to one agent's switches: the sentence is split around the
 // inline "Agent settings" link, so each locale supplies what surrounds it.
-const DESCRIPTION: Record<BundledLocale, readonly [what: string, before: string, after: string]> = {
+const DESCRIPTION: BundledLocaleCopy< readonly [what: string, before: string, after: string]> = {
   en: [
     'Everything Hermes can use: what exists, what’s allowed, and what’s signed in.',
     ' To turn something on or off for one agent, open ',

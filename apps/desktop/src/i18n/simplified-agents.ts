@@ -71,6 +71,37 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       other: 'Something else'
     }
   },
+  pl: {
+    title: 'Nowy interfejs',
+    description: 'Korzystaj z nowej nawigacji, paska bocznego i układu czatu. Wyłącz, aby wrócić do klasycznego interfejsu.',
+    chats: 'Czaty',
+    agents: 'Agenci',
+    settings: 'Ustawienia agenta',
+    library: 'Biblioteka',
+    hideChats: 'Ukryj czaty',
+    showChats: 'Pokaż czaty',
+    hidePanel: 'Ukryj panel',
+    showPanel: 'Pokaż panel',
+    noChats: 'Brak czatów',
+    chatCount: n => n === 1 ? '1 czat' : n % 10 >= 2 && n % 10 <= 4 && (n < 12 || n > 14) ? `${n} czaty` : `${n} czatów`,
+    chatCountAtLeast: n => `${n}+ czatów`,
+    showAllChats: n => `Pokaż wszystkie (${n})`,
+    showMoreChats: 'Pokaż więcej',
+    switchBackToClassic: 'Wróć do klasycznego interfejsu',
+    showFewerChats: 'Pokaż mniej',
+    clearSearchToCollapse: 'Wyczyść wyszukiwanie, aby zwinąć czaty',
+    feedbackTitle: 'Dlaczego wracasz? (opcjonalnie)',
+    feedbackPlaceholder: 'Wybierz powód',
+    feedbackThanks: 'Dziękujemy za opinię.',
+    feedbackReasons: {
+      missing_chats: 'Nie mogę znaleźć swoich czatów',
+      hard_to_navigate: 'Nawigacja była trudniejsza',
+      missing_features: 'Brakowało potrzebnej funkcji',
+      prefer_classic: 'Wolę klasyczny interfejs',
+      performance: 'Działanie było wolne lub niestabilne',
+      other: 'Inny powód'
+    }
+  },
   fr: {
     title: 'Interface repensée',
     description:

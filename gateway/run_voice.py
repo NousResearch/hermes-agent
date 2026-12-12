@@ -20,8 +20,9 @@ from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.platforms.base import build_auto_tts_output_path
+from gateway.platforms.base import BasePlatformAdapter, _AUDIO_EXTS, build_auto_tts_output_path
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import hash_for_log
 from gateway.session import SessionSource
 from gateway.voice_realtime.calls import GrokVoiceCalls
 from gateway.voice_realtime.mixin import GatewayVoiceRealtimeMixin, _voice_controller_key
@@ -61,6 +62,17 @@ def _owner_voice_config(owner_profile: Optional[str]) -> dict:
 
     with _profile_runtime_scope(get_profile_dir(owner_profile), hydrate_secrets=False):
         return load_config().get("voice") or {}
+
+
+def _response_has_own_audio(response: str) -> bool:
+    """True when the reply already carries audio the adapter delivers itself: a
+    ``[[audio_as_voice]]`` marker, or a ``MEDIA:`` tag pointing at an audio file. MEDIA
+    extraction runs through the delivery path's own ``extract_media``, so example tags in
+    code blocks / quoted JSON never count as audio."""
+    if "[[audio_as_voice]]" in response:
+        return True
+    media_files, _ = BasePlatformAdapter.extract_media(response)
+    return any(os.path.splitext(path)[1].lower() in _AUDIO_EXTS for path, _ in media_files)
 
 
 class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
@@ -597,7 +609,8 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
     ) -> bool:
         """False when voice_mode is off for this chat, the response is empty/an error, the agent
-        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
+        already called text_to_speech this turn, the response itself already carries audio (the
+        runner's TTS is then the fallback only), or voice input + base adapter auto-TTS handled it
         — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
         if not response or response.startswith("Error:"):
             return False
@@ -610,6 +623,17 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         # Resolved through the tool_call bridge: a deferred text_to_speech is recorded under it.
         from gateway.media_repair import tool_name_by_call_id
         if "text_to_speech" in tool_name_by_call_id(agent_messages[start:]).values():
+            return False
+        # Dedup: the response itself already carries audio — the agent's own file via a MEDIA
+        # tag / [[audio_as_voice]] marker — which the adapter delivers as a voice message.
+        # Runner auto-TTS is the fallback for audio-less replies only; without this both paths
+        # fire and the chat hears two voices (double audio). Mirrors the base adapter's
+        # ``not media_files`` guard in _wants_auto_tts (platforms/base.py).
+        if _response_has_own_audio(response):
+            logger.info(
+                "response contains own audio; runner TTS skipped (chat=%s platform=%s msg=%s)",
+                hash_for_log(event.source.chat_id), event.source.platform.value,
+                hash_for_log(getattr(event, "message_id", None)))
             return False
         # Dedup: base adapter auto-TTS already handles voice input (play_tts plays in VC when
         # connected) — unless streaming consumed the text (already_sent): then the runner must.

@@ -84,6 +84,24 @@ def test_bare_custom_without_url_still_recovers_the_named_provider(isolated_home
     assert (result.target_provider, result.base_url) == ("custom:provider-a", OLD_URL)
 
 
+def test_dashboard_picker_reuses_inline_custom_endpoint(isolated_home, model_peer):
+    from starlette.testclient import TestClient
+
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    url = f"http://127.0.0.1:{model_peer.server_port}/v1"
+    cfg = {"model": {"provider": "custom", "default": "old-model", "base_url": url}}
+    (isolated_home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    client = TestClient(app, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    response = client.post("/api/model/set", json={
+        "scope": "main", "provider": "custom", "model": "local-wire-stub",
+    })
+    assert response.status_code == 200, response.json()
+    assert response.json()["base_url"] == url
+    model = _read(isolated_home)["model"]
+    assert (model["provider"], model["default"], model["base_url"]) == ("custom", "local-wire-stub", url)
+
+
 @pytest.mark.parametrize("api_key", ["key-b", ""])
 def test_wizard_validation_probes_the_submitted_endpoint_not_the_saved_one(isolated_home, monkeypatch, api_key):
     """The active named provider's loopback URL sits in ``model.base_url``: validation must probe

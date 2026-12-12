@@ -33,6 +33,18 @@
   animation: kanban-arc-spin 2.2s linear infinite;
 }
 
+/* Off-screen cards in a long column skip style/layout work. The clip margin keeps
+   the .kanban-arc ring (outside the box by 1px) from being cut off. A skipped card
+   is sized from its placeholder: 100px of content plus its padding is the height of
+   a usual card (122px), and flex-shrink: 0 stops an overflowing column from shrinking
+   it to its padding, so scrolling to a card further down lands on it. */
+.kanban-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+  overflow-clip-margin: 2px;
+  flex-shrink: 0;
+}
+
 /* Running but no heartbeat: amber crawl — still claimed, health unknown. */
 .kanban-arc--stale {
   --kanban-tone: #fbbf24;
@@ -43,4 +55,66 @@
   to {
     --kanban-arc-angle: 360deg;
   }
+}
+
+/* Dependency edge tones. Dark is `:root.dark`, the class the theme sets on <html> (themes/context.tsx:331).
+   Contrast against the board surface (--ui-surface-background, the default skin "nous"):
+   light #fbfbfc: upstream #0072b2 5.01:1, downstream #d55e00 3.74:1, neutral 6.60:1;
+   dark #0e0f12: upstream #56b4e9 8.31:1, downstream #e69f00 8.51:1, neutral 9.07:1. */
+:root {
+  --kanban-edge-upstream: #0072b2;
+  --kanban-edge-downstream: #d55e00;
+  --kanban-edge-neutral: var(--ui-text-secondary);
+}
+
+:root.dark {
+  --kanban-edge-upstream: #56b4e9;
+  --kanban-edge-downstream: #e69f00;
+}
+
+/* Cards carry a layer from rest, so a hover dims them without creating or removing one. */
+.kanban-card[data-task-id] {
+  opacity: 0.999;
+}
+
+/* Drag source dim: unlayered because the 0.999 rule above is unlayered too; a Tailwind utility (@layer utilities) would lose to it. */
+.kanban-card[data-task-id][data-dragging='true'] {
+  opacity: 0.4;
+}
+
+/* Hover dependency edges: cards outside the hovered group are dimmed, on the frame, without a fade.
+   The edge paths carry data-dimmed too, so they keep the same dim under their own layer class. */
+.kanban-card[data-dimmed='true'],
+.kanban-edge[data-dimmed='true'] {
+  opacity: 0.35;
+}
+
+/* The pin button is always mounted and shown by CSS only: hover, keyboard focus, or a pinned card. */
+[data-kanban-edges-pin] {
+  visibility: hidden;
+}
+
+.kanban-card[data-task-id]:hover [data-kanban-edges-pin],
+.kanban-card[data-task-id]:focus-within [data-kanban-edges-pin],
+.kanban-card[data-task-id][data-pinned='true'] [data-kanban-edges-pin] {
+  visibility: visible;
+}
+
+/* The navigation zone takes the pointer only while its card is hovered, so the pointer can reach its controls. */
+.kanban-edges-nav {
+  pointer-events: none;
+}
+
+.kanban-edges-nav[data-reach='hover'] {
+  pointer-events: auto;
+}
+
+.kanban-edge {
+  pointer-events: none;
+}
+
+/* The pinned group's card carries a contour, drawn outside its border. */
+[data-pinned='true'] {
+  outline: 2px solid var(--dt-composer-ring);
+  outline-offset: 1px;
 }

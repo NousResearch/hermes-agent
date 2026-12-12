@@ -116,11 +116,15 @@ describe('voice spoken lines store', () => {
       turnId: '1f2e'
     })
     // Commentary while the turn works, or a reply still streaming, is not its answer yet.
-    expect(voiceSpokenLineAnchor([...working, { id: 'c1', interim: true, role: 'assistant', text: 'Looking at the tests.' }])).toEqual({
+    expect(
+      voiceSpokenLineAnchor([...working, { id: 'c1', interim: true, role: 'assistant', text: 'Looking at the tests.' }])
+    ).toEqual({
       placement: 'work',
       turnId: '1f2e'
     })
-    expect(voiceSpokenLineAnchor([...working, { id: 'a2', pending: true, role: 'assistant', text: 'Lisbon is' }])).toEqual({
+    expect(
+      voiceSpokenLineAnchor([...working, { id: 'a2', pending: true, role: 'assistant', text: 'Lisbon is' }])
+    ).toEqual({
       placement: 'work',
       turnId: '1f2e'
     })
@@ -217,12 +221,12 @@ describe('voice spoken lines are kept per chat', () => {
     voiceSpokenLineRecorder('branch')?.('Happy to help!')
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('parent', 'send-1'))).toEqual([])
-    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('branch', 'send-1')).map(line => line.text)).toEqual(
-      ['Happy to help!']
-    )
+    expect(
+      voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('branch', 'send-1')).map(line => line.text)
+    ).toEqual(['Happy to help!'])
   })
 
-  it('a line is filed in the chat it began in, under that chat\'s newest prompt', () => {
+  it("a line is filed in the chat it began in, under that chat's newest prompt", () => {
     $sessionStates.set({
       rt1: chatState('first', [{ id: 'user-s1', role: 'user', text: 'first chat question' }]),
       rt2: chatState('second', [{ id: 'user-s2', role: 'user', text: 'second chat question' }])
@@ -268,7 +272,7 @@ describe('voice spoken lines are kept per chat', () => {
     expect(stored()).toEqual({})
   })
 
-  it('a line in progress across a compression rotation lands under the chat\'s new stored id', () => {
+  it("a line in progress across a compression rotation lands under the chat's new stored id", () => {
     $sessionStates.set({ rt1: chatState('before', [{ id: 'user-s1', role: 'user', text: 'long task' }]) })
     const show = voiceSpokenLineRecorder('before')
 
@@ -324,7 +328,9 @@ describe('voice spoken lines are shown where they were said', () => {
 
     // "You said: How far along are you?" begins while the turn works; it is filed a moment later.
     const show = voiceSpokenLineRecorder('chat')
-    $sessionStates.set({ rt: chatState('chat', [prompt, { id: 'a1', role: 'assistant', text: 'Saturday is better.' }]) })
+    $sessionStates.set({
+      rt: chatState('chat', [prompt, { id: 'a1', role: 'assistant', text: 'Saturday is better.' }])
+    })
     show?.('How far along are you?', 'user')
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([
@@ -333,7 +339,12 @@ describe('voice spoken lines are shown where they were said', () => {
   })
 
   it('a line said after a mid-task question shows after that question, not above it', () => {
-    const aside = { id: 'user-live-9', role: 'user' as const, text: 'How far along are you?', voiceAside: true as const }
+    const aside = {
+      id: 'user-live-9',
+      role: 'user' as const,
+      text: 'How far along are you?',
+      voiceAside: true as const
+    }
     $sessionStates.set({ rt: chatState('chat', [prompt, aside]) })
 
     voiceSpokenLineRecorder('chat')?.("Still on it, I'm checking the trails.")
@@ -383,7 +394,9 @@ describe('voice spoken lines are shown where they were said', () => {
     $sessionStates.set({ rt: chatState('chat', answered) })
 
     const show = voiceSpokenLineRecorder('chat')
-    $sessionStates.set({ rt: chatState('chat', [...answered, { id: 'user-s2', role: 'user', text: 'Book a table tonight' }]) })
+    $sessionStates.set({
+      rt: chatState('chat', [...answered, { id: 'user-s2', role: 'user', text: 'Book a table tonight' }])
+    })
     show?.("Sure, I'll find one.")
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([])

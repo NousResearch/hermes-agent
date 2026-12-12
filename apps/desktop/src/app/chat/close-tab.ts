@@ -22,10 +22,7 @@ function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | un
     return undefined
   }
 
-  return (
-    tile.ownerRoute ??
-    sessionOwnerRouteFromScope(tile.runtimeId ? runtimeSessionOwner(tile.runtimeId) : undefined)
-  )
+  return tile.ownerRoute ?? sessionOwnerRouteFromScope(tile.runtimeId ? runtimeSessionOwner(tile.runtimeId) : undefined)
 }
 
 /**

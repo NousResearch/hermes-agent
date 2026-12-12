@@ -17,7 +17,6 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
-import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { clearVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
@@ -32,8 +31,13 @@ import { useComposerScope } from '../scope'
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
 import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
-import { owedNothing, waitsForUnheardAnswer } from './voice-conversation-owed'
-import { boundVoiceResponse, feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
+import { owedNothing, submitSaid, userBeingHeard, waitsForUnheardAnswer } from './voice-conversation-owed'
+import {
+  boundVoiceResponse,
+  feedVoiceConversationSpeech,
+  type PendingVoiceResponse,
+  useSpokenReply
+} from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
@@ -191,9 +195,6 @@ function speakVoiceAck(
 
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
-/** How long an answer finished before an aside reached the turn waits, unspoken, for the follow-up
- *  turn that aside becomes (it answers again, voice-conversation-owed.ts) before it is spoken. */
-const ASIDE_FOLLOW_UP_WAIT_MS = 5_000
 
 export function useVoiceConversation({
   activeToolLabel,
@@ -216,56 +217,8 @@ export function useVoiceConversation({
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const { handle, levelStore } = useMicRecorder(voiceCopy)
-  // What is spoken of the reply: a long one (lib/voice-reply-length.ts) up to its cut, then a pointer to
-  // the chat and the question it asks. Both speech paths and the echo guard read this, never the raw
-  // reply. The closing waits for the whole reply: only then is its last question known.
-  const fullAnswerInChat = voiceCopy.fullAnswerInChat
-
-  // The answer an aside reached the turn after (see holdForAsideFollowUp), unspoken while held.
-  const asideHoldRef = useRef<null | { id: string; text: string }>(null)
-  const [asideHoldTick, setAsideHoldTick] = useState(0)
-
-  const pendingResponse = useCallback((): null | PendingVoiceResponse => {
-    const reply = pendingReply()
-    const hold = asideHoldRef.current
-
-    if (hold && reply?.id === hold.id && reply.text === hold.text) {
-      return null
-    }
-
-    // Anything else showing (the follow-up's row supersedes the answer) ends the hold.
-    asideHoldRef.current = null
-    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending })
-
-    if (!reply || !capped?.cut) {
-      return reply
-    }
-
-    return {
-      ...reply,
-      text: reply.pending ? capped.text : `${capped.text}\n\n${cutReplyClosing(capped, fullAnswerInChat)}`
-    }
-  }, [fullAnswerInChat, pendingReply])
-
-  /** An aside reached the turn after its answer was finished: the gateway runs it as a follow-up
-   *  turn that answers again (voice-conversation-owed.ts), so that answer is not spoken until the
-   *  follow-up shows, or ASIDE_FOLLOW_UP_WAIT_MS passes without one. */
-  const holdForAsideFollowUp = useCallback(() => {
-    const answer = pendingReply()
-
-    if (!answer || answer.pending) {
-      return
-    }
-
-    const hold = { id: answer.id, text: answer.text }
-    asideHoldRef.current = hold
-    window.setTimeout(() => {
-      if (asideHoldRef.current === hold) {
-        asideHoldRef.current = null
-        setAsideHoldTick(tick => tick + 1)
-      }
-    }, ASIDE_FOLLOW_UP_WAIT_MS)
-  }, [pendingReply])
+  // What is spoken of the reply, and the answer an aside's follow-up may say again (useSpokenReply).
+  const { held, holdForAside, pendingResponse } = useSpokenReply({ activeToolLabel, busy, pendingReply, voiceCopy })
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
   const listenerRef = useRef<ConversationListener | null>(null)
@@ -1010,7 +963,7 @@ export function useVoiceConversation({
 
         if (await intoRunningTurn(transcript, midTurn, live)) {
           owedRef.current.aside = true
-          holdForAsideFollowUp()
+          holdForAside()
           takeVoicePlaybackInterrupted()
           setStatus('thinking')
           // Heard at once ("Got it."), and the long-task progress lines carry on.
@@ -1053,7 +1006,7 @@ export function useVoiceConversation({
         dropSpeechSession()
         consumePendingResponse()
         timing.mark('submit')
-        await (followUp ? onSubmitRef.current(transcript, true) : onSubmitRef.current(transcript))
+        await submitSaid(onSubmitRef.current, transcript, followUp)
         submitted = true
 
         if (live()) {
@@ -1078,7 +1031,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       focusInput,
-      holdForAsideFollowUp,
+      holdForAside,
       onTranscribeAudio,
       parkText,
       pendingResponse,
@@ -1481,7 +1434,6 @@ export function useVoiceConversation({
     setMuted(false)
     awaitingSpokenResponseRef.current = false
     owedRef.current = owedNothing()
-    asideHoldRef.current = null
     dropSpeechSession()
     consumePendingResponse()
     ackGate.reset()
@@ -1525,7 +1477,6 @@ export function useVoiceConversation({
     turnClosingRef.current = false
     awaitingSpokenResponseRef.current = false
     owedRef.current = owedNothing()
-    asideHoldRef.current = null
     dropSpeechSession()
     consumePendingResponse()
     ackGate.reset()
@@ -1711,7 +1662,7 @@ export function useVoiceConversation({
 
       // The user is being heard over the running turn: their words decide what is said next (an
       // aside's follow-up may answer again), so a reply that lands meanwhile waits for them.
-      if (response && (bargeCapturePendingRef.current || status === 'transcribing')) {
+      if (response && userBeingHeard(bargeCapturePendingRef.current, status)) {
         return
       }
 
@@ -1743,7 +1694,7 @@ export function useVoiceConversation({
         return
       }
 
-      if (!busy && status === 'thinking' && !bargeCapturePendingRef.current && !asideHoldRef.current) {
+      if (!busy && status === 'thinking' && !bargeCapturePendingRef.current && !held()) {
         // Turn finished without any speakable reply (tool-only, error). A
         // live barge capture owns the loop instead — it submits or resumes.
         timing.finish()
@@ -1763,18 +1714,7 @@ export function useVoiceConversation({
     if (pendingStartRef.current) {
       void startListening()
     }
-  }, [
-    asideHoldTick,
-    busy,
-    enabled,
-    muted,
-    ensureBargeMonitor,
-    openLiveSpeech,
-    pendingResponse,
-    startListening,
-    status,
-    timing
-  ])
+  }, [busy, enabled, held, muted, ensureBargeMonitor, openLiveSpeech, pendingResponse, startListening, status, timing])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

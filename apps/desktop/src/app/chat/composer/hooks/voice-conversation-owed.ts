@@ -31,3 +31,17 @@ interface UnheardAnswerCheck {
 export function waitsForUnheardAnswer({ answer, awaiting, busy, trippedMidTurn }: UnheardAnswerCheck): boolean {
   return trippedMidTurn && !busy && awaiting && answer !== null && !answer.pending
 }
+
+/** Submit what the user said; flagged only when it follows an unheard answer. */
+export function submitSaid(
+  submit: (text: string, followsUnheardAnswer?: boolean) => Promise<void> | void,
+  text: string,
+  followsUnheardAnswer: boolean
+): Promise<void> | void {
+  return followsUnheardAnswer ? submit(text, true) : submit(text)
+}
+
+/** The user's words over the running turn are still being captured or transcribed. */
+export function userBeingHeard(capturing: boolean, status: string): boolean {
+  return capturing || status === 'transcribing'
+}

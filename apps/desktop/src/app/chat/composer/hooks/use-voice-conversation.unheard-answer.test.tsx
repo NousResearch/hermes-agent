@@ -120,7 +120,7 @@ function thread() {
 }
 
 /** A chained research turn running (busy) with the mid-turn speech monitor armed. */
-async function researchTurn(onAside?: (text: string) => Promise<boolean>) {
+async function researchTurn(onAside?: (text: string) => Promise<boolean>, activeToolLabel?: () => null | string) {
   const chat = thread()
   const heard = ['Research the five best reviewed commuter e-bikes and tell me which one you would pick.']
   const submitted: string[] = []
@@ -137,6 +137,7 @@ async function researchTurn(onAside?: (text: string) => Promise<boolean>) {
   const hook = renderHook(
     ({ busy }) =>
       useVoiceConversation({
+        activeToolLabel,
         busy,
         consumePendingResponse: chat.consume,
         enabled: true,
@@ -232,9 +233,9 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     await waitFor(() => expect(mocks.started).toContain(ANSWER), { timeout: 4_000 })
   })
 
-  it('an aside the finishing turn ran as a follow-up turn gets its reply spoken after the answer', async () => {
+  it('a status question the finishing turn ran as a follow-up turn hears the answer once, from that reply', async () => {
     const onAside = vi.fn(async () => true)
-    const { chat, heard, hook, setBusy, submitted } = await researchTurn(onAside)
+    const { chat, heard, setBusy, submitted } = await researchTurn(onAside)
 
     heard.push('How far along are you?')
     await act(async () => {
@@ -243,15 +244,12 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     })
     await waitFor(() => expect(onAside).toHaveBeenCalledWith('How far along are you?'))
 
-    // The turn ends with its answer; the loop speaks it and settles.
+    // No tool ran when the aside landed: the turn writes its answer and ends without taking it.
     await act(async () => {
       chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
       setBusy(false)
     })
-    await waitFor(() => expect(mocks.heard).toContain(ANSWER), { timeout: 4_000 })
-    await waitFor(() => expect(hook.result.current.status).not.toBe('speaking'))
-
-    // The gateway runs the note it could not steer in as a follow-up turn.
+    // The gateway runs the note as a follow-up turn, told the answer was never heard.
     await act(async () => {
       setBusy(true)
     })
@@ -261,7 +259,26 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     })
 
     await waitFor(() => expect(mocks.heard).toContain(STATUS_REPLY), { timeout: 4_000 })
+    expect(mocks.heard).not.toContain(ANSWER)
     expect(submitted).toHaveLength(1)
+  })
+
+  it('an aside taken while a tool runs joins the turn: the reply written after it is spoken at once', async () => {
+    const onAside = vi.fn(async () => true)
+    const { chat, heard, setBusy } = await researchTurn(onAside, () => 'web_search')
+
+    heard.push('How far along are you?')
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+    await waitFor(() => expect(onAside).toHaveBeenCalledWith('How far along are you?'))
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: STATUS_REPLY })
+      setBusy(false)
+    })
+
+    await waitFor(() => expect(mocks.heard).toContain(STATUS_REPLY), { timeout: 2_000 })
   })
 
   it.each([

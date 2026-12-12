@@ -1102,7 +1102,7 @@ Evidence: `v1.0.2:apps/desktop/src/plugins/hermes-bots/cron.tsx:125` · `v1.0.2:
 
 ### J21 — Retired local Bot Chat fallback
 
-**NOTICE (a)** · [cron §3](cron.md#cron-mail-disposition). Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission. From 0.22.1 through 1.0.2 the old local sender is gone; transfer requires live canonical admission, not merely a queued record. No failure claim or offline attempt.
+**NOTICE (a)** · [cron §3](cron.md#cron-mail-disposition). Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no matching stored canonical admission or definitive refusal receipt under J21. An admission-backed terminal receipt is not waiting for first admission even if the envelope remains queued. From 0.22.1 through 1.0.2 the old local sender is gone; transfer requires live canonical admission, not merely a queued record. No failure claim or offline attempt.
 
 ### J13 — Retained error text
 

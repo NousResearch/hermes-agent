@@ -99,7 +99,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |J11|LOST|PARTIAL|I raw timestamps and pins; R older guards; M now; U past clock or override|Apply the historical guard now; do not simulate elapsed ticks.|
 |J20|—|INPUT-ERROR|I non-object item in bare or enveloped suggestions array; R request lookup order|Different live requests can fail or save the whole array with the junk retained. Preserve bytes, report scoped damage, no notice.|
 |J19|—|INPUT-ERROR|I executions SQL and actual status CHECK; R exact first replacement|Preserve unchanged declaration on proved rejection. Unknown is reported as unknown, with tagged literal rebuild, not J19.|
-|J21|STILL-WORKS-IF|NOTICE|I old queued mail grammar and absent admission evidence; R canonical-only handoff|Former fallback is gone; successful handoff requires live canonical owner. Same on an ordinary update; no failure claim.|
+|J21|STILL-WORKS-IF|NOTICE|I old queued mail grammar and scoped receipt evidence; R canonical-only handoff|Former fallback is gone; successful handoff requires live canonical owner. Same on an ordinary update; no failure claim.|
 |J14|BLOCKS|INPUT-ERROR|I jobs bytes; R tolerant parser|Some malformed containers have an explicit automatic repair.|
 |J16|LOST|NOTICE|I terminal mail, ledger and latest job; U lost outcome|The old transition is not rerun by boot.|
 |J17|BLOCKS|INPUT-ERROR|I pending records; R ordering key|Sorting can fail before per-record handling.|
@@ -1204,7 +1204,7 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 |O15|Selected Hindsight with legacy-only effective configuration and no replacement settings|Review the old Hindsight configuration and mode in the replacement provider.|
 |O16|Identified plugin-owned database with explicit pending vendor migration or incompatible-version marker, not merely a database extension|A plugin store needs its own migration. Follow that plugin’s upgrade instructions.|
 
-|J21|Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission|An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available.|
+|J21|Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no matching canonical admission or definitive refusal receipt under cron §3 J21|An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available.|
 
 |C57|Save-result only: committed #52 conversion reported removal of the stored backend-off selector|Browser automation was off under the stored backend setting. That setting was removed. To keep browsing off, disable the `browser` toolset in `hermes tools`.|
 

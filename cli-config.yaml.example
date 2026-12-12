@@ -720,8 +720,9 @@ compression:
 
   # Per-model threshold overrides: keys are substring-matched against the model
   # name (longest match wins). Useful when some models need different compaction
-  # points — e.g. a 1M-context model can compress later (0.30) while a 128K
-  # model needs to compress earlier (0.60). The small-context floor (75% for
+  # points — e.g. capping a 1M-context model with >200K tiered pricing at a lower
+  # fraction (0.20–0.30) while keeping flat-priced 1M models higher (0.50+), or
+  # tuning smaller-window models separately. The small-context floor (75% for
   # <512K models) still applies on top of per-model overrides.
   # model_thresholds:
   #   "glm-5.2": 0.40
@@ -732,6 +733,8 @@ compression:
   # When set, compression fires at the LOWER of the ratio-based threshold and this
   # absolute token count. Clamped to the model's context length at apply-time, so a
   # cap above the window is a no-op. Survives model switches and fallback activations.
+  # Useful for keeping >200K tiered-pricing models below the tier cliff; flat-priced
+  # 1M models (such as Gemini 4) have no 200K pricing jump.
   # threshold_tokens: 200000
 
   # Existing Codex gpt-5.5 behavior: raise Hermes' compaction trigger to 85%

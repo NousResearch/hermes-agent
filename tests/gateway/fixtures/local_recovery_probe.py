@@ -67,8 +67,6 @@ def child_env():
     return env
 
 
-
-
 async def rpc(ws, method, **params):
     await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
     async with asyncio.timeout(20):

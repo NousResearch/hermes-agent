@@ -2124,6 +2124,16 @@ export const jaOverrides = {
     platformIntro: {}
   },
 
+  webhooks: {
+    targetProfile: '宛先プロファイル',
+    executingProfile: '実行プロファイル',
+    executionProfile: '実行プロファイル',
+    botChatHint: '正規のローカル Bot Chat に配信します。配信のみの場合でも、受信側の Bot Chat がモデルを実行してコストが発生することがあります。',
+    deliverOptions: {
+      'bot-chat': 'Bot Chat'
+    }
+  },
+
   profiles: {
     close: 'プロファイルを閉じる',
     nameHint: '小文字、数字、ハイフン、アンダースコア。文字または数字で始める必要があります。',

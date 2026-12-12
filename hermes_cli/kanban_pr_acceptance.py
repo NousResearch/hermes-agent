@@ -45,7 +45,11 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # code + endpoint, never gh's stderr (credentials/host details).
         denied = re.search(r"HTTP (40[134])", exc.stderr or "")
         if denied:
-            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            # Read in-process, never persisted: the message is what tells a plan wall
+            # ("Upgrade to GitHub Pro") from a genuine identity refusal.
+            walled = "Upgrade to GitHub Pro or make this repository public" in (exc.stderr or "")
+            error = _GatePlanWall if walled else _GateAuthError
+            raise error(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
             raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
         raise
@@ -80,6 +84,14 @@ _GH_GITHUB_LOGIN_KEYS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR")
 # (a proxy in .env is documented; a routed child loses the launcher's .env copy).
 _GH_TRANSPORT_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy",
                       "http_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+class _GatePlanWall(_GateAuthError):
+    """``gh`` was refused the repository's *rules* surfaces because the plan does not
+    include them (a private repository on GitHub Free answers "Upgrade to GitHub Pro
+    or make this repository public" for rules, rulesets and protection alike). The
+    repository itself is readable — the GraphQL read above proved that — so this is
+    neither an identity problem nor something a retry fixes."""
 
 
 def _gh_env(profile_home: str | None) -> dict[str, str] | None:
@@ -164,15 +176,22 @@ def collect_acceptance(contract: str, published_pr: str | None,
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
         required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
-        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
-                     paginate=True, profile_home=profile_home)
+        plan_walled = False
+        try:
+            rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
+                         paginate=True, profile_home=profile_home)
+        except _GatePlanWall:
+            # GitHub Free private repositories cannot declare required checks at all,
+            # so every branch answers 403 here. The head's own checks become the
+            # requirement instead — never a free pass.
+            rules, plan_walled = [], True
         for page in rules:
             for rule in page:
                 if rule["type"] == "required_status_checks":
                     required.update((r["context"], r.get("integration_id"))
                                     for r in rule["parameters"]["required_status_checks"])
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
-        if not required:
+        if not required and not plan_walled:
             receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
             return receipt
         pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
@@ -180,6 +199,19 @@ def collect_acceptance(contract: str, published_pr: str | None,
         runs = [run for page in pages for run in page["check_runs"]]
         if len({r["id"] for r in runs}) != pages[0]["total_count"]:
             raise ValueError("Incomplete check-run pagination")
+        if not required:
+            # The strict reading of "no declaration available": every check that ran on
+            # this exact head must be green. `skipped`/`neutral` are how a job that does
+            # not apply reports, and GitHub itself counts them as passing for a required
+            # check, so they are not invented into requirements here.
+            required.update({(run["name"], (run.get("app") or {}).get("id")) for run in runs
+                             if run.get("conclusion") not in {"skipped", "neutral"}})
+            receipt["basis"] = "head check-runs (repository rules unavailable on this plan)"
+            receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
+            if not required:
+                receipt["detail"] = ("No checks ran on this head, so there is nothing to accept; "
+                                     "push a commit that runs CI or use a local-only contract.")
+                return receipt
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
         outcomes = []

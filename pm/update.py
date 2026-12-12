@@ -376,8 +376,9 @@ def martin_riedl_index() -> dict[str, dict[str, str]]:
 
     The site has no directory listing or API — the root page is the index,
     and it lists the CURRENT build per platform (both snapshot builds like
-    N-126314-g... and release builds like 9.0.1). Parse every
-    <epoch>_<semver> download dir; snapshots never match the numeric
+    N-126314-g... and release builds like 9.1 or 9.0.1: FFmpeg names a
+    minor's first release without a patch part). Parse every
+    <epoch>_<version> download dir; snapshots never match the numeric
     pattern. The epoch is needed to reconstruct the download URL at pin
     time, so the index maps version -> epoch per target."""
     try:
@@ -387,7 +388,7 @@ def martin_riedl_index() -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     # /download/<os>/<arch>/<epoch>_<version>/ffmpeg.zip
     for m in re.finditer(
-        r"/download/(macos|linux)/(amd64|arm64)/(\d+)_(\d+\.\d+\.\d+)/ffmpeg\.zip",
+        r"/download/(macos|linux)/(amd64|arm64)/(\d+)_(\d+\.\d+(?:\.\d+)?)/ffmpeg\.zip",
         page,
     ):
         osname, arch, epoch, version = m.groups()
@@ -449,7 +450,7 @@ def btbn_index() -> dict[str, dict[str, tuple[str, str]]]:
             # in the segment after the arch, so requiring "-gpl-<ver>" right
             # after it excludes both.
             m = re.fullmatch(
-                r"ffmpeg-n(\d+\.\d+\.\d+)-.+-"
+                r"ffmpeg-n(\d+\.\d+(?:\.\d+)?)-.+-"
                 r"(win|linux)(64|arm64)-gpl-\d+\.\d+\.(?:zip|tar\.xz)",
                 name,
             )

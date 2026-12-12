@@ -60,6 +60,9 @@ class TurnRunner(Protocol):
     def is_queue_empty(self) -> bool:
         """True when no turn is queued."""
 
+    def withdraw(self, texts: list[str]) -> None:
+        """Drop queued, not-yet-started turns submitted with any of ``texts``."""
+
 
 def spoken_reply(text: str) -> str:
     """Hermes' reply as the voice says it: markdown removed by the spoken-text cleaner, and past
@@ -98,6 +101,7 @@ class _Task:
     texts: list[str]  # every text the task ran under: the request, then each steer
     at: float = field(default_factory=time.monotonic)
     cancelled: bool = False
+    started: bool = False  # a turn of this task began (``claim_turn``): only then interrupt it
 
 
 class LiveDelegationController:
@@ -201,7 +205,7 @@ class LiveDelegationController:
         task.texts.append(message)
         task.at = time.monotonic()
         try:
-            if self._runner.is_busy():
+            if task.started and self._runner.is_busy():
                 self._runner.interrupt()
         except Exception:  # the steer still queues; the old turn just runs on
             logger.warning("live delegation steer interrupt failed", exc_info=True)
@@ -212,15 +216,21 @@ class LiveDelegationController:
         self._session.send_function_output(call_id, {"status": "steered"})
 
     def _on_cancel(self, call_id: str, _text: str) -> None:
-        """Caller holds the lock. The task stays tracked (cancelled) so its interrupted turn is
-        swallowed instead of reaching the surface's own speech or text."""
+        """Caller holds the lock. The task's queued turns are withdrawn; a turn of it that already
+        runs is interrupted (never an unrelated turn ahead of it in the queue), and the task stays
+        tracked (cancelled) so that interrupted turn is swallowed instead of reaching the surface's
+        own speech or text."""
         task = self._task if self.consult_active else None
         if task is not None:
             task.cancelled = True
             try:
-                self._runner.interrupt()
+                self._runner.withdraw(list(task.texts))
+                if task.started:
+                    self._runner.interrupt()
+                else:
+                    self._task = None  # nothing of it ran: no interrupted turn will come back
             except Exception:
-                logger.warning("live delegation cancel interrupt failed", exc_info=True)
+                logger.warning("live delegation cancel failed", exc_info=True)
             self._emit("cancel", "")
         self._session.send_function_output(call_id, {"status": "cancelled"})
 
@@ -240,6 +250,15 @@ class LiveDelegationController:
             return False
         return any(_owns_turn_text(text, message) for text in task.texts)
 
+    def claim_turn(self, message: Any) -> bool:
+        """``owns_turn`` for a turn that is starting now: from here on a cancel interrupts it."""
+        with self._lock:
+            task = self._task
+            if task is None or not self.owns_turn(message):
+                return False
+            task.started = True
+            return True
+
     def on_turn_complete(self, message: Any, response: str, *, interrupted: bool = False) -> bool:
         """A turn finished. True → it was the task's turn and is consumed (the surface must not
         speak or post it). An interrupted turn of a live task is the steer's predecessor: its
@@ -254,7 +273,8 @@ class LiveDelegationController:
         if not self._session.alive:
             return False
         spoken = spoken_reply(response) or "That's done."
-        self._session.speak_verbatim(spoken)
+        if not self._session.speak_verbatim(spoken):
+            return False  # the session ended: the surface delivers the answer its own way
         self._session.system_note(
             "Status (do not read out): the task is finished and its result was just said to the user: "
             f"{spoken[:600]}")

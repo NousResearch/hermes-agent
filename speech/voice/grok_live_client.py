@@ -346,6 +346,9 @@ class GrokVoiceSession:
         self._response_text: list[str] = []
         self._speech_queue: deque[str] = deque()
         self._pending_response = False
+        # The current connection took the session config (``session.updated``). Until then (and
+        # through a reconnect) forced speech waits in the queue instead of being lost.
+        self._ready = False
         self._forced_timer: Optional[threading.Timer] = None
         # Loud barge-in while half-duplex speech plays: the tracked speaker-bleed floor,
         # consecutive hot frames, the open-mic window after a trigger, and a short tail of gated
@@ -445,15 +448,18 @@ class GrokVoiceSession:
         self.clear_playout()
 
     def speak_verbatim(self, text: str) -> bool:
-        """Say exact text in the voice (xAI ``force_message``), after whatever is being said."""
+        """Say exact text in the voice (xAI ``force_message``), after whatever is being said. True
+        when accepted: during a reconnect it waits for the next connection. False only for empty
+        text or a session that has ended."""
         text = (text or "").strip()
-        if not text:
+        if not text or self._dead.is_set() or self._stop.is_set():
             return False
         with self._speech_lock:
-            if self._active_response or self._speech_queue:
+            if self._active_response or self._speech_queue or not self._ready:
                 self._speech_queue.append(text)
                 return True
-        return self._send_forced(text)
+        self._send_forced(text)
+        return True
 
     def system_note(self, text: str) -> bool:
         """Context for the voice model that starts no response (status of Hermes' work)."""
@@ -505,7 +511,9 @@ class GrokVoiceSession:
                 return
         self._send_event({"type": "response.create"})
 
-    def _send_forced(self, text: str) -> bool:
+    def _send_forced(self, text: str) -> None:
+        """Send one forced message; a socket that just dropped puts it back at the head of the
+        queue for the next connection."""
         with self._speech_lock:
             # response.created marks it active; until then nothing else may start speaking over it.
             self._active_response = True
@@ -516,11 +524,22 @@ class GrokVoiceSession:
             self._forced_timer = threading.Timer(_FORCED_MESSAGE_START_S, self._forced_never_started)
             self._forced_timer.daemon = True
             self._forced_timer.start()
-        return self._send_event({
+        sent = self._send_event({
             "type": "conversation.item.create",
             "item": {"type": "force_message", "role": "assistant", "interruptible": True,
                      "content": [{"type": "output_text", "text": text}]},
         })
+        if not sent:
+            with self._speech_lock:
+                self._speech_queue.appendleft(text)
+                self._end_response_locked()
+
+    def _end_response_locked(self) -> None:
+        """Caller holds ``_speech_lock``."""
+        self._active_response = False
+        if self._forced_timer is not None:
+            self._forced_timer.cancel()
+            self._forced_timer = None
 
     def _forced_never_started(self) -> None:
         if not self._response_text:
@@ -528,10 +547,9 @@ class GrokVoiceSession:
 
     def _response_finished(self) -> None:
         with self._speech_lock:
-            self._active_response = False
-            if self._forced_timer is not None:
-                self._forced_timer.cancel()
-                self._forced_timer = None
+            self._end_response_locked()
+            if not self._ready:  # between connections: the queue waits for session.updated
+                return
             queued = self._speech_queue.popleft() if self._speech_queue else None
             respond = queued is None and self._pending_response
             if respond:
@@ -673,6 +691,9 @@ class GrokVoiceSession:
             except Exception:  # a dropped connection ends the loop; the session reconnects
                 logger.debug("Grok Voice receive loop ended", exc_info=True)
             finally:
+                with self._speech_lock:
+                    self._ready = False
+                    self._pending_response = False  # the next connection starts with no turn asked
                 self._ws = None
                 _close_quietly(ws, "socket")
                 self._response_finished()
@@ -807,12 +828,16 @@ class GrokVoiceSession:
     # -- server events (dispatched by ``type`` through _EVENT_HANDLERS) -------
 
     def _evt_session_updated(self, event: dict[str, Any]) -> None:
-        if self._greeted:
-            return
-        self._greeted = True
-        greeting = greeting_text(self._cfg.voice)
-        if greeting:
-            self.speak_verbatim(greeting)
+        with self._speech_lock:
+            self._ready = True
+            flush = bool(self._speech_queue) and not self._active_response
+        if not self._greeted:
+            self._greeted = True
+            greeting = greeting_text(self._cfg.voice)
+            if greeting and not flush:
+                self.speak_verbatim(greeting)
+        if flush:  # speech accepted while (re)connecting: say it now, in order
+            self._response_finished()
 
     def _evt_speech_started(self, event: dict[str, Any]) -> None:
         self._last_voice_activity = time.monotonic()

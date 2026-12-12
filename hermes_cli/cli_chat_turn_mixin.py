@@ -489,13 +489,8 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
-        # A Grok Voice hand-off keeps the session's model but takes the voice reasoning and the
-        # spoken-delegation note, as a Desktop live-engine delegation does.
-        if getattr(self, "_voice_rt_ctrl", None) is not None and self._voice_realtime_owns_turn(message):  # ty: ignore[missing-attribute]
-            from speech.voice.live_policy import voice_live_turn_note
-            self.agent._voice_reasoning_only_pending = True  # ty: ignore[missing-attribute]
-            prior = getattr(self.agent, "_gateway_turn_context_notes", "") or ""  # ty: ignore[missing-attribute]
-            self.agent._gateway_turn_context_notes = "\n\n".join(n for n in (prior, voice_live_turn_note()) if n)  # ty: ignore[missing-attribute]
+        self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
+                                              if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
@@ -781,24 +776,11 @@ class CLIChatTurnMixin:
                     ),
                     platform="cli", user_config=getattr(self.agent, "_notification_config", None))
 
-        # Supervisor consult: hand the result to the voice session (grok speaks the
-        # summary); consumed turns never hit local TTS. A host without the realtime
-        # mixin's state has no controller and so no consult.
-        _consult_handled = False
-        if getattr(self, "_voice_rt_ctrl", None) is not None:
-            _consult_handled = self._voice_realtime_consult_complete(  # ty: ignore[missing-attribute]
-                turn.message, response, interrupted=bool(turn.result and turn.result.get("interrupted")))
-
-        # Batch TTS unless streaming TTS already spoke the response — and never while
-        # the supervisor brain is live: grok owns the speaker for EVERY turn (typed
-        # input included), or its speech and classic TTS read the same reply twice.
-        if (
-            self._voice_tts
-            and response
-            and not turn.use_streaming_tts
-            and not _consult_handled
-            and not self._voice_realtime_supervisor_active()  # ty: ignore[missing-attribute]
-        ):
+        # Batch TTS unless streaming TTS already spoke the response or Grok Voice owns the speaker.
+        # No controller (no live call, or a host without the realtime mixin): nothing to take.
+        _voice_owns_reply = (getattr(self, "_voice_rt_ctrl", None) is not None
+                             and self._voice_realtime_take_reply(turn, response))  # ty: ignore[missing-attribute]
+        if self._voice_tts and response and not turn.use_streaming_tts and not _voice_owns_reply:
             self._voice_speak_response_async(response)
 
         # Re-queue the interrupt message (plus any that arrived meanwhile) as the next

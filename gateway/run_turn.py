@@ -1057,14 +1057,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 for handler in tool_logger.handlers:
                     handler.flush()
 
-    async def _run_agent_stream_consumer_task(self, stream_consumer_holder: list) -> None:
-        """Wait (up to 10s) for the stream consumer to be created inside run_sync, then run it."""
-        for _ in range(200):
-            if stream_consumer_holder[0] is not None:
-                await stream_consumer_holder[0].run()
-                return
-            await asyncio.sleep(0.05)
-
     @staticmethod
     async def _await_stream_task(stream_task) -> None:
         """Give the stream consumer task 5s to flush, then cancel it."""
@@ -2018,10 +2010,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
-        # No streaming TTS for a muted diagnostic wake (ours), a scheduled heartbeat, or a realtime
-        # supervisor consult (the voice model speaks for it; raw output would talk over it).
-        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply
-                or self._voice_consult_owns_turn(source, message_type, message)):  # ty: ignore[missing-attribute]
+        self._voice_consult_mark_turn(turn_ctx, message_type)  # ty: ignore[missing-attribute]
+        # No streaming TTS for a muted diagnostic wake (ours), a scheduled heartbeat, or a Grok
+        # Voice hand-off (the voice speaks for it; raw output would talk over it).
+        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply or turn_ctx.voice_consult_turn):
             self._run_agent_start_streaming_tts(  # ty: ignore[missing-attribute]
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
             )

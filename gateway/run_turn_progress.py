@@ -157,17 +157,9 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 class GatewayTurnProgressMixin:
 
     def _skip_discord_voice_consult_text_progress(self) -> bool:
-        """True while a realtime supervisor consult owns this turn and tool progress must not post
-        to the bound Discord text channel ("running terminal" bubbles in #general for a spoken
-        task). ``voice.grok_live.discord_text_mirror`` opts back in; typed turns and classic/ears
-        voice turns keep their tool progress as usual.
-        """
-        if not getattr(self._runner, "_voice_realtime_controllers", None):  # ty: ignore[missing-attribute]
-            return False
-        ctrl = self._runner._voice_realtime_controller_for_ack(self._ctx)  # ty: ignore[missing-attribute]
-        if ctrl is None or not getattr(ctrl, "consult_active", False):
-            return False
-        return not self._runner._voice_discord_text_mirror(ctrl, reload=False)  # ty: ignore[missing-attribute]
+        """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
+        (no "running terminal" bubbles in #general for a spoken task; decided at turn start)."""
+        return getattr(self._ctx, "voice_consult_silent", False)  # ty: ignore[missing-attribute]
 
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
@@ -1023,11 +1015,11 @@ class GatewayTurnProgressMixin:
             return
         # Grok Voice hand-off: a silent status note to the voice (rate-limited inside
         # narrate_tool) instead of the one-shot TTS ack.
-        if getattr(self._runner, "_voice_realtime_controllers", None):  # ty: ignore[missing-attribute]
+        if getattr(ctx, "voice_consult_turn", False):
             _rt_ctrl = self._runner._voice_realtime_controller_for_ack(ctx)  # ty: ignore[missing-attribute]
-            if _rt_ctrl is not None and _rt_ctrl.consult_active:
+            if _rt_ctrl is not None:
                 _rt_ctrl.narrate_tool(tool_name)
-                return
+            return
         # Any other turn (typed message) while a supervisor session is live: grok owns the
         # speaker — skip the classic TTS ack entirely. The session lives on the turn's own
         # (profile) adapter.

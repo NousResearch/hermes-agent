@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from tests.waiting import wait_until
+
 pytest.importorskip("websockets.sync.server")
 from websockets.sync.server import serve
 
@@ -51,20 +53,20 @@ class _StandIn:
         self.subprotocols.append(ws.subprotocol)
         self.connected.set()
         for raw in ws:
-            self.received.append(json.loads(raw))
+            self.received.append({**json.loads(raw), "_conn": len(self.subprotocols)})
 
     def push(self, event):
         assert self._ws is not None
         self._ws.send(json.dumps(event))
 
+    def drop(self):
+        """Close the client's connection from the server side (a network drop)."""
+        assert self._ws is not None
+        self._ws.close()
+
     def wait_for(self, predicate, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            matches = [e for e in self.received if predicate(e)]
-            if matches:
-                return matches
-            time.sleep(0.02)
-        raise AssertionError(f"not received; got {[e.get('type') for e in self.received]}")
+        return wait_until(lambda: [e for e in self.received if predicate(e)], timeout=timeout,
+                          what=f"a matching client event; got {[e.get('type') for e in self.received]}")
 
     def close(self):
         self._server.shutdown()
@@ -97,7 +99,8 @@ def test_call_uses_the_engines_grant_and_queues_forced_speech(standin):
     try:
         assert standin.connected.wait(5)
         assert standin.subprotocols == ["xai-client-secret.eph-123"]
-        assert standin.wait_for(lambda e: True)[0] == SESSION_UPDATE
+        first = standin.wait_for(lambda e: True)[0]
+        assert {k: v for k, v in first.items() if k != "_conn"} == SESSION_UPDATE
 
         standin.push({"type": "session.updated"})
         assert standin.wait_for(_forced)[0]["item"]["content"][0]["text"] == "Hey, what can I do?"
@@ -114,9 +117,7 @@ def test_call_uses_the_engines_grant_and_queues_forced_speech(standin):
                       "transcript": "what is", "status": "in_progress"})
         standin.push({"type": "conversation.item.input_audio_transcription.completed",
                       "transcript": "what is the time"})
-        deadline = time.monotonic() + 3
-        while not heard and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until(lambda: heard, what="the final transcript")
         assert heard == ["what is the time"]
     finally:
         session.stop()
@@ -131,9 +132,38 @@ def test_refused_mint_ends_the_call_without_retrying():
 
     session = _session(_refuse, on_state=lambda state, detail: states.append((state, detail)))
     session.start()
-    deadline = time.monotonic() + 3
-    while not states and time.monotonic() < deadline:
-        time.sleep(0.02)
+    wait_until(lambda: states, what="the session state")
     session.stop()
     assert len(mints) == 1
     assert states and states[0][0] == "dead" and "Incorrect API key" in states[0][1]
+
+
+def _text(event):
+    return event["item"]["content"][0]["text"]
+
+
+def test_an_answer_finished_during_a_reconnect_is_said_on_the_next_connection(standin):
+    states: list[str] = []
+    session = _session(lambda voice, history: {"url": standin.url, "token": "eph",
+                                               "session_update": SESSION_UPDATE},
+                       on_state=lambda state, detail: states.append(state))
+    session.start()
+    try:
+        assert standin.connected.wait(5)
+        standin.wait_for(lambda e: True)
+        standin.push({"type": "session.updated"})
+        standin.wait_for(_forced)  # the greeting
+        standin.push({"type": "response.done"})
+
+        standin.drop()
+        wait_until(lambda: "reconnecting" in states, what="the client to notice the drop")
+        assert session.speak_verbatim("The build passed.")  # accepted, not lost
+
+        wait_until(lambda: len(standin.subprotocols) == 2, timeout=10, what="the reconnect")
+        standin.wait_for(lambda e: e["_conn"] == 2)  # its session.update
+        assert [e for e in standin.received if _forced(e) and e["_conn"] == 2] == []  # waits for session.updated
+        standin.push({"type": "session.updated"})
+        said = standin.wait_for(lambda e: _forced(e) and e["_conn"] == 2)
+        assert [_text(e) for e in said] == ["The build passed."]
+    finally:
+        session.stop()

@@ -32,10 +32,8 @@ class DiscordVoiceTurnRunner:
         self._op_tail: Optional[Future] = None
 
     def _speaker_user_id(self) -> int:
-        grok = getattr(self._adapter, "_grok_voice", None)
-        if grok is None:
-            return 0
-        return int(grok.last_transcribed.get(self._guild_id) or grok.last_speaker.get(self._guild_id) or 0)
+        calls = getattr(self._adapter, "_voice_live_calls", None)
+        return calls.speaker_id(self._guild_id) if calls is not None else 0
 
     def _turn_user_id(self) -> int:
         return self._active_user_id or self._speaker_user_id()
@@ -107,6 +105,21 @@ class DiscordVoiceTurnRunner:
         session_key = self._session_key()
         active = getattr(self._adapter, "_active_sessions", {})
         return bool(session_key) and session_key in active
+
+    def withdraw(self, texts: list[str]) -> None:
+        session_key = self._session_key()
+        if not session_key:
+            return
+        adapter = self._adapter
+
+        async def _withdraw() -> None:
+            pending = getattr(adapter, "_pending_messages", {})
+            event = pending.get(session_key)
+            # Only the hand-off's own queued turn; a typed message merged into it keeps its turn.
+            if event is not None and event.voice_consult and not event.voice_text_mirror and event.text in texts:
+                pending.pop(session_key, None)
+
+        self._enqueue(_withdraw)
 
     def is_queue_empty(self) -> bool:
         session_key = self._session_key()

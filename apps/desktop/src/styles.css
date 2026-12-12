@@ -1107,6 +1107,7 @@
 @layer utilities {
   /* Keep relational selectors on their owning row, not inside a universal
      group-has descendant match: that invalidates unrelated chat panes. */
+  :where(.sidebar-group-actions):has(:focus-visible, [data-state='open']) > .sidebar-group-totals,
   .row-hover:is(:hover, :has([data-session-actions]:is(:focus-visible, [data-state='open']))) .session-row-tail {
     opacity: 0;
   }

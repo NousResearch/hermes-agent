@@ -336,6 +336,12 @@ _MATRIX_MEDIA_FILENAME_EXTS = frozenset({
 _MATRIX_MODEL_PICKER_REACTIONS = tuple(f"{d}\ufe0f\u20e3" for d in "123456789") + ("\U0001f51f",)
 _MATRIX_CHOICE_PICKER_REACTIONS = _MATRIX_MODEL_PICKER_REACTIONS + ("\U0001f170\ufe0f", "\U0001f171\ufe0f")
 
+
+def _strip_reaction(key: str) -> str:
+    """A reaction key without U+FE0F, which some clients (e.g. Beeper) add to emoji and others omit."""
+    return key.replace("\ufe0f", "")
+
+
 def _looks_like_matrix_image_filename(text: str) -> bool:
     """True when an m.image body is just the uploaded filename (no caption) — not user text."""
     return _looks_like_transport_filename(text, "image/", _MATRIX_IMAGE_FILENAME_EXTS)
@@ -715,9 +721,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # Text batching merges client-side splits (~4000 chars) of one long message.
         self._text_batch_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6"))
         self._text_batch_split_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0"))
-        self._approval_reaction_map = {
-            "✅": "once", "🌀": "session", "♾️": "always", "♾": "always", "\u267e\ufe0f": "always",
-            "\u267e": "always", "❌": "deny", "❎": "deny"}
+        self._approval_reaction_map = {"✅": "once", "🌀": "session", "♾️": "always", "❌": "deny", "❎": "deny"}
         self._approval_prompts_by_event: dict[str, _MatrixApprovalPrompt] = {}
         self._approval_prompt_by_session: dict[str, str] = {}
         self._approval_require_sender: bool = _env_truthy("MATRIX_APPROVAL_REQUIRE_SENDER", "true")
@@ -2355,7 +2359,7 @@ class MatrixAdapter(BasePlatformAdapter):
         reacts_to = key = ""
         if isinstance(relates_to, dict):
             reacts_to = relates_to.get("event_id", "")
-            key = relates_to.get("key", "")
+            key = str(relates_to.get("key", ""))
         elif hasattr(relates_to, "event_id"):
             reacts_to = str(getattr(relates_to, "event_id", ""))
             key = str(getattr(relates_to, "key", ""))
@@ -2381,7 +2385,8 @@ class MatrixAdapter(BasePlatformAdapter):
             return True, prompt, None
         if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, prompt, label):
             return True, prompt, None
-        selection = (prompt.choices if choices is None else choices).get(key)
+        bare = {_strip_reaction(k): v for k, v in (prompt.choices if choices is None else choices).items()}
+        selection = bare.get(_strip_reaction(key))
         if selection is None:
             await self._send_invalid_reaction_feedback(room_id, reacts_to, invalid_text)
         return True, prompt, selection

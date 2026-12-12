@@ -144,7 +144,8 @@ def test_launcher_runs_a_named_module_like_the_store_launcher(tmp_path):
                                        target="darwin-arm64"), encoding="utf-8")
 
     def run(*args):
-        return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, capture_output=True, text=True, check=False)
+        return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, capture_output=True,
+                              text=True, encoding="utf-8", check=False)
 
     result = run("--run-module", "probe", "two words", "$(nope)", "")
     assert result.returncode == 7, result.stdout + result.stderr
@@ -155,3 +156,37 @@ def test_launcher_runs_a_named_module_like_the_store_launcher(tmp_path):
         assert (result.returncode, result.stdout) == (2, ""), name
         assert "--run-module needs a module" in result.stderr
     assert run("--run-module").returncode == 2
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("target", ["linux-x64", "darwin-arm64"])
+def test_launcher_prints_the_runtime_command_like_the_store_launcher(tmp_path, target):
+    """The Docker image's bin/hermes answers --print-runtime-command as a source install does (#162477)."""
+    checkout = Path(__file__).resolve().parents[2]
+    root = tmp_path / "payload with spaces"
+    (root / "bin").mkdir(parents=True)
+    (root / "deps").mkdir()
+    launcher = root / "bin/hermes"
+    # The checkout stands in as the payload's repo: the switch must reach its real print_runtime_command.
+    launcher.write_text(posix_launcher("hermes", "hermes_cli.main:main", python=sys.executable, repo=str(checkout),
+                                       site="deps", target=target), encoding="utf-8")
+    home = tmp_path / "home"
+    env = {key: value for key, value in os.environ.items() if key != "HERMES_HOME"} | {"HERMES_HOME": str(home)}
+
+    def run(*args):
+        return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, encoding="utf-8", check=False)
+
+    result = run("--print-runtime-command", "--", "desktop", "two words", "$(nope)")
+    assert result.returncode == 0, result.stdout + result.stderr
+    command = json.loads(result.stdout)
+    assert Path(command[0]).is_absolute() and Path(command[0]).is_file()
+    assert command[1:3] == ["-I", "-c"]
+    assert repr(str(checkout)) in command[3] and "import hermes_bootstrap" in command[3]
+    assert "runpy.run_module('hermes_cli.main'" in command[3]
+    assert command[4:] == ["desktop", "two words", "$(nope)"]
+
+    result = run("--print-runtime-command", "--module", "hermes_cli.gateway_entry")
+    assert result.returncode == 0, result.stdout + result.stderr
+    command = json.loads(result.stdout)
+    assert "runpy.run_module('hermes_cli.gateway_entry'" in command[3] and command[4:] == []

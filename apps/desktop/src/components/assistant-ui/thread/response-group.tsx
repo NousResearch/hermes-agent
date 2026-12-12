@@ -4,7 +4,7 @@ import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $showToolActivity } from '@/store/tool-activity'
-import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
+import { $toolDisclosureOpen, $workFoldOpenByDefault, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
@@ -308,7 +308,9 @@ function TurnWorkSection({
   const showToolActivity = useStore($showToolActivity)
   const workFold = useTurnWorkFold(ids, promptId)
   const fold = showToolActivity ? workFold : null
-  // An opened fold stays open while the turn is re-read under other ids and
+  // The fold rests as the preference says — collapsed unless the reader keeps
+  // turn work expanded, since its rows hold the turn's prose answers. An
+  // opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session.
   const rowKeys = use(TranscriptRowKeysContext)
@@ -323,7 +325,8 @@ function TurnWorkSection({
     ids.map(id => rowKeys.keyFor(id)),
     rows
   )}`
-  const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
+  const workFoldOpen = useStore($workFoldOpenByDefault)
+  const open = useStore($toolDisclosureOpen(disclosureId)) ?? workFoldOpen
   const folded = Boolean(fold) && !open
 
   const context = useMemo(

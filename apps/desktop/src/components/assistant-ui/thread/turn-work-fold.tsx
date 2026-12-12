@@ -12,7 +12,8 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * While the agent works, every thought and tool call is its own one-line row,
  * with whatever it said between them. Once the turn settles, all of that folds
  * into a single "Worked for 1m 3s" line above the answer; opening it brings the
- * rows back, and each row still opens onto its command and output.
+ * rows back, and each row still opens onto its command and output. The
+ * Appearance row "Keep turn work expanded" makes the fold rest open instead.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,

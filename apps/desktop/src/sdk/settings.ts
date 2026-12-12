@@ -7,6 +7,7 @@ import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
+import { $workFoldOpenByDefault, setWorkFoldOpenByDefault } from '@/store/tool-view'
 
 export interface DesktopSettingValues {
   'backdrop.v1': boolean
@@ -14,6 +15,7 @@ export interface DesktopSettingValues {
   'composerPopout.gesturesEnabled': boolean
   'intro-splash.v1': boolean
   'reasoning.collapsedByDefault': boolean
+  'workFold.openByDefault': boolean
   sessionListDensity: SessionListDensity
   tabStripDefault: TabStripDefault
 }
@@ -61,6 +63,7 @@ const settingBindings = {
   ),
   'intro-splash.v1': bindSetting($introSplash, setIntroSplash, isBoolean),
   'reasoning.collapsedByDefault': bindSetting($reasoningCollapsedByDefault, setReasoningCollapsedByDefault, isBoolean),
+  'workFold.openByDefault': bindSetting($workFoldOpenByDefault, setWorkFoldOpenByDefault, isBoolean),
   sessionListDensity: bindSetting($sessionListDensity, setSessionListDensity, isSessionListDensity),
   tabStripDefault: bindSetting($tabStripDefault, setTabStripDefault, isTabStripDefault)
 } satisfies { [Key in DesktopSettingKey]: SettingBinding<DesktopSettingValues[Key]> }

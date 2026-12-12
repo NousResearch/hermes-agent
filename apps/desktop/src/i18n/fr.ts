@@ -1108,6 +1108,8 @@ export const frOverrides = {
       hideThreadTimelineTitle: 'Masquer les barres de chronologie',
       hideThreadTimelineDesc: 'Masquer les barres de navigation le long du bord droit de chaque conversation.',
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
+      workFoldOpenTitle: 'Garder le travail du tour déplié',
+      workFoldOpenDesc: 'Garde les lignes d’un tour terminé visibles sous la ligne « A travaillé pendant … » au lieu de les replier.',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",
       uiScaleTitle: "Échelle de l'interface",

@@ -5,9 +5,10 @@ export {
   appendAssistantTextPart,
   appendReasoningPart,
   assistantTextPart,
+  branchableAt,
+  branchRowSessions,
   chatMessageText,
   collectUnspokenTurnSpeech,
-  compactedOnly,
   completeOpenTimelineParts,
   dedupeRepeatedTextInParts,
   finalizeInterruptedMessages,
@@ -19,7 +20,8 @@ export {
   reasoningPart,
   reasoningTextFromDetails,
   renderMediaTags,
-  textPart
+  textPart,
+  transcriptTipSession
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'
 export { parsePluginCard } from './plugin-card'

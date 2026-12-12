@@ -345,15 +345,46 @@ export function messageRowIds(message: ChatMessage): number[] {
 }
 
 /**
- * Whether every stored row a bubble shows text from is compaction-archived (a pre-compression
- * turn read with `include_compacted`). The authority branches only through an active row
- * (`_branch_boundary`), so such a bubble cannot be a message-level Branch point. A bubble with
- * no stored text row (live, optimistic) is not compacted.
+ * The sessions of the ACTIVE stored rows a bubble shows text from (`''` when a row names none),
+ * or null for a bubble with no stored text row (live, optimistic). Compaction-archived rows are
+ * left out, so a pre-compression turn read with `include_compacted` yields `[]`.
  */
-export function compactedOnly(message: ChatMessage): boolean {
+export function branchRowSessions(message: ChatMessage): null | string[] {
   const stored = message.parts.filter(part => part.type === 'text' && part.sourceRowId !== undefined)
 
-  return stored.length > 0 && stored.every(part => part.type === 'text' && part.sourceRowArchived)
+  if (!stored.length) {
+    return null
+  }
+
+  return stored.flatMap(part => (part.type === 'text' && !part.sourceRowArchived ? [part.sourceSessionId ?? ''] : []))
+}
+
+/** The physical session of a transcript's newest stored row: a rotated lineage's current segment. */
+export function transcriptTipSession(messages: readonly ChatMessage[]): null | string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const parts = messages[index].parts
+
+    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
+      const part = parts[partIndex]
+
+      if (part.type === 'text' && part.sourceSessionId) {
+        return part.sourceSessionId
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Whether a message-level Branch can cut at a bubble (`branchRowSessions`). The authority branches
+ * only through an active row of the chat's current physical session (`_branch_boundary`), so a
+ * reply made only of compaction-archived rows, or only of an ancestor segment's rows after a
+ * rotating compression (`tip` names the current segment), has nothing it can branch through. A
+ * live bubble, a row of unknown session, or an unknown tip keeps Branch.
+ */
+export function branchableAt(sessions: null | readonly string[], tip: null | string): boolean {
+  return sessions === null || sessions.some(session => !session || !tip || session === tip)
 }
 
 export function chatMessageText(message: ChatMessage): string {

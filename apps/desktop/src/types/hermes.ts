@@ -833,10 +833,10 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
-  /** Stored-row visibility (`messages.active` / `messages.compacted`, 0 or 1). A display read with
-   *  `include_compacted` also serves rows compaction archived (active 0, compacted 1). */
+  /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
   compacted?: boolean | number
+  session_id?: string
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string

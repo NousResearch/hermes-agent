@@ -456,6 +456,15 @@ describe('view state', () => {
 
       expect($reviewScopeCwd.get()).toBeNull()
       expect($reviewScopeTarget.get()).toBe('main')
+
+      // A tile whose folder is not known yet never pairs the main chat's repo with its composer.
+      closeReview()
+      $sessions.set([{ id: 'chat-b' } as never])
+      $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: 'session-tile:chat-b', id: 'review-main' }))
+      toggleFocusedReview()
+
+      expect($reviewScopeCwd.get()).toBeNull()
+      expect($reviewScopeTarget.get()).toBe('main')
     } finally {
       $layoutTree.set(null)
       $sessions.set([])

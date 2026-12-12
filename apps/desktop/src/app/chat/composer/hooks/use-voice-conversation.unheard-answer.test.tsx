@@ -5,6 +5,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { type ChatMessage, collectUnspokenTurnSpeech, textPart } from '@/lib/chat-messages'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import type { MicRecording } from './use-mic-recorder'
@@ -101,21 +102,36 @@ const ANSWER = 'My pick is the Aventon Level 4 REC.'
 const STATUS_REPLY = 'The research is complete: I picked the Aventon Level 4 REC.'
 const ROME_REPLY = 'Rome replaces Paris. Lisbon is still the warmest at 15 degrees.'
 
-/** The thread as the composer sees it: replies in order, the spoken anchor on the last one consumed. */
+/** The thread as the composer sees it, read through the real selector (collectUnspokenTurnSpeech
+ *  with the composer's voice-aside predicate): `replies.push` adds an assistant bubble, `aside` a
+ *  spoken-aside row (a follow-up's), and consuming marks the newest assistant bubble spoken. */
 function thread() {
-  const replies: Reply[] = []
+  const messages: ChatMessage[] = [{ id: 'u1', parts: [textPart('Research e-bikes.')], role: 'user' }]
   let spokenId: null | string = null
+  let running = () => false
 
   return {
+    aside: (text: string) => messages.push({ id: `aside-${messages.length}`, parts: [textPart(text)], role: 'user', voiceAside: true }),
+    asideRows: () => messages.filter(message => message.voiceAside).length,
+    bindBusy: (busy: () => boolean) => (running = busy),
     consume: () => {
-      spokenId = replies.at(-1)?.id ?? spokenId
+      spokenId = messages.findLast(message => message.role === 'assistant')?.id ?? spokenId
     },
-    pending: (): null | Reply => {
-      const last = replies.at(-1)
+    messages,
+    pending: (): null | Reply =>
+      collectUnspokenTurnSpeech(messages, spokenId, message => message.voiceAside === true, { turnRunning: running() }),
+    replies: {
+      push: (reply: Reply) => {
+        const at = messages.findIndex(message => message.id === reply.id)
+        const row: ChatMessage = { id: reply.id, parts: [textPart(reply.text)], pending: reply.pending, role: 'assistant' }
 
-      return last && last.id !== spokenId ? last : null
-    },
-    replies
+        if (at >= 0) {
+          messages[at] = row
+        } else {
+          messages.push(row)
+        }
+      }
+    }
   }
 }
 
@@ -128,16 +144,25 @@ async function researchTurn(onAside?: (text: string) => Promise<boolean>, active
 
   const followUps: boolean[] = []
 
+  // As the composer does: a follow-up goes in as a spoken-aside row, a plain turn as a prompt row.
   const onSubmit = vi.fn(async (text: string, followsUnheardAnswer?: boolean) => {
     submitted.push(text)
     followUps.push(Boolean(followsUnheardAnswer))
+
+    if (followsUnheardAnswer) {
+      chat.aside(text)
+    }
+
     setBusy(true)
   })
+  let busyNow = false
+  chat.bindBusy(() => busyNow)
 
   const hook = renderHook(
     ({ busy }) =>
       useVoiceConversation({
         activeToolLabel,
+        asideRows: chat.asideRows,
         busy,
         consumePendingResponse: chat.consume,
         enabled: true,
@@ -150,7 +175,10 @@ async function researchTurn(onAside?: (text: string) => Promise<boolean>, active
     { initialProps: { busy: false } }
   )
 
-  setBusy = busy => hook.rerender({ busy })
+  setBusy = busy => {
+    busyNow = busy
+    hook.rerender({ busy })
+  }
 
   await act(async () => {
     await hook.result.current.start()
@@ -249,8 +277,9 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
       chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
       setBusy(false)
     })
-    // The gateway runs the note as a follow-up turn, told the answer was never heard.
+    // The gateway runs the aside as a follow-up turn (its row flagged spoken), told the answer was never heard.
     await act(async () => {
+      chat.aside('How far along are you?')
       setBusy(true)
     })
     await act(async () => {
@@ -314,6 +343,7 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
       if (followUp) {
         // The gateway runs the aside as a follow-up turn, which answers again.
         await act(async () => {
+          chat.aside('Actually, swap Paris for Rome.')
           setBusy(true)
           chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
         })
@@ -330,4 +360,68 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     },
     15_000
   )
+
+  it('the words go out at once as its follow-up; one that ends with nothing to say leaves the answer to be heard', async () => {
+    // Review repro on a140dd2d76: the immediate follow-up consumed the unheard answer before it was
+    // submitted, so the empty-follow-up fallback had nothing left to say.
+    const { chat, heard, setBusy, submitted } = await researchTurn()
+
+    heard.push('Actually, swap Paris for Rome.')
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+    })
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
+      setBusy(false)
+    })
+    await act(async () => {
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+    await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 4_000 })
+    // The follow-up runs and ends without a word.
+    await act(async () => {
+      setBusy(false)
+    })
+
+    await waitFor(() => expect(mocks.heard).toContain(ANSWER), { timeout: 8_000 })
+  }, 15_000)
+
+  it('a held answer stays held when a refresh re-keys it before the follow-up row shows', async () => {
+    // Greptile 4898261322: the hold bound to the answer's live id, and the hydrate's durable id released it.
+    const onAside = vi.fn(async () => true)
+    const { chat, heard, setBusy } = await researchTurn(onAside)
+
+    heard.push('Actually, swap Paris for Rome.')
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+    })
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
+    })
+    await act(async () => {
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+    await waitFor(() => expect(onAside).toHaveBeenCalledWith('Actually, swap Paris for Rome.'))
+    await act(async () => {
+      setBusy(false)
+    })
+    await act(async () => {
+      const at = chat.messages.findIndex(message => message.id === 'assistant-stream-1')
+      chat.messages[at] = { ...chat.messages[at], id: 'row-42' }
+      setBusy(false) // the refresh repaints the composer
+      await new Promise(resolve => setTimeout(resolve, 1_500))
+    })
+    expect(mocks.heard).not.toContain(ANSWER)
+
+    await act(async () => {
+      chat.aside('Actually, swap Paris for Rome.')
+      setBusy(true)
+      chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
+    })
+    await act(async () => {
+      setBusy(false)
+    })
+    await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
+    expect(mocks.heard).not.toContain(ANSWER)
+  }, 15_000)
 })

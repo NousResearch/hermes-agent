@@ -44,6 +44,8 @@ export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinki
 interface VoiceConversationOptions {
   /** The tool Hermes is running right now (the spoken acknowledgement's kind). */
   activeToolLabel?: () => null | string
+  /** How many spoken-aside rows the chat holds (`ChatMessage.voiceAside`): an aside's follow-up adds one. */
+  asideRows?: () => number
   busy: boolean
   enabled: boolean
   onFatalError?: () => void
@@ -198,6 +200,7 @@ const VOICE_PROMPT_POLL_MS = 300
 
 export function useVoiceConversation({
   activeToolLabel,
+  asideRows,
   busy,
   enabled,
   onFatalError,
@@ -218,7 +221,8 @@ export function useVoiceConversation({
   const voiceCopy = t.notifications.voice
   const { handle, levelStore } = useMicRecorder(voiceCopy)
   // What is spoken of the reply, and the answer an aside's follow-up may say again (useSpokenReply).
-  const { held, holdForAside, pendingResponse } = useSpokenReply({ activeToolLabel, busy, pendingReply, voiceCopy })
+  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy }
+  const { held, holdForAside, pendingResponse } = useSpokenReply(spokenSources)
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
   const listenerRef = useRef<ConversationListener | null>(null)
@@ -1004,9 +1008,8 @@ export function useVoiceConversation({
         owedRef.current.aside = false
         awaitingSpokenResponseRef.current = true
         dropSpeechSession()
-        consumePendingResponse()
         timing.mark('submit')
-        await submitSaid(onSubmitRef.current, transcript, followUp)
+        await submitSaid(onSubmitRef.current, transcript, followUp, consumePendingResponse)
         submitted = true
 
         if (live()) {

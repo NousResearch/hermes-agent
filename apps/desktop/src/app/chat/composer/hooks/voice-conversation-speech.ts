@@ -72,14 +72,18 @@ const ASIDE_FOLLOW_UP_WAIT_MS = 5_000
 interface SpokenReplySources {
   /** The tool Hermes is running right now, if any. */
   activeToolLabel?: () => null | string
+  /** How many spoken-aside rows (`ChatMessage.voiceAside`) the chat holds. */
+  asideRows?: () => number
   busy: boolean
   pendingReply: () => PendingVoiceResponse | null
   voiceCopy: { fullAnswerInChat: string }
 }
 
-/** A reply held for an aside's follow-up turn: `id` binds to the first reply seen while held. */
+/** A reply held for an aside's follow-up turn, by turn identity: how many spoken-aside rows the
+ *  chat held when the aside was sent. The follow-up's row is the next one; until it shows, whatever
+ *  reply reads is the turn's own answer (whatever id a refresh gives it). */
 interface AsideHold {
-  id: null | string
+  asideRows: number
   released: boolean
 }
 
@@ -91,10 +95,11 @@ interface AsideHold {
  * `holdForAside`: an aside reached the turn while no tool ran, so the turn was writing (or
  * about to write) its final answer and cannot take the aside any more; the gateway runs it as a
  * follow-up turn told the answer was never heard, which answers again. That reply is not spoken
- * (`held()`) while the follow-up may still come: until its row supersedes the reply, a tool runs
- * (the turn went on and the aside joins it), or ASIDE_FOLLOW_UP_WAIT_MS after the turn ended.
+ * (`held()`) while the follow-up may still come: until its row shows (the selector then lets the
+ * follow-up's reply alone be heard), a tool runs (the turn went on and the aside joins it), or
+ * ASIDE_FOLLOW_UP_WAIT_MS after the turn ended.
  */
-export function useSpokenReply({ activeToolLabel, busy, pendingReply, voiceCopy }: SpokenReplySources) {
+export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply, voiceCopy }: SpokenReplySources) {
   const [hold, setHold] = useState<AsideHold | null>(null)
   const fullAnswerInChat = voiceCopy.fullAnswerInChat
   const toolRunning = useCallback(() => Boolean(activeToolLabel?.()), [activeToolLabel])
@@ -110,11 +115,14 @@ export function useSpokenReply({ activeToolLabel, busy, pendingReply, voiceCopy 
       return false
     }
 
-    const reply = pendingReply()
-    hold.id ??= reply?.id ?? null
+    if ((asideRows?.() ?? 0) !== hold.asideRows) {
+      hold.released = true
 
-    return reply !== null && reply.id === hold.id
-  }, [hold, pendingReply, toolRunning])
+      return false
+    }
+
+    return pendingReply() !== null
+  }, [asideRows, hold, pendingReply, toolRunning])
 
   useEffect(() => {
     if (!hold || busy) {
@@ -145,9 +153,9 @@ export function useSpokenReply({ activeToolLabel, busy, pendingReply, voiceCopy 
 
   const holdForAside = useCallback(() => {
     if (!toolRunning()) {
-      setHold({ id: pendingReply()?.id ?? null, released: false })
+      setHold({ asideRows: asideRows?.() ?? 0, released: false })
     }
-  }, [pendingReply, toolRunning])
+  }, [asideRows, toolRunning])
 
   return { held, holdForAside, pendingResponse }
 }

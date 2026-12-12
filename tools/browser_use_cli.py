@@ -383,6 +383,26 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     _export_real_profile_note(env, key)
 
 
+def _local_browser_launch_fail(e: Exception) -> str:
+    """Local Chromium launch-failure text for the session layer's exception.
+
+    A fatal-signal startup death (``exited with code -N``: SIGTRAP/-5, SIGSEGV/-11, ...) is an
+    environment incompatibility — container sandbox, seccomp, /dev/shm — NOT a missing install.
+    The generic "(re)install Chromium" hint sends sessions down a repair path that cannot work
+    and keeps them retrying a backend that can never start here, so say what actually happened
+    and point at the backends that can."""
+    from tools.results import is_startup_signal_crash
+    msg = str(e)
+    if is_startup_signal_crash(msg):
+        return (f"The local browser could not be started: {msg} The browser process died with a "
+                "fatal signal at startup — an environment incompatibility (container sandbox, "
+                "seccomp, or shared memory), not a missing install: reinstalling Chromium will "
+                "not help, and retrying this call cannot fix it. Use another backend "
+                "(browser.cdp_url / a cloud provider) or finish without the browser tool.")
+    return (f"The local browser could not be started: {msg} "
+            "Run `hermes tools` → Browser Automation to (re)install Chromium, or switch backends.")
+
+
 def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = "",
                        sidecar: bool = False) -> Optional[str]:
     """Local browser for this cache key through the session layer: the consented real profile, Lightpanda
@@ -401,8 +421,7 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
         fail = lambda e: (f"Lightpanda could not be started: {e} Set browser.engine to auto "
                           "to use local Chrome, or switch backends via `hermes tools` → Browser Automation.")
     else:
-        fail = lambda e: (f"The local browser could not be started: {e} "
-                          "Run `hermes tools` → Browser Automation to (re)install Chromium, or switch backends.")
+        fail = _local_browser_launch_fail
     err = _export_session_cdp(env, _session_info, key, fail, "The local browser session returned no CDP endpoint.")
     if err is None:
         _mark_local_browser(env, session, key)
@@ -882,6 +901,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
+        from tools.results import is_permanent_backend_failure
+        if is_permanent_backend_failure(route_err):
+            # Fatal-signal startup crash: environment incompatibility, never a transient fault.
+            # Typed non-retriable so the guardrails refuse a repeat of this call instead of the
+            # model burning rounds on retries that cannot succeed (see ToolCallGuardrailController).
+            return tool_error(route_err, backend_startup_crash=True)
         return tool_error(route_err)
     if local_sidecar:
         env["BU_NAME"] = _sidecar_daemon_name(session)

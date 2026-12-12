@@ -580,3 +580,49 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+def _startup_crash_result():
+    return json.dumps({
+        "error": ("The local browser could not be started: Chromium exited with code -5 during "
+                  "startup. The browser process died with a fatal signal at startup."),
+        "backend_startup_crash": True,
+    })
+
+
+def test_permanent_backend_failure_refuses_identical_repeats_without_running_them():
+    """A backend that died with a fatal signal at startup cannot come back within the turn:
+    the first permanent failure is remembered, and before_call refuses its identical repeats
+    without running them. The refusal is signature-sticky, not a tool ban."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    tool, args = "browser_exec", {"code": "print(1)"}
+    assert controller.before_call(tool, args).allows_execution
+    controller.after_call(tool, args, _startup_crash_result())
+    retry = controller.before_call(tool, args)
+    assert not retry.allows_execution
+    assert retry.action == "steer"
+    assert retry.code == "permanent_backend_failure_steer"
+    assert "fatal signal" in retry.message
+    assert controller.before_call(tool, {"code": "print(2)"}).allows_execution
+
+
+def test_permanent_backend_failure_record_clears_on_success_and_turn_reset():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    tool, args = "browser_exec", {"code": "print(1)"}
+    controller.after_call(tool, args, _startup_crash_result())
+    assert not controller.before_call(tool, args).allows_execution
+    # The backend recovered: a result for the same signature makes the record stale.
+    controller.after_call(tool, args, json.dumps({"status": "success", "output": "ok"}))
+    assert controller.before_call(tool, args).allows_execution
+    # Per-turn controller: the next turn starts clean even without a success in between.
+    controller.after_call(tool, args, _startup_crash_result())
+    assert not controller.before_call(tool, args).allows_execution
+    controller.reset_for_turn()
+    assert controller.before_call(tool, args).allows_execution
+
+
+def test_ordinary_backend_failure_is_not_sticky():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    tool, args = "browser_exec", {"code": "print(1)"}
+    controller.after_call(tool, args, json.dumps({"error": "upstream timeout"}))
+    assert controller.before_call(tool, args).allows_execution

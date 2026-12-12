@@ -893,6 +893,24 @@ class TestLightpandaBackendResolution:
         err = bu_cli._resolve_backend_cdp({}, "t1")
         assert "local browser could not be started" in err and "Lightpanda" not in err
 
+    def test_ordinary_launch_failure_keeps_the_reinstall_hint(self, monkeypatch):
+        self._setup(monkeypatch, engine=False, boom=RuntimeError("Chromium browser is missing."))
+        err = bu_cli._resolve_backend_cdp({}, "t1")
+        assert err and "(re)install Chromium" in err
+        assert "reinstalling Chromium will not help" not in err
+
+    def test_startup_signal_crash_says_reinstalling_will_not_help(self, monkeypatch):
+        """A fatal-signal startup death (``exited with code -N``) is an environment
+        incompatibility, not a missing install: the error must stop pointing at a reinstall
+        that cannot work and say why the retry cannot succeed."""
+        self._setup(monkeypatch, engine=False,
+                    boom=RuntimeError("Chromium exited with code -5 during startup."))
+        err = bu_cli._resolve_backend_cdp({}, "t1")
+        assert err and "exited with code -5" in err
+        assert "reinstalling Chromium will not help" in err
+        assert "retrying this call cannot fix it" in err
+        assert "(re)install Chromium" not in err
+
     def test_bu_env_wins(self, monkeypatch):
         seen = self._setup(monkeypatch)
         env = {"BU_CDP_WS": "ws://operator:9222"}
@@ -917,6 +935,35 @@ class TestLightpandaBackendResolution:
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_WS"] == "wss://cloud.example/x"
         assert seen == ["t1"]  # provider path, same cache key
+
+
+class TestStartupCrashTypedError:
+    """A fatal-signal startup crash is typed non-retriable: browser_exec marks the result with
+    ``backend_startup_crash`` so the guardrails refuse its repeats (agent.tool_guardrails)
+    instead of the model burning rounds on retries that cannot succeed."""
+
+    _CRASH = ("The local browser could not be started: Chromium exited with code -5 during "
+              "startup. The browser process died with a fatal signal at startup.")
+
+    def _route_failing(self, monkeypatch, route_err):
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["/usr/bin/true"])
+        monkeypatch.setattr(
+            bu_cli, "_route_exec_current",
+            lambda env, session, task_id, local, local_sidecar, route_key: (env, route_err, False, "g"),
+        )
+
+    def test_permanent_route_error_is_typed_non_retriable(self, monkeypatch):
+        self._route_failing(monkeypatch, self._CRASH)
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["error"] == self._CRASH
+        assert result["backend_startup_crash"] is True
+
+    def test_ordinary_route_error_carries_no_crash_marker(self, monkeypatch):
+        err = "Cloud browser provider Example failed to provide a session: quota exhausted."
+        self._route_failing(monkeypatch, err)
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["error"] == err
+        assert "backend_startup_crash" not in result
 
 
 class TestLightpandaPreamble:

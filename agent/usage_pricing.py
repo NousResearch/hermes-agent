@@ -607,9 +607,14 @@ def _pricing_entry_from_metadata(
     # and dropping it would under-count, so the whole entry is unknown.
     if "request" in rejected or (prompt is None and completion is None and request is None):
         return None
+    # A catalog that omits the cache-read rate must not sink the entry: with cache_read_tokens > 0
+    # and rate None, estimate_usage_cost returns unknown for the WHOLE session, hiding input and
+    # output pricing too. Bill cache reads at the input rate instead — a cache read is never
+    # pricier than the same token sent fresh, so this cannot under-count.
+    cache_read = per_million("cache_read", "cached_prompt", "input_cache_read")
     return PricingEntry(
         input_cost_per_million=prompt, output_cost_per_million=completion,
-        cache_read_cost_per_million=per_million("cache_read", "cached_prompt", "input_cache_read"),
+        cache_read_cost_per_million=cache_read if cache_read is not None else prompt,
         cache_write_cost_per_million=per_million("cache_write", "cache_creation", "input_cache_write"),
         cache_write_1h_cost_per_million=per_million("cache_write_1h", "input_cache_write_1h"),
         request_cost=request, source="provider_models_api", source_url=source_url,

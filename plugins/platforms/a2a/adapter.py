@@ -652,10 +652,20 @@ class A2AAdapter(BasePlatformAdapter):
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)", context_id, turn, max_turns)
             return self._end_task(rec, protocol.STATE_REJECTED, f"Anti-loop protection: context {context_id} exceeded "
                                   f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.")
+
+        # Multi-turn: when a caller reuses a contextId, prepend the prior
+        # conversation so the agent sees the full thread. The original
+        # message (not the augmented copy) is what gets audited and
+        # persisted, so history never accumulates injected prefixes.
+        original_text = text
+        history = protocol.format_history(context_id)
+        if history:
+            text = history + text
+
         framed = security.wrap_inbound(peer, text)
-        security.audit("inbound", peer, task_id, text)
+        security.audit("inbound", peer, task_id, original_text)
         if not retry:
-            protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
+            protocol.persist_message(context_id, "user", original_text, task_id, input_id=input_id or "")
             protocol.metrics.inbound_total += 1
         self._register_inline_push(task_id, params, agent=agent, peer=peer)
         if forwarded:

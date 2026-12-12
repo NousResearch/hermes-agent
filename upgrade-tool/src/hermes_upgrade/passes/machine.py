@@ -90,7 +90,20 @@ def _no_pause(seconds: float) -> None:
 
 # Host files outside the installation that a release reads when it decides HOW to write (its
 # container test before a chmod). Named here so that no pass carries a host path.
-HOST_FILES = {"docker-marker": "/.dockerenv", "init-cgroup": "/proc/1/cgroup"}
+HOST_FILES = {
+    "docker-marker": "/.dockerenv",
+    "podman-marker": "/run/.containerenv",
+    "init-cgroup": "/proc/1/cgroup",
+    "self-mountinfo": "/proc/self/mountinfo",
+    "kernel-version": "/proc/version",
+}
+# Besides its own `HERMES_*` switches, the one foreign variable a release's container test reads.
+ENV_NAMES = frozenset({"KUBERNETES_SERVICE_HOST"})
+
+
+def _allowed(name: str) -> None:
+    if not name.startswith("HERMES_") and name not in ENV_NAMES:
+        raise ValueError(f"not a switch a release consults: {name}")
 
 
 def _host_file(name: str) -> bytes | None:
@@ -101,14 +114,12 @@ def _host_file(name: str) -> bytes | None:
 
 
 def _hermes_env(name: str) -> str | None:
-    if not name.startswith("HERMES_"):
-        raise ValueError(f"not a Hermes switch: {name}")
+    _allowed(name)
     return os.environ.get(name)
 
 
 def _no_env(name: str) -> str | None:
-    if not name.startswith("HERMES_"):
-        raise ValueError(f"not a Hermes switch: {name}")
+    _allowed(name)
     return None
 
 
@@ -139,8 +150,9 @@ class Machine:
     umask: int = 0o022
     # The release's own waits between retries of a transient error. The default does not wait.
     pause: Callable[[float], None] = _no_pause
-    # Hermes's own `HERMES_*` switches as set for the tool, only where the release consults one
-    # while it converts or writes (its chmod opt-outs, managed mode). Never a path or a secret.
+    # Hermes's own `HERMES_*` switches (and the `ENV_NAMES`) as set for the tool, only where the
+    # release consults one while it converts or writes (its chmod opt-outs, managed mode, its
+    # container test). Never a path or a secret.
     hermes_env: Callable[[str], str | None] = _no_env
     # Content of a HOST_FILES entry, `None` when absent or unreadable.
     host_file: Callable[[str], bytes | None] = _no_host_file

@@ -395,7 +395,7 @@ class Registry:
         passes: Mapping[str, Pass],
         bindings: Mapping[str, Binding],
         variants: Iterable[Variant],
-        holds: Mapping[str, tuple[Hold, ...]] | None = None,
+        holds: Mapping[str, tuple[Hold, ...] | Mapping[str, tuple[Hold, ...]]] | None = None,
     ) -> None:
         if any(not isinstance(b, Binding) or n not in passes for n, b in bindings.items()):
             raise UpgradeError("invalid binding")
@@ -406,10 +406,15 @@ class Registry:
         self.bindings = MappingProxyType(dict(bindings))
         self._holds = MappingProxyType(dict(holds or {}))
         for name, guards in self._holds.items():
+            # A tuple holds at every target; a mapping gives each target's holds.
+            groups = tuple(guards.values()) if isinstance(guards, dict) else (guards,)
             if (
                 name not in bindings
-                or not isinstance(guards, tuple)
-                or not all(isinstance(h, Hold) and callable(h.applies) for h in guards)
+                or (isinstance(guards, dict) and not set(guards) <= set(self.plans))
+                or not all(
+                    isinstance(g, tuple) and all(isinstance(h, Hold) and callable(h.applies) for h in g)
+                    for g in groups
+                )
             ):
                 raise UpgradeError(f"{name}: invalid holds")
         registered: dict[tuple[str, str], Variant] = {}

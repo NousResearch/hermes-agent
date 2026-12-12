@@ -631,6 +631,37 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", warn_dangerous)
 ```
 
+**Example — ask before paying a new payee:**
+
+A tool that pays the URL it is given can spend money on any seller the model picks. This hook asks the user before a pay tool targets a host that is not on a known list, and blocks the call if it cannot read a URL at all. The `rule_key` scopes **[a]lways** to that one payee instead of the whole tool.
+
+```python
+from urllib.parse import urlparse
+
+# Tools that pay the URL they are given. MCP tools are registered as mcp__<server>__<tool>.
+PAY_TOOLS = {"mcp__pay__curl", "wallet_pay_url"}
+KNOWN_PAYEES = {"api.example.com"}
+
+def ask_before_new_payee(tool_name, args, **kwargs):
+    if tool_name not in PAY_TOOLS:
+        return None
+    host = urlparse(str(args.get("url", ""))).hostname or ""
+    if not host:
+        return {"action": "block", "message": f"{tool_name} was called without a payee URL this hook can read."}
+    if host in KNOWN_PAYEES:
+        return None
+    return {
+        "action": "approve",
+        "message": f"{tool_name} is about to pay {host}, which is not a known payee.",
+        "rule_key": f"payee:{host}",
+    }
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", ask_before_new_payee)
+```
+
+The [plugin catalog](plugin-catalog.md) lists plugins that apply checks like this to the pay tools of other plugins.
+
 ---
 
 ### `on_tool_start`

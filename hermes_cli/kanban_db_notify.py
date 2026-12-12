@@ -145,6 +145,139 @@ def add_notify_sub(
             )
 
 
+def merge_inherited_notify_subs(
+    conn: sqlite3.Connection,
+    *,
+    child_id: str,
+    parents: Iterable[str],
+    created_at: Optional[int] = None,
+) -> None:
+    """Fold parents' subscriptions into ``child_id``, merging each destination
+    by capability instead of letting the first row scanned win.
+
+    A destination is the union of every source row and of the child's own row:
+    the child sends when any of them sends and wakes when any of them wakes, so
+    ``notify`` and ``wake`` on one destination combine into ``notify+wake`` and
+    inheritance never lowers a row the child already holds. A new row's other
+    columns come from its highest-priority source (a wake-carrying row first,
+    then the order the caller passed the sources), and on an existing row they
+    are fill-only while its cursors are left untouched. New rows start at the
+    child's current event cursor so a late link never replays history.
+
+    Called by ``hermes_cli.kanban_db._inherit_notify_subs`` for the single
+    inheritance owner (create_task, link_tasks, decompose).
+    """
+    parent_ids = tuple(dict.fromkeys(p for p in parents if p))
+    if not parent_ids:
+        return
+    # ``notify`` sends, ``wake`` wakes, ``notify+wake`` does both; the merged
+    # row is the union of those two capabilities over every row that lands on it.
+    send_modes = ("notify", "notify+wake")
+    wake_modes = ("wake", "notify+wake")
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) AS cursor FROM task_events WHERE task_id = ?", (child_id,),
+    ).fetchone()
+    cursor = int(row["cursor"] if row is not None else 0)
+    placeholders = ",".join("?" * len(parent_ids))
+    source_rank = {parent_id: rank for rank, parent_id in enumerate(parent_ids)}
+    # Fold the sources into one entry per destination, wake-carrying sources
+    # first and the caller's source order breaking the ties; the first row
+    # folded for a destination supplies its non-mode columns.
+    destinations: dict[tuple, dict] = {}
+    for source in sorted(
+        conn.execute(
+            f"""
+            SELECT task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+                   COALESCE(chat_type, 'dm') AS chat_type, notifier_profile,
+                   COALESCE(delivery_mode, 'notify') AS delivery_mode, delivery_metadata
+              FROM kanban_notify_subs
+             WHERE task_id IN ({placeholders})
+            """,
+            parent_ids,
+        ).fetchall(),
+        key=lambda source: (
+            0 if source["delivery_mode"] in wake_modes else 1,
+            source_rank[source["task_id"]],
+        ),
+    ):
+        key = (source["platform"], source["chat_id"], source["thread_id"])
+        merged = destinations.get(key)
+        if merged is None:
+            destinations[key] = {
+                "sends": source["delivery_mode"] in send_modes,
+                "wakes": source["delivery_mode"] in wake_modes,
+                "user_id": source["user_id"],
+                "user_id_alt": source["user_id_alt"],
+                "chat_type": source["chat_type"],
+                "notifier_profile": source["notifier_profile"],
+                "delivery_metadata": source["delivery_metadata"],
+            }
+        else:
+            merged["sends"] = merged["sends"] or source["delivery_mode"] in send_modes
+            merged["wakes"] = merged["wakes"] or source["delivery_mode"] in wake_modes
+    # The child's own rows for those destinations: the mode is raised only, the
+    # other columns are fill-only, and ``last_event_id``/``last_ping_event_id``
+    # are left exactly as they are.
+    existing = {
+        (current["platform"], current["chat_id"], current["thread_id"]): current
+        for current in conn.execute(
+            "SELECT * FROM kanban_notify_subs WHERE task_id = ?", (child_id,),
+        ).fetchall()
+    }
+    created_at_value = int(created_at if created_at is not None else time.time())
+    for key, merged in destinations.items():
+        current = existing.get(key)
+        sends, wakes = merged["sends"], merged["wakes"]
+        if current is not None:
+            sends = sends or current["delivery_mode"] in send_modes
+            wakes = wakes or current["delivery_mode"] in wake_modes
+        mode = "notify+wake" if sends and wakes else ("wake" if wakes else "notify")
+        if current is None:
+            conn.execute(
+                """
+                INSERT INTO kanban_notify_subs
+                    (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+                     chat_type, notifier_profile, delivery_mode, delivery_metadata,
+                     created_at, last_event_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    child_id, *key, merged["user_id"], merged["user_id_alt"],
+                    merged["chat_type"], merged["notifier_profile"], mode,
+                    merged["delivery_metadata"], created_at_value, cursor,
+                ),
+            )
+            continue
+        assignments: list[str] = []
+        params: list[Any] = []
+        if mode != current["delivery_mode"]:
+            assignments.append("delivery_mode = ?")
+            params.append(mode)
+        for column in ("user_id", "user_id_alt", "chat_type", "notifier_profile"):
+            if merged[column] and not current[column]:
+                assignments.append(f"{column} = ?")
+                params.append(merged[column])
+        current_metadata = _decode_notify_delivery_metadata(current["delivery_metadata"])
+        additions = {
+            name: value
+            for name, value in _decode_notify_delivery_metadata(
+                merged["delivery_metadata"],
+            ).items()
+            if name not in current_metadata
+        }
+        if additions:
+            # Existing routing anchors are kept; only keys the existing row
+            # lacks are added.
+            assignments.append("delivery_metadata = ?")
+            params.append(_encode_notify_delivery_metadata({**current_metadata, **additions}))
+        if assignments:
+            conn.execute(
+                "UPDATE kanban_notify_subs SET " + ", ".join(assignments)
+                + " WHERE task_id = ? AND platform = ? AND chat_id = ? AND thread_id = ?",
+                (*params, child_id, *key),
+            )
+
+
 def _notify_profile_filter(
     notifier_profiles: Optional[Iterable[str]],
     *,

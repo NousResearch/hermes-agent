@@ -41,7 +41,15 @@ export const zhHantOverrides = {
     labels: '標籤'
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
-  keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
+  keybinds: {
+    actions: {
+      'agents.new': '新增設定檔（設定檔頁面）',
+      'nav.back': '上一頁',
+      'nav.forward': '下一頁',
+      'composer.voice': '開始 / 停止語音對話',
+      'composer.dictate': '開始 / 停止語音聽寫'
+    }
+  },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",

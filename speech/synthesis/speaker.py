@@ -98,6 +98,36 @@ def _first_written_artifact(raw: object, requested: str) -> str:
     return requested
 
 
+class _FailureNotice:
+    """Tells the caller ONCE per reply that its speech failed (a bad key fails every sentence
+    the same way); the provider error still goes to the log for each sentence."""
+
+    def __init__(self, callback: Optional[Callable[[str], None]]):
+        self._callback = callback
+        self._sent = False
+        self._lock = threading.Lock()  # up to three prefetch threads can fail at once
+
+    def __call__(self, error: object) -> None:
+        if self._callback is None:
+            return
+        with self._lock:
+            if self._sent:
+                return
+            self._sent = True
+        self._callback(str(error))
+
+
+def _tool_error(raw: object) -> Optional[str]:
+    """The ``error`` of a failed ``text_to_speech_tool`` JSON envelope, else None."""
+    try:
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and payload.get("success") is False:
+        return str(payload.get("error") or "speech synthesis failed")
+    return None
+
+
 class _SyncSentencePipeline:
     """Overlap per-sentence synthesis with playback for non-streaming providers.
 
@@ -106,8 +136,9 @@ class _SyncSentencePipeline:
     the bound keeps lookahead/temp files small and gives the caller backpressure.
     ``text_to_speech_tool`` / ``play_audio_file`` are resolved late so test patches apply."""
 
-    def __init__(self, stop_event: threading.Event, *, lookahead: int = 2):
+    def __init__(self, stop_event: threading.Event, failed: _FailureNotice, *, lookahead: int = 2):
         self._stop = stop_event
+        self._failed = failed
         self._queue: queue.Queue[Optional[tuple[str, Future]]] = queue.Queue(maxsize=max(1, lookahead))
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-sync-synth")
         self._player = threading.Thread(target=self._drain, name="tts-sync-play", daemon=True)
@@ -133,11 +164,20 @@ class _SyncSentencePipeline:
             os.close(fd)
             raw = _origin().text_to_speech_tool(text=cleaned, output_path=tmp_path)
             written = _first_written_artifact(raw, tmp_path)
+            # A failure envelope that still left audio behind plays as before; one with nothing
+            # to play is a reply the user would otherwise never hear, so say why.
+            error = _tool_error(raw)
+            if error is not None and not (os.path.isfile(written) and os.path.getsize(written) > 0):
+                logger.warning("Sync per-sentence TTS synthesis failed: %s", error)
+                self._failed(error)
+                _unlink_quietly(tmp_path)
+                return None
             if os.path.abspath(written) != os.path.abspath(tmp_path):
                 _unlink_quietly(tmp_path)  # provider wrote elsewhere: the placeholder is empty
             return written
         except Exception as exc:
             logger.warning("Sync per-sentence TTS synthesis failed: %s", exc)
+            self._failed(exc)
             _unlink_quietly(tmp_path)
             return None
 
@@ -166,8 +206,8 @@ class _StreamerPlayback:
     _MAX_REINIT = 3
     _CHUNK_QUEUE_MAX = 64
 
-    def __init__(self, streamer, stop_event: threading.Event):
-        self.streamer, self.stop_event = streamer, stop_event
+    def __init__(self, streamer, stop_event: threading.Event, failed: _FailureNotice):
+        self.streamer, self.stop_event, self._failed = streamer, stop_event, failed
         # The device is opened lazily, once the first sentence's first chunk has arrived: an
         # OpenAI-compatible endpoint reports its real PCM rate in the response headers, so
         # ``streamer.sample_rate`` is only trustworthy after the request answered (#76466).
@@ -229,6 +269,7 @@ class _StreamerPlayback:
             audio_iter = self.streamer.stream(text)
         except Exception as exc:
             logger.warning("Streaming TTS synthesis failed: %s", exc)
+            self._failed(exc)
             return
         self._prefetch_sem.acquire()
         chunk_queue: queue.Queue[Optional[bytes]] = queue.Queue(maxsize=self._CHUNK_QUEUE_MAX)
@@ -247,6 +288,7 @@ class _StreamerPlayback:
                 chunk_queue.put(chunk, timeout=30.0)
         except Exception as exc:
             logger.warning("TTS CUT: streaming TTS prefetch failed mid-sentence (partial audio only): %s", exc)
+            self._failed(exc)
         finally:
             chunk_queue.put(None)  # sentinel: no more chunks
             self._prefetch_sem.release()
@@ -332,15 +374,19 @@ class _StreamerPlayback:
 
 def stream_tts_to_speaker(
     text_queue: queue.Queue, stop_event: threading.Event, tts_done_event: threading.Event,
-    display_callback: Optional[Callable[[str], None]] = None, provider: Optional[str] = None):
+    display_callback: Optional[Callable[[str], None]] = None, provider: Optional[str] = None,
+    error_callback: Optional[Callable[[str], None]] = None):
     """Consume text deltas from *text_queue*, cut into sentences, speak each the moment it's ready.
 
     A registered streaming provider plays chunked PCM; every other provider is spoken
     per-sentence via ``text_to_speech_tool``, so audio still starts on sentence one. Protocol:
     ``str`` deltas, a ``None`` sentinel = end-of-text (flush), *stop_event* aborts (barge-in),
-    *tts_done_event* is **set** in ``finally`` so continuous voice mode knows playback finished."""
+    *tts_done_event* is **set** in ``finally`` so continuous voice mode knows playback finished.
+    *error_callback* gets the provider's error once when speech fails (a rejected key, a dead
+    endpoint), so the caller can tell the user instead of going silent."""
     tts_done_event.clear()
     origin = _origin()
+    failed = _FailureNotice(error_callback)
     sync_pipeline: Optional[_SyncSentencePipeline] = None
     playback: Optional[_StreamerPlayback] = None
     try:
@@ -351,12 +397,12 @@ def stream_tts_to_speaker(
         streamer = resolve_streaming_provider(tts_config, preferred=provider)
         stream_max_len = 0
         if streamer is None:
-            sync_pipeline = _SyncSentencePipeline(stop_event)
+            sync_pipeline = _SyncSentencePipeline(stop_event, failed)
         else:
             with contextlib.suppress(Exception):
                 stream_max_len = origin._resolve_max_text_length(
                     provider or origin._get_provider(tts_config), tts_config)
-            playback = _StreamerPlayback(streamer, stop_event)
+            playback = _StreamerPlayback(streamer, stop_event, failed)
         chunker = SentenceChunker.from_config(tts_config)
         spoken_sentences: list[str] = []  # skip duplicate/near-duplicate sentences (LLM repetition)
 
@@ -395,6 +441,7 @@ def stream_tts_to_speaker(
                 text_queue.get_nowait()
     except Exception as exc:
         logger.warning("Streaming TTS pipeline error: %s", exc)
+        failed(exc)
     finally:
         # Flush the sync pipeline first: queued sentences finish playing (or are skipped when
         # stop_event is set) BEFORE tts_done_event fires, so continuous voice mode never reopens

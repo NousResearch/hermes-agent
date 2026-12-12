@@ -3167,7 +3167,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessApiKeyOnly: (vendor: string) => string
     voiceAccessSignedIn: (account: string) => string
     voiceAccessNotSignedIn: (account: string) => string
-    voiceAccessNoSubscription: string
+    voiceAccessNoSubscription: (engine: string, vendor: string) => string
     voiceAccessKeyAdded: (vendor: string) => string
     voiceAccessKeyMissing: (vendor: string) => string
     voiceAccessAddKey: string

@@ -1,0 +1,19 @@
+name: agentstatus-coach-8
+title: "coach.com 2"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 270357dd8b103b9cdc1e06ff74be495f4f0df3ad
+subdir: plugins/coach-8
+version: "1.0.0"
+description: "Public MCP for coach.com 2, hosted by AgentStatus at https://coach-8.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://coach-8.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

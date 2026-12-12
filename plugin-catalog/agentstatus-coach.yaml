@@ -1,0 +1,19 @@
+name: agentstatus-coach
+title: "Add to Bag"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 5238c6bddce7cae4e4c17f9d122299a40ad33bbd
+subdir: plugins/coach
+version: "1.0.0"
+description: "Public MCP for Add to Bag, hosted by AgentStatus at https://coach.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://coach.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

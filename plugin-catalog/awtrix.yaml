@@ -1,0 +1,18 @@
+name: awtrix
+repo: https://github.com/DaBlitzStein/hermes-awtrix
+sha: 741b9c4b874a6ae43585f439aa0d0149bb5fb108
+description: "Notifications, pushed apps and device state for an AWTRIX NG LED clock (Ulanzi TC001/TC002) over HTTP or MQTT. Disclosure — every tool connects only to the address or broker the user configures (AWTRIX_HOST or the AWTRIX_MQTT_* variables), reads device state, settings and capabilities, and can switch the display off, change brightness, change the active app or reboot the clock; credentials are resolved through Hermes's secret scope and never stored in the plugin; no cloud, no telemetry, no shell, no writes outside the device."
+maintainer: DaBlitzStein
+tier: community
+category: automation
+requires_hermes: ">=1.0.0"
+docs_url: "https://github.com/DaBlitzStein/hermes-awtrix#readme"
+version: "0.1.0"
+title: "AWTRIX NG"
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: [awtrix_notify, awtrix_app, awtrix_control, awtrix_info]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

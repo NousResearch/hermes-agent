@@ -162,7 +162,9 @@ function EngineAccessRow({ authFor, held, mode, onAuthChange }: EngineAccessRowP
           ? c.voiceAccessNextSubscription(signIn?.plan ?? vendor, held.apiKey && auth === 'auto')
           : next === 'api_key'
             ? c.voiceAccessNextApiKey(vendor)
-            : c.voiceAccessNextNone}
+            : held.apiKey || held.subscription
+              ? c.voiceAccessNextPinned
+              : c.voiceAccessNextNone}
       </span>
     </div>
   )

@@ -1240,7 +1240,7 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
@@ -3544,7 +3544,8 @@ export const zhOverrides = {
     voiceAccessAddKey: '添加 API 密钥',
     voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通话：你的 ${account} 套餐，用完后改用 API 密钥` : `下次通话：你的 ${account} 套餐`),
     voiceAccessNextApiKey: vendor => `下次通话：你的 ${vendor} API 密钥（按分钟计费）`,
-    voiceAccessNextNone: '下次通话：不可用。请登录或添加 API 密钥。',
+    voiceAccessNextNone: '下次通话：暂不可用。',
+    voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',

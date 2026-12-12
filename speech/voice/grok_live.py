@@ -171,7 +171,8 @@ def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = No
     model = str(section.get("model") or DEFAULT_GROK_LIVE_MODEL)
     (payload, cred), fallback = live_auth.open_with_fallback(
         ACCESS, preference, candidates, lambda c: (_mint_client_secret(c), c), api_key_exists=key is not None)
-    secret = payload.get("client_secret") if isinstance(payload.get("client_secret"), dict) else {}
+    raw_secret = payload.get("client_secret")
+    secret: dict[str, Any] = raw_secret if isinstance(raw_secret, dict) else {}
     token = str(payload.get("value") or secret.get("value") or "").strip()
     if not token:
         raise RuntimeError("xAI returned no realtime client secret")

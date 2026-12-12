@@ -3173,6 +3173,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
     voiceAccessNextApiKey: (vendor: string) => string
     voiceAccessNextNone: string
+    /** The profile holds the other credential, but the choice excludes it. */
+    voiceAccessNextPinned: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string

@@ -682,6 +682,7 @@ export const deOverrides = {
       'composer.focus': 'Composer fokussieren',
       'composer.modelPicker': 'Modellauswahl öffnen',
       'composer.voice': 'Sprachkonversation starten / stoppen',
+      'composer.dictate': 'Diktat starten / stoppen',
       'composer.reasoningUp': 'Reasoning-Stufe erhöhen',
       'composer.reasoningDown': 'Reasoning-Stufe senken',
       'view.toggleSidebar': 'Session-Sidebar umschalten',
@@ -1257,6 +1258,11 @@ export const deOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Sprachanbieter direkt aufrufen',
+      'stt.streaming': 'Live-Transkription',
+      'stt.openai.streamingModel': 'OpenAI-Modell für Live-Transkription',
+      'stt.xai.model': 'xAI-STT-Modell',
+      'stt.deepinfra.model': 'DeepInfra-STT-Modell',
       model: 'Standardmodell',
       modelContextLength: 'Kontextfenster',
       fallbackProviders: 'Fallback-Modelle',
@@ -1454,6 +1460,10 @@ export const deOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Ist die App mit einem entfernten Rechner verbunden, ruft sie die Sprache-zu-Text- und Text-zu-Sprache-Anbieter selbst mit dessen Einstellungen und Schlüssel auf, statt das Audio über den Rechner zu leiten. Aus: Alles Audio läuft über den Rechner.',
+      'stt.streaming':
+        'Zeigt Text, während du sprichst (OpenAI, xAI, ElevenLabs). Bei einem Fehler wird die Aufnahme verwendet.',
       model: 'Wird für neue Chats verwendet, sofern Sie im Composer kein anderes Modell wählen.',
       modelContextLength: 'Auf 0 lassen, um das erkannte Kontextfenster des gewählten Modells zu verwenden.',
       fallbackProviders: 'Backup-Anbieter:Modell-Einträge, die versucht werden, wenn das Standardmodell fehlschlägt.',
@@ -1700,6 +1710,9 @@ export const deOverrides = {
         'Wie groß eine lokale Datei sein darf, die Desktop für Vorschauen und Bildanhänge lädt, in MB. Standard ist 16. Remote-Anhänge ohne Bild verwenden ein eigenes Limit von 256 MB. Ein sehr hoher Wert lädt die gesamte Datei in den Speicher, was die App einfrieren oder abstürzen lassen kann.',
       attachmentSizeUnit: 'MB',
       attachmentSizeLabel: 'Maximale Vorschau-/Bildladegröße in Megabyte',
+      voiceShortcutHintTitle: 'Tastenkürzel für Sprachaufnahme',
+      voiceShortcutHintDesc:
+        'Lege das Tastenkürzel für die Sprachaufnahme unter Einstellungen → Tastaturkürzel fest („Sprachkonversation starten / stoppen“). Der Konfigurationswert voice.record_key gilt nur für CLI und TUI.',
       desktopReadAloudTitle: 'Antworten in dieser App vorlesen',
       desktopReadAloudDesc:
         'Liest jede fertige Antwort in Desktop vor. Derselbe Schalter wie im Eingabefeld; er gilt für alle offenen Fenster, und Ausschalten stoppt eine Antwort mitten im Satz. „Antworten vorlesen“ unten gilt für Messaging und die CLI.',
@@ -4085,7 +4098,7 @@ export const deOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live: anmelden oder einen OpenAI-API-Schlüssel hinzufügen',
     voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: einen Gemini-API-Schlüssel hinzufügen',
-    voiceEngineNotInNous: 'Live-Stimmen laufen über dein eigenes OpenAI-, xAI- oder Google-Konto, nicht über dein Nous-Abo. Sprache-zu-Text + Hermes-Stimme funktioniert mit Nous.',
+    voiceEngineNotInNous: 'Live-Stimmen laufen über dein eigenes OpenAI-, xAI-, Google- oder ElevenLabs-Konto, nicht über dein Nous-Abo. Sprache-zu-Text + Hermes-Stimme funktioniert mit Nous.',
     voiceAccessDescription: 'Live-Stimmen laufen über deine Abo-Anmeldung oder deinen eigenen API-Schlüssel. Mit beiden kommt zuerst das Abo; der API-Schlüssel übernimmt, wenn das Sprachkontingent des Abos aufgebraucht ist.',
     voiceAccessUse: engine => `${engine} läuft über`,
     voiceAccessAuto: 'Erst Abo, dann API-Schlüssel',
@@ -4093,7 +4106,8 @@ export const deOverrides = {
     voiceAccessApiKeyOnly: vendor => `Nur ${vendor}-API-Schlüssel`,
     voiceAccessSignedIn: account => `${account}-Anmeldung: verbunden`,
     voiceAccessNotSignedIn: account => `${account}-Anmeldung: nicht verbunden`,
-    voiceAccessNoSubscription: 'Kein Abo deckt Gemini Live ab: Es braucht einen Gemini-API-Schlüssel.',
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} bietet keine Anmeldung: Es läuft mit deinem ${vendor}-API-Schlüssel.`,
     voiceAccessKeyAdded: vendor => `${vendor}-API-Schlüssel: hinzugefügt`,
     voiceAccessKeyMissing: vendor => `${vendor}-API-Schlüssel: nicht hinzugefügt`,
     voiceAccessAddKey: 'API-Schlüssel hinzufügen',

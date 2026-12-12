@@ -485,6 +485,11 @@ export const zhHantSettings = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': '直接呼叫語音服務商',
+      'stt.streaming': '即時轉寫',
+      'stt.openai.streamingModel': 'OpenAI 即時轉寫模型',
+      'stt.xai.model': 'xAI STT 模型',
+      'stt.deepinfra.model': 'DeepInfra STT 模型',
       model: '預設模型',
       modelContextLength:
         '僅覆寫主聊天模型偵測到的上下文視窗（以 token 計）。保留 0 會使用所選模型偵測到的值。不影響輔助模型/MoA 模型。',
@@ -685,6 +690,9 @@ export const zhHantSettings = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        '本應用程式連線到遠端機器時，會使用該機器的設定與金鑰直接呼叫語音轉文字和文字轉語音服務商，而不是透過該機器轉送音訊。關閉後，所有音訊都經由該機器轉送。',
+      'stt.streaming': '說話時即時顯示文字（OpenAI、xAI、ElevenLabs）。發生任何錯誤時改用錄音。',
       model: '除非你在輸入框選擇其他模型，否則新聊天會使用此模型。',
       modelContextLength: '保留 0 會使用所選模型偵測到的上下文視窗。',
       fallbackProviders: '預設模型失敗時要嘗試的備用 provider:model 項目。',

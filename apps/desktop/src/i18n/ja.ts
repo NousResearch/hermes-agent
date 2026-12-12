@@ -61,7 +61,13 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
-    actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }
+    actions: {
+      'agents.new': '新しいプロファイル（プロファイルページ）',
+      'nav.back': '戻る',
+      'nav.forward': '進む',
+      'composer.voice': '音声会話を開始 / 停止',
+      'composer.dictate': '音声入力を開始 / 停止'
+    }
   },
   gatewayGroupOpen: {
     opening: 'グループチャットを開いています…',
@@ -252,7 +258,15 @@ export const jaOverrides = {
       transcriptionFailed: '音声文字起こしに失敗しました',
       transcriptionUnavailable: '音声文字起こしはまだ利用できません。',
       tryRecordingAgain: 'もう一度録音してください。',
-      unavailable: '音声は利用できません'
+      unavailable: '音声は利用できません',
+      liveEnded: 'ライブ音声セッションが終了しました',
+      liveEndedConnectionLost: 'ライブ音声セッションの接続が切れました。',
+      liveEndedClosed: 'ライブ音声セッションはサービス側で終了されました。',
+      liveEndedSessionLimit: 'ライブ音声通話がサービスの 10 分間の上限に達しました。',
+      liveCallAgain: 'もう一度かける',
+      liveError: 'ライブ音声',
+      liveDelegationFailed: 'リクエストを Hermes に渡せませんでした',
+      liveUnavailable: reason => `ライブ音声チャットは利用できません: ${reason}。代わりに音声認識を使います。`
     },
     native: {
       approvalTitle: '承認が必要です',
@@ -769,6 +783,17 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.voiceChatMode': '音声チャットモード',
+      'voice.gptLive.voice': 'GPT-Live の音声',
+      'voice.gptLive.instructions': 'GPT-Live ペルソナ',
+      'voice.clientDirect': '音声プロバイダーに直接接続',
+      'stt.streaming': 'ライブ文字起こし',
+      'stt.openai.streamingModel': 'OpenAI ライブ文字起こしモデル',
+      'stt.xai.model': 'xAI STT モデル',
+      'stt.deepinfra.model': 'DeepInfra STT モデル',
+      'stt.echoTranscripts': '文字起こしをチャットに表示',
+      'tts.deepinfra.model': 'DeepInfra TTS モデル',
+      'tts.deepinfra.voice': 'DeepInfra の音声',
       model: 'デフォルトモデル',
       modelContextLength:
         'メインのチャットモデルのみ、検出されたコンテキストウィンドウを上書きします（トークン数）。0 のままにすると、選択したモデルから検出された値を使用します。補助モデル/MoA モデルには影響しません。',
@@ -958,6 +983,23 @@ export const jaOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'このアプリがリモートマシンに接続しているとき、そのマシンの設定とキーを使って音声認識・音声合成プロバイダーを直接呼び出し、音声をマシン経由で送りません。オフにすると、すべての音声がマシンを経由します。',
+      'stt.streaming': '話している間に文字を表示します（OpenAI、xAI、ElevenLabs）。失敗した場合は録音を使います。',
+      'stt.echoTranscripts': '音声メッセージの生の 🎙️ 文字起こしをチャットに投稿します。',
+      'tts.neutts.device': 'NeuTTS のローカル推論デバイス。',
+      'tts.xai.autoSpeechTags': '合成の前に LLM が表現用の音声タグ（[laughing]、[sighs]）を台本に挿入します。',
+      'tts.xai.bitRate': 'MP3 のビットレート（bps）。コーデックが mp3 のときのみ有効です。',
+      'tts.xai.language': '話す言語のコード（en、pt-BR など）、または自動検出の "auto"。',
+      'tts.xai.optimizeStreamingLatency': '遅延と品質のバランス。0 = 最高品質、2 = 最小遅延。',
+      'tts.xai.sampleRate': '音声のサンプルレート（Hz）。高いほど高品質になり、ファイルも大きくなります。',
+      'tts.xai.speed': '再生速度。0.7 = 遅め、1.0 = 標準、1.5 = 速め。',
+      'tts.xai.voiceId': 'xAI の音声 ID（例: eve）またはカスタム音声 ID。',
+      'voice.gptLive.instructions':
+        'ライブ音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。',
+      'voice.gptLive.voice': 'GPT-Live モードの音声。カスタム音声 ID も使えます。',
+      'voice.voiceChatMode':
+        '「自動」は、下のライブ音声のうち開始できる最初のもの（GPT-Live、次に Grok Voice、次に Gemini Live）を選び、どれも使えなければチェーン方式にします。チェーン方式は話した内容を文字にして Hermes に渡し、返答を下のプロバイダーで読み上げます。GPT-Live、Grok Voice、Gemini Live は 1 つのライブ音声モデルと会話し、実際の作業は Hermes に任せます。GPT-Live は ChatGPT のサインインか OpenAI API キー（音声レイヤーは 1 分あたり $0.05）、Grok Voice は SuperGrok / X Premium+ のサインインか xAI API キー、Gemini Live は Gemini API キーで動作し、どれを使うかは下のアカウント欄で選べます。ElevenLabs Realtime は自分で選んだときだけ使われ、ElevenLabs API キーとプランのクレジット（1 分あたり $0.08 とモデルのトークン）を使います。',
       model: 'コンポーザーで別のモデルを選ばない限り、新しいチャットで使用されます。',
       modelContextLength: '0 のままにすると、選択したモデルから検出されたコンテキストウィンドウを使用します。',
       fallbackProviders: 'デフォルトモデルが失敗したときに試す provider:model 形式のバックアップです。',
@@ -2648,7 +2690,7 @@ export const jaOverrides = {
     voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
     voiceEngineLiveNeedsKey: 'GPT-Live: サインインするか OpenAI API キーを追加してください',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
-    voiceEngineNotInNous: 'ライブ音声はご自身の OpenAI・xAI・Google アカウントで動作し、Nous のサブスクリプションには含まれません。音声認識 + Hermes 音声は Nous で使えます。',
+    voiceEngineNotInNous: 'ライブ音声はご自身の OpenAI・xAI・Google・ElevenLabs アカウントで動作し、Nous のサブスクリプションには含まれません。音声認識 + Hermes 音声は Nous で使えます。',
     voiceAccessDescription: 'ライブ音声はサブスクリプションのサインインかご自身の API キーで動作します。両方ある場合はサブスクリプションを先に使い、プランの音声枠を使い切ると API キーに切り替わります。',
     voiceAccessUse: engine => `${engine} の接続方法`,
     voiceAccessAuto: 'サブスクリプション優先、次に API キー',
@@ -2656,7 +2698,8 @@ export const jaOverrides = {
     voiceAccessApiKeyOnly: vendor => `${vendor} API キーのみ`,
     voiceAccessSignedIn: account => `${account} サインイン: 接続済み`,
     voiceAccessNotSignedIn: account => `${account} サインイン: 未接続`,
-    voiceAccessNoSubscription: 'Gemini Live を含むサブスクリプションはありません。Gemini API キーが必要です。',
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} にはサインインの選択肢がありません。${vendor} API キーで動作します。`,
     voiceAccessKeyAdded: vendor => `${vendor} API キー: 追加済み`,
     voiceAccessKeyMissing: vendor => `${vendor} API キー: 未追加`,
     voiceAccessAddKey: 'API キーを追加',
@@ -2665,6 +2708,12 @@ export const jaOverrides = {
     voiceAccessNextNone: '次の通話: まだ利用できません。',
     voiceAccessNextPinned: '次の通話: この設定では利用できません。サインインするか、上で別の項目を選んでください。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngine: '音声チャットエンジン',
+    voiceEngineChained: '音声認識 + Hermes 音声',
+    voiceEngineChainedShort: '音声認識',
+    voiceEngineChangeFailed: '音声チャットエンジンを変更できませんでした',
+    voiceEngineLive: 'GPT-Live（フルデュプレックス、Hermes に委任）',
+    voiceEngineLiveShort: 'GPT-Live',
     voiceEngineAuto: '自動（キーがある最適なライブ音声）',
     voiceEngineAutoPicked: name => `自動 — ${name}`,
     voiceEngineGrokLive: 'Grok Voice（フルデュプレックス、Hermes に委任）',

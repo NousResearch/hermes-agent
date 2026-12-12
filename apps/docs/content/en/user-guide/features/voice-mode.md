@@ -260,7 +260,7 @@ When Hermes Desktop is connected to a **remote machine**, audio does not need to
 
 There is nothing to configure on the client: the agent you're talking to is the single source of truth for providers and keys, exactly as if the machine had done the work itself. Keys are held in the desktop's memory for the session only — never written to disk on the client.
 
-Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, set:
+Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, turn off **Settings → Voice → Conversation → Call Voice Providers Directly**, or set:
 
 ```yaml
 voice:
@@ -286,6 +286,7 @@ voice:
   greeting: true                # the voice says "Hey, what can I do?" when a call connects
   gpt_live:
     auth: auto                  # auto (ChatGPT sign-in first, then the API key) | subscription | api_key
+    model: gpt-live-1           # on a ChatGPT sign-in the call runs as gpt-live-1-codex
     voice: cedar                # cedar, marin, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
   grok_live:
@@ -320,6 +321,8 @@ GPT-Live and Grok Voice run on either a consumer subscription sign-in (ChatGPT f
 | `api_key` | the API key only (`voice.<engine>.api_key`, else the env/Keys-page key) | the vendor's error |
 
 In the Desktop app, **Settings → Voice → Conversation** shows, under the engine picker, each live engine's sign-in and key (connected or not, with **Sign in** and **Add API key** buttons), the choice above, and which credential the next call will use. The status route reports the same per engine (`auth`, `credentials.subscription`, `credentials.api_key`, `source`), never the credentials. Gemini Live has no subscription option: no Google plan covers the Live API (the Google AI plan in other apps is a text-models-only pilot), so it always needs a Gemini API key. ElevenLabs Realtime likewise runs only on an ElevenLabs API key, billed to that plan's credits.
+
+**Update Desktop and Hermes together.** The voice engines, the per-engine sign-in and key rows and the `auth` choice are served by the Hermes backend the app talks to, local or remote. A backend older than the app shows no account rows under the engine picker and cannot start an engine it does not know yet (such as ElevenLabs Realtime); run `hermes update` on that machine.
 
 How it works: the vendor key never leaves the machine. For GPT-Live the machine exchanges the desktop's WebRTC offer for the session (`POST /api/audio/voice-live/session`); for Grok Voice, Gemini Live and ElevenLabs Realtime it mints a short-lived token with the persona and the hand-off tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) locked in, and the desktop dials the vendor with that token. The token fetch is prewarmed when you hover the voice button, so a call starts without waiting on it. Each delegation becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose); `steer_hermes` redirects the turn already running. The voice acknowledges a hand-off by restating it in a few words ("I'll grab the top three stories from Hacker News.") and stays conversational while Hermes works: it answers side questions and small talk itself without touching the running task, and confirms a change or a cancel out loud. Tool activity is fed to the voice as quiet context so it can tell you what is happening if you ask; a task that runs 12 seconds with nobody speaking gets one short spoken progress line from that context, then at most one every 20 seconds, never while you talk. The answer is streamed back sentence by sentence, but never over you: while you are talking, or the voice is answering something you just asked, the rest of the answer waits for a quiet moment (and is dropped if you have since asked for something new). Hanging up does not stop a delegated turn: it finishes in the chat. When the turn stops to ask you something (a clarify question) or for permission (a command, folder or site approval), every Desktop voice chat, live or chained, asks it out loud once ("Which table should I book? Your options: 1, 7 pm; 2, 8 pm." / "Hermes wants to run …. Should it go ahead? Say yes or no.") and your next words answer it: a choice by name or position ("the second one", "option 3", "the last"), or "yes / go ahead" and "no / don't" for an approval. The card on screen keeps working as usual. Saying the stop phrase ends the conversation.
 
@@ -604,6 +607,8 @@ voice:
   concise_responses: true          # Brief, speakable replies when the reply is heard (CLI, TUI, Desktop, messaging)
   instructions: ""                 # Your own words for every voice conversation (spoken turns + every live engine)
   beep_enabled: true               # Play record start/stop beeps
+  beep_volume: 0.3                 # Beep loudness, 0.0-1.0 (also the thinking sound's)
+  thinking_sound: true             # Soft bubble sound while the agent works
   silence_threshold: 200           # RMS level (0-32767) below which counts as silence
   silence_duration: 3.0            # Seconds of silence before auto-stop
   streaming_stt: "auto"            # Desktop Voice Chat live STT: auto | on (also dictation) | off
@@ -622,18 +627,23 @@ stt:
                                     # transcript followed by a
                                     # "[User sent audio: <path>]" line, so the
                                     # recording stays reachable after STT succeeds
-  provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"
+  provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"; unset = autodetect
   language: "en"                     # global hint for every provider; set "" to auto-detect
   local:
     model: "base"                    # tiny, base, small, medium, large-v3, turbo
     language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   groq:
     language: ""                     # optional ISO-639-1 hint; blank = stt.language, then HERMES_LOCAL_STT_LANGUAGE, then auto-detect
+  elevenlabs:
+    model_id: "scribe_v2"            # scribe_v2 | scribe_v1
+    language_code: ""                # ISO-639-3 hint ("eng", "spa"); blank = stt.language
+    tag_audio_events: false          # mark (laughter), (applause) ... in the transcript
+    diarize: false                   # label who is speaking
   # model: "whisper-1"              # Legacy: used when provider is not set
 
 # Text-to-Speech
 tts:
-  provider: "edge"                 # "edge" (free) | "elevenlabs" | "openai" | "neutts" | "minimax" | "mistral" | "gemini" | "xai" | "kittentts" | "piper"
+  provider: "edge"                 # "edge" (free) | "elevenlabs" | "openai" | "neutts" | "minimax" | "mistral" | "gemini" | "xai" | "deepinfra" | "kittentts" | "piper"
   edge:
     voice: "en-US-AriaNeural"      # 322 voices, 74 languages
   elevenlabs:
@@ -654,6 +664,9 @@ tts:
     ref_text: ''
     model: neuphonic/neutts-air-q4-gguf
     device: cpu
+  deepinfra:
+    model: ""                      # blank = the first text-to-speech model DeepInfra lists
+    voice: "default"
 ```
 
 Blank provider language settings inherit the global `stt.language` value (default `"en"`) before consulting the environment. See [STT language resolution](../configuration.mdx#speech-to-text-stt) for the auto-detection conditions and command-backend limits.

@@ -95,7 +95,15 @@ export const zhHantDiagnostics = {
       transcriptionFailed: '語音轉寫失敗',
       transcriptionUnavailable: '語音轉寫暫不可用。',
       tryRecordingAgain: '請再錄製一次。',
-      unavailable: '語音不可用'
+      unavailable: '語音不可用',
+      liveEnded: '即時語音工作階段已結束',
+      liveEndedConnectionLost: '即時語音工作階段的連線已中斷。',
+      liveEndedClosed: '服務已關閉即時語音工作階段。',
+      liveEndedSessionLimit: '即時語音通話已達到服務的 10 分鐘上限。',
+      liveCallAgain: '重新通話',
+      liveError: '即時語音',
+      liveDelegationFailed: '無法將請求交給 Hermes',
+      liveUnavailable: reason => `即時語音對話無法使用：${reason}。已改用語音轉文字。`
     },
     native: {
       approvalTitle: '需要核准',

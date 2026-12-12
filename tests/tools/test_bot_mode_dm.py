@@ -299,6 +299,10 @@ def _canonical_target(monkeypatch, *targets: Path) -> _FakeAuthority:
     return authority
 
 
+# A replying peer DM's runner reads a late answer from the peer's Bot Chat, bounded like a live local DM.
+_LATE_REPLY_WAIT = ["--late-reply-wait", str(bot_mode_dm._LIVE_WAIT_MAX_SECONDS)]
+
+
 def _runner_parts(command):
     """(mode, dm_file, transport argv) of a runner command. The optional ``--author <json>`` pair is skipped."""
     parts = shlex.split(command)
@@ -564,7 +568,7 @@ def test_peer_agent_form_still_reaches_the_peer_when_names_collide(tmp_path, mon
 
     assert result["status"] == "queued"
     _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops/researcher"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops/researcher", *_LATE_REPLY_WAIT]
 
 
 def test_bare_peer_name_without_a_local_collision_still_reaches_the_peer(tmp_path, monkeypatch):
@@ -579,7 +583,7 @@ def test_bare_peer_name_without_a_local_collision_still_reaches_the_peer(tmp_pat
 
     assert result["status"] == "queued"
     _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops", *_LATE_REPLY_WAIT]
 
 
 def test_bare_peer_name_matching_only_the_caller_stays_peer_bound(tmp_path, monkeypatch):
@@ -596,7 +600,7 @@ def test_bare_peer_name_matching_only_the_caller_stays_peer_bound(tmp_path, monk
 
     assert result["status"] == "queued"
     _mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "ops", *_LATE_REPLY_WAIT]
 
 
 def test_peer_delivery_command_pins_registry_profile_for_secondary_bots(
@@ -626,7 +630,7 @@ def test_peer_delivery_command_pins_registry_profile_for_secondary_bots(
     assert mode == "stdin"
     # The registry the tool validated against is the machine root's — the
     # default profile's home — so the CLI runs there, not in reviewer.
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark", *_LATE_REPLY_WAIT]
 
 
 def test_peer_delivery_command(tmp_path, monkeypatch):
@@ -643,7 +647,7 @@ def test_peer_delivery_command(tmp_path, monkeypatch):
     assert "spark" in result["to"]
     mode, _dm_file, transport_argv, _home = _runner_parts(calls[0]["command"])
     assert mode == "stdin"
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark/researcher"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark/researcher", *_LATE_REPLY_WAIT]
     # the peer child reads the author from its env and forwards it in the request body
     assert _runner_author(calls[0]["command"]) == {"id": "bot:eri-mac.local/default", "name": "hermes", "is_bot": True}
 
@@ -654,7 +658,7 @@ def test_peer_delivery_command(tmp_path, monkeypatch):
     assert result2["status"] == "queued"
     mode, _dm_file, transport_argv, _home = _runner_parts(calls[1]["command"])
     assert mode == "stdin"
-    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark"]
+    assert transport_argv == ["hermes", "-p", "default", "peer", "dm", "spark", *_LATE_REPLY_WAIT]
 
 
 def test_delivery_pins_the_hermes_entrypoint_beside_this_interpreter(tmp_path, monkeypatch):
@@ -696,7 +700,7 @@ def test_delivery_pins_the_hermes_entrypoint_beside_this_interpreter(tmp_path, m
     mode, _dm_file, transport_argv, _profile_home = _runner_parts(calls[1]["command"])
     assert mode == "stdin"
     assert Path(transport_argv[0]) == hermes_entry
-    assert transport_argv[1:] == ["-p", "default", "peer", "dm", "spark"]
+    assert transport_argv[1:] == ["-p", "default", "peer", "dm", "spark", *_LATE_REPLY_WAIT]
 
 
 def test_peer_delivery_author_carries_the_sender_hostname_and_local_stays_bare(tmp_path, monkeypatch):

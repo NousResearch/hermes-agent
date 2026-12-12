@@ -14,6 +14,14 @@ Why per-file rather than per-test?
     (cross-file module-level state leakage was the original flake source;
     intra-file state is the test author's responsibility).
 
+Pooled mode: when ``HERMES_TEST_POOLED=1`` (what CI sets), the same discovery feeds
+``scripts/run_tests_pooled.py`` instead, which groups up to ``DEFAULT_BATCH_SIZE``
+files per subprocess to amortize interpreter and conftest startup. A batch is a
+shared process, so state that leaks non-importably does cross file boundaries;
+``tests/_fixtures/pooled_state_reset.py`` undoes the known globals at the file
+boundary and ``needs_isolation()`` quarantines files that cannot share a process.
+Read that module before assuming per-file isolation.
+
 Why drop xdist entirely?
     xdist's persistent workers accumulate state across files, which is
     exactly the leakage we wanted to fix. xdist also adds complexity

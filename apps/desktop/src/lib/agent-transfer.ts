@@ -176,18 +176,35 @@ export async function waitForAction(
   }
 }
 
-/** What went wrong, from an action's log: the import's own warning list when it printed one (the
- *  files it could not restore), else the last lines. */
+/** The import's closing line when the only files it left out may come with its second run. */
+const RERUN_ONLY = 'Run the same import again; it may restore them.'
+
+/** What went wrong, from an action's log: the import's own warning list (the files it could not
+ *  restore, up to the blank line that ends it) when it printed one, else the last lines; plus that a
+ *  retry may finish an import whose only missing files may come with its second run, which the
+ *  import says in its closing line (the log's last non-empty line) and nowhere else. */
 export function failureText(lines: string[]): string {
   const start = lines.findIndex(line => /^\s*Warnings \(\d+ files? skipped\):/.test(line))
+  const end = lines.findIndex((line, index) => index > start && !line.trim())
 
-  if (start >= 0) {
-    const listed = lines.slice(start + 1).filter(line => /^\s+\S/.test(line) && !/^\s+Target:/.test(line))
+  const text =
+    start >= 0
+      ? [
+          lines[start].trim(),
+          ...lines
+            .slice(start + 1, end < 0 ? undefined : end)
+            .filter(line => /^\s+\S/.test(line))
+            .slice(0, 5)
+            .map(line => line.trim())
+        ]
+      : lines.slice(-3)
 
-    return [lines[start].trim(), ...listed.slice(0, 5).map(line => line.trim())].join('\n')
+  if (lines.findLast(line => line.trim())?.trim() === RERUN_ONLY) {
+    // Neutral: undoTransfer reads its log through here too, and the transfer is what it reverses.
+    text.push('Try again: this run installed memory provider plugins, and the next run may restore these files.')
   }
 
-  return lines.slice(-3).join('\n')
+  return text.join('\n')
 }
 
 interface BackupOptions {

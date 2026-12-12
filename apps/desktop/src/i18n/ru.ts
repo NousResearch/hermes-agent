@@ -9,6 +9,7 @@ import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
+import { ruDesktopHalf } from './ru_desktop_half'
 import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
@@ -179,6 +180,7 @@ export const ruOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'Для STT ElevenLabs нужен ELEVENLABS_API_KEY.',
+      noSttProvider: 'Для этого агента нет готового провайдера распознавания речи. Выберите его в Настройки → Голос.',
       elevenLabsRejectedKey: 'ElevenLabs отклонил API-ключ (401).',
       diskFull: 'Диск заполнен — освободите место и повторите.',
       gatewayAuthFailed: 'Аутентификация шлюза не удалась — проверьте API_SERVER_KEY.',
@@ -767,6 +769,7 @@ export const ruOverrides = {
         autoTts: 'Зачитывать ответы вслух'
       },
       stt: {
+        language: 'Язык речи',
         enabled: 'Распознавание речи',
         echoTranscripts: 'Повторять расшифровки',
         provider: 'Провайдер распознавания речи',
@@ -953,6 +956,7 @@ export const ruOverrides = {
         }
       },
       stt: {
+        language: 'Язык, на котором вы говорите; передаётся каждому провайдеру распознавания как подсказка (en, es, …). Оставьте пустым для автоопределения.',
         enabled: 'Включать локальное или провайдерное распознавание речи.',
         echoTranscripts: 'Возвращать в чат «сырую» 🎙️ расшифровку голосовых сообщений.',
         elevenlabs: {
@@ -979,6 +983,7 @@ export const ruOverrides = {
         'Системный трей недоступен. Окна будут сворачиваться и закрываться как обычно. Выключите и снова включите настройку, чтобы повторить попытку.',
       none: 'Нет',
       noneParen: '(нет)',
+      builtinEngine: 'Встроенный',
       builtinOnly: 'Только встроенные',
       notSet: 'Не задано',
       commaSeparated: 'значения через запятую',
@@ -1475,6 +1480,9 @@ export const ruOverrides = {
       nousAuthDoneTitle: 'Nous Portal подключён',
       nousAuthDoneMessage: 'Ваши бэкенды по подписке теперь активны.',
       nousAuthFailed: 'Вход в Nous Portal не завершён',
+      oauthAuthDoneTitle: provider => `${provider} подключён`,
+      oauthAuthDoneMessage: 'Вход выполнен. Этот бэкенд готов к работе.',
+      oauthAuthFailed: provider => `Вход в ${provider} не завершён`,
       noApiKeyRequired: 'API-ключ не требуется.',
       postSetupHint: step =>
         `Этому бэкенду нужна однократная установка (${step}). Выполняется на этой машине — может занять несколько минут.`,
@@ -1543,7 +1551,7 @@ export const ruOverrides = {
     remotePluginHint:
       'Откройте этот профиль на его шлюзе, чтобы управлять плагинами. Для установки плагинов используется подключённый шлюз.',
     showAllToolsets: (count: number) => `Показать все (${count})`,
-    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll },
+    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruDesktopHalf },
     tabSkills: 'Навыки',
     tabToolsets: 'Инструменты',
     configuringProfile: 'Настраивается:',
@@ -1885,15 +1893,25 @@ export const ruOverrides = {
       backup: 'Создать резервную копию',
       backupDesc: 'Сжатие конфигурации, памяти, навыков и сеансов в zip',
       debugShare: 'Поделиться отладкой',
-      debugShareDesc: 'Загрузка сводки (версии, ключи конфигурации, счётчики ошибок; без текста журналов), получение ссылки (автоудаление через 6 ч)',
-      debugShareConfirm: 'Загрузить отладочный отчёт в публичный paste-сервис?',
+      debugShareDesc:
+        'Отправить отладочный пакет с полными журналами команде Nous в закрытом режиме (не публичный paste; автоудаление через 14 дней)',
+      debugShareConfirm: 'Отправить отладочный отчёт команде Nous в закрытом режиме?',
       debugShareConfirmDesc:
-        'Загружает сводку в публичный paste-сервис: версии Hermes, Python и ОС, имена подключённых платформ и наборов инструментов, ключи конфигурации (без значений) и счётчики предупреждений/ошибок. Строк журналов и текста сообщений в ней нет. Пасты автоматически удаляются через 6 часов; если paste.rs недоступен, резервный dpaste.com хранит их публично 1 день, и удалить их раньше нельзя.',
-      debugShareRunning: 'Загрузка отладочного отчёта...',
-      debugShareLinks: 'Ссылки для шаринга',
+        'Загружает отладочный пакет во внутреннее хранилище Nous, а не в публичный paste-сервис. В него входят сведения о системе (ОС, версии Python и Hermes, провайдер, какие API-ключи настроены, но не сами ключи) и полные журналы агента, службы Hermes и настольного приложения (до 512 КБ каждый, а также журналы обновлений, если они есть), которые, скорее всего, содержат фрагменты разговоров, вывод инструментов и пути к файлам. Секреты скрываются перед загрузкой. Просматривать пакет могут только сотрудники Nous и допущенные модераторы Discord; он автоматически удаляется через 14 дней.',
+      debugShareSend: 'Отправить в Nous',
+      debugShareRunning: 'Отправка в Nous...',
+      debugShareSent: 'Отправлено команде Nous в закрытом режиме',
+      debugShareSentDesc:
+        'Открыть эту ссылку могут только сотрудники Nous. Поделитесь ею или идентификатором в своей ветке поддержки. Пакет автоматически удаляется через 14 дней.',
+      debugShareViewLink: 'Ссылка для сотрудников',
+      debugShareReference: 'Идентификатор',
       debugShareFailed: 'Ошибка шаринга отладки',
+      debugShareBackendTooOld:
+        'Не отправлено: Hermes, к которому подключено приложение, слишком старый для закрытой отправки отладки. Обновите Hermes на той машине и повторите попытку.',
       copyLink: 'Скопировать ссылку',
       linkCopied: 'Ссылка скопирована',
+      copyId: 'Скопировать ID',
+      idCopied: 'Идентификатор скопирован',
       curator: 'Курир навыков',
       curatorDesc: 'Фоновый обзор, архивирующий устаревшие навыки, созданные агентом',
       curatorPaused: 'Приостановлен',
@@ -3462,7 +3480,9 @@ export const ruOverrides = {
       smart: 'Умный',
       smartDescription: 'Автоматически оценивать действия и спрашивать при необходимости',
       off: 'Выкл',
-      offDescription: 'Выполнять без запросов подтверждения'
+      offDescription: 'Выполнять без запросов подтверждения',
+      unread: 'Неизвестно',
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
     },
     statusbar: {
       unknown: 'неизвестно',
@@ -3517,6 +3537,7 @@ export const ruOverrides = {
       toggleTokensPerSecond: 'Токенов в секунду',
       toggleVersion: 'Версия и обновления',
       toggleWorkspace: 'Рабочее пространство',
+      moreProjects: 'Другие проекты',
       cacheHitRateTitle: 'Доля попаданий в кэш промпта за сеанс — кэшированные токены дешевле, чем выше, тем дешевле',
       tokensPerSecondTitle: 'Выходных токенов в секунду, среднее за последние 10 вызовов модели',
       agents: 'Агенты',
@@ -3625,6 +3646,8 @@ export const ruOverrides = {
       'Шлюз, на котором работал этот терминал, удалён, поэтому его нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayNoShellBody:
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
     addToChat: 'Добавить в чат'
@@ -3807,6 +3830,14 @@ export const ruOverrides = {
       showEarlier: 'Показать ранние сообщения',
       showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
+      waitingForModel: model => `Ожидание ${model}`,
+      waitingForResponse: 'Ожидание ответа',
+      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
+      waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
+      waitingSlowResponse: 'Дольше обычного',
+      stillThinking: 'Всё ещё думает',
+      reviewingToolOutput: 'Обработка вывода инструмента',
+      continuingWithModel: model => `Продолжение с ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'

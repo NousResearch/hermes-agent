@@ -113,6 +113,28 @@ if ($Action -eq 'update-step') {   # the hand-off around its update: name it, wa
     Complete-MarkerDelegate $Update
     if ($Retry) { [void](Add-MarkerDelegate @($Retry)) } else { Invoke-MarkerRelease }
 }
+if ($Action -eq 'publish-started') {
+    $process = Get-Process -Id $Update
+    [void]$process.Handle
+    # The job already returned a pinned process; a PID/CIM snapshot need not see it yet.
+    function Get-CimInstance { throw 'new child not visible to CIM' }
+    $status = Add-MarkerDelegate @($Update) -StartedProcess $process
+    if ($status -ne 'published') { throw "could not name the update process as the update marker's delegate ($status)" }
+}
+if ($Action -eq 'publish-started-unreadable') {
+    $process = Get-Process -Id $Update
+    [void]$process.Handle
+    # The handle's start time cannot be read: the pid probe (CIM) names the process instead.
+    $realCt = ${function:ConvertTo-UnixCt}
+    $script:CtReads = 0
+    function ConvertTo-UnixCt([datetime]$Time) {
+        $script:CtReads++
+        if ($script:CtReads -eq 1) { throw 'access denied reading the start time' }
+        & $realCt $Time
+    }
+    $status = Add-MarkerDelegate @($Update) -StartedProcess $process
+    if ($status -ne 'published') { throw "could not name the update process as the update marker's delegate ($status)" }
+}
 if ($Action -eq 'heartbeat') { $script:MarkerHeartbeatSeconds = 0; Update-MarkerHeartbeat }
 [Console]::Out.Write("$PID $own")
 """
@@ -178,6 +200,22 @@ def test_release_never_hands_the_claim_to_a_delegate_the_caller_saw_exit(
         assert not (tmp_path / MARKER).exists(), (tmp_path / MARKER).read_bytes()
     else:
         assert (tmp_path / MARKER).read_bytes().decode() == f'{sleeper.pid}\n{started}\nct:{dct}\nrun:desk-3\n'
+
+
+@pytest.mark.platforms('windows')
+def test_started_update_is_published_without_rediscovering_its_pid(tmp_path: Path, sleeper: subprocess.Popen) -> None:
+    body = f'{{self}}\n{int(time.time())}\nct:{{selfct}}\n'
+    _harness(tmp_path, body, 'publish-started', '-Update', str(sleeper.pid))
+    assert (tmp_path / MARKER).read_text().splitlines()[3] == f'delegate:{sleeper.pid} ct:{_creation_time(sleeper.pid)}'
+
+
+@pytest.mark.platforms('windows')
+def test_started_update_whose_start_time_cannot_be_read_falls_back_to_the_pid_probe(
+    tmp_path: Path, sleeper: subprocess.Popen,
+) -> None:
+    body = f'{{self}}\n{int(time.time())}\nct:{{selfct}}\n'
+    _harness(tmp_path, body, 'publish-started-unreadable', '-Update', str(sleeper.pid))
+    assert (tmp_path / MARKER).read_text().splitlines()[3] == f'delegate:{sleeper.pid} ct:{_creation_time(sleeper.pid)}'
 
 
 @pytest.mark.platforms('windows')

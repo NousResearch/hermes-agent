@@ -10,11 +10,32 @@ from __future__ import annotations
 import functools
 import os
 import sys
-from contextlib import nullcontext
-from typing import Any, Callable, Optional, TypeVar, cast
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from typing import Any, Callable, Iterator, Mapping, Optional, TypeVar, cast
 from hermes_cli.profile_env import is_global_env
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+_STAGED_ENVIRON: ContextVar[Optional[Mapping[str, str]]] = ContextVar("hermes_staged_environ", default=None)
+
+
+def process_env_key(name: str) -> str:
+    """Use the live environment's key codec for detached snapshots (uppercase on Windows)."""
+    env = os.environ
+    encode, decode = getattr(env, "encodekey", None), getattr(env, "decodekey", None)
+    return decode(encode(name)) if encode is not None and decode is not None else name
+
+
+@contextmanager
+def refs_read_from(env: Mapping[str, str]) -> Iterator[None]:
+    """Resolve unscoped refs on this context against *env* instead of ``os.environ``: ``reload_env``
+    settles config.yaml's terminal settings on the env it is about to publish, so a ref to a ``.env``
+    value it just changed must read the new value, not the one still live."""
+    token = _STAGED_ENVIRON.set(env)
+    try:
+        yield
+    finally:
+        _STAGED_ENVIRON.reset(token)
 
 
 def _env_ref_lookup(name: str) -> Optional[str]:
@@ -31,7 +52,8 @@ def _env_ref_lookup(name: str) -> Optional[str]:
         if ss is not None and ss.is_multiplex_active() and not is_global_env(name) and (
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
-        return os.environ.get(name)
+        staged = _STAGED_ENVIRON.get()
+        return os.environ.get(name) if staged is None else staged.get(process_env_key(name))
     return ss.get_secret(name)
 
 

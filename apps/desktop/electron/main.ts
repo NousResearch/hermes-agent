@@ -5,6 +5,7 @@ import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc }
 import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
+import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(createGatewayTicketResolver(
@@ -452,6 +453,7 @@ import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
+import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
@@ -576,6 +578,7 @@ import {
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
+import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -667,6 +670,7 @@ import type { ElectronUpdaterClientDeps } from './updater/electron-updater-clien
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
+import { packageUpdateGateways, type PackageUpdateHandoff } from './updater/package-update-gateways'
 import { createDesktopPrestageController, registerPrestageIpc } from './updater/prestage-controller'
 import {
   type ConsumedRelaunch,
@@ -1683,27 +1687,6 @@ const PREVIEW_LANGUAGE_BY_EXT = {
   '.yaml': 'yaml',
   '.yml': 'yaml',
   '.zsh': 'shell'
-}
-
-function looksBinary(buffer) {
-  if (!buffer.length) {
-    return false
-  }
-
-  let suspicious = 0
-
-  for (const byte of buffer) {
-    if (byte === 0) {
-      return true
-    }
-
-    // Allow common whitespace controls: tab, LF, CR.
-    if (byte < 32 && byte !== 9 && byte !== 10 && byte !== 13) {
-      suspicious += 1
-    }
-  }
-
-  return suspicious / buffer.length > 0.12
 }
 
 function previewFileMetadata(filePath, mimeType) {
@@ -3422,6 +3405,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (appInstallerMod) {
       const payload: PayloadInfo = requireBundledPayload(mechanism)
+      const handoff = packageUpdateHandoff(payload)
 
       return appInstallerMod.createAppInstallerStrategy(
         {
@@ -3431,7 +3415,8 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           resourcesPath: process.resourcesPath,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
-          log: rememberLog, teardownBundledBackend, restoreBundledBackend, emitUpdateProgress
+          log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
+          emitUpdateProgress
         },
         target
       )
@@ -3439,12 +3424,13 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (storeMod) {
       const payload: PayloadInfo = requireBundledPayload(mechanism)
+      const handoff = packageUpdateHandoff(payload)
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
         pythonPath: payloadPythonPath(payload), env: process.env,
         windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
-        appVersion: app.getVersion(), teardown: teardownBundledBackend, restore: restoreBundledBackend,
+        appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
           registerUpdateRelaunch(app, fromVersion, {
@@ -3594,6 +3580,13 @@ async function teardownBundledBackend(): Promise<void> {
     backendStartFailure = new AggregateError(errors, 'Backend shutdown failed')
     throw backendStartFailure
   }
+}
+
+function packageUpdateHandoff(payload: PayloadInfo): PackageUpdateHandoff {
+  return packageUpdateGateways({
+    python: payload.storePython, pythonPath: payloadPythonPath(payload), env: process.env, hermesHome: HERMES_HOME,
+    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend
+  })
 }
 
 async function restoreBundledBackend(): Promise<void> {
@@ -6622,21 +6615,9 @@ function installDownloadHandling() {
 }
 
 function installMediaPermissions() {
-  // Async request handler: the prompt-style path (most platforms).
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    callback(isMediaCapturePermission(permission, details))
-  })
-
-  // Synchronous check handler: Chromium consults this for getUserMedia on
-  // Windows in addition to (or instead of) the request handler. Without it,
-  // the check defaults to false and capture is denied before the request
-  // handler ever runs. The check handler carries no mediaTypes metadata, so
-  // the shared predicate runs with `undefined` details and allows the capture
-  // permissions — identical policy to the request handler below, just without
-  // the metadata refinement (absent metadata is allowed there too).
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-    return isMediaCapturePermission(permission, undefined)
-  })
+  // The app's own windows: microphone/camera capture and fullscreen (see
+  // isMediaCapturePermission for the Windows check-handler and metadata rules).
+  installSessionPermissionPolicy(session.defaultSession, isMediaCapturePermission)
 }
 
 // ---------------------------------------------------------------------------
@@ -6677,7 +6658,8 @@ function getOauthSession() {
     return oauthSession
   }
 
-  oauthSession = session.fromPartition(OAUTH_SESSION_PARTITION)
+  // Sign-in pages in this jar never need a browser permission.
+  oauthSession = installSessionPermissionPolicy(session.fromPartition(OAUTH_SESSION_PARTITION), denyAllPermissions)
   installRemoteHeaderRulesOnSession(oauthSession)
 
   return oauthSession
@@ -6722,7 +6704,7 @@ function oauthSessionForPartition(partition) {
   let sess = oauthSessionsByPartition.get(partition)
 
   if (!sess) {
-    sess = session.fromPartition(partition)
+    sess = installSessionPermissionPolicy(session.fromPartition(partition), denyAllPermissions)
     oauthSessionsByPartition.set(partition, sess)
     installRemoteHeaderRulesOnSession(sess)
   }
@@ -11458,10 +11440,9 @@ function installPreviewGuestEscapeHatch() {
 }
 
 /**
- * Give the preview pane's `<webview>` guests a preload — and ONLY those
- * guests. The pane's webview is the one `webview` tag in the app and it
- * always carries the `persist:hermes-preview` partition, so the partition is
- * the ownership key: any future webview that does not opt into that partition
+ * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
+ * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
+ * partition, so the partition is the ownership key: any future webview that does not opt into that partition
  * inherits nothing from this mechanism.
  *
  * The preload (preview-guest-preload-entry.ts) never opens anything itself.
@@ -11480,7 +11461,7 @@ function installPreviewGuestPreload() {
 
     contents.on('will-attach-webview', (_attachEvent, webPreferences, params) => {
       applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
-        session.fromPartition(p)
+        installPreviewFileScope(session.fromPartition(p))
       )
     })
   })

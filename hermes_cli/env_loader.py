@@ -28,6 +28,7 @@ from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.config_env_refs import refs_read_from
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -461,6 +462,17 @@ def _capture_launch_environ() -> None:
     with _DOTENV_LOCK:
         if _LAUNCH_ENVIRON is None:
             _LAUNCH_ENVIRON = dict(os.environ)
+
+
+def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
+    """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
+    set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
+    A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
+    changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
+    os.environ.update({name: staged[name] for name in changed if name in staged})
+    for name in changed - staged.keys():
+        os.environ.pop(name, None)
+    return sum(name in before or name in dotenv_names for name in changed)
 
 
 def disown_launch_value(name: str) -> None:
@@ -1067,18 +1079,27 @@ def load_hermes_dotenv(
     return loaded
 
 
-def _reapply_terminal_config_bridge(home_path: Path) -> None:
+def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None = None) -> None:
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
-    semantics can't drift between sites."""
+    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
+    config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
+    ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
+    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
+    cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
         from hermes_cli.config import apply_terminal_config_to_env
 
-        apply_terminal_config_to_env(env=None)
+        with refs_read_from(os.environ if env is None else env):
+            apply_terminal_config_to_env(env=env)
     except Exception:
         pass
+    if env is not None and cwd is not None:
+        env["TERMINAL_CWD"] = cwd
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:

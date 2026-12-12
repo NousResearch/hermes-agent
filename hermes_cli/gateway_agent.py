@@ -1589,6 +1589,12 @@ _SERVER_REQUESTS = {
     "clarify": GatewayAgent._ask_clarify,
 }
 
+
+def terminal_answers(method: str) -> bool:
+    """Whether a terminal chat answers the server request *method* (its prompts); any other is a window's."""
+    return method in _SERVER_REQUESTS
+
+
 _HANDLERS = {
     "message.delta": GatewayAgent._on_delta,
     "message.interim": GatewayAgent._on_interim,

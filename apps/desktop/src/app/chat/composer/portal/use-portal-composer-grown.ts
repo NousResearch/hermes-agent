@@ -79,6 +79,10 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
   const grownRef = useRef(false)
   // Width of the editor while the row is still in its 1-row track.
   const singleRowWidthRef = useRef(0)
+  // Exact single-line prefix already proven wider than `latched - COLLAPSE_HYSTERESIS_PX` for the
+  // current latched width. Appending characters onto that prefix can never make it narrower, so
+  // forward typing skips `getComputedStyle` + `document.body` probe layout completely.
+  const tooWidePrefixRef = useRef<null | string>(null)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (grown-row latch)
   useEffect(() => {
@@ -88,72 +92,140 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       return
     }
 
+    let lastText: null | string = null
+    let lastScrollHeight = -1
+    let lastClientWidth = -1
+
+    const resetSnapshot = () => {
+      lastText = null
+      lastScrollHeight = -1
+      lastClientWidth = -1
+    }
+
     const applyGrown = (next: boolean) => {
       if (grownRef.current === next) {
         return
       }
 
       grownRef.current = next
+      tooWidePrefixRef.current = null
+      resetSnapshot()
       setGrown(next)
     }
 
-    const measure = () => {
-      if (attachmentCount > 0) {
-        applyGrown(true)
-
-        return
-      }
-
-      const style = getComputedStyle(editor)
-      const lineHeight = parseFloat(style.lineHeight) || 0
-      const text = editor.textContent ?? ''
-
-      if (!grownRef.current) {
-        const width = trackWidth(editor, style)
-
-        if (width > 0) {
-          singleRowWidthRef.current = width
-        }
-
-        if (!text.trim()) {
-          return
-        }
-
-        if (lineHeight > 0 && editor.scrollHeight > wrapThresholdPx(style, lineHeight)) {
-          applyGrown(true)
-        }
-
-        return
-      }
-
+    const measureGrown = (text: string, fromResize: boolean) => {
       if (!text.trim()) {
         applyGrown(false)
 
         return
       }
 
+      // Multi-line drafts always stay grown: no layout or probe needed.
+      if (text.includes('\n')) {
+        lastText = text
+
+        return
+      }
+
       const latched = singleRowWidthRef.current
 
-      if (latched > 0 && !text.includes('\n') && unwrappedWidth(editor, text) <= latched - COLLAPSE_HYSTERESIS_PX) {
+      if (latched <= 0) {
+        return
+      }
+
+      if (fromResize) {
+        tooWidePrefixRef.current = null
+      } else if (
+        text === lastText ||
+        (tooWidePrefixRef.current !== null && text.startsWith(tooWidePrefixRef.current))
+      ) {
+        lastText = text
+
+        return
+      }
+
+      lastText = text
+
+      const measured = unwrappedWidth(editor, text)
+
+      if (measured <= latched - COLLAPSE_HYSTERESIS_PX) {
         applyGrown(false)
+      } else {
+        tooWidePrefixRef.current = text
       }
     }
 
-    measure()
+    const measureSingleRow = (text: string, fromResize: boolean) => {
+      // Single-row mode: coalesce duplicate MutationObserver + input callbacks for the same edit.
+      const currentClientWidth = editor.clientWidth
+      const currentScrollHeight = editor.scrollHeight
 
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+      if (
+        !fromResize &&
+        text === lastText &&
+        currentScrollHeight === lastScrollHeight &&
+        currentClientWidth === lastClientWidth
+      ) {
+        return
+      }
+
+      lastText = text
+      lastScrollHeight = currentScrollHeight
+      lastClientWidth = currentClientWidth
+
+      const style = getComputedStyle(editor)
+      const width = trackWidth(editor, style)
+
+      if (width > 0 && width !== singleRowWidthRef.current) {
+        singleRowWidthRef.current = width
+        tooWidePrefixRef.current = null
+      }
+
+      if (!text.trim()) {
+        return
+      }
+
+      const lineHeight = parseFloat(style.lineHeight) || 0
+
+      if (lineHeight > 0 && currentScrollHeight > wrapThresholdPx(style, lineHeight)) {
+        applyGrown(true)
+      }
+    }
+
+    const measure = (fromResize = false) => {
+      if (attachmentCount > 0) {
+        applyGrown(true)
+
+        return
+      }
+
+      const text = editor.textContent ?? ''
+
+      if (grownRef.current) {
+        measureGrown(text, fromResize)
+      } else {
+        measureSingleRow(text, fromResize)
+      }
+    }
+
+    const onInputOrMutation = () => measure(false)
+    const onResize = () => measure(true)
+
+    measure(true)
+
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
     // Programmatic draft writes (a queued edit, a restored draft, clearing) do not always emit an
     // input event; watch the text nodes so the row still collapses.
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(onInputOrMutation)
 
     observer?.observe(editor)
     mutations?.observe(editor, { characterData: true, childList: true, subtree: true })
-    editor.addEventListener('input', measure)
+    editor.addEventListener('input', onInputOrMutation)
 
     return () => {
       observer?.disconnect()
       mutations?.disconnect()
-      editor.removeEventListener('input', measure)
+      editor.removeEventListener('input', onInputOrMutation)
     }
   }, [attachmentCount, editorRef])
 

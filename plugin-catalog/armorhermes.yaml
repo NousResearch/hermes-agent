@@ -1,0 +1,44 @@
+name: armorhermes
+repo: https://github.com/armoriq/armorHermes
+sha: bf8309441ce7618b5731d3f53bc11dcbc1e0b587
+subdir: armorhermes
+title: ArmorHermes
+description: "ArmorIQ intent-based security for Hermes. Every tool call is checked at pre_tool_call and again in the tool_execution middleware against your ArmorIQ workspace policy and the intent plan the agent registers (armoriq_register_intent_plan) before it runs; it is allowed, blocked with a reason the model can read, or held, and a held call files an approval request in the ArmorIQ console. It never answers or auto-approves a Hermes approval prompt. In every mode, a self-protection guard blocks tool calls whose paths, commands or code name ArmorIQ credentials, the plugin, Hermes settings or the policy layer; for Python code it also checks the strings the code builds from constants, but not values known only at run time (see known issues). /armor shows status and manages policy; human-only, output never reaches the model. Quiet and Show in chat modes let calls run and record what Block would have done; the guard still applies. Disclosure — needs the separate ArmorHermes service (Node.js 22 or later), installed by the project's installer as a launchd agent (macOS) or systemd user unit (Linux) running as the user; the plugin talks to it over an owner-only unix socket with signed messages and makes no network calls itself. The service signs in with ArmorIQ device login (the ArmorIQ SDK stores the key in ~/.armoriq/credentials.json) and, while signed in, sends policy pulls and audit rows of each decision (secrets redacted, tool output capped at 2,000 characters) to api.armoriq.ai. Traces, token usage, a one-time history backfill and an anonymous daily ping are opt-in and off by default. The service checks GitHub releases every six hours and updates its own files from Ed25519-signed releases; it never moves a catalog install's pin (that changes only through this catalog). The plugin reads its own state in ~/.armoriq/armorhermes and the Hermes managed config (/etc/hermes/config.yaml or HERMES_MANAGED_DIR) for an organisation lock; it runs no shell commands. Without the service, the guard still runs, and once you have chosen Block, changes stop until the service is back. Before the installer has run, ArmorHermes only monitors: it blocks nothing except through the guard."
+maintainer: armoriq
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+version: "0.1.4"
+docs_url: https://github.com/armoriq/armorHermes#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - Needs the ArmorHermes service; install it with the installer in the repository (curl -fsSL https://armoriq.ai/install_armorhermes.sh), then sign in to ArmorIQ.
+  - Tools another plugin runs with ctx.dispatch_tool skip every hook, so they are not checked.
+  - Another plugin's pre_tool_call "modify" can change a call's arguments after ArmorHermes decided.
+  - The Codex app-server runtime runs shell and patch without plugin hooks; keep model.openai_runtime on auto.
+  - The self-protection guard checks the paths, commands and code a tool is given, and for Python (execute_code, python -c, heredocs) the strings the code builds from constants. Values known only at run time (input, loops and branches, base64, the program's own functions, other languages) pass it, as does whatever a script or program then does on its own; it is not a sandbox.
+capabilities:
+  provides_tools:
+    - armoriq_policy_read
+    - armoriq_register_intent_plan
+    - armoriq_trust_delegate
+    - armoriq_trust_reanchor
+    - armoriq_trust_revoke
+  provides_hooks:
+    - api_request_error
+    - on_session_end
+    - on_session_finalize
+    - on_session_open
+    - on_session_start
+    - post_api_request
+    - post_auxiliary_call
+    - post_llm_call
+    - post_tool_call
+    - pre_llm_call
+    - pre_tool_call
+    - subagent_start
+    - subagent_stop
+  provides_middleware:
+    - tool_execution
+  requires_env: []

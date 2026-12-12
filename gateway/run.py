@@ -2077,22 +2077,22 @@ _CONVERSATION_SCOPED_STATE: tuple = (
     "_transcript_lag_streaks")
 
 
-def _resolve_runtime_agent_kwargs() -> dict:
+def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
     """Resolve provider credentials for gateway-created AIAgent instances.
     ``resolve_runtime_provider()`` may fall back to env vars; behavioral config is config.yaml only.
     An ``AuthError`` from the primary walks the configured fallback chain through the shared
-    ``resolve_runtime_with_fallback`` (the gateway keeps no resolver loop of its own)."""
+    ``resolve_runtime_with_fallback`` (the gateway keeps no resolver loop of its own). ``target_model``: a provider-less override's."""
     from hermes_cli.runtime_provider import (
         resolve_runtime_with_fallback, format_runtime_provider_error, _get_model_config)
 
     # Capture primary provider/model from config before the try block so we
     # can include it in the fallback notice if the primary fails (#74349).
     _model_cfg = _get_model_config()
-    _primary_model = (_model_cfg.get("default") or "").strip()
+    _primary_model = (target_model or _model_cfg.get("default") or "").strip()
     _primary_provider = (_model_cfg.get("provider") or "").strip()
 
     try:
-        runtime, fallback_entry = resolve_runtime_with_fallback(_load_gateway_config())
+        runtime, fallback_entry = resolve_runtime_with_fallback(_load_gateway_config(), target_model=_primary_model or None)
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
@@ -2820,25 +2820,23 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
 
 
 def _drain_gateway_watch_events(completion_queue) -> list[dict]:
-    """Drain gateway-owned watch events without spinning on requeued events.
-    Foreign events requeued inside ``while not queue.empty()`` never terminate: detach, then requeue."""
+    """Drain gateway-owned watch events. Events left for another consumer go back while ``take_ready``
+    still holds them, so a stop gate counting pending notices never sees one as gone."""
+    from agent.completion_notices.awaiting import release, take_ready
+    from gateway.session_finite import held_for_finite_turn
     from terminal_backends.hosted_scope import event_visible
     watch_events: list[dict] = []
-    requeue: list[dict] = []
-    while not completion_queue.empty():
-        try:
-            evt = completion_queue.get_nowait()
-        except Exception:
-            break
-        evt_type = evt.get("type", "completion")
-        if not event_visible(evt) or evt_type == "async_delegation":
-            requeue.append(evt)  # hosted: only its own scope may deliver it; async_delegation: its own watcher does
-        elif evt_type in {"watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
-                          "heartbeat"}:
-            watch_events.append(evt)
-        # else: process completion events are handled by the watcher task
-    for evt in requeue:
-        completion_queue.put(evt)
+    ready = take_ready(completion_queue, 0)
+    try:
+        for evt in ready:
+            evt_type = evt.get("type", "completion")
+            if not event_visible(evt) or evt_type == "async_delegation" or held_for_finite_turn(str(evt.get("session_id") or "")):
+                completion_queue.put(evt)  # its own scope / watcher / one-shot turn delivers it; other completions: the watcher task
+            elif evt_type in {"watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
+                              "heartbeat"}:
+                watch_events.append(evt)
+    finally:
+        release(ready)
     return watch_events
 
 

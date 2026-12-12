@@ -1969,7 +1969,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_gateway_dispatch` | `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_pre_gateway_dispatch_hook`; webhook and relay ingress: `gateway/platforms/webhook_ingress.py` `_admit_once` |
 | `post_gateway_admission` | `gateway/run_inbound_consumer.py` `run_post_admission_hook`; `gateway/platforms/webhook_ingress.py` `_admit_once` |
 | `agent_loop_stopped` | `gateway/run_agent_cache.py` `GatewayAgentCacheMixin._interrupt_and_clear_session`; `tui_gateway/session_lifecycle.py` `_interrupt_session_turn` |
-| `pre_approval_request` / `post_approval_response` | `approval/context.py` `_fire_approval_hook`, called from `approval/gate.py`, `approval/prompt.py`, `approval/gateway_wait.py`, `approval/smart.py` and `tools/file_tools_write_guards.py` |
+| `pre_approval_request` / `post_approval_response` | `approval/context.py` `_fire_approval_hook`, called from `approval/gate.py`, `approval/prompt.py`, `approval/gateway_wait.py`, `approval/smart.py` and `tools/builtin/files/guards.py` |
 | `on_human_input_request` / `on_human_input_resolved` | `approval/human_input_hooks.py` `human_input_request` |
 | `on_session_prompt` / `on_session_prompt_settled` | `gateway/session_prompt_hooks.py`, called from `gateway/session_authority.py` `SessionAuthority.register_approval` / `register_clarify`, `gateway/session_pending_controls.py` (a prompt leaving `PendingControls.pending`) and `gateway/session_server_requests.py` `_ask` |
 | `on_room_member_activity` | `tui_gateway/hosted_room_member_activity.py` `emit_room_member_activity` |
@@ -2449,6 +2449,41 @@ listens for the event frame of type `plugin.<plugin_id>.pane.changed`:
   `plugin.{plugin_id}.{name}` (`CanonicalRpcNamespaces` in the generated TypeScript,
   `x-canonical-namespaces` in the OpenRPC document): params are an open object with an optional
   `session_id`, and the result is whatever JSON your handler returns.
+
+### Asking your desktop half [#asking-your-desktop-half]
+
+The reverse direction: a tool (or any code running for a session) asks the desktop half of the
+same plugin to act and waits for its answer. `ctx.request_client(session_id, name, payload=None, *,
+timeout=60)` sends a `plugin.request` server request to the windows viewing `session_id`, one at a
+time until one answers, so the handler runs in at most one window; the desktop half answers it with `ctx.onRequest(name, handler)`
+([Desktop Plugin SDK](../desktop-plugin-sdk.md#plugin-requests)).
+
+```python
+from hermes_cli.plugin_rpc import PluginClientRequestError
+
+def canvas_tool(args, *, session_id=None, **_):
+    try:
+        result = ctx.request_client(session_id, "canvas.run", {"script": args["script"]}, timeout=120)
+    except PluginClientRequestError as exc:
+        return json.dumps({"error": str(exc), "reason": exc.reason})
+    return json.dumps(result)
+```
+
+- It returns the JSON value the handler returned, or raises `PluginClientRequestError`:
+  `reason == "unanswered"` when no window answered (none attached, every attached one declined or has
+  the desktop half off, the turn was stopped, or `timeout` passed; once every viewer declined it raises
+  at once) and `reason == "failed"` when the handler threw (the message is its error). There is no
+  fallback value. Under `plugins.isolation: host` the same class and `reason` reach your code.
+- It blocks the calling thread; call it from a tool handler or a worker thread, never from the gateway
+  loop. A stop (Ctrl+C, the Stop button) ends the wait at once. `timeout` is in seconds, at most 600.
+- `name` is a bare dotted name like `register_rpc`'s, `payload` any JSON value. Your plugin id is
+  stamped on the request, so it reaches only your own desktop half.
+- The session is looked up like `emit_to_session`'s (the conversation id or its agent's current id), on
+  a gateway that owns sessions; with no window to ask (a `hermes chat` terminal declines, cron, a
+  `dashboard.turn_isolation` compute child) the call raises `reason == "unanswered"` at once.
+- The request is never replayed to a window that reconnects, so one call never runs the handler twice.
+- The payload and the answer travel as plain JSON, `plugins.isolation: host` included: a dict whose keys
+  look like the host wire's own tags (`__record__`) arrives unchanged.
 
 **Security.** A plugin method gets the same gate as a plugin slash command on that gateway: the connection
 needs the `session:control` capability, and a call that names a `session_id` must pass that session's

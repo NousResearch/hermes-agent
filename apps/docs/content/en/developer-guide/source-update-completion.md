@@ -239,9 +239,10 @@ inside its checkout by a filter with `index.lock` present, HEAD read from the re
 | Windows `orphaned_update` | only `windows.ps1` (no `/T`); its `hermes update` keeps running and must finish with the marker LIVE until it exits, then gone | `tests/e2e/core/windows_update/test_crash_cells.py::test_desktop_handoff_script_killed_alone_keeps_the_marker_live_until_its_update_ends` | #132354 + #132365 (line-4 delegate) |
 | POSIX commit points | per lane | `tests/e2e/core/upgrade/<area>/test_hostile_<lane>.py` | the lane that owns the file |
 
-The Windows cells run in the Windows install + update journey
-(`.github/workflows/windows-install-update-e2e.yml`); push a `wine2e-install/**`
-branch to run them on demand. Both real-update suites are required on a pull
+The Windows cells run in the Windows install + update E2E
+(`.github/workflows/windows-install-update-e2e.yml`) as three journeys, one install and
+one runner each (`cli_kills`, `handoff_kills`, `git_hold_kills`); push a
+`wine2e-install/**` branch to run them on demand. Both real-update suites are required on a pull
 request whenever the change classifier's `e2e_upgrade` lane fires (any file on
 the update path: `scripts/ci/classify_changes.py`), and the Desktop update suite
 whenever `e2e_desktop_update` fires; they are skipped, and count as passing,

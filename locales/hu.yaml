@@ -2321,6 +2321,7 @@ cli:
     process_goal_label: "háttérfolyamat"
     last_output: "utolsó: {detail}"
     starting: "indul"
+    running: "fut"
     exit_code: "kilépés {code}"
     verdict_killed: "leállítva"
     verdict_lost: "elveszett"

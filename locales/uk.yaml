@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "фоновий процес"
     last_output: "останнє: {detail}"
     starting: "запускається"
+    running: "виконується"
     exit_code: "код виходу {code}"
     verdict_killed: "зупинено"
     verdict_lost: "втрачено"

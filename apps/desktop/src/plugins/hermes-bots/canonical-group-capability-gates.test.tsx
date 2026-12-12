@@ -58,7 +58,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
       state: {
         ...sdk.host.state,
         connectionId: sdk.atom<string | null>('local'),
-        profile: sdk.atom('default'),
+        gatewayProfile: sdk.atom('default'),
         gateway: sdk.atom('open')
       }
     },
@@ -83,7 +83,7 @@ vi.mock('./group-chat-parts', async importOriginal => ({
 
 const state = {
   connectionId: host.state.connectionId as WritableAtom<string | null>,
-  profile: host.state.profile as WritableAtom<string>,
+  gatewayProfile: host.state.gatewayProfile as WritableAtom<string>,
   gateway: host.state.gateway as WritableAtom<string>
 }
 
@@ -140,7 +140,7 @@ const refused = [
 beforeEach(() => {
   activation.epoch = 1
   state.connectionId.set('local')
-  state.profile.set('default')
+  state.gatewayProfile.set('default')
   state.gateway.set('open')
   $canonicalGroupBindings.set({})
   $groupChats.set({})
@@ -499,7 +499,7 @@ it.each(['profile', 'gateway', 'same-route-activation'] as const)(
 
 function moveSource(kind: 'profile' | 'gateway' | 'same-route-activation') {
   if (kind === 'profile') {
-    state.profile.set('other')
+    state.gatewayProfile.set('other')
   }
 
   if (kind === 'gateway') {
@@ -509,7 +509,7 @@ function moveSource(kind: 'profile' | 'gateway' | 'same-route-activation') {
   if (kind === 'same-route-activation') {
     activation.epoch++
     activation.listeners.forEach(listener => listener())
-    state.profile.set('default')
+    state.gatewayProfile.set('default')
   }
 }
 

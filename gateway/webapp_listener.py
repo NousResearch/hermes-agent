@@ -18,6 +18,8 @@ replaces the file.
 """
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 import ipaddress
 import logging
 import os
@@ -37,6 +39,11 @@ TOKEN_PATH = Path("webapp") / "session-token"
 _TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
 _DECIMAL_PORT = re.compile(r"0*[1-9][0-9]{0,4}", re.ASCII)
 HOST_CHOICES = "127.0.0.1, ::1, localhost, 0.0.0.0, :: or one IP address of this machine"
+_LISTEN_OVERRIDE: ContextVar[tuple[str, int] | None] = ContextVar("_listen_override", default=None)
+
+
+class ListenAddressError(ValueError):
+    """``--listen`` is malformed or uses an unsupported host or port."""
 
 
 @dataclass(frozen=True)
@@ -59,10 +66,11 @@ class WebappSettings:
 @dataclass(frozen=True)
 class WebappMount:
     """What the gateway's dashboard mount needs to serve the Webapp: the built bundle, the home
-    whose browser credential it uses and the Webapp's own public URL ("" for none)."""
+    whose browser credential it uses and the Webapp's own public URL ("" for none; None falls back
+    to ``dashboard.public_url`` on runtime ``--listen`` overrides)."""
     dist: Path
     home: Path
-    public_url: str = ""
+    public_url: str | None = ""
 
 
 def _config_document(home: Path) -> dict:
@@ -251,10 +259,68 @@ def dial_origin(bind_host: str, port: int) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
-def listener_plan(home) -> tuple[str, int, WebappMount | None, str | None]:
+def parse_listen_address(raw: str) -> tuple[str, int]:
+    """Parse ``<host>:<port>`` (``[ipv6]:<port>`` for IPv6) into ``(canonical_host, port)``."""
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        raise ListenAddressError("listen address must be HOST:PORT (e.g. 127.0.0.1:9119 or [::1]:9119)")
+    if text.startswith("["):
+        close = text.find("]")
+        if close == -1 or close + 1 >= len(text) or text[close + 1] != ":":
+            raise ListenAddressError(f"malformed IPv6 listen address {raw!r}; expected [HOST]:PORT (e.g. [::1]:9119)")
+        host_raw, port_raw = text[: close + 1], text[close + 2 :]
+    else:
+        if text.count(":") != 1:
+            raise ListenAddressError(
+                f"malformed listen address {raw!r}; expected HOST:PORT (wrap IPv6 in brackets, e.g. [::1]:9119)")
+        host_raw, port_raw = text.split(":", 1)
+    if not host_raw or host_raw != host_raw.strip():
+        raise ListenAddressError(f"malformed host in listen address {raw!r}; expected HOST:PORT")
+    port = configured_port(port_raw)
+    if port is None:
+        raise ListenAddressError(f"invalid port in listen address {raw!r}; port must be 1-65535")
+    host, _, _ = _configured_address({"host": host_raw, "port": port})
+    if host is None:
+        raise ListenAddressError(f"unsupported host {host_raw!r} in listen address; host must be {HOST_CHOICES}")
+    return host, port
+
+
+def resolve_listen_override(listen: str | None = None) -> tuple[str, int] | None:
+    """Resolve runtime ``--listen`` override, or None when unset."""
+    if listen is not None:
+        return parse_listen_address(listen)
+    return _LISTEN_OVERRIDE.get()
+
+
+@contextlib.contextmanager
+def scoped_listen_override(listen: str | None):
+    """Apply a CLI ``--listen`` override for the duration of a gateway run without mutating env/config."""
+    if listen is None:
+        yield None
+        return
+    addr = parse_listen_address(listen)
+    token = _LISTEN_OVERRIDE.set(addr)
+    try:
+        yield addr
+    finally:
+        _LISTEN_OVERRIDE.reset(token)
+
+
+def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappMount | None, str | None]:
     """The gateway listener's ``(host, port, webapp, reason)`` for the gateway serving *home*;
     *reason* says why a ``webapp:`` block that asks for the Webapp cannot be used."""
+    override = resolve_listen_override(listen)
     settings = webapp_settings(home)
+    if override is not None:
+        host, port = override
+        from hermes_cli.config import get_project_root
+        from hermes_cli.webapp import webapp_dist_dir
+        mount = WebappMount(
+            dist=webapp_dist_dir(get_project_root()),
+            home=Path(home),
+            public_url=settings.public_url or None,
+        )
+        return (host, port, mount, None)
     if not settings.enabled:
         return (*settings.bind, None, settings.reason)
     from hermes_cli.config import get_project_root
@@ -451,10 +517,11 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             # listener's own public URL), else a specific address the listener is bound to, else on the
             # LAN the address Web Access registered Nous sign-in for, else the loopback address (a password
             # provider, or sign-in set up by hand for it). Native clients keep the loopback address.
+            from hermes_cli.dashboard_auth.prefix import resolve_public_url
             from hermes_cli.webapp_access import sign_in_address
             address, note = sign_in_address(home, getattr(web.app.state, "bound_host", ""),
                                             urlsplit(status["url"]).port,
-                                            getattr(web.app.state, "listener_public_url", ""))
+                                            resolve_public_url(web.app.state))
             link = {"url": f"{address or status['url']}/{query}", "private": False, "expires_in_seconds": None,
                     "sign_in": True}
             return link if note is None else {**link, "note": note}

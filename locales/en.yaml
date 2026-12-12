@@ -2400,6 +2400,7 @@ cli:
     process_goal_label: "background process"
     last_output: "last: {detail}"
     starting: "starting"
+    running: "running"
     exit_code: "exit {code}"
     verdict_killed: "killed"
     verdict_lost: "lost"

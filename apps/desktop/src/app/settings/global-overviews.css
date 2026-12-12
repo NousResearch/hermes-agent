@@ -404,6 +404,15 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
+.global-settings-link-row:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.global-settings-link-row[aria-pressed='true']::before {
+  background: var(--portal-surface-selected);
+}
+
 .global-settings-link-row:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);

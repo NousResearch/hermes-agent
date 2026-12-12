@@ -196,46 +196,8 @@ export function ImageLightbox({
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
-        bodyClassName="block overflow-visible p-0"
-        chrome={
-          open && (
-            <div
-              className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-background/85 p-1 shadow-lg backdrop-blur"
-              onClick={event => event.stopPropagation()}
-              onPointerDown={event => event.stopPropagation()}
-            >
-              {hasGallery && (
-                <ToolbarButton
-                  disabled={!gallery?.previous}
-                  label={copy.previousImage}
-                  onClick={() => step(gallery?.previous)}
-                >
-                  <ChevronLeft className="size-4" />
-                </ToolbarButton>
-              )}
-              <ToolbarButton disabled={scale <= 0.25} label={copy.zoomOut} onClick={() => zoomOut()}>
-                <ZoomOut className="size-4" />
-              </ToolbarButton>
-              <button
-                aria-label={copy.resetZoom}
-                className="min-w-14 rounded-full px-2 text-center text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                onClick={() => reset()}
-                type="button"
-              >
-                {Math.round(scale * 100)}%
-              </button>
-              <ToolbarButton disabled={scale >= 8} label={copy.zoomIn} onClick={() => zoomIn()}>
-                <ZoomIn className="size-4" />
-              </ToolbarButton>
-              {hasGallery && (
-                <ToolbarButton disabled={!gallery?.next} label={copy.nextImage} onClick={() => step(gallery?.next)}>
-                  <ChevronRight className="size-4" />
-                </ToolbarButton>
-              )}
-            </div>
-          )
-        }
-        className="w-auto max-h-[calc(100vh-5rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-12rem)] sm:max-w-[calc(100vw-12rem)]"
+        bodyClassName="flex flex-col items-center gap-4 overflow-visible p-0"
+        className="w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]"
         // The media-lightbox shell variant. styles.css paints every
         // [data-slot='dialog-content'] with the themed elevated background +
         // --shadow-md — fine for opaque dialogs, but this shell is meant to be
@@ -288,7 +250,7 @@ export function ImageLightbox({
           <img
             alt={alt ?? ''}
             className={cn(
-              'block max-h-[calc(100vh-5rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-12rem)] sm:max-w-[calc(100vw-12rem)]',
+              'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
               panning && 'cursor-grabbing'
             )}
             src={src}
@@ -306,6 +268,43 @@ export function ImageLightbox({
               style={{ transform: `scale(${1 / scale})` }}
             />
           </div>
+        </div>
+        {/* Rendered in normal flow below the stage (HADESK-482) rather than `fixed` inside the
+            transformed DialogContent, so small images at 100% zoom are never covered by controls. */}
+        <div
+          className="relative z-50 flex items-center gap-1 rounded-full border border-border/70 bg-background/85 p-1 shadow-lg backdrop-blur"
+          data-slot="media-lightbox-toolbar"
+          onClick={event => event.stopPropagation()}
+          onPointerDown={event => event.stopPropagation()}
+        >
+          {hasGallery && (
+            <ToolbarButton
+              disabled={!gallery?.previous}
+              label={copy.previousImage}
+              onClick={() => step(gallery?.previous)}
+            >
+              <ChevronLeft className="size-4" />
+            </ToolbarButton>
+          )}
+          <ToolbarButton disabled={scale <= 0.25} label={copy.zoomOut} onClick={() => zoomOut()}>
+            <ZoomOut className="size-4" />
+          </ToolbarButton>
+          <button
+            aria-label={copy.resetZoom}
+            className="min-w-14 rounded-full px-2 text-center text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            onClick={() => reset()}
+            type="button"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <ToolbarButton disabled={scale >= 8} label={copy.zoomIn} onClick={() => zoomIn()}>
+            <ZoomIn className="size-4" />
+          </ToolbarButton>
+          {hasGallery && (
+            <ToolbarButton disabled={!gallery?.next} label={copy.nextImage} onClick={() => step(gallery?.next)}>
+              <ChevronRight className="size-4" />
+            </ToolbarButton>
+          )}
         </div>
       </DialogContent>
     </Dialog>

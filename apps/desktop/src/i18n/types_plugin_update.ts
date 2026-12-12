@@ -52,3 +52,15 @@ export interface PluginUpdateAllTranslations {
   autoUpdateTip: (hours: number) => string
   autoUpdateFailed: string
 }
+
+/** Copy for an agent whose installed package differs from the app's one copy of its desktop half. */
+export interface DesktopHalfMismatchTranslations {
+  /** "work has v2.0.0 · the app is running v1.0.0" */
+  desktopHalfMismatch: (agent: string, agentVersion: string, appVersion: string) => string
+  /** The explicit action that makes the app run the agent's copy. */
+  useDesktopHalfInApp: (version: string) => string
+  desktopHalfInApp: (name: string, version: string) => string
+  desktopHalfAdoptFailed: (name: string) => string
+  /** The app kept its copy because the package's new desktop half was refused. */
+  desktopHalfRefused: (name: string, reason: string) => string
+}

@@ -257,25 +257,27 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     bounds the whole call: each ensure/discover is given the time left."""
     from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
                                            ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
-    owner_home = gateway_profile_home(home)
-    why = attach_only_reason(owner_home)
-    deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
-    while True:
-        left = max(deadline - time.monotonic(), 0.5)
-        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
-                 if why is None and start
-                 else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
-        if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
-            break
-        time.sleep(0.5)
-    if attachable(found) or why is None:
-        return found
-    return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
-                            detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
-                                   "host the usual way, this process never starts one here")
+    with lock_decision(home):  # one decision for the home asked about and its resolved owner
+        owner_home = gateway_profile_home(home)
+        why = attach_only_reason(owner_home)
+        deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
+        while True:
+            left = max(deadline - time.monotonic(), 0.5)
+            # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+            found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                     if why is None and start
+                     else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
+            if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        if attachable(found) or why is None:
+            return found
+        return GatewayDiscovery(found.state, reason_code=f"attach_only_{why}",
+                                detail=f"no running gateway ({found.reason_code or found.state}); start it on this "
+                                       "host the usual way, this process never starts one here")
 
 
 def _local_owner(found) -> bool:

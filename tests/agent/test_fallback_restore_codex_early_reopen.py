@@ -15,7 +15,7 @@ CODEX_URL = "https://chatgpt.com/backend-api/codex"
 FALLBACK = {"provider": "openrouter", "model": "anthropic/claude-sonnet-4"}
 
 
-def _write_exhausted_codex_pool(home, reset_in_seconds):
+def _write_exhausted_codex_pool(home, reset_in_seconds, *other_rows):
     reset_at = time.time() + reset_in_seconds
     entry = {
         "id": "codex-1",
@@ -33,7 +33,7 @@ def _write_exhausted_codex_pool(home, reset_in_seconds):
         "last_error_message": "The usage limit has been reached",
         "last_error_reset_at": reset_at,
     }
-    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": [entry]}}))
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": [entry, *other_rows]}}))
 
 
 def _fallback_agent():
@@ -88,6 +88,30 @@ def test_stays_on_fallback_while_quota_is_still_spent(tmp_path, monkeypatch):
 
     assert _restore(agent, quota_restored=False) is False
     assert agent._fallback_activated is True
+
+
+def test_an_available_row_for_another_endpoint_does_not_hide_the_primary_rows_reopen(tmp_path, monkeypatch):
+    """Restore re-selects only rows serving the primary's endpoint, so the probe looks at those."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    other = {"id": "codex-other", "label": "other", "auth_type": "oauth", "priority": 1, "source": "device_code",
+             "access_token": "other-token", "refresh_token": "other-refresh", "base_url": "https://codex-proxy.example.com/v1"}
+    _write_exhausted_codex_pool(tmp_path, 3 * 86400, other)
+    agent = _fallback_agent()
+    assert _restore(agent, quota_restored=False) is False
+
+    agent._codex_reopen_checked_at = float("-inf")  # the next probe interval
+    assert _restore(agent, quota_restored=True) is True
+    assert agent._fallback_activated is False
+
+
+def test_reopen_is_probed_for_a_session_on_a_configured_proxy(tmp_path, monkeypatch):
+    """The session ran at a configured model.base_url over the canonical row, so no row serves its URL."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_exhausted_codex_pool(tmp_path, 3 * 86400)
+    agent = _fallback_agent()
+    agent._primary_runtime = {**agent._primary_runtime, "base_url": "https://codex-proxy.example.com/v1"}
+
+    assert _restore(agent, quota_restored=True) is True
 
 
 def test_a_wrong_restored_verdict_does_not_flip_back_every_turn(tmp_path, monkeypatch):

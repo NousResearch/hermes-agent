@@ -18,11 +18,18 @@ import { useConnectConnector, type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
 import { asConnectorError, removeConnectorAccount } from '../data/rpc'
-import { cardKey, deriveCards } from '../derive'
-import type { AccountRow, ConnectorCardModel } from '../types'
+import { cardKey, deriveCards, localWay, mergeCard } from '../derive'
+import type {
+  AccountRow,
+  ConnectorCardModel,
+  ConnectorState,
+  ConnectorStateWord,
+  LocalServerStatus
+} from '../types'
 
 import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage, type ConnectionToolsPageProps } from './connection-tools-page'
+import { ConnectorAppRow } from './connections-directory'
 import { ConnectionsView, type ConnectionsViewProps } from './connections-view'
 
 const { TOOLS } = vi.hoisted(() => ({
@@ -1019,5 +1026,103 @@ describe('ConnectionToolsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ConnectorAppRow MCP connection state', () => {
+  /** One local server through the real join → derive path, so the test sees what the tab sees. */
+  function localCard(name: string, status: LocalServerStatus): ConnectorCardModel {
+    return mergeCard({
+      inCatalog: false,
+      name,
+      slug: name,
+      ways: {
+        hosted: null,
+        local: localWay({ enabled: true, name, status, target: `npx -y ${name}` })
+      }
+    })
+  }
+
+  /** A state no local status produces today (expired), drawn straight onto a card model. */
+  function rawStatusCard(state: ConnectorState, stateWord: ConnectorStateWord): ConnectorCardModel {
+    return {
+      inCatalog: false,
+      name: `server-${state}`,
+      residency: 'local',
+      slug: `server-${state}`,
+      state,
+      stateWord,
+      ways: { hosted: null, local: { state } }
+    }
+  }
+
+  function renderRows(cards: readonly ConnectorCardModel[]) {
+    return render(
+      <I18nProvider>
+        {cards.map(card => (
+          <ConnectorAppRow busy={false} card={card} key={card.slug} onCta={vi.fn()} onOpen={vi.fn()} />
+        ))}
+      </I18nProvider>
+    )
+  }
+
+  function statuses(container: HTMLElement): HTMLElement[] {
+    return Array.from(container.querySelectorAll<HTMLElement>('[data-slot="connection-status"]'))
+  }
+
+  it('draws connected, connecting, broken and needs-auth as distinct dots and words', () => {
+    const { container } = renderRows([
+      localCard('ok-server', 'ok'),
+      localCard('probing-server', 'probing'),
+      localCard('error-server', 'error'),
+      localCard('auth-server', 'needs-auth')
+    ])
+
+    const dots = statuses(container)
+
+    expect(dots.map(dot => dot.dataset.state)).toEqual(['connected', 'connecting', 'broken', 'broken'])
+    expect(dots.map(dot => dot.dataset.tone)).toEqual(['online', 'waiting', 'error', 'error'])
+    expect(dots.map(dot => dot.textContent)).toEqual(['On', 'Connecting…', 'Error', 'Needs authentication'])
+    expect(dots.every(dot => dot.querySelector('.conn-app-status-dot') !== null)).toBe(true)
+  })
+
+  it('puts a broken or unauthenticated server reason on its row', () => {
+    renderRows([localCard('error-server', 'error'), localCard('auth-server', 'needs-auth')])
+
+    expect(screen.getByText('The server refused the connection.')).toBeTruthy()
+    expect(screen.getByText('Sign in to let this server answer.')).toBeTruthy()
+  })
+
+  it('gives an expired server a dot of its own, apart from broken and connecting', () => {
+    const { container } = renderRows([
+      localCard('error-server', 'error'),
+      localCard('probing-server', 'probing'),
+      rawStatusCard('expired', 'serverError')
+    ])
+
+    const tones = statuses(container).map(dot => dot.dataset.tone)
+
+    expect(tones[2]).toBe('expired')
+    expect(new Set(tones).size).toBe(3)
+  })
+
+  it('leaves hosted app rows untouched: no probe status beside a hosted name', () => {
+    const { container } = renderRows([SLACK])
+
+    expect(statuses(container)).toHaveLength(0)
+  })
+
+  it('carries a local server state onto the redesigned directory row', () => {
+    const { container } = render(
+      <I18nProvider>
+        <DirectoryHarness cards={[localCard('filesystem', 'ok')]} />
+      </I18nProvider>
+    )
+
+    const [dot] = statuses(container)
+
+    expect(dot).toBeTruthy()
+    expect(dot.dataset.state).toBe('connected')
+    expect(dot.textContent).toBe('On')
   })
 })

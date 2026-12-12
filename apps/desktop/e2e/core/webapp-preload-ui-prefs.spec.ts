@@ -15,18 +15,64 @@ interface ManifestEntry {
   css?: string[]
   dynamicImports?: string[]
   file: string
+  imports?: string[]
+  isDynamicEntry?: boolean
 }
 
-function readMainManifestAssets(): { lazyShikiFile: string | null; mainCss: string; mainJs: string } {
+// The code highlighter (the @pierre/highlights WebAssembly lexer) is reached
+// only through this dynamic entry; its chunks must stay off the startup path.
+const LAZY_HIGHLIGHTER_ENTRY = 'src/components/chat/highlight-engine.ts'
+// The lexer chunk is ~270 KB; a stub-only lazy set is well under this.
+const LAZY_HIGHLIGHTER_MIN_BYTES = 100_000
+
+/** Files reachable from `roots` through static imports only. */
+function staticClosure(manifest: Record<string, ManifestEntry>, roots: string[]): Set<string> {
+  const seen = new Set<string>()
+  const files = new Set<string>()
+  const queue = [...roots]
+
+  while (queue.length > 0) {
+    const key = queue.pop()!
+
+    if (seen.has(key) || !manifest[key]) {
+      continue
+    }
+
+    seen.add(key)
+    files.add(manifest[key].file)
+    queue.push(...(manifest[key].imports ?? []))
+  }
+
+  return files
+}
+
+function readMainManifestAssets(): { lazyHighlighterFiles: string[]; mainCss: string; mainJs: string } {
   const manifestPath = path.join(DESKTOP_ROOT, 'dist-webapp', 'renderer-manifest.json')
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, ManifestEntry>
   const mainEntry = manifest['src/main.tsx']
   expect(mainEntry, 'renderer-manifest.json contains src/main.tsx').toBeTruthy()
   const mainCss = mainEntry.css?.[0]
   expect(mainCss, 'src/main.tsx emits a static main CSS asset').toBeTruthy()
-  const lazyShiki = Object.values(manifest).find(entry => /^assets\/shiki-.*\.js$/.test(entry.file))?.file ?? null
+  expect(manifest[LAZY_HIGHLIGHTER_ENTRY], `${LAZY_HIGHLIGHTER_ENTRY} is a lazy chunk`).toMatchObject({
+    isDynamicEntry: true
+  })
 
-  return { lazyShikiFile: lazyShiki, mainCss: `/${mainCss}`, mainJs: `/${mainEntry.file}` }
+  // Small shared modules (theme constants, the plain-text fallback) are on the
+  // boot path by design; only what the highlighter alone pulls in is lazy.
+  const bootFiles = staticClosure(manifest, ['src/main.tsx'])
+  const lazyHighlighterFiles = [...staticClosure(manifest, [LAZY_HIGHLIGHTER_ENTRY])].filter(f => !bootFiles.has(f))
+  // A static import from the boot path pulls the lexer into bootFiles and
+  // leaves only the entry's re-export stub here, so the lazy-only files must
+  // still carry the lexer itself, not just exist.
+  const lazyHighlighterBytes = lazyHighlighterFiles.reduce(
+    (total, file) => total + fs.statSync(path.join(DESKTOP_ROOT, 'dist-webapp', file)).size,
+    0
+  )
+  expect(lazyHighlighterBytes, 'the highlighter lexer stays out of the boot bundle').toBeGreaterThan(
+    LAZY_HIGHLIGHTER_MIN_BYTES
+  )
+
+  return { lazyHighlighterFiles: lazyHighlighterFiles.map(f => `/${f}`), mainCss: `/${mainCss}`, mainJs: `/${mainEntry.file}` }
 }
 
 test('Webapp preloads main bundle during ui-preferences boot, downloads assets once, hydrates before eval, and sends one GET /api/ui-preferences', async () => {
@@ -45,7 +91,7 @@ test('Webapp preloads main bundle during ui-preferences boot, downloads assets o
       })
     )
 
-    const { lazyShikiFile, mainCss, mainJs } = readMainManifestAssets()
+    const { lazyHighlighterFiles, mainCss, mainJs } = readMainManifestAssets()
     const link = webappLaunchLink(sandbox)
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 } })
     const page = await context.newPage()
@@ -193,9 +239,10 @@ test('Webapp preloads main bundle during ui-preferences boot, downloads assets o
     expect(duplicatedAssets, 'no /assets/* file is downloaded more than once').toEqual([])
     expect(preloadWarnings, 'no unused preload console warnings').toEqual([])
 
-    if (lazyShikiFile) {
-      expect(assetRequests.has(`/${lazyShikiFile}`), 'lazy shiki chunk is not fetched on startup').toBe(false)
-    }
+    expect(
+      lazyHighlighterFiles.filter(file => assetRequests.has(file)),
+      'lazy code-highlighter chunks are not fetched on startup'
+    ).toEqual([])
 
     expect(uiPrefsGetCount, 'only one startup GET /api/ui-preferences fires').toBe(1)
     expect(probe.snapshot).toMatchObject({

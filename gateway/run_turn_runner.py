@@ -349,7 +349,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _setup_stream_consumer(self, platform_key):
         ctx = self._ctx
-        if ctx.mute_notification_reply:
+        # A voice-only Grok Voice hand-off: its text must never reach the bound channel, not even
+        # as a streamed draft or commentary (the final send alone is too late to hold it back).
+        if ctx.mute_notification_reply or getattr(ctx, "voice_consult_silent", False):
             return None, None, None, False
         stream_consumer = None
         # The streaming-TTS consumer is created on the outer loop thread before run_sync launches;
@@ -884,6 +886,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+        # The user may be away from the screen while a realtime supervisor consult runs.
+        if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
+            self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):

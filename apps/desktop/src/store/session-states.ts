@@ -2848,11 +2848,17 @@ export const $focusedSessionState = computed([$focusedRuntimeId, $sessionStates]
  *  unlisted-draft/hidden stubs) and the project tree (a tile's session is
  *  often older than the paginated recents page, so the tree is the only
  *  loaded copy). Never a by-id fetch — a computed must stay synchronous. */
-function focusedSessionRow(storedSessionId: string): SessionInfo | undefined {
+export function loadedSessionRow(storedSessionId: string): SessionInfo | undefined {
   return (
     ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId)) ??
     allProjectTreeSessions().find(s => sessionMatchesStoredId(s, storedSessionId))
   )
+}
+
+/** A chat's workspace folder: `liveCwd` (its runtime state's), else its loaded row's; '' when
+ *  neither knows it. Review's per-chat origin and `$focusedWorkspaceCwd` share this lookup. */
+export function storedSessionCwd(storedSessionId: string, liveCwd: string | undefined): string {
+  return (liveCwd || loadedSessionRow(storedSessionId)?.cwd || '').trim()
 }
 
 /** The workspace CWD of the currently focused session (the focused tile's cwd,
@@ -2867,7 +2873,7 @@ export const $focusedWorkspaceCwd = computed(
     $workspaceCwdOwner,
     $unlistedSessionOwnerRows,
     $projectTree,
-    // focusedSessionRow reads the cron/messaging slices through the owner
+    // loadedSessionRow reads the cron/messaging slices through the owner
     // lookup; listing them keeps a cron/messaging row landing reactive without
     // reading them eagerly in the computed body.
     $cronSessions,
@@ -2877,21 +2883,14 @@ export const $focusedWorkspaceCwd = computed(
     focusedStoredId,
     selectedStoredId,
     focusedSessionState,
-    sessions: readonly SessionInfo[],
+    _sessions: readonly SessionInfo[],
     currentCwd,
     workspaceCwdOwner
   ) => {
     const isTile = Boolean(focusedStoredId && focusedStoredId !== selectedStoredId)
 
     if (isTile && focusedStoredId) {
-      const tileCwd = (
-        focusedSessionState?.cwd ||
-        sessions.find(s => sessionMatchesStoredId(s, focusedStoredId))?.cwd ||
-        focusedSessionRow(focusedStoredId)?.cwd ||
-        ''
-      ).trim()
-
-      return tileCwd
+      return storedSessionCwd(focusedStoredId, focusedSessionState?.cwd)
     }
 
     const hasPrimaryWorkspace = Boolean(currentCwd) && (workspaceCwdOwner ?? null) === (selectedStoredId ?? null)
@@ -2900,20 +2899,7 @@ export const $focusedWorkspaceCwd = computed(
       return currentCwd.trim()
     }
 
-    if (selectedStoredId) {
-      const fallbackCwd = (
-        focusedSessionState?.cwd ||
-        sessions.find(s => sessionMatchesStoredId(s, selectedStoredId))?.cwd ||
-        focusedSessionRow(selectedStoredId)?.cwd ||
-        ''
-      ).trim()
-
-      if (fallbackCwd) {
-        return fallbackCwd
-      }
-    }
-
-    return ''
+    return selectedStoredId ? storedSessionCwd(selectedStoredId, focusedSessionState?.cwd) : ''
   }
 )
 

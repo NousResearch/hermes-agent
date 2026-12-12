@@ -1457,6 +1457,22 @@ export {
 /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
 export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
+/** The features a claim can cover, and how an insert places its text (`block`, `inline`, `prefix`). */
+export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/focus'
+/** The app's active-composer routing key, for a plugin surface that is not a
+ *  chat but takes typing (a group room). `useActiveComposerClaim(ref, claim)`
+ *  holds the key while the user clicks or focuses inside `ref`; requests aimed
+ *  at the active composer reach the handlers `claim` passes (focus, insert,
+ *  draft, image paste, dictation, Escape), and every feature it does not pass
+ *  goes on to the chat beside it. */
+export {
+  type ActiveComposerClaim,
+  useActiveComposerClaim
+} from '@/app/chat/composer/hooks/use-active-composer-claim'
+/** Dictation for a plugin text field: the composer's recorder and transcription;
+ *  render `DictationStrip` with its `activity` while `status` is not `idle`. */
+export { type SurfaceDictation, useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'
+export { PortalDictationStrip as DictationStrip } from '@/app/chat/composer/portal/portal-dictation-strip'
 /** THE session status dot — the one primitive the sidebar row, the pane tabs
  *  and the session switcher render, so a session's status can never disagree
  *  between surfaces. Pass the STORED session id and it resolves the rest
@@ -1688,10 +1704,16 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  and is why plugin pane titles otherwise strand as hardcoded English. It
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
- *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`. */
+ *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
+ *  `useI18n` also carries `isLoadingConfig` / `configLoadError`;
+ *  `useI18nConfigStatus` reads just those, for a component that only needs the
+ *  status (the app's own `useI18n` omits them so a profile switch does not
+ *  re-render every component that only reads strings). */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  type I18nConfigStatus,
+  type I18nContextWithConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1702,7 +1724,8 @@ export {
   type PluginShellWording,
   type PluginTranslate,
   translateNow,
-  useI18n,
+  useI18nWithConfigStatus as useI18n,
+  useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
@@ -1749,9 +1772,14 @@ export * as icons from '@/lib/icons'
 /** IME-aware Enter: true only for a real submit Enter, never a CJK composition
  *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
  *  text field whose bare Enter performs an action. */
-export { isSubmitEnter } from '@/lib/ime'
+export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
-export { formatModifierToken } from '@/lib/keybinds/combo'
+export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
+/** CSS selector matching every open overlay that owns the keyboard (dialogs,
+ *  alert dialogs, menus, listboxes, Radix popper layers, overlay shells). A
+ *  plugin key handler stands down while `document.querySelector` finds one, so
+ *  Escape closes the overlay instead of also acting on the surface behind it. */
+export { OVERLAY_SURFACE as OVERLAY_SURFACE_SELECTOR } from '@/lib/keybinds/combo'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */

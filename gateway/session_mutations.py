@@ -420,9 +420,19 @@ def _project_committed(authority, ref, operation, result):
     if operation in {'reset', 'compress'}:
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, ref.session_id)
+        route = authority.sessions[ref.session_id].route
+        if operation == 'reset':
+            # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
+            from agent.prepared_compaction import forget_for_agent, forget_saved
+            from gateway.run import _cached_agent_for_hygiene
+            forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
+            # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran
+            # on, the reset's previous target, not on the logical session id.
+            for saved_on in dict.fromkeys((result.get('previous_target_session_id'), ref.session_id)):
+                forget_saved(authority_persistence(authority), saved_on)
         # A session boundary, not a resource evict: memory providers get on_session_end first.
         evict = getattr(authority.runner, '_evict_cached_agent_at_boundary', None) or authority.runner._evict_cached_agent
-        evict(authority.sessions[ref.session_id].route)
+        evict(route)
         # Publish the prepared entry, not just its target ID, so fresh-reset and
         # per-session counters match cold recovery in this process too.
         from gateway.session import SessionEntry

@@ -1,0 +1,199 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import type { ProfileScope } from '@/api/client'
+import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useI18n } from '@/i18n'
+import {
+  engineKeyRoute,
+  fetchVoiceLiveStatus,
+  LIVE_AUTH_MODES,
+  LIVE_ENGINE_MODES,
+  LIVE_ENGINE_SIGN_IN,
+  type LiveAuthMode,
+  type LiveEngineMode,
+  type VoiceLiveStatus
+} from '@/lib/voice-live'
+import { engineShortName } from '@/lib/voice-live-copy'
+import { activeGatewayProfileKey } from '@/store/gateway'
+import { $desktopOnboarding } from '@/store/onboarding'
+import { requestRoute } from '@/store/recovery-requests'
+import { signInForLiveEngine } from '@/store/voice-live'
+
+import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+
+/** Which credential the next call on an engine uses, from what the profile holds and the
+ *  preference being edited (the saved status lags the draft by the autosave). */
+export function nextLiveCredential(
+  auth: LiveAuthMode,
+  held: { apiKey: boolean; subscription: boolean }
+): 'api_key' | 'subscription' | null {
+  const order: Record<LiveAuthMode, readonly ('api_key' | 'subscription')[]> = {
+    api_key: ['api_key'],
+    auto: ['subscription', 'api_key'],
+    subscription: ['subscription']
+  }
+
+  return order[auth].find(kind => (kind === 'subscription' ? held.subscription : held.apiKey)) ?? null
+}
+
+/** Whose API key each engine reads, as the Keys page names it. */
+const KEY_NAME: Record<LiveEngineMode, string> = {
+  'elevenlabs-live': 'ElevenLabs',
+  'gemini-live': 'Gemini',
+  'gpt-live': 'OpenAI',
+  'grok-live': 'xAI'
+}
+
+interface LiveVoiceAccessProps {
+  /** The page's draft value of each engine's `voice.<engine>.auth`. */
+  authFor: (key: string) => unknown
+  onAuthChange: (key: string, value: LiveAuthMode) => void
+  profile?: string
+}
+
+/**
+ * Under the voice engine picker: for each live engine, which subscription sign-in and API key
+ * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
+ * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
+ */
+export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+  const { t } = useI18n()
+  const c = t.composer
+  const scope = useSettingsRequestScope(profile)
+  const [status, setStatus] = useState<null | VoiceLiveStatus>(null)
+  // Only the newest read may land: one begun before a sign-in must not undo its "connected".
+  const generation = useRef(0)
+
+  const reload = useCallback(() => {
+    const mine = ++generation.current
+    void fetchVoiceLiveStatus(scope).then(next => mine === generation.current && setStatus(next))
+  }, [scope])
+
+  useEffect(() => {
+    reload()
+    // A sign-in finishes in the onboarding flow (or another window): re-read when it closes.
+    const stop = $desktopOnboarding.listen(state => !state.requested && reload())
+    window.addEventListener('focus', reload)
+
+    return () => {
+      stop()
+      window.removeEventListener('focus', reload)
+    }
+  }, [reload])
+
+  if (!status) {
+    return null
+  }
+
+  // A backend from before the choice reports no `credentials`: it has nothing to show here.
+  const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode]?.credentials)
+
+  if (engines.length === 0) {
+    return null
+  }
+
+  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
+  // key to the wrong agent, so that row offers no shortcut there.
+  const scopedProfile = settingsScopeProfile(scope)
+  const keysEditable = !scopedProfile || scopedProfile === activeGatewayProfileKey()
+
+  return (
+    <div className="grid gap-2 pt-2" data-testid="live-voice-access">
+      <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
+      {engines.map(mode => (
+        <EngineAccessRow
+          authFor={authFor}
+          held={status.engines[mode]?.credentials ?? { apiKey: false, subscription: false }}
+          key={mode}
+          keysEditable={keysEditable}
+          mode={mode}
+          onAuthChange={onAuthChange}
+          scope={scope}
+        />
+      ))}
+    </div>
+  )
+}
+
+interface EngineAccessRowProps {
+  authFor: (key: string) => unknown
+  held: { apiKey: boolean; subscription: boolean }
+  keysEditable: boolean
+  mode: LiveEngineMode
+  onAuthChange: (key: string, value: LiveAuthMode) => void
+  scope?: ProfileScope
+}
+
+function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, scope }: EngineAccessRowProps) {
+  const { t } = useI18n()
+  const c = t.composer
+  const signIn = LIVE_ENGINE_SIGN_IN[mode]
+  const vendor = KEY_NAME[mode]
+  const raw = signIn ? authFor(signIn.authKey) : 'api_key'
+  const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+  const next = nextLiveCredential(auth, held)
+  const authLabels: Record<LiveAuthMode, string> = {
+    api_key: c.voiceAccessApiKeyOnly(vendor),
+    auto: c.voiceAccessAuto,
+    subscription: c.voiceAccessSubscriptionOnly
+  }
+
+  return (
+    <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>
+        {signIn ? (
+          <Select onValueChange={value => onAuthChange(signIn.authKey, value as LiveAuthMode)} value={auth}>
+            <SelectTrigger
+              aria-label={c.voiceAccessUse(engineShortName(c, mode))}
+              className="w-auto min-w-0 max-w-[65%]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LIVE_AUTH_MODES.map(value => (
+                <SelectItem key={value} value={value}>
+                  {authLabels[value]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground">
+          {signIn
+            ? held.subscription
+              ? c.voiceAccessSignedIn(signIn.account)
+              : c.voiceAccessNotSignedIn(signIn.account)
+            : c.voiceAccessNoSubscription}
+        </span>
+        {signIn && !held.subscription ? (
+          <Button onClick={() => signInForLiveEngine(signIn.provider, scope)} size="sm" variant="outline">
+            {c.voiceEngineSignIn(signIn.account)}
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground">
+          {held.apiKey ? c.voiceAccessKeyAdded(vendor) : c.voiceAccessKeyMissing(vendor)}
+        </span>
+        {held.apiKey || !keysEditable ? null : (
+          <Button onClick={() => requestRoute(engineKeyRoute(mode))} size="sm" variant="outline">
+            {c.voiceAccessAddKey}
+          </Button>
+        )}
+      </div>
+      <span className="text-xs">
+        {next === 'subscription'
+          ? c.voiceAccessNextSubscription(signIn?.plan ?? vendor, held.apiKey && auth === 'auto')
+          : next === 'api_key'
+            ? c.voiceAccessNextApiKey(vendor)
+            : held.apiKey || held.subscription
+              ? c.voiceAccessNextPinned
+              : c.voiceAccessNextNone}
+      </span>
+    </div>
+  )
+}

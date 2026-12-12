@@ -21,6 +21,7 @@ from hermes_cli.bundle_migration.inspect import inspect_source_install
 from hermes_cli.bundle_migration.launchers import is_valid_source_checkout
 from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
+from hermes_cli.bundle_migration.profile_wrappers import bundled_hermes_command, repoint_source_profile_wrappers
 from hermes_cli.bundle_migration.service_handoff import (
     _collect_handoff_failures,
     _preflight_service_removability,
@@ -538,6 +539,7 @@ def migrate_from_source(
     stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None = None,
     remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None = None,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None = None,
+    bundled_cli_fn: Callable[[], Path | None] | None = None,
 ) -> MigrationResult:
     """Execute a scoped, bundle-safe migration off a source install (keeping all user data)."""
     from hermes_constants import get_default_hermes_root
@@ -565,6 +567,7 @@ def migrate_from_source(
                 stop_pids_fn=stop_pids_fn,
                 remove_service_fn=remove_service_fn,
                 reregister_service_fn=reregister_service_fn,
+                bundled_cli_fn=bundled_cli_fn,
             )
     except TimeoutError:
         return MigrationResult(
@@ -593,6 +596,7 @@ def _migrate_from_source_locked(
     stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None,
     remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
+    bundled_cli_fn: Callable[[], Path | None] | None = None,
 ) -> MigrationResult:
     plat = platform or sys.platform
     inspection = inspect_source_install(
@@ -740,8 +744,17 @@ def _migrate_from_source_locked(
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
     removed_shims = _remove_source_shims(all_shims, platform=plat, warnings=warnings)
     cleaned_path_entries: list[str] = []
+    repointed_wrappers: list[str] = []
     if plat != "win32":
         cleaned_path_entries.extend(_strip_source_only_shell_path_lines(target_root, home, warnings))
+        # Generated profile aliases froze the source launcher path; follow the stable CLI instead.
+        repointed_wrappers = repoint_source_profile_wrappers(
+            source_root=target_root,
+            hermes_home=home,
+            removed_shims=removed_shims,
+            bundled_cli=bundled_cli_fn() if bundled_cli_fn is not None else bundled_hermes_command(),
+            warnings=warnings,
+        )
 
     # 4. Remove source-built GUI leftovers (never Electron userData or running bundled app).
     removed_gui = _remove_gui_leftovers(
@@ -785,6 +798,7 @@ def _migrate_from_source_locked(
         removed_services=tuple(removed_services),
         reregistered_services=tuple(reregistered),
         removed_shims=tuple(removed_shims),
+        repointed_profile_wrappers=tuple(repointed_wrappers),
         removed_gui_leftovers=tuple(removed_gui),
         removed_runtime_trees=tuple(removed_runtimes),
         pruned_config_keys=tuple(pruned_keys),

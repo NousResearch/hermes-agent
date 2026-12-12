@@ -1,4 +1,6 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { BUNDLED_LOCALES } from '@/i18n/catalog'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
@@ -55,7 +57,7 @@ const copy = {
     sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
     sttViewPlans: 'View plans',
     voiceModeDescription:
-      'Chained turns your speech into text for the agent, then reads the reply aloud. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to the agent. GPT-Live needs an OpenAI API key and bills $0.05 per minute for the voice layer.',
+      'Chained turns your speech into text for the agent, then reads the reply aloud. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to the agent. GPT-Live runs on your ChatGPT sign-in or on an OpenAI API key, which bills $0.05 per minute for the voice layer.',
     descriptions: {
       general: 'Name, color, and where this agent runs.',
       instructions: 'The system prompt and persona for this agent. Every new chat starts from it.',
@@ -662,11 +664,19 @@ const general = {
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 
-export const agentSettingsEditorCopy = (locale: string) => {
-  const bundled = isBundledLocale(locale) ? locale : 'en'
+const editorCopy = (locale: BundledLocale) => ({
+  ...copy[locale],
+  duplicate: duplicate[locale],
+  generalPage: general[locale]
+})
 
-  return { ...copy[bundled], duplicate: duplicate[bundled], generalPage: general[bundled] }
-}
+export const agentSettingsEditorCopy = redesignCopy(
+  'agentSettingsEditor',
+  Object.fromEntries(BUNDLED_LOCALES.map(locale => [locale, editorCopy(locale)])) as Record<
+    BundledLocale,
+    ReturnType<typeof editorCopy>
+  >
+)
 
 export function useAgentSettingsEditorCopy() {
   const { locale } = useI18n()

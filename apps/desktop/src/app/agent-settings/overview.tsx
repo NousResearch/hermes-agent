@@ -416,9 +416,12 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
         {advanced && (
           <Section title={copy.advanced}>
+            {/* The Workspace page edits terminal.cwd (Working directory), so the row reads that
+                value, not the profile's home folder. */}
             {row(copy.workspace, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'workspace' })),
-              value: profile?.path
+              onRetry: retryConfig,
+              value: value(workspaceCwdLabel(configValue('terminal.cwd'), t.settings.config.notSet))
             })}
             {row(copy.runtimeLimits, {
               onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'limits' }))
@@ -783,4 +786,11 @@ function useMachineSwitchProfiles(owner: AgentRouteOwner): Pick<ProfileInfo, 'bo
   }
 
   return remote.length ? remote : [{ name: owner.profile }]
+}
+
+/** The Workspace row's folder. The config read includes defaults, and terminal.cwd defaults to
+ *  "." (the launch folder), so "." and empty both mean the agent never chose one; the row then
+ *  reads like the Working directory field's empty state ("Not set"), never a bare ".". */
+function workspaceCwdLabel(cwd: string, notSet: string): string {
+  return cwd && cwd !== '.' ? cwd : notSet
 }

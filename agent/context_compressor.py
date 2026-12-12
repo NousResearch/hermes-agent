@@ -2066,6 +2066,7 @@ class ContextCompressor(
     def on_session_reset(self) -> None:
         """Reset all per-session state for /new or /reset (also resets micro-compaction)."""
         super().on_session_reset()
+        self._forget_prepared_summary()
         self._reset_session_compaction_state()
         self._reset_micro_compact_cursor_state()
         self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
@@ -2175,6 +2176,7 @@ class ContextCompressor(
         ``_last_aux_model_failure_*`` can surface stale error warnings; ``_last_summary_dropped_count`` /
         ``_last_summary_fallback_used`` can produce misleading user warnings.
         """
+        self._save_prepared_summary()
         self._reset_session_compaction_state()
 
     def _reset_real_usage_pairing(self) -> None:
@@ -2184,8 +2186,6 @@ class ContextCompressor(
 
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
-        if self.prepared_compaction is not None:
-            self.prepared_compaction.discard("session boundary")
         # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
         self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
@@ -2230,8 +2230,8 @@ class ContextCompressor(
     def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None:
         """Bind the current session row so durable cooldowns can round-trip. ``persistence`` is the storage
         interface handle beside ``session_db``; binding the same store again without one keeps its handle."""
-        if self.prepared_compaction is not None and (session_id or "") != self._session_id:
-            self.prepared_compaction.discard("session rebind")
+        if (session_id or "") != self._session_id:
+            self._save_prepared_summary()
         if persistence is None and session_db is not None and session_db is getattr(self, "_session_db", None):
             persistence = getattr(self, "_persistence", None)
         self._session_db, self._persistence = session_db, persistence

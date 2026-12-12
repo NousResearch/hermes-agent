@@ -103,6 +103,8 @@ class SourceInstallInspection:
     warnings: tuple[str, ...] = ()
     running_gateway_start_times: tuple[tuple[int, float | None], ...] = ()
     running_gateway_allowed_roots: tuple[tuple[int, tuple[str, ...]], ...] = ()
+    # Subset of dangling_shims the stale-launcher repair is authorized to remove; empty means none.
+    repairable_shims: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +119,7 @@ class SourceInstallInspection:
             "services": [svc.to_dict() for svc in self.services],
             "cli_shims": list(self.cli_shims),
             "dangling_shims": list(self.dangling_shims),
+            "repairable_shims": list(self.repairable_shims),
             "gui_leftovers": list(self.gui_leftovers),
             "stale_install_keys": list(self.stale_install_keys),
             "can_delete_checkout": self.can_delete_checkout,
@@ -147,6 +150,7 @@ class MigrationResult:
     removed_services: tuple[str, ...] = ()
     reregistered_services: tuple[str, ...] = ()
     removed_shims: tuple[str, ...] = ()
+    repointed_profile_wrappers: tuple[str, ...] = ()
     removed_gui_leftovers: tuple[str, ...] = ()
     removed_runtime_trees: tuple[str, ...] = ()
     pruned_config_keys: tuple[str, ...] = ()
@@ -165,6 +169,7 @@ class MigrationResult:
             "removed_services": list(self.removed_services),
             "reregistered_services": list(self.reregistered_services),
             "removed_shims": list(self.removed_shims),
+            "repointed_profile_wrappers": list(self.repointed_profile_wrappers),
             "removed_gui_leftovers": list(self.removed_gui_leftovers),
             "removed_runtime_trees": list(self.removed_runtime_trees),
             "pruned_config_keys": list(self.pruned_config_keys),

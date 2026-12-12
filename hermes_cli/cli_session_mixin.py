@@ -566,6 +566,9 @@ class CLISessionMixin:
         old_session_id = self.session_id
         _boundary_snapshot = None
         if self.agent:
+            # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
+            from agent.prepared_compaction import forget_for_agent
+            forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
                 # rotation) so /new never blocks on the LLM-bound call.

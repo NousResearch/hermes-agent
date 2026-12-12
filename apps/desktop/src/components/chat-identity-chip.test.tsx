@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -222,6 +222,34 @@ describe('ChatIdentityChip', () => {
       expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
       expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
         'band'
+      )
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
+  })
+
+  it('docks into a Simple-mode band that mounts after the chip, and leaves it when the band goes (#168433)', async () => {
+    previewInterfaceMode('simple')
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+
+    try {
+      renderChip()
+      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+        'floating'
+      )
+
+      // The band comes back with the chat after a full page (Library, Market) stood it down.
+      window.document.body.append(host)
+      expect(await within(host).findByTestId('chat-agent-chip')).toBeTruthy()
+
+      host.remove()
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+          'floating'
+        )
       )
     } finally {
       previewInterfaceMode(null)

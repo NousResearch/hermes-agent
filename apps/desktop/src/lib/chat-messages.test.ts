@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import { toolResultRecord } from '@/lib/tool-result-metadata'
-import { isVoiceAsideNote, voiceAsideNote } from '@/lib/voice-progress'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ChatMessage, ChatMessagePart } from './chat-messages'
@@ -1530,7 +1529,13 @@ describe('collectUnspokenTurnSpeech', () => {
       assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
     ]
 
-    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({ id: 'a2', pending: false, text: 'The top story is about Rust.' })
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      bubbles: [{ correction: 0, id: 'a2', text: 'The top story is about Rust.' }],
+      corrections: 0,
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
   })
 
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
@@ -1548,24 +1553,56 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.pending).toBe(false)
   })
 
-  it('a voice aside the finishing turn ran as its own follow-up turn does not hide the answer before it', () => {
-    // Rig e-bike run (state.db 825-827): "How far along are you?" reached the turn as it was
-    // finishing; the gateway ran the note as a follow-up turn with its own user row.
-    const messages = [
-      user('u1', 'Research the five best reviewed commuter e-bikes under two thousand dollars and pick one.'),
-      assistant('a1', 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'),
-      user('u2', voiceAsideNote('How far along are you?')),
-      assistant('a2', 'The research is complete: I picked the Aventon Level 4 REC.')
+  // display_metadata.voice_aside is not in the typed TimelineDisplayMetadata union: hydration reads it
+  // off the raw object, as from a stored row.
+  const voiceAsideRow = (content: string): SessionMessage => ({
+    content,
+    display_metadata: { voice_aside: true } as unknown as SessionMessage['display_metadata'],
+    role: 'user'
+  })
+  const flagged = (message: ChatMessage) => message.voiceAside === true
+
+  it('a correction that reached the finished turn as its own follow-up is answered once, without the abandoned answer', () => {
+    // Rig chained steer takes: "Actually, swap Paris for Rome." reached the turn 0.1 s after it wrote
+    // the Paris answer; the gateway ran it as a follow-up turn and the voice read Paris, then Rome.
+    const turn: SessionMessage[] = [
+      { content: 'Check the weekend weather for Lisbon, Madrid and Paris: which is warmest?', role: 'user' },
+      { content: 'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.', role: 'assistant' },
+      voiceAsideRow('Actually, swap Paris for Rome.')
+    ]
+    const rome = 'Rome replaces Paris. Lisbon is still warmest at 15 degrees; Rome reaches 14, Madrid 12.'
+
+    // The follow-up is running and has said nothing yet: the abandoned answer is not read meanwhile.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged, { turnRunning: true })).toBeNull()
+    const answered = toChatMessages([...turn, { content: rome, role: 'assistant' }])
+
+    expect(collectUnspokenTurnSpeech(answered, null, flagged)?.text).toBe(rome)
+    // A follow-up that ends with nothing to say leaves the earlier answer to be heard.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged)?.text).toBe(
+      'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.'
+    )
+  })
+
+  it('asides a finishing voice turn ran as one follow-up turn hear the finished answer once, from that reply', () => {
+    // Rig e-bike run (state.db 825-827): two asides reached the turn as it was finishing; the gateway
+    // ran them joined (one per line) as one follow-up turn, its row flagged display_metadata.voice_aside.
+    // That turn is told the answer was never heard and gives it again, so it is spoken once, not twice.
+    const pick = 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'
+    const stored: SessionMessage[] = [
+      { content: 'Research commuter e-bikes under two thousand dollars and pick one.', role: 'user' },
+      { content: pick, role: 'assistant' },
+      voiceAsideRow('How far along are you?\nAnd does it fold?'),
+      { content: `It’s done. ${pick} It does not fold.`, role: 'assistant' }
     ]
 
-    const speech = collectUnspokenTurnSpeech(messages, null, message => isVoiceAsideNote(chatMessageText(message)))
-
-    expect(speech?.text).toBe(
-      'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.\n\n' +
-        'The research is complete: I picked the Aventon Level 4 REC.'
+    expect(collectUnspokenTurnSpeech(toChatMessages(stored), null, flagged)?.text).toBe(
+      `It’s done. ${pick} It does not fold.`
     )
-    // A real new prompt still bounds the turn.
-    expect(collectUnspokenTurnSpeech(messages.slice(0, 2).concat(user('u3', 'And one under $1,000?')), null)).toBeNull()
+    // An unflagged row with the same words is a new prompt and still bounds the turn.
+    const typed = toChatMessages(stored.map(({ display_metadata: _, ...row }) => row))
+
+    expect(collectUnspokenTurnSpeech(typed, null, flagged)?.text).toBe(`It’s done. ${pick} It does not fold.`)
+    expect(collectUnspokenTurnSpeech(typed.slice(0, 2).concat(typed[2]), null, flagged)).toBeNull()
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {

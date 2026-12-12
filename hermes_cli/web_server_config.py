@@ -19,7 +19,9 @@ from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
 from speech.voice.live_engines import VOICE_CHAT_MODES
+from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
@@ -144,6 +146,9 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "description": "The live voice greets you when a call connects",
     },
+    "voice.gpt_live.auth": _select(
+        "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
+        *AUTH_MODES),
     "voice.gpt_live.model": {
         "type": "string",
         "description": "OpenAI GPT-Live voice model",
@@ -156,6 +161,9 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "type": "string",
         "description": "Extra persona instructions appended for GPT-Live",
     },
+    "voice.grok_live.auth": _select(
+        "Grok Voice runs on: auto (SuperGrok / X Premium+ sign-in first, then the xAI API key), subscription, "
+        "or api_key", *AUTH_MODES),
     "voice.grok_live.model": {
         "type": "string",
         "description": "xAI Grok Voice realtime model",
@@ -183,6 +191,15 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "voice.gemini_live.google_search": {
         "type": "boolean",
         "description": "Allow Gemini Live built-in Google Search grounding",
+    },
+    "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
+    "voice.elevenlabs_live.voice": {
+        "type": "string",
+        "description": "ElevenLabs Realtime voice name",
+    },
+    "voice.elevenlabs_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for ElevenLabs Realtime",
     },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",

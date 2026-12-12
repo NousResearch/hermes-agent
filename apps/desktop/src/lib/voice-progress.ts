@@ -70,25 +70,6 @@ function activityDetail(args: Record<string, unknown> | undefined): string {
   return ''
 }
 
-const VOICE_ASIDE_OPENING = '[The user just said this out loud while you work on the task: "'
-
-/** What the running turn is told when the user speaks to chained Voice Chat mid-task: answer
- *  briefly, keep working. */
-export function voiceAsideNote(transcript: string): string {
-  return (
-    `${VOICE_ASIDE_OPENING}${transcript.replace(/\s+/g, ' ').trim()}". ` +
-    'It will be heard, not read: answer it in one short spoken sentence at the start of your next ' +
-    'reply text (a status question gets your progress so far), then continue the task. Do not restart it.]'
-  )
-}
-
-/** A user row that is an aside note: one the turn could not take any more (it was already
- *  finishing), so the gateway ran it as its own follow-up turn. It continues the voice turn that
- *  was running; it does not start a new one. */
-export function isVoiceAsideNote(text: string): boolean {
-  return text.trimStart().startsWith(VOICE_ASIDE_OPENING)
-}
-
 const COMMENTARY_MAX_CHARS = 200
 
 // Steps are counted as "taken", never "finished": a voice read "finished 9 steps" as a part of the

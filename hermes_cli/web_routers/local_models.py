@@ -34,13 +34,13 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import _config_profile_scope
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, supervisor,
+    load_progress, presets, sideload, supervisor,
 )
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
 
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
-from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, split_parts
+from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem, split_parts
 
 logger = logging.getLogger(__name__)
 
@@ -811,6 +811,8 @@ async def local_models_delete(model_id: str):
     files = _variant_files_on_disk(model_id)
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
+    # Companions Hermes fetched for a sideloaded model go with it; ones the user keeps elsewhere stay.
+    files += sideload.forget(model_id)
     for path in files:
         path.unlink(missing_ok=True)
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.
@@ -1044,9 +1046,34 @@ async def local_models_download_browsed(body: BrowsedDownloadBody):
 
     def _fetch():
         _run_download_plan(job, plan, model_id)
+        _fetch_browsed_companions(job, body.repo, paths[0], model_id)
 
     _spawn_job(job, "lm-download-browsed", _fetch, download_label=model_id, resumable=True)
     return {"job_id": job["job_id"], "model_id": model_id}
+
+
+def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, model_id: str) -> None:
+    """The repo's vision projector and MTP head for a browsed model, fetched into assets/ and
+    declared for it (sideload.py). Optional: the model is already usable text-only, so a listing or
+    download failure is logged, never fails the job."""
+    try:
+        listing = [str(f.get("path", "")) for f in hf_browse.list_repo_tree(repo)]
+    except (OSError, ValueError) as exc:  # network and JSON failures
+        logger.warning("companion listing for %s skipped: %s", repo, exc)
+        return
+    picked = sideload.pick_repo_companions(listing, model_path)
+    if not picked:
+        return
+    rows = {kind: (_hf_url(repo, urllib.parse.quote(path)),
+                   bootstrap.assets_dir() / f"{model_id}.{path.rsplit('/', 1)[-1]}", 0)
+            for kind, path in picked.items()}
+    with _JOBS_LOCK:
+        job.update(done_bytes=0, total_bytes=None, ranges={})
+    _step(job, "downloading", "Downloading the vision projector and MTP head")
+    _download_optional(job, list(rows.values()))
+    for kind, (_, dest, _) in rows.items():
+        if dest.is_file():
+            sideload.declare(model_id, kind, dest.name)
 
 
 @router.post("/api/local-models/sideload")
@@ -1067,5 +1094,8 @@ async def local_models_sideload(body: SideloadBody):
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:
             await run_in_threadpool(shutil.copyfile, src, dest)
+    # A projector or MTP head beside the original is declared by absolute path, so it stays
+    # attached however the model was linked in.
+    companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))
     _refresh_runtime("post-sideload runtime refresh skipped")
-    return {"ok": True, "model_id": dest.stem}
+    return {"ok": True, "model_id": dest.stem, "companions": sorted(companions)}

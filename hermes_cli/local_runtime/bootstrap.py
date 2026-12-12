@@ -72,8 +72,12 @@ def staged_in(models_dir: Path, *, require_complete: bool = True) -> list[Path]:
     """Servable GGUFs in a directory: single files, plus split GGUFs once by their first part.
     With ``require_complete`` a split counts only when EVERY part is on disk — a mid-download split
     is not servable and must not surface anywhere as a model. Dangling symlinks and directories
-    are not model files; valid symlinks to files remain supported."""
-    files = sorted(p for p in models_dir.glob("*.gguf") if p.is_file())
+    are not model files; valid symlinks to files remain supported. Companions (a vision projector
+    or MTP head placed beside the models) are not models either."""
+    from hermes_cli.local_runtime.sideload import is_companion_file
+
+    found = sorted(p for p in models_dir.glob("*.gguf") if p.is_file())
+    files = [p for p in found if not is_companion_file(p.name, found)]
     names = {p.name for p in files}
     out = []
     for p in files:

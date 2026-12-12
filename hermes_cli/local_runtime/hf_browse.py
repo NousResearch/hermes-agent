@@ -88,11 +88,16 @@ def _quant_label(filename: str) -> str:
     return m.group(0).upper() if m else filename
 
 
+def list_repo_tree(repo: str) -> list[dict]:
+    """Every file in a repo's main branch, as the HF tree API lists it."""
+    files = _get_json(f"{_HF}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true")
+    return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+
+
 def repo_files(repo: str) -> list[HFFileGroup]:
     """The servable GGUFs in a repo, grouped: split parts collapse into one entry (first part is
     what llama.cpp loads); mmproj/draft/MTP-head companions are excluded. Largest quant first."""
-    url = f"{_HF}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true"
-    files = _get_json(url)
+    files = list_repo_tree(repo)
 
     singles: list[tuple[str, int]] = []
     splits: dict[str, list[tuple[int, str, int]]] = {}

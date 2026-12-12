@@ -839,6 +839,7 @@ hermes kanban runs t_abcd
 | `assigned` | `{assignee}` | 受让人更改（包括取消分配）。 |
 | `edited` | `{fields}` | 标题或正文更新。 |
 | `reprioritized` | `{priority}` | 优先级更改。 |
+| `completion_contract_changed` | `{from, to}` | PR 验收契约被替换（`kanban edit --completion-contract`）。从未设置契约的卡片按 `local-only` 处理。 |
 | `status` | `{status}` | 仪表盘拖放直接写入状态（例如 `todo → ready`）。从 `running` 拖走时携带被回收运行的 `run_id`；否则 `run_id` 为 NULL。 |
 
 **Worker 遥测**（关于执行过程，而非逻辑任务）：

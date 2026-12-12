@@ -310,6 +310,10 @@ _SPECS = [
         _arg("--body", help="Replace the task body"),
         _arg("--priority", type=int, help="Replace the task priority"),
         _arg("--result", help="Backfilled task result text for a done task"),
+        _arg("--completion-contract",
+             help="Replace the PR-acceptance contract (local-only, OWNER/REPO, or an "
+                  "exact GitHub PR URL). Recorded as a completion_contract_changed event; "
+                  "refused while a worker holds a live claim."),
         *_STEP_HANDOFF,
     ], help="Edit task fields or recovery fields on an already-completed task"),
     _cmd("block", [

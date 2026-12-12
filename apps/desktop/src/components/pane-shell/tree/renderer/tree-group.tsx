@@ -696,7 +696,7 @@ export function TreeGroup({
   const tabsRef = useRef<HTMLDivElement>(null)
   // Portal parks the classic titlebar clusters and ignores measuredBelowControls; skip the
   // ResizeObserver and --panel-titlebar-* writes so sash drags never invalidate the pane subtree.
-  const measuredBelowControls = usePanelTitlebar(ref, topEdge && !portal, Boolean(node.minimized))
+  const measuredBelowControls = usePanelTitlebar(ref, topEdge && !portal, Boolean(node.minimized), node.panes.length)
   // The chip under the last right-click — the pane the zone menu's Split
   // actions carry into the new zone (header background = the active pane).
   // Read through the ref: Radix asks the open veto inside the same

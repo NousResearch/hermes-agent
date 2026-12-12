@@ -1,0 +1,19 @@
+name: crossly
+title: Crossly
+repo: https://github.com/crossly-dev/crossly-skills
+sha: c6cae83f37655203ee665782f7aae04d0f81ad40
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Crossly (crossly.net, multi-marketplace crosslisting for resellers) through Crossly's official seller MCP server: crosspost listings to eBay, Poshmark, Mercari, Depop, Etsy, Grailed, Vinted, Whatnot, Shopify and more, reprice and delist, manage inventory, orders and tracking, sales and profit, buyer messages and offers. Bundles three skills: setup, crosspost and orders-sales. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: runs `npx -y @crossly/mcp@0.3.0` as a local stdio process (needs Node.js 20+; the first run downloads that pinned version and its caret-ranged npm dependencies, which the catalog pin does not cover). The server calls the Crossly API at https://crossly.net/api with the user's personal access token from CROSSLY_PAT, declared as a config_schema secret, and Crossly acts on the marketplace accounts the user connected there. It exposes about 2,900 tools, and write tools act on real accounts: they create, crosspost, edit and delist listings across marketplaces, submit tracking, buy shipping labels from the Crossly shipping wallet, issue refunds and reply to buyers, within the token's scopes. A few Crossly Worlds developer tools read or write a local folder the call names. @crossly/mcp 0.3.0 annotates no tool read-only and the package marks the server untrusted, so Hermes asks before every Crossly tool call, reads included, and refuses them in unattended runs. Tool results, buyer names and addresses included, reach the model provider. No telemetry."
+maintainer: Crossly
+tier: community
+category: tools
+docs_url: https://crossly.net/docs/mcp-agent
+requires_hermes: ">=0.23.5"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [CROSSLY_PAT]

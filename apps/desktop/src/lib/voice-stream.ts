@@ -1,3 +1,4 @@
+import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { ResolvedOwner } from '@/hermes'
 import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 
@@ -25,10 +26,14 @@ export interface DictationStreamSession {
 
 const OPEN_TIMEOUT_MS = 5_000
 
+/** `conversation` asks the host to gate the wire by voice.streaming_stt instead of stt.streaming. */
+export type LiveSttPurpose = 'conversation' | 'dictation'
+
 export async function openDictationStream(
   owner: ResolvedOwner,
   sampleRate: number,
-  onPartial?: (text: string) => void
+  onPartial?: (text: string) => void,
+  purpose: LiveSttPurpose = 'dictation'
 ): Promise<DictationStreamSession | null> {
   let url: URL
 
@@ -43,7 +48,11 @@ export async function openDictationStream(
     url.searchParams.set('profile', owner.profile)
   }
 
-  const ws = new WebSocket(url.toString())
+  if (purpose === 'conversation') {
+    url.searchParams.set('purpose', purpose)
+  }
+
+  const ws = openGatewaySocket(url.toString())
   ws.binaryType = 'arraybuffer'
 
   let settled = false
@@ -68,8 +77,11 @@ export async function openDictationStream(
   }
 
   ws.onmessage = event => {
-    let message: { message?: string; text?: string; transcript?: string; type?: string }
+    if (settled) {
+      return
+    }
 
+    let message: { message?: string; text?: string; transcript?: string; type?: string }
     try {
       message = JSON.parse(String(event.data)) as typeof message
     } catch {

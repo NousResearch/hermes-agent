@@ -67,12 +67,14 @@ export const enOnboarding: Translations['onboarding'] = {
   signInWith: provider => `Sign in with ${provider}`,
   openedBrowser: provider => `We opened ${provider} in your browser.`,
   authorizeThere: 'Authorize Hermes there.',
-  copyAuthCode: 'Copy the authorization code and paste it below.',
-  pasteAuthCode: 'Paste authorization code',
+  copyAuthCode: "If the browser doesn't return here automatically, copy the authorization code or the full callback URL from the browser's address bar and paste it below.",
+  pasteAuthCode: 'Paste authorization code or callback URL',
   reopenAuthPage: 'Re-open authorization page',
   waitingAuthorize: 'Waiting for you to authorize...',
   externalPending: provider =>
     `${provider} signs in through its own CLI. Run this command in a terminal, then come back and pick "I've signed in":`,
+  qwenOAuthDiscontinued:
+    'Qwen OAuth sign-in was discontinued. Run this command in a terminal, pick an API-key Qwen provider, then come back and pick "I\'ve signed in":',
   signedIn: "I've signed in",
   deviceCodeOpened: provider => `We opened ${provider} in your browser. Enter this code there:`,
   reopenVerification: 'Re-open verification page',

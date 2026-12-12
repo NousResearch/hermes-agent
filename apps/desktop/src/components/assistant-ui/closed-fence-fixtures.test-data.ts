@@ -4,6 +4,7 @@ const sentences = ['The quarterly report shows steady growth across all sectors.
   'Customer retention rates improved for the third consecutive month.', ''].join('\n')
 
 export const closedFences = [
+  { info: 'python', body: 'Решено:\n- первый пункт\n- второй пункт\n' },
   ...['', 'text', 'txt', 'text title=sample.txt', 'gdscript'].map(info => ({ info, body: sentences })),
   { info: 'yaml', body: 'providers:\n  - name: deepseek\n  - name: openai\n' },
   { info: 'widgettag', body: '- Note: **important** step here\n- Follow the downgrade guide\n' },

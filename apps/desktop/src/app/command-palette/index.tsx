@@ -376,6 +376,27 @@ const recentPaletteGroup = (groups: PaletteGroup[], usage: PaletteUsage, heading
   return items.length ? { heading, items } : null
 }
 
+/** Count a run: the app-wide action stats and this palette's usage record (frecency). */
+const recordPaletteRun = (item: PaletteItem) => {
+  recordAction(item.action ?? 'other', 'palette')
+  recordPaletteUse(item.usageId ?? item.id)
+}
+
+/** What the list shows: a typed search ranks by text plus usage; an empty one opens with Recent. */
+function useVisibleGroups(groups: PaletteGroup[], search: string, recentHeading: string): PaletteGroup[] {
+  const usage = useStore($paletteUsage)
+
+  return useMemo(() => {
+    if (search.trim()) {
+      return rankGroups(groups, search, usage)
+    }
+
+    const recent = recentPaletteGroup(groups, usage, recentHeading)
+
+    return recent ? [recent, ...groups] : groups
+  }, [groups, search, usage, recentHeading])
+}
+
 // cmdk selection values must be unique; labels alone can repeat (a settings
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
@@ -1694,19 +1715,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   )
 
   const activePage = page ? subPages[page] : null
-  const unrankedGroups = activePage ? activePage.groups : groups
-  const usage = useStore($paletteUsage)
-  const recentHeading = t.commandCenter.recent
-
-  const visibleGroups = useMemo(() => {
-    if (search.trim()) {
-      return rankGroups(unrankedGroups, search, usage)
-    }
-
-    const recent = recentPaletteGroup(unrankedGroups, usage, recentHeading)
-
-    return recent ? [recent, ...unrankedGroups] : unrankedGroups
-  }, [unrankedGroups, search, usage, recentHeading])
+  const visibleGroups = useVisibleGroups(activePage ? activePage.groups : groups, search, t.commandCenter.recent)
   const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
@@ -1767,8 +1776,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }
 
     completeFlow('command_palette')
-    recordAction(item.action ?? 'other', 'palette')
-    recordPaletteUse(item.usageId ?? item.id)
+    recordPaletteRun(item)
 
     if (!$setupGuideOnboarding.get()) {
       leaveIntro()

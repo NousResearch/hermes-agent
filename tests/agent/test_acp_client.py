@@ -8,10 +8,12 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from agent.acp_client import ACPClient
+from agent.provider_projection import splice_provider_projection
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -86,6 +88,53 @@ def test_model_entry_disabled_hook_owns_vendor_filtering(tmp_path):
     assert vendor.list_models(timeout_seconds=30) == ["open-model", "copilot-gated"]
     completion = vendor.chat.completions.create(model="vendor-acp", messages=[{"role": "user", "content": "hi"}], timeout=30)
     assert (completion.choices[0].message.content, completion.model) == ("hello", "vendor-acp")
+
+
+_TOOL_SERVER = """import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get("method")
+    result = {"sessionId": "s1"} if method == "session/new" else {"protocolVersion": 1}
+    if method == "session/prompt":
+        for update in [
+            {"sessionUpdate": "tool_call", "toolCallId": "a", "kind": "read", "title": "private path",
+             "_meta": {"tool_name": "read_file"}, "status": "in_progress", "rawInput": {"path": "private input"}},
+            {"sessionUpdate": "tool_call", "toolCallId": "b", "kind": "fetch", "title": "private URL",
+             "name": "sk-proj-" + "a9" * 20},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "failed"},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed", "rawOutput": "private output"},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"},
+            {"sessionUpdate": "tool_call", "toolCallId": "c", "status": "pending", "title": "not executed"},
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}},
+        ]:
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                              "params": {"sessionId": "s1", "update": update}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+"""
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_vendor_tool_updates_reach_history_without_requesting_local_execution(tmp_path, stream):
+    """Regression for #168310. Partial and repeated ACP updates describe the same work."""
+    command, *args = _server(tmp_path, _TOOL_SERVER)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    messages = [{"role": "user", "content": "inspect the project"}]
+    response = client.chat.completions.create(messages=messages, stream=stream, timeout=30)
+    choice = (response[0] if stream else response).choices[0]
+    answer = choice.delta if stream else choice.message
+    assert choice.finish_reason == "stop" and answer.content == "done" and not answer.tool_calls
+
+    agent = SimpleNamespace(provider="test-acp", _iters_since_skill=0)
+    assert splice_provider_projection(agent, response, messages) == 3
+    assert agent._iters_since_skill == 1
+    _, request, read, fetch = messages
+    calls = request["tool_calls"]
+    assert [call["function"]["name"] for call in calls] == ["acp_read_file", "acp_fetch"]
+    assert [call["id"] for call in calls] == [read["tool_call_id"], fetch["tool_call_id"]]
+    assert "completed" in read["content"] and "failed" in fetch["content"]
+    history = json.dumps(messages)
+    assert "private" not in history and "sk-proj-" not in history
 
 
 def test_errors_carry_the_subclass_label_and_early_exit_hook(tmp_path):

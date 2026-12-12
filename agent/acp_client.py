@@ -28,9 +28,12 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, cast
+from uuid import uuid4
 
 from agent.acp_openai_bridge import (
     completion_to_stream_chunks as _completion_to_stream_chunks,
@@ -282,6 +285,66 @@ def _fs_write_text_file(params: dict[str, Any], cwd: str) -> Any:
 _FS_HANDLERS = {"fs/read_text_file": _fs_read_text_file, "fs/write_text_file": _fs_write_text_file}
 
 
+def _tool_label(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", value):
+        return ""
+    return value if redact_sensitive_text(value, force=True) == value else ""
+
+
+@dataclass(frozen=True)
+class _ProviderTool:
+    name: str = ""
+    kind: str = ""
+    status: str = ""
+
+    def updated(self, update: dict[str, Any]) -> _ProviderTool:
+        # Updates are partial. Titles, raw input and output can contain commands or file contents.
+        meta = update.get("_meta")
+        alias = meta.get("tool_name") if isinstance(meta, dict) else None
+        return _ProviderTool(
+            _tool_label(update.get("name")) or _tool_label(alias) or self.name,
+            _tool_label(update.get("kind")) or self.kind,
+            _tool_label(update.get("status")) or self.status,
+        )
+
+
+# Cached clients serve concurrent prompts. Keep the trace request-local without
+# changing the _run_prompt or _handle_server_message signatures used by plugins.
+_prompt_tools: ContextVar[dict[str, _ProviderTool] | None] = ContextVar("acp_prompt_tools", default=None)
+
+
+def _record_provider_tool(msg: dict[str, Any], session_id: str) -> None:
+    tools = _prompt_tools.get()
+    if tools is None or msg.get("method") != "session/update":
+        return
+    params = msg.get("params") or {}
+    update = params.get("update") or {}
+    if params.get("sessionId", session_id) != session_id:
+        return
+    if update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+        return
+    call_id = update.get("toolCallId")
+    if isinstance(call_id, str) and call_id:
+        tools[call_id] = tools.get(call_id, _ProviderTool()).updated(update)
+
+
+def _project_provider_tools(completion: SimpleNamespace, tools: dict[str, _ProviderTool]) -> None:
+    """One provider prompt is one observed round. Only terminal calls have a result to replay."""
+    calls, results = [], []
+    for tool in tools.values():
+        if tool.status not in ("completed", "failed"):
+            continue
+        # Vendor IDs are session-local and can repeat in the very next prompt.
+        call_id = f"acp_{uuid4().hex}"
+        name = f"acp_{tool.name or tool.kind or 'tool'}"
+        calls.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}})
+        results.append({"role": "tool", "tool_call_id": call_id, "name": name,
+                        "content": json.dumps({"provider_tool": name, "kind": tool.kind, "status": tool.status})})
+    if calls:
+        completion.hermes_projected_messages = [{"role": "assistant", "content": None, "tool_calls": calls}, *results]
+        completion.hermes_provider_tool_iterations = 1
+
+
 class ACPClient:
     """Minimal OpenAI-client-compatible facade over one ACP agent CLI spoken to on stdio.
 
@@ -392,7 +455,12 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        provider_tools: dict[str, _ProviderTool] = {}
+        token = _prompt_tools.set(provider_tools)
+        try:
+            response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        finally:
+            _prompt_tools.reset(token)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -403,6 +471,7 @@ class ACPClient:
             usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
             model=model or self.placeholder_model,
         )
+        _project_provider_tools(completion, provider_tools)
         return _completion_to_stream_chunks(completion) if stream else completion
 
     def _spawn(self) -> subprocess.Popen[str]:
@@ -486,6 +555,8 @@ class ACPClient:
                     if exit_deadline is not None and not stdout_pump.is_alive() and inbox.empty():
                         break
                     continue
+                if method == "session/prompt":
+                    _record_provider_tool(msg, params.get("sessionId", ""))
                 if self._handle_server_message(
                     msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
                     reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
@@ -564,6 +635,9 @@ class ACPClient:
             return True
         message_id = msg.get("id")
         if method == "session/request_permission":
+            call = (msg.get("params") or {}).get("toolCall")
+            tool = _ProviderTool().updated(call) if isinstance(call, dict) else _ProviderTool()
+            logger.info("ACP permission request cancelled for %s", tool.name or tool.kind or "unknown tool")
             response = _jsonrpc_result(message_id, {"outcome": {"outcome": "cancelled"}})
         elif method in _FS_HANDLERS:
             if not allow_file_requests:

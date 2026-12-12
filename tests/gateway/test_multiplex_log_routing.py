@@ -55,6 +55,8 @@ def test_multiplex_gateway_routes_profile_records_to_their_own_logs(
     # Single-profile gateway: wiring is inert and handlers stay static.
     assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=False)) is False
     assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is True
+    assert hermes_logging._queue_listener is not None
+    assert hermes_logging._queue_listener._thread is not None and hermes_logging._queue_listener._thread.is_alive()
 
     _emit_under(beta_home, "gateway.run", logging.WARNING, "BETA-GATEWAY-WARN")
     _emit_under(default_home, "gateway.run", logging.INFO, "DEFAULT-GATEWAY-INFO")
@@ -65,3 +67,97 @@ def test_multiplex_gateway_routes_profile_records_to_their_own_logs(
         assert not _contains(default_home, filename, "BETA-GATEWAY-WARN"), filename
     assert _contains(default_home, "gateway.log", "DEFAULT-GATEWAY-INFO")
     assert not _contains(beta_home, "gateway.log", "DEFAULT-GATEWAY-INFO")
+
+
+def test_router_constructor_failure_keeps_gateway_file_sink(
+    tmp_path, monkeypatch, clean_logging, capsys
+):
+    """A half-built routing swap must not retire the launch-profile file sink (#141958)."""
+    default_home = tmp_path / "default"
+    beta_home = tmp_path / "default" / "profiles" / "beta"
+    beta_home.mkdir(parents=True)
+    homes = [("default", default_home), ("beta", beta_home)]
+    monkeypatch.setattr(run, "_multiplex_profile_homes", lambda _cfg: homes)
+    hermes_logging.setup_logging(hermes_home=default_home, mode="gateway")
+    original_handlers = list(hermes_logging._queued_file_handlers)
+
+    real_router = hermes_logging._ProfileRoutingFileHandler
+    constructed = []
+
+    class FailSecondRouter(real_router):
+        def __init__(self, existing, profile_homes):
+            constructed.append(existing)
+            if len(constructed) == 2:
+                raise RuntimeError("second router construction failed")
+            super().__init__(existing, profile_homes)
+
+    monkeypatch.setattr(hermes_logging, "_ProfileRoutingFileHandler", FailSecondRouter)
+
+    assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
+    assert len(constructed) == 2
+    assert list(hermes_logging._queued_file_handlers) == original_handlers
+    listener = hermes_logging._queue_listener
+    assert listener is not None
+    assert listener._thread is not None and listener._thread.is_alive()
+
+    logging.getLogger("gateway.run").warning("POST-CONSTRUCTOR-FAILURE")
+    hermes_logging.flush_log_queue()
+    for filename in ("agent.log", "errors.log", "gateway.log"):
+        assert _contains(default_home, filename, "POST-CONSTRUCTOR-FAILURE"), filename
+    assert "per-profile log routing" in capsys.readouterr().err
+
+
+def test_listener_restart_failure_restores_launch_profile_sink(
+    tmp_path, monkeypatch, clean_logging, capsys
+):
+    """A failed replacement listener rolls back to the proven pre-swap sink (#141958)."""
+    default_home = tmp_path / "default"
+    beta_home = tmp_path / "default" / "profiles" / "beta"
+    beta_home.mkdir(parents=True)
+    homes = [("default", default_home), ("beta", beta_home)]
+    monkeypatch.setattr(run, "_multiplex_profile_homes", lambda _cfg: homes)
+    hermes_logging.setup_logging(hermes_home=default_home, mode="gateway")
+    original_handlers = list(hermes_logging._queued_file_handlers)
+
+    real_listener = hermes_logging.QueueListener
+    attempts = []
+
+    class FailFirstStartQueueListener(real_listener):
+        def start(self):
+            if not attempts:
+                attempts.append(self)
+                raise RuntimeError("replacement listener start failed")
+            return super().start()
+
+    monkeypatch.setattr(hermes_logging, "QueueListener", FailFirstStartQueueListener)
+
+    assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
+    assert list(hermes_logging._queued_file_handlers) == original_handlers
+    listener = hermes_logging._queue_listener
+    assert listener is not None
+    assert listener._thread is not None and listener._thread.is_alive()
+
+    logging.getLogger("gateway.run").warning("POST-LISTENER-FAILURE")
+    hermes_logging.flush_log_queue()
+    for filename in ("agent.log", "errors.log", "gateway.log"):
+        assert _contains(default_home, filename, "POST-LISTENER-FAILURE"), filename
+    assert "per-profile log routing" in capsys.readouterr().err
+
+
+def test_profile_resolution_failure_reports_loudly_without_propagating(
+    tmp_path, monkeypatch, clean_logging, capsys
+):
+    """Resolver/import-phase failures stay inside the loud failure boundary."""
+    default_home = tmp_path / "default"
+    hermes_logging.setup_logging(hermes_home=default_home, mode="gateway")
+
+    def fail_resolution(_cfg):
+        raise OSError("synthetic profiles-root failure")
+
+    monkeypatch.setattr(run, "_multiplex_profile_homes", fail_resolution)
+
+    assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
+    err = capsys.readouterr().err
+    assert "could not enable per-profile log routing" in err
+    assert "OSError" in err
+    assert "synthetic profiles-root failure" in err

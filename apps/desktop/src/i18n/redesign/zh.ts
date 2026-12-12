@@ -733,6 +733,7 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
     voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
     voiceEngineGrokLive: 'Grok Voice（全双工，委托给智能体）',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',

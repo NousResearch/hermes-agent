@@ -20,8 +20,7 @@ import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, newBrowserTab, openBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { openReview } from '@/store/review'
-import { $focusedWorkspaceCwd } from '@/store/session-states'
+import { focusedReviewOrigin, openReview } from '@/store/review'
 
 import { $widthClass } from './breakpoints'
 import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
@@ -315,7 +314,12 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
       id: 'review',
       label: t.sidebar.review,
       open: reviewOpen,
-      onSelect: () => openOrFocus('review', reviewOpen, () => openReview($focusedWorkspaceCwd.get() ?? undefined))
+      onSelect: () =>
+        openOrFocus('review', reviewOpen, () => {
+          const origin = focusedReviewOrigin()
+
+          openReview(origin.cwd, origin.target)
+        })
     }
   ]
 

@@ -1,5 +1,6 @@
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
+import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
@@ -176,7 +177,14 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 
 // Voice renders only fields for the selected TTS/STT provider. Search and the
 // page share this rule so every indexed field can actually mount when opened.
+const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
+
 export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
+  // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
+  if (LIVE_AUTH_KEYS.has(key)) {
+    return false
+  }
+
   const match = /^(tts|stt)\.([^.]+)\./.exec(key)
 
   if (!match) {

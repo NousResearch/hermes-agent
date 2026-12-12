@@ -512,6 +512,11 @@ export const frOverrides = {
     voice: {
       configureSpeechToText: 'Configurez la reconnaissance vocale pour utiliser le mode vocal.',
       couldNotStartSession: 'Impossible de démarrer la session vocale',
+      autoFallback: (engine, vendor, next) => `${engine} n'a pas démarré avec votre compte ${vendor} : Auto utilise ${next} pour cet appel.`,
+      authFallbackQuota: (engine, account, vendor) => `Votre quota vocal ${account} est épuisé : cet appel ${engine} utilise votre clé API ${vendor} (facturée à la minute).`,
+      authFallbackRefused: (engine, account, vendor) => `Votre forfait ${account} a refusé ${engine} : cet appel utilise votre clé API ${vendor} (facturée à la minute).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Passez ${engine} sur votre clé API ${vendor} pour continuer.` : `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Ajoutez une clé API ${vendor} pour continuer.`,
+      useApiKey: vendor => `Utiliser la clé API ${vendor}`,
       microphoneAccessDenied: 'Accès au microphone refusé.',
       microphoneConstraintsUnsupported: 'Les contraintes du microphone ne sont pas prises en charge par cet appareil.',
       microphoneFailed: 'Échec du microphone',
@@ -551,6 +556,8 @@ export const frOverrides = {
       liveEnded: 'Session vocale en direct terminée',
       liveEndedConnectionLost: 'La session vocale en direct a perdu sa connexion.',
       liveEndedClosed: 'La session vocale en direct a été fermée par le service.',
+      liveEndedSessionLimit: 'L’appel vocal en direct a atteint la limite de 10 minutes du service.',
+      liveCallAgain: 'Rappeler',
       liveError: 'Voix en direct',
       liveDelegationFailed: 'Impossible de transmettre la demande à Hermes',
       liveUnavailable: reason =>
@@ -1330,6 +1337,11 @@ export const frOverrides = {
           voice: 'Voix Grok Voice',
           instructions: 'Persona Grok Voice'
         },
+        elevenlabsLive: {
+          model: 'Modèle ElevenLabs Realtime',
+          voice: 'Voix ElevenLabs Realtime',
+          instructions: 'Persona ElevenLabs Realtime'
+        },
         geminiLive: {
           model: 'Modèle Gemini Live',
           voice: 'Voix Gemini Live',
@@ -1515,7 +1527,7 @@ export const frOverrides = {
         conciseResponses: 'Demande quelques phrases courtes et faciles à dire (sans tableaux ni blocs de code) quand la réponse sera lue à voix haute. Désactivez pour traiter la dictée comme une saisie au clavier.',
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
-          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel.',
         gptLive: {
           voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
           instructions:
@@ -1526,6 +1538,11 @@ export const frOverrides = {
           model: 'Modèle vocal temps réel de xAI utilisé pour le chat vocal en duplex intégral.',
           voice: 'Voix pour le mode Grok Voice.',
           instructions: 'Phrases supplémentaires pour la persona Grok Voice (ton, rythme, langue). Hermes conserve son propre prompt système.'
+        },
+        elevenlabsLive: {
+          model: 'Modèle ElevenLabs Realtime : Mini est le plus rapide et le moins cher, Max réfléchit avant de répondre.',
+          voice: 'Voix du mode ElevenLabs Realtime (un nom de voix ElevenLabs Realtime).',
+          instructions: 'Phrases supplémentaires pour la persona vocale ElevenLabs (ton, rythme, langue). Hermes conserve son propre prompt système.'
         },
         geminiLive: {
           model: 'Modèle audio natif Gemini Live utilisé pour la conversation vocale en duplex intégral.',
@@ -4071,9 +4088,25 @@ export const frOverrides = {
     voiceEngine: 'Moteur de conversation vocale',
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à Hermes)',
-    voiceEngineLiveNeedsKey: 'Nécessite une clé API OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live : connectez-vous ou ajoutez une clé API OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
-    voiceEngineGeminiLiveNeedsKey: 'Nécessite une clé API Gemini',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live : ajoutez une clé API Gemini',
+    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI ou Google, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
+    voiceAccessDescription: 'Les voix en direct utilisent votre abonnement ou votre propre clé API. Avec les deux, l\'abonnement passe en premier et la clé API prend le relais quand le quota vocal du forfait est épuisé.',
+    voiceAccessUse: engine => `${engine} utilise`,
+    voiceAccessAuto: 'Abonnement d\'abord, puis clé API',
+    voiceAccessSubscriptionOnly: 'Abonnement uniquement',
+    voiceAccessApiKeyOnly: vendor => `Clé API ${vendor} uniquement`,
+    voiceAccessSignedIn: account => `Connexion ${account} : active`,
+    voiceAccessNotSignedIn: account => `Connexion ${account} : non connectée`,
+    voiceAccessNoSubscription: 'Aucun abonnement n\'inclut Gemini Live : il faut une clé API Gemini.',
+    voiceAccessKeyAdded: vendor => `Clé API ${vendor} : ajoutée`,
+    voiceAccessKeyMissing: vendor => `Clé API ${vendor} : non ajoutée`,
+    voiceAccessAddKey: 'Ajouter une clé API',
+    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Prochain appel : votre forfait ${account}, puis votre clé API s'il est épuisé` : `Prochain appel : votre forfait ${account}`),
+    voiceAccessNextApiKey: vendor => `Prochain appel : votre clé API ${vendor} (facturée à la minute)`,
+    voiceAccessNextNone: 'Prochain appel : pas encore disponible.',
+    voiceAccessNextPinned: 'Prochain appel : indisponible avec ce choix. Connectez-vous ou choisissez une autre option ci-dessus.',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
     voiceEngineChainedShort: 'reconnaissance vocale',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4081,8 +4114,12 @@ export const frOverrides = {
     voiceEngineAuto: 'Automatique (meilleure voix en direct avec une clé)',
     voiceEngineAutoPicked: name => `Automatique — ${name}`,
     voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à Hermes)',
-    voiceEngineGrokLiveNeedsKey: 'Nécessite une clé API xAI',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice : connectez-vous ou ajoutez une clé API xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime : ajoutez une clé API ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
     voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Se connecter avec ${account}`,
     voiceDictation: 'Dictée vocale',
     speakReplies: 'Lire les réponses à haute voix',
     stopSpeakingReplies: 'Arrêter la lecture des réponses à haute voix',
@@ -4399,6 +4436,8 @@ export const frOverrides = {
       scopeUncommitted: 'Non validé',
       scopeBranch: 'Branche',
       scopeLastTurn: 'Dernier tour',
+      pinnedTo: title => `Épinglé à ${title}`,
+      pinnedToOtherChat: 'Épinglé à une autre discussion',
       commit: 'Valider',
       commitAndPush: 'Valider et pousser',
       commitPlaceholder: shortcut => `Message (${shortcut} pour valider)`,
@@ -5479,6 +5518,8 @@ export const frOverrides = {
       filesChanged: count => (count === 1 ? '1 fichier modifié' : `${count} fichiers modifiés`),
       reviewChanges: 'Examiner',
       readAloudFailed: 'Échec de la lecture à voix haute',
+      saidAloud: 'Dit à voix haute',
+      youSaid: 'Vous avez dit :',
       preparingAudio: "Préparation de l'audio…",
       stopReading: 'Arrêter la lecture',
       readAloud: 'Lire à voix haute',

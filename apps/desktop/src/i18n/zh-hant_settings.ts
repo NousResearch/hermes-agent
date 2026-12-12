@@ -562,6 +562,11 @@ export const zhHantSettings = {
           voice: 'Grok Voice 音色',
           instructions: 'Grok Voice 角色設定'
         },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型',
+          voice: 'ElevenLabs Realtime 語音',
+          instructions: 'ElevenLabs Realtime 人設'
+        },
         geminiLive: {
           model: 'Gemini Live 模型',
           voice: 'Gemini Live 音色',
@@ -745,7 +750,7 @@ export const zhHantSettings = {
         conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
-          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。',
+          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
@@ -755,6 +760,11 @@ export const zhHantSettings = {
           model: '用於全雙工語音聊天的 xAI 即時語音模型。',
           voice: 'Grok Voice 模式使用的音色。',
           instructions: 'Grok Voice 角色設定的附加說明（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime 模型：Mini 最快最便宜，Max 會先推理再回答。',
+          voice: 'ElevenLabs Realtime 模式的語音（ElevenLabs Realtime 語音名稱）。',
+          instructions: '為 ElevenLabs 語音人設追加的句子（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
         },
         geminiLive: {
           model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',

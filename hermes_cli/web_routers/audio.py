@@ -199,8 +199,9 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
     persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
     secret and returns the server-built ``session_update`` (persona + tools), which the renderer
-    sends verbatim on connect; the secret itself does not lock it. Every answer carries
-    ``greeting`` (``voice.greeting``).
+    sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
+    secret with the whole session (persona + tools) and returns the same ``session_update``. Every
+    answer carries ``greeting`` (``voice.greeting``).
     """
     from speech.voice.live_engines import LiveSessionRequest, create_live_session
     from speech.voice.live_policy import MissingLiveCredential

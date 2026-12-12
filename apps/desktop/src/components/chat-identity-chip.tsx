@@ -76,7 +76,11 @@ function useChatIdentityChipInput({
   }
 }
 
-/** Simple mode portalled the chip into its zone's 44px top band. */
+/** Simple mode portalled the chip into its zone's 44px top band.
+ *
+ *  The band is not always on screen when the chip mounts: it stands down on a full page (Library,
+ *  Market) and comes back with the chat, after the chip is already up. A one-shot lookup kept
+ *  that chip inline in the transcript (#168433), so follow the host's DOM presence instead. */
 function useChatChipBandHost() {
   const simple = !useStore($showsAdvancedChrome)
   const paneVisible = usePaneVisible()
@@ -86,7 +90,19 @@ function useChatChipBandHost() {
   )
 
   useLayoutEffect(() => {
-    setHost(simple && paneVisible ? document.getElementById(hostId) : null)
+    const watching = simple && paneVisible
+    const sync = () => setHost(watching ? document.getElementById(hostId) : null)
+
+    sync()
+
+    if (!watching) {
+      return
+    }
+
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    return () => observer.disconnect()
   }, [hostId, paneVisible, simple])
 
   return { host, paneVisible, simple }

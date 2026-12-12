@@ -636,6 +636,20 @@ button.portal-section-title:hover {
   display: none;
 }
 
+/* A branch of a branch indents one half-step further per level under its own parent, as classic's
+   depth-first list nests it; level 4 and deeper share the last step so titles stay readable. */
+.portal-branch-list .portal-session-item[data-branch-depth='2'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) / 2);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='3'] {
+  padding-inline-start: var(--portal-sidebar-branch-indent);
+}
+
+.portal-branch-list .portal-session-item[data-branch-depth='4'] {
+  padding-inline-start: calc(var(--portal-sidebar-branch-indent) * 1.5);
+}
+
 /* A nested branch's 16px marker slot: the corner arrow is decorative and never shrinks, so a long
    title ellipsizes before the timestamp while the marker stays whole. */
 .portal-branch-arrow,

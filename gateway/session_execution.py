@@ -13,15 +13,20 @@ from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ruamel.yaml.error import YAMLError
+
 from agent.interrupt_compat import _accepts_keyword
+from agent.native_compaction import apply_live_compaction_settings
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
+from gateway.session_policy import active_policy
 from gateway.turn_context import TurnContext
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import load_user_config_effective
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
@@ -30,6 +35,26 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+def _refresh_local_compaction(agent: Any) -> None:
+    # Local sessions sign the cache with frozen launch config. A fresh agent reads the owning
+    # profile's current compression settings; a reused one must see the same opt-out next turn.
+    policy = active_policy()
+    if policy is None or policy.ignore_user_config or policy.source not in ("cli", "tui", "gui"):
+        return
+    # The turn can restore a Responses primary or move onto a fallback after this cache hit.
+    if agent.api_mode != "codex_responses" and not (
+        getattr(agent, "_fallback_activated", False) or getattr(agent, "_fallback_chain", None)
+    ):
+        return
+    try:
+        section = load_user_config_effective(fail_closed=True).get("compression", {})
+    except (OSError, ValueError, TypeError, YAMLError):
+        logger.debug("Unreadable compression settings; keeping the last known policy")
+        return
+    if isinstance(section, dict):
+        apply_live_compaction_settings(agent, section)
 
 
 class GatewaySessionAgentMixin:
@@ -237,6 +262,7 @@ class GatewaySessionAgentMixin:
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
+            _refresh_local_compaction(agent)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)

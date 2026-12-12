@@ -1,10 +1,15 @@
 import { skillInvocationText } from '@hermes/shared'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { splitLeadingAttachmentRefs } from '@/components/assistant-ui/reference-kinds'
+import {
+  splitLeadingAttachmentRefs,
+  unquoteReferenceValue,
+  unwrapReferenceValue
+} from '@/components/assistant-ui/reference-kinds'
 import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
+import { splitFencedCode } from '@/lib/markdown-preprocess'
 import { isTodoToolName } from '@/lib/todos'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
@@ -48,6 +53,72 @@ function persistedImageRefs(text: string) {
   const extracted = extractImageRefs(text.slice(0, suffix.index))
 
   return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
+}
+
+const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/
+const FILE_REF_LINE_RE = /^@file:(\S.*)$/
+const ABSOLUTE_MEDIA_PATH_RE = /^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:)/i
+
+/**
+ * A user turn from the mobile app carries its voice note as a `MEDIA:<absolute path>` line plus
+ * an `@file:<relative path>` line naming the same file, after a line of prose. Neither is a
+ * leading ref, so the bubble painted the `MEDIA:` line as text and the relative ref's player
+ * under the pinned bubble's clamp (#167008). Lift each whole-line absolute `MEDIA:` path into one
+ * `@file:` attachment ref, the absolute path that plays on every host, and drop the relative
+ * line naming the same file. Fenced code (nested fences included) is left exactly as written.
+ */
+function persistedMediaRefs(text: string) {
+  const segments = splitFencedCode(text)
+
+  const media = segments.flatMap(segment =>
+    segment.code
+      ? []
+      : segment.text.split('\n').flatMap(line => {
+          const value = MEDIA_LINE_RE.exec(line.trim())?.[1]
+          const path = value ? unquoteReferenceValue(value) : ''
+
+          return path && ABSOLUTE_MEDIA_PATH_RE.test(path) ? [{ line, path }] : []
+        })
+  )
+
+  if (!media.length) {
+    return null
+  }
+
+  const lifted = new Set(media.map(({ line }) => line))
+  const paths = media.map(({ path }) => path.replace(/\\/g, '/'))
+
+  const namesLiftedFile = (line: string) => {
+    const value = FILE_REF_LINE_RE.exec(line.trim())?.[1]
+    const relative = value ? unwrapReferenceValue(value).replace(/\\/g, '/').replace(/^\.\//, '') : ''
+
+    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && paths.some(path => path.endsWith(`/${relative}`))
+  }
+
+  const cleanedText = segments
+    .map(segment =>
+      segment.code
+        ? segment.text
+        : segment.text
+            .split('\n')
+            .filter(line => !lifted.has(line) && !namesLiftedFile(line))
+            .join('\n')
+    )
+    .join('')
+    .trim()
+
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+}
+
+/** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
+ *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
+function userTurnAttachmentRefs(text: string) {
+  const images = persistedImageRefs(text)
+  const media = persistedMediaRefs(images.cleanedText)
+  const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
+  const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs]
+
+  return { refs: refs.length ? refs : undefined, text: files.text }
 }
 
 // Gateway routing note for Discord turns (gateway/run_inbound.py::discord_triggering_note).
@@ -372,6 +443,13 @@ function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissio
   const id = message.role === 'user' ? parseDisplayMetadata(message.display_metadata)?.submission_id : undefined
 
   return typeof id === 'string' && id ? { submissionId: id } : {}
+}
+
+// `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
+  return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
+    ? { voiceAside: true }
+    : {}
 }
 
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
@@ -737,11 +815,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const imageRefExtraction = displayRole === 'user' && rawDisplayContent ? persistedImageRefs(rawDisplayContent) : null
-    const fileRefExtraction = imageRefExtraction ? splitLeadingAttachmentRefs(imageRefExtraction.cleanedText) : null
-    const displayContent = fileRefExtraction ? fileRefExtraction.text : rawDisplayContent
-    const liftedRefs = [...(fileRefExtraction?.refs ?? []), ...(imageRefExtraction?.refs ?? [])]
-    const extractedAttachmentRefs = liftedRefs.length ? liftedRefs : undefined
+    const userRefs = displayRole === 'user' && rawDisplayContent ? userTurnAttachmentRefs(rawDisplayContent) : null
+    const displayContent = userRefs ? userRefs.text : rawDisplayContent
+    const extractedAttachmentRefs = userRefs?.refs
 
     const parts: ChatMessagePart[] = []
     const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
@@ -880,6 +956,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),
+      ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

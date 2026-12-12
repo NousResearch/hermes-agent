@@ -14,6 +14,7 @@ import { pluginTier, type PluginTier } from './catalog-curation'
 import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import { CatalogDeveloper } from './catalog-developer'
 import { CatalogFeaturedSlider } from './catalog-featured-slider'
+import { CatalogMoreButton } from './catalog-more-button'
 import { catalogCategories } from './catalog-query'
 
 /** Fewest cards a category needs for its own shelf; smaller ones share "More to explore". */
@@ -189,16 +190,12 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
             </header>
             {renderPacked(packed)}
             {items.length > packed.length && (
-              <Button
+              <CatalogMoreButton
                 className="mt-4"
-                onClick={() =>
+                onMore={() =>
                   setTierRows(current => ({ ...current, [tier]: (current[tier] ?? TIER_ROWS_PAGE) + TIER_ROWS_PAGE }))
                 }
-                size="sm"
-                variant="text"
-              >
-                {t.catalog.more}
-              </Button>
+              />
             )}
           </section>
         )
@@ -235,9 +232,7 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
       })}
       {hasMoreShelves && (
         <div ref={moreShelvesRef}>
-          <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">
-            {t.catalog.more}
-          </Button>
+          <CatalogMoreButton onMore={() => setCategoryLimit(value => value + CATEGORY_PAGE)} />
         </div>
       )}
       {loose.length > 0 && shelves.length <= categoryLimit && (
@@ -255,9 +250,7 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
               <>
                 {renderPacked(packedLoose)}
                 {loose.length > packedLoose.length && (
-                  <Button className="mt-4" onClick={() => setLooseRows(value => value + LOOSE_ROWS_PAGE)} size="sm" variant="text">
-                    {t.catalog.more}
-                  </Button>
+                  <CatalogMoreButton className="mt-4" onMore={() => setLooseRows(value => value + LOOSE_ROWS_PAGE)} />
                 )}
               </>
             )

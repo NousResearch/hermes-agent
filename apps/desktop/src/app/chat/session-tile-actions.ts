@@ -17,7 +17,7 @@ import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { canonicalDesktopSlashCommand, slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
@@ -117,6 +117,12 @@ export function listTileSessionRow(deps: {
   const preview = deps.preview.trim()
 
   if (!preview || deps.sessions.some(session => sessionMatchesStoredId(session, deps.storedSessionId))) {
+    return false
+  }
+
+  // /new opens another chat. A preview here would shadow the old tile's
+  // title when its row lives outside recents (e.g. only in the project tree).
+  if (isSlashCommandText(preview) && canonicalDesktopSlashCommand(preview) === '/new') {
     return false
   }
 

@@ -7,6 +7,7 @@ import { setPortalPreferred } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { tileAwaitsTitle, tileStoredRow, tileTitle } from './session-tile'
+import { listTileSessionRow } from './session-tile-actions'
 
 const STORED = 'tg-chat-1'
 const TITLE = 'Debug the office sensor'
@@ -59,6 +60,23 @@ describe('tileStoredRow resolves across every sidebar slice', () => {
 
     expect(tileStoredRow(STORED)?.title).toBe(TITLE)
   })
+
+  it.each(['/new', '/new Quarterly planning', '/RESET', '/clear'])(
+    'keeps the old tab title when %s opens a different chat',
+    preview => {
+      // A project chat outside the recents page has a title but no $sessions row.
+      const chat = row({ source: 'desktop', title_source: 'llm' })
+      $projectTree.set([
+        { id: 'p', label: 'Project', path: '/work', repos: [], sessionCount: 1, previewSessions: [chat] }
+      ])
+      expect(tileTitle(STORED)).toBe(TITLE)
+
+      listTileSessionRow({ preview, runtimeId: 'rt', sessions: $sessions.get(), storedSessionId: STORED })
+
+      expect(tileTitle(STORED)).toBe(TITLE)
+      expect($sessions.get()).toEqual([])
+    }
+  )
 
   it('resolves a cron row listed only in the cron slice', () => {
     $cronSessions.set([row({ source: 'cron', title: 'nightly-report' })])

@@ -463,6 +463,41 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onClosed).toHaveBeenCalledWith('close_requested', expect.any(Number))
     expect(session.connected).toBe(false)
   })
+
+  it('a hangup while the mic is still opening stops the late mic and never opens a socket', async () => {
+    const { getUserMedia, stream, track } = makeFakeMic()
+    let grantMic: (value: typeof stream) => void = () => undefined
+    getUserMedia.mockImplementationOnce(() => new Promise(resolve => (grantMic = resolve)))
+    const session = new GeminiLiveSession(createHandlers())
+    void session.start([]).catch(() => undefined)
+
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+    session.close()
+    grantMic(stream)
+
+    // Promptly, not after the 15 s setup timeout.
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalled(), { timeout: 1_000 })
+    expect(FakeWebSocket.instances.every(ws => ws.readyState === FakeWebSocket.CLOSED)).toBe(true)
+    expect(session.connected).toBe(false)
+  })
+
+  it('a hangup during the setup handshake closes the socket instead of going live', async () => {
+    const { track } = makeFakeMic()
+    const session = new GeminiLiveSession(createHandlers())
+    void session.start([]).catch(() => undefined)
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.readyState = FakeWebSocket.OPEN
+    ws.onopen?.(new Event('open'))
+    session.close()
+    ws.receive({ setupComplete: {} })
+    await vi.waitFor(() => expect(ws.readyState).toBe(FakeWebSocket.CLOSED), { timeout: 1_000 })
+
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
+    expect(track.stop).toHaveBeenCalled()
+    expect(session.connected).toBe(false)
+  })
 })
 
 describe('Gemini Live audio helpers', () => {

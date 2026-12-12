@@ -175,6 +175,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private wsGen = 0
   private finalized = false
   private closing = false
+  /** The socket still waiting on `setupComplete`; `finish()` closes it so the connect settles. */
+  private handshakeSocket: null | WebSocket = null
   private muted = false
   private startedAt = 0
   private seedHistory: LiveHistoryMessage[] = []
@@ -261,19 +263,46 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     try {
       await this.startMic()
+
+      if (this.abandoned) {
+        this.cleanupMediaAndTimers()
+
+        return
+      }
+
       await this.connectWithInitialQuotaFallback()
+
+      if (this.abandoned) {
+        this.dropLateConnection()
+
+        return
+      }
+
       this.phase = 'live'
     } catch (error) {
-      this.cleanupMediaAndTimers()
-      this.closeSocketQuietly(this.ws)
-      this.ws = null
+      this.dropLateConnection()
 
-      if (!this.finalized) {
-        this.phase = 'idle'
+      // A hangup mid-connect already reported the close; its handshake error is noise.
+      if (this.finalized) {
+        return
       }
+
+      this.phase = 'idle'
 
       throw error
     }
+  }
+
+  /** Hung up (or unmounting) while an await was in flight: nothing may go live after it. */
+  private get abandoned(): boolean {
+    return this.finalized || this.closing
+  }
+
+  /** Release whatever a connect step opened after `finish()` already ran its cleanup. */
+  private dropLateConnection(): void {
+    this.cleanupMediaAndTimers()
+    this.closeSocketQuietly(this.ws)
+    this.ws = null
   }
 
   private async connectWithInitialQuotaFallback(): Promise<void> {
@@ -374,6 +403,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     resumeHandle?: string
   }): Promise<void> {
     const minted = await this.mintSession(options)
+
+    if (this.abandoned) {
+      throw new Error('Gemini Live call closed while connecting.')
+    }
+
     this.model = minted.model
     this.voice = minted.voice
 
@@ -396,10 +430,15 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       const url = `${minted.ws_url}?access_token=${encodeURIComponent(minted.token)}`
       const socket = new WebSocket(url)
       socket.binaryType = 'arraybuffer'
+      this.handshakeSocket = socket
       let ready = false
       let settled = false
 
       const finishReject = (err: Error) => {
+        if (this.handshakeSocket === socket) {
+          this.handshakeSocket = null
+        }
+
         if (!settled) {
           settled = true
           reject(err)
@@ -432,8 +471,21 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         }
 
         if (!ready && frame.setupComplete) {
-          ready = true
           globalThis.clearTimeout(setupTimer)
+
+          if (this.abandoned) {
+            this.closeSocketQuietly(socket, 1000, 'closed')
+            finishReject(new Error('Gemini Live call closed while connecting.'))
+
+            return
+          }
+
+          ready = true
+
+          if (this.handshakeSocket === socket) {
+            this.handshakeSocket = null
+          }
+
           const previous = this.ws
           this.ws = socket
 
@@ -546,6 +598,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         noiseSuppression: true
       }
     })
+
+    // start() stops this stream; building the capture graph for a dead call is wasted work.
+    if (this.abandoned) {
+      return
+    }
 
     const Ctx = audioContextCtor()
 
@@ -1317,9 +1374,12 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.phase = 'closed'
     const usageSeconds = this.startedAt > 0 ? (Date.now() - this.startedAt) / 1_000 : null
     const socket = this.ws
+    const handshake = this.handshakeSocket
     this.ws = null
+    this.handshakeSocket = null
     this.cleanupMediaAndTimers()
     this.closeSocketQuietly(socket, 1000, 'closed')
+    this.closeSocketQuietly(handshake, 1000, 'closed')
     this.handlers.onClosed(reason, usageSeconds)
   }
 }

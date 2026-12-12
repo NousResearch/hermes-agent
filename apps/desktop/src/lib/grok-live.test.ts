@@ -249,4 +249,20 @@ describe('GrokLiveSession', () => {
     expect(socket.sent.at(-1)).toEqual({ type: 'response.create' })
     session.close()
   })
+
+  it('a hangup during the handshake settles start instead of hanging it', async () => {
+    installApi('')
+    const session = new GrokLiveSession(handlers())
+    let settled = false
+    const started = session.start([]).then(
+      () => (settled = true),
+      () => (settled = true)
+    )
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+
+    session.close()
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 })
+    await started
+    expect(session.connected).toBe(false)
+  })
 })

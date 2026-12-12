@@ -458,9 +458,18 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    this.microphone = await navigator.mediaDevices.getUserMedia({
+    const microphone = await navigator.mediaDevices.getUserMedia({
       audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
     })
+
+    // A hangup during any await below already ran finish(): stop what arrived late, go no further.
+    if (this.finalized) {
+      microphone.getTracks().forEach(track => track.stop())
+
+      return
+    }
+
+    this.microphone = microphone
 
     for (const track of this.microphone.getAudioTracks()) {
       connection.addTrack(track, this.microphone)
@@ -480,6 +489,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     await connection.setLocalDescription(offer)
     await waitForIceGathering(connection)
 
+    if (this.finalized) {
+      return
+    }
+
     const sdp = connection.localDescription?.sdp
 
     if (!sdp) {
@@ -498,6 +511,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       path: '/api/audio/voice-live/session',
       timeoutMs: 45_000
     })
+
+    if (this.finalized) {
+      return
+    }
 
     if (!response?.ok || !response.transport?.sdp) {
       throw new Error('GPT-Live session creation failed')

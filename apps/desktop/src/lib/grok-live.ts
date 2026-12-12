@@ -115,6 +115,7 @@ export class GrokLiveSession implements VoiceLiveTransport {
   private readonly playing = new Set<AudioBufferSourceNode>()
   /** Assistant transcript of the response in progress (did the model speak before handing off?). */
   private responseTranscript = ''
+  private abortHandshake: (() => void) | null = null
   private responseActive = false
   private readonly speechQueue: string[] = []
   private forcedStartTimer: number | undefined = undefined
@@ -170,6 +171,12 @@ export class GrokLiveSession implements VoiceLiveTransport {
       await this.openSocket(minted.url, minted.token, minted.session_update)
     } catch (error) {
       this.teardown()
+
+      // A hangup mid-handshake already reported the close; its handshake error is noise.
+      if (this.finalized) {
+        return
+      }
+
       throw error
     }
   }
@@ -186,10 +193,17 @@ export class GrokLiveSession implements VoiceLiveTransport {
         }
       }, CONNECT_TIMEOUT_MS)
 
+      // teardown() detaches onclose, so a hangup mid-handshake settles the open here.
+      this.abortHandshake = () => {
+        globalThis.clearTimeout(timer)
+        reject(new Error('Grok Voice call closed while connecting.'))
+      }
+
       // Attached before open: the server can send events during the handshake.
       socket.onmessage = event => this.handleRaw(event.data)
       socket.onopen = () => {
         opened = true
+        this.abortHandshake = null
         globalThis.clearTimeout(timer)
         this.send(sessionUpdate)
 
@@ -620,6 +634,9 @@ export class GrokLiveSession implements VoiceLiveTransport {
     this.micStream?.getTracks().forEach(track => track.stop())
     this.micStream = null
     this.pendingFrames = []
+    const abortHandshake = this.abortHandshake
+    this.abortHandshake = null
+    abortHandshake?.()
     const socket = this.socket
     this.socket = null
 

@@ -197,10 +197,12 @@ try {
     $oldProcess | Select-Object ProcessId, CreationDate, ExecutablePath | ConvertTo-Json | Set-Content (Join-Path $Proof 'old-process.json')
     # NEW is published only now, after OLD's chat (see above).
     Wait-Download $newDownload $m.new 30
-    Descriptor $m.new @('--bundle', 'new.msixbundle')
-    # Right before Update now: an OLD without the package-update drain gets its gateway stopped
-    # by hand, as its users are told to (windows-old-gateway-stop.ps1 says why).
+    # An OLD without the package-update drain gets its gateway stopped by hand before Update now,
+    # as its users are told to (windows-old-gateway-stop.ps1 says why). Its CLI runs before NEW is
+    # published: launched with NEW in the feed, App Installer holds it behind its blocking
+    # "Update Hermes Agent?" prompt (see above) and the stop never starts.
     & (Join-Path $Assets 'windows-old-gateway-stop.ps1') -OldInstallLocation $oldInstallLocation -Stamp $old.stamp -Manifest (Get-AppxPackageManifest -Package $old.package.PackageFullName) -ProofDir $Proof
+    Descriptor $m.new @('--bundle', 'new.msixbundle')
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json

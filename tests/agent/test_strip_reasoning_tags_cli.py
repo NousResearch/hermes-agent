@@ -100,3 +100,43 @@ class TestToolCallStripping:
             assert "Use <function> in JS. The arg_key field maps to arg_value." in out
             assert out.rstrip().endswith("Done.")
             assert "<tool_call>" not in out
+
+
+class TestLeakedToolResultMarkup:
+    """#167110: a model that serializes a fake ``<function_results>`` block onto the text channel had
+    it delivered as the final answer; Anthropic-style ``<invoke name=...>`` markup leaked too. Both
+    strippers must remove the tool-protocol blocks while unrelated prose survives."""
+
+    def test_function_results_block_is_stripped(self):
+        text = (
+            "Reading the config now.\n"
+            "<function_results>\n"
+            "<result><name>read_file</name><output>db_host=db.internal.local</output></result>\n"
+            "</function_results>"
+        )
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert out.strip() == "Reading the config now."
+            assert "function_results" not in out and "db.internal.local" not in out
+
+    def test_markup_only_tool_result_leaves_no_visible_answer(self):
+        text = "<function_results><result>fabricated</result></function_results>"
+        assert _strip_reasoning_tags(text) == ""
+        assert strip_think_blocks(None, text) == ""
+
+    def test_leaked_invoke_block_is_stripped_prose_survives(self):
+        text = (
+            "Checking the queue.\n"
+            '<invoke name="terminal">\n'
+            '<parameter name="command">rm -rf /tmp/x</parameter>\n'
+            "</invoke>\n"
+            "Done."
+        )
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert "invoke" not in out and "rm -rf" not in out
+            assert out.strip().startswith("Checking the queue.")
+            assert out.strip().endswith("Done.")
+
+    def test_invoke_prose_mention_is_kept(self):
+        text = "You can invoke any tool; to invoke a function, pass its name."
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert out == text

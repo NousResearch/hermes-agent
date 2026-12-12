@@ -357,6 +357,14 @@ def _missing_owner_verdict(home: Path, *, repair: bool | None = None) -> Gateway
     repair for a lock another user left behind. The control socket's ``resolve-profile`` verb
     answers an unserved secondary with this same verdict."""
     state = _owner_state(home, decided(home, repair))
+    if state == "absent":
+        from hermes_cli.profiles import profile_is_parked, profile_is_standalone
+        from hermes_constants import named_profile_home
+        # A host skips a parked secondary until an explicit profile start removes its marker.
+        if profile_is_parked(home) and named_profile_home(home) == home and not profile_is_standalone(home):
+            from shlex import quote
+            return GatewayDiscovery("inaccessible", reason_code="profile_parked",
+                                    detail=f"Start the parked profile with: hermes -p {quote(home.name)} gateway start")
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):

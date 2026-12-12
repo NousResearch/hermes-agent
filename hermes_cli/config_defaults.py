@@ -26,7 +26,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
-    "fallback": {"min_switch_reset_seconds": 0},
+    # quota_wall_failfast_seconds: when a rate-limited primary declares a reset farther out than
+    # this many seconds, switch to the fallback chain on the first failure instead of burning
+    # the retry budget against the exhausted quota window (#117806).
+    "fallback": {"min_switch_reset_seconds": 0, "quota_wall_failfast_seconds": 600},
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on

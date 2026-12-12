@@ -44,11 +44,13 @@ When a rate-limit response names its reset time, the primary is benched until ex
 ```yaml
 fallback:
   min_switch_reset_seconds: 120   # 0 (default) = always switch
+  quota_wall_failfast_seconds: 600   # reset farther out than this = switch on first failure
 ```
 
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.quota_wall_failfast_seconds` | `600` | A rate-limited primary whose declared reset is farther than this many seconds is swapped for the fallback chain on the first failure, instead of burning the retry budget against the exhausted quota window. `0` = any declared future reset qualifies. If `min_switch_reset_seconds` is set above the reset delay, that defer still wins inside the fallback walk — the effective first-switch point becomes the larger threshold. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio`. On Google's native API endpoint, all use the native Gemini

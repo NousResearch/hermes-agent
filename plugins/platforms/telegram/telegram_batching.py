@@ -60,6 +60,8 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     A base-lane batch whose routing found no topic is routed again first (``reroute``): a burst or album
     straddling the user's first topic binding is one turn in that topic, as dispatch would route it.
     """
+    # Validate before a rejected item can re-route a pending album.
+    event.inline_media_flags()
     route = route_key(event)
     lane = f"{key}|{route}"
     if key in pending and route_key(pending[key]) != route:
@@ -70,9 +72,8 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     if existing is None:
         pending[key] = event
         return key
-    existing.absorb_reply_expected(event)
-    existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
     existing.extend_media(event)
+    existing.absorb_reply_expected(event)
     captions = command_first(caption_text(existing), caption_text(event), merge_caption) \
         or merged_text(caption_text(existing), event, caption_text(event), merge_caption) or ""
     existing.text = merged_text(existing.text, event, event.text, merge_caption)

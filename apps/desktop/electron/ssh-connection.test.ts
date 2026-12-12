@@ -636,10 +636,11 @@ test('SSH probe never creates or closes a ControlMaster', async () => {
   assert.ok(!args.some(value => /Control(?:Master|Path|Persist)/.test(value)))
 })
 
-test('no-mux: open() classifies auth failure', async () => {
-  const spawnFn = scriptedSpawn([{ code: 255, stderr: 'me@box: Permission denied (publickey).' }])
-  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
+test('no-mux: open() reports a refused login without asking the SSH agent again (#166800)', async () => {
+  const spawnFn = scriptedSpawn([{ code: 255, stderr: 'Permission denied (publickey).' }])
+  const conn = createSshProbeConnection({ host: 'box', user: 'me' }, { spawnFn })
   await assert.rejects(conn.open(), (err: any) => err.kind === 'auth-failed')
+  assert.equal(spawnFn.calls.length, 1)
 })
 
 test('open() records what the failed ssh did in the desktop log (#80836)', async () => {

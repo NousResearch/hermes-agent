@@ -66,6 +66,8 @@ _PAGINATION_SUFFIX_RE = re.compile(r"\s*\(\d+/\d+\)$")
 _ADDRESS_RE = re.compile(r"^\+\d+")
 
 _GUID_CACHE_SIZE = 500  # LRU cap for resolved chat-GUID lookups
+# Upper bound on chat-list paging during GUID resolution (~200 chats per page).
+_CHAT_SCAN_LIMIT = 2000
 _LOCAL_HOSTS = {"0.0.0.0", "127.0.0.1", "localhost", "::"}
 
 
@@ -358,15 +360,28 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             self._guid_cache.move_to_end(target)
             return self._guid_cache[target]
         with suppress(Exception):
-            payload = await self._api_post("/api/v1/chat/query", {"limit": 100, "offset": 0})
-            for chat in payload.get("data", []) or []:
-                if (chat.get("chatIdentifier") or chat.get("identifier")) != target:
-                    continue
-                if guid := chat.get("guid") or chat.get("chatGuid"):
-                    self._guid_cache[target] = guid
-                    while len(self._guid_cache) > _GUID_CACHE_SIZE:
-                        self._guid_cache.popitem(last=False)
-                return guid
+            # Durable fix (durable_fixes.py): page through the chat list instead of reading only the
+            # first page. A busy Messages database has hundreds of threads (400+ on this Mac) and
+            # chats are ordered by recency, so a contact not messaged recently sits far down the
+            # list. With a single 100-chat page the lookup silently failed and every send returned
+            # "chat not found for target", even though a manual send to the same address worked.
+            offset, page = 0, 200
+            while offset < _CHAT_SCAN_LIMIT:
+                payload = await self._api_post("/api/v1/chat/query", {"limit": page, "offset": offset})
+                rows = (payload or {}).get("data") or []
+                if not rows:
+                    break
+                for chat in rows:
+                    if (chat.get("chatIdentifier") or chat.get("identifier")) != target:
+                        continue
+                    if guid := chat.get("guid") or chat.get("chatGuid"):
+                        self._guid_cache[target] = guid
+                        while len(self._guid_cache) > _GUID_CACHE_SIZE:
+                            self._guid_cache.popitem(last=False)
+                        return guid
+                if len(rows) < page:
+                    break
+                offset += page
         return None
 
     async def _create_chat_for_handle(self, address: str, message: str) -> SendResult:

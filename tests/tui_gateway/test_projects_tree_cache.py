@@ -127,6 +127,31 @@ def _expire_tree_entries() -> None:
             cache._entries[key] = (sig, payload, at - (slc._CACHE_TTL_SECONDS + 0.1))
 
 
+def _drop_pending_gate_events(home: Path) -> None:
+    """Simulate a DROPPED tombstone — the failure mode the deltas door itself documents
+    (persistence/sqlite/deltas.py: a writer busy past 1 s drops the event; the TTL is
+    the only backstop): empty the deltas table through the sanctioned seam and freeze
+    the file's stat back to the value the cached tree entry already carries, so the
+    write committed since the last poll is INVISIBLE to the deltas gate. In that
+    regime the same-request tree bust is the only signal that invalidates the entry —
+    on a quiet store the gate would prove the move and mask a missing bust entirely.
+    A correct same-request bust leaves no entry for this home at all: then there is
+    nothing to freeze and the helper is a no-op."""
+    from persistence_assembly import consume_session_deltas
+
+    consume_session_deltas(home / "state.db")
+    for key, (sig, _payload, _at) in list(slc.PROJECTS_TREE._entries.items()):
+        if key[0] != str(home):
+            continue
+        stat = (home / "session_deltas.db").stat()
+        # The stat restore is only sound while size and inode still match what the
+        # entry recorded (the tombstone rode existing pages); page-granular growth
+        # would be a proven gate move — fail loud rather than vacuously green.
+        assert (stat.st_size, stat.st_ino) == (sig[0][1], sig[0][2]), \
+            "deltas DB grew past the recorded stat; the gate would prove the change"
+        os.utime(home / "session_deltas.db", ns=(sig[0][0], sig[0][0]))
+
+
 def test_repeated_tree_poll_builds_once(tmp_path, monkeypatch):
     home = tmp_path / "launch"
     home.mkdir(parents=True)
@@ -299,6 +324,53 @@ def test_session_title_rename_shows_on_the_next_poll(tmp_path, monkeypatch):
         second = _call("projects.tree", {"session_limit": 50})
         assert len(builds) == 2  # the bust forces a synchronous rebuild inside the poll
         assert _tree_session_rows(second)["s1"]["title"] == "Renamed"
+
+
+@pytest.mark.parametrize("rpc_method,rpc_flags", [
+    ("session.archive", {"archived": True}),
+    ("session.set_hidden", {"hidden": True}),
+])
+def test_live_session_mutation_busts_the_owning_profile_tree(tmp_path, monkeypatch,
+                                                             rpc_method, rpc_flags):
+    """Multiplex live tier: the write lands in the SESSION's own home (``_session_db``
+    is profile-aware), so the bust must target that home too. A bust that resolves
+    params/launch (no ``profile`` param -> launch home) leaves the hosted secondary's
+    ``projects.tree`` entry serving stale archived/hidden state for the 2xTTL ghost
+    window — the same shape ``session.title`` fixed in review r2 (467e214cf6).
+
+    The ghost is pinned in the regime where the bust is the ONLY invalidation signal:
+    the deltas gate cannot see the write (dropped tombstone, the failure mode
+    persistence/sqlite/deltas.py documents). On a quiet store the gate proves the move
+    and rebuilds on its own, masking a mis-aimed bust entirely (probe, this card)."""
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    secondary = tmp_path / "secondary"
+    secondary.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _seed_session(secondary, "sB", repo)
+    _settle_store(secondary)
+    monkeypatch.setattr(server, "_profile_home", lambda p: secondary if p == "b" else None)
+
+    with _serving_launch_profile(launch, monkeypatch) as builds:
+        first = _call("projects.tree", {"profile": "b", "session_limit": 50})
+        assert "sB" in _tree_session_ids(first)
+        _call("projects.tree", {"profile": "b", "session_limit": 50})
+        assert len(builds) == 1  # warm: the entry is cached under SECONDARY's home
+
+        # A live runtime of a hosted secondary profile, no ``profile`` param: the
+        # live-tier write goes through _session_db(session) -> secondary's store,
+        # while the unfixed bust resolves to the launch home's cache entry.
+        server._sessions["sB"] = {"session_key": "sB", "profile_home": str(secondary)}
+        try:
+            _call(rpc_method, {"session_id": "sB", **rpc_flags})
+        finally:
+            server._sessions.pop("sB", None)
+        _drop_pending_gate_events(secondary)
+
+        second = _call("projects.tree", {"profile": "b", "session_limit": 50})
+        assert len(builds) == 2  # the bust must land on SECONDARY's home entry
+        assert "sB" not in _tree_session_ids(second)  # and the next poll shows the flag
 
 
 def test_tree_treats_an_unopenable_profile_store_as_transient(tmp_path, monkeypatch):

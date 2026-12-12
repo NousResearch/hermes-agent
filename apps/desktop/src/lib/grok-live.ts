@@ -796,8 +796,10 @@ export class GrokLiveSession implements VoiceLiveTransport {
       return
     }
 
-    // Items already heard in full need no truncation.
-    this.scheduled = this.scheduled.filter(item => itemEnd(item) > now)
+    // Items already heard in full need no truncation, except the one this chunk continues after an
+    // underrun: its heard prefix still counts toward where a barge-in cuts it.
+    const tail = this.scheduled.at(-1)
+    this.scheduled = this.scheduled.filter(item => itemEnd(item) > now || (item === tail && item.id === itemId))
     const last = this.scheduled.at(-1)
 
     if (last?.id === itemId) {

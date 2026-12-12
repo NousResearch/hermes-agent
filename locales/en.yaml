@@ -604,6 +604,7 @@ gateway:
   voice:
     enabled_voice_only: "Voice mode enabled.\nI'll reply with voice when you send voice messages.\nUse /voice tts to get voice replies for all messages."
     disabled_text: "Voice mode disabled. Text-only replies."
+    reply_failed: "Voice reply failed: {error}"
     tts_enabled: "Auto-TTS enabled.\nAll replies will include a voice message."
     status_mode: "Voice mode: {label}"
     status_channel: "Voice channel: #{channel}"

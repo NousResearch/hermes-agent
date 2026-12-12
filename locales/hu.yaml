@@ -603,6 +603,7 @@ gateway:
   voice:
     enabled_voice_only: "Hangmód bekapcsolva.\nHanggal válaszolok, ha hangüzenetet küldesz.\nHasználd a /voice tts parancsot, hogy minden üzenetre hangválaszt kapj."
     disabled_text: "Hangmód kikapcsolva. Csak szöveges válaszok."
+    reply_failed: "A hangos válasz nem sikerült: {error}"
     tts_enabled: "Auto-TTS bekapcsolva.\nMinden válasz tartalmaz egy hangüzenetet."
     status_mode: "Hangmód: {label}"
     status_channel: "Hangcsatorna: #{channel}"

@@ -687,6 +687,7 @@ gateway:
   voice:
     enabled_voice_only: "Mode vocal activé.\nJe répondrai en vocal quand vous envoyez des messages vocaux.\nUtilisez /voice tts pour obtenir des réponses vocales à tous les messages."
     disabled_text: "Mode vocal désactivé. Réponses uniquement textuelles."
+    reply_failed: "Échec de la réponse vocale : {error}"
     tts_enabled: "TTS automatique activé.\nToutes les réponses incluront un message vocal."
     status_mode: "Mode vocal : {label}"
     status_channel: "Canal vocal : #{channel}"

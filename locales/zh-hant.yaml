@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "語音模式已啟用。\n當你傳送語音訊息時，我會以語音回覆。\n使用 /voice tts 讓所有訊息都收到語音回覆。"
     disabled_text: "語音模式已停用。僅文字回覆。"
+    reply_failed: "語音回覆失敗：{error}"
     tts_enabled: "自動 TTS 已啟用。\n所有回覆都將包含一則語音訊息。"
     status_mode: "語音模式：{label}"
     status_channel: "語音頻道：#{channel}"

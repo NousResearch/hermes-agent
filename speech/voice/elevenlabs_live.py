@@ -40,7 +40,7 @@ SAMPLE_RATE = 24_000
 CLIENT_SECRET_SECONDS = 300
 # elevenlabs-python `types/open_ai_session_config_input.py` (max_duration_seconds): "Maximum wall-clock
 # duration of the session in seconds. The session is closed with code 1000 once it is exceeded."
-# Set explicitly so the renderer's normal-end check (`realtime-socket-live.ts`) matches the server.
+# Set explicitly so the renderer's normal-end check (`realtime-socket-vendors.ts`) matches the server.
 SESSION_MAX_SECONDS = 600
 HTTP_TIMEOUT = 15
 

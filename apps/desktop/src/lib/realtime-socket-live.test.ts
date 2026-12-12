@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type RealtimeSocketEngine, RealtimeSocketLiveSession } from './realtime-socket-live'
+import { RealtimeSocketLiveSession } from './realtime-socket-live'
+import type { RealtimeSocketEngine } from './realtime-socket-vendors'
 import type { VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
 

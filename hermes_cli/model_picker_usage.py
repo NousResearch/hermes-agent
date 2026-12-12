@@ -16,7 +16,10 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Any, Literal, Optional
+
+logger = logging.getLogger(__name__)
 
 # Normalized ``account_usage_policy()`` fields the picker needs to draw a persistent heading.
 USAGE_DISPLAY_KEYS = ("display_mode", "precision", "warn_used_percent", "danger_used_percent",
@@ -45,9 +48,33 @@ def on_demand_usage_providers() -> dict[str, str]:
         if (not policy or policy["fetch_mode"] != "on_demand" or slug in found
                 or pooled.get(slug, 0) >= 2 or not has_account_usage(slug)):
             continue
-        if _provider_has_credentials(slug):
+        if _signed_in_for_usage(profile, slug, _provider_has_credentials):
             found[slug] = str(getattr(profile, "display_name", "") or slug)
     return found
+
+
+def _signed_in_for_usage(profile: Any, slug: str, has_credentials: Any) -> bool:
+    """Whether an explicit usage read may call *profile*'s hook: its own ``account_status()``
+    must say ``logged_in`` when it declares one; otherwise an OAuth profile needs a real login
+    (``configured`` alone, e.g. a client registration, does not count) and an API-key profile
+    its configured key."""
+    status_hook = getattr(profile, "account_status", None)
+    if callable(status_hook):
+        try:
+            status = status_hook()
+        except Exception:  # health: allow BLE001 -- a plugin's status hook must never break the picker
+            logger.debug("account_status failed for %r", slug, exc_info=True)
+            return False
+        if isinstance(status, Mapping) and "logged_in" in status:
+            return bool(status.get("logged_in"))
+    if str(getattr(profile, "auth_type", "") or "").startswith("oauth"):
+        try:
+            from hermes_cli.auth import get_auth_status
+
+            return bool(get_auth_status(slug).get("logged_in"))
+        except Exception:  # health: allow BLE001 -- fail closed: no read without a confirmed login
+            return False
+    return bool(has_credentials(slug))
 
 
 def on_demand_usage_payload() -> dict:

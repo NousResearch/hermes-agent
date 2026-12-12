@@ -88,6 +88,7 @@ def test_persistent_defaults_follow_display_mode():
      "summary_label": "   ", "unknown": object()},
     {"precision": True, "warn_used_percent": 120.0, "danger_used_percent": -1, "summary_label": 7},
     {"warn_used_percent": 96.0, "danger_used_percent": 50.0},
+    {"warn_used_percent": 10**400, "danger_used_percent": -(10**400)},
     "not a mapping", 42, ["fetch_mode", "on_demand"],
 ])
 def test_bad_or_unknown_values_fall_back_without_raising(raw):
@@ -248,3 +249,90 @@ def test_status_section_only_when_policy_opts_in(signed_in):
     signed_in._policy = {**POLICY, "show_in_status": False}
     assert account_usage_status_lines(SLUG) == []
     assert account_usage_status_lines("openai-codex") == []
+
+
+# ── fix-pass regressions ─────────────────────────────────────────────────
+
+
+def test_an_overflowing_int_threshold_falls_back_on_every_surface(monkeypatch, signed_in):
+    from hermes_cli.inventory import build_model_options_payload, load_picker_context
+    from hermes_cli.model_picker_usage import on_demand_usage_payload
+    from hermes_cli.status_report import account_usage_status_lines
+
+    signed_in._policy = {**POLICY, "warn_used_percent": 10**400}
+    assert declared_account_usage_policy(SLUG)["warn_used_percent"] == 80.0
+    build_model_options_payload(load_picker_context(), explicit_only=True)
+    assert on_demand_usage_payload()["providers"][0]["usage"]["warn_used_percent"] == 80.0
+    assert account_usage_status_lines(SLUG)[1].startswith("Acme pooled allowance")
+    assert account_usage.account_limit_lines(SLUG)
+
+
+def test_a_policy_that_breaks_normalization_fails_open(monkeypatch):
+    def boom(raw):
+        raise OverflowError("int too large to convert to float")
+
+    _register(monkeypatch, _PolicyProfile())
+    monkeypatch.setattr(account_usage, "normalize_account_usage_policy", boom)
+    assert declared_account_usage_policy(SLUG) is None
+
+
+def test_signed_out_oauth_status_hook_is_not_read_but_signed_in_is(monkeypatch, signed_in):
+    from hermes_cli.model_picker_usage import on_demand_usage_payload, on_demand_usage_providers
+
+    status = {"logged_in": False, "configured": True}
+    monkeypatch.setattr(signed_in, "account_status", lambda: status, raising=False)
+    assert on_demand_usage_providers() == {} and signed_in.calls == 0
+    assert on_demand_usage_payload() == {"providers": []} and signed_in.calls == 0
+    status.update(logged_in=True, inherited_from_default=True)
+    assert list(on_demand_usage_providers()) == [SLUG]
+    assert on_demand_usage_payload()["providers"][0]["usage"]["unavailable"] is False
+    assert signed_in.calls == 1
+
+    def broken():
+        raise RuntimeError("keychain locked")
+
+    monkeypatch.setattr(signed_in, "account_status", broken, raising=False)
+    assert on_demand_usage_providers() == {}
+
+
+def test_oauth_profile_without_status_hook_needs_a_real_login(monkeypatch, signed_in):
+    from hermes_cli import auth
+    from hermes_cli.model_picker_usage import on_demand_usage_providers
+
+    signed_in.auth_type = "oauth_external"
+    state = {"logged_in": False, "configured": True}
+    monkeypatch.setattr(auth, "get_auth_status", lambda slug: dict(state))
+    assert on_demand_usage_providers() == {}
+    state["logged_in"] = True
+    assert list(on_demand_usage_providers()) == [SLUG]
+
+
+def test_persistent_background_row_projects_display_and_shares_codex_unchanged(monkeypatch, signed_in):
+    from agent import account_usage_cache
+    from hermes_cli import inventory
+
+    signed_in._policy = {"display_mode": "persistent", "precision": 1, "summary_label": "Allowance"}
+    monkeypatch.setattr(account_usage_cache, "refresh_account_usage_async", lambda slugs: None)
+    monkeypatch.setattr(account_usage_cache, "cached_account_usage", lambda slug: _snapshot(99.9, provider=slug))
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openai-codex", lambda *_: None)
+    rows = [{"slug": SLUG, "authenticated": True}, {"slug": "openai-codex", "authenticated": True}]
+    inventory._apply_usage(rows)
+    usage = rows[0]["usage"]
+    assert (usage["display_mode"], usage["precision"], usage["summary_label"], usage["show_unavailable"],
+            usage["warn_used_percent"], usage["danger_used_percent"]) == ("persistent", 1, "Allowance", True, 80.0, 95.0)
+    assert usage["windows"][0]["used_percent"] == 99.9 and "on_demand" not in usage
+    assert usage["model_shares"] == [{"model_id": "model-a", "percent": 75.0},
+                                     {"model_id": "model-b", "percent": 25.0}]
+    assert set(rows[1]["usage"]) == {"windows"}
+
+    down = AccountUsageSnapshot(SLUG, "t", datetime.now(UTC), unavailable_reason="provider down")
+    monkeypatch.setattr(account_usage_cache, "cached_account_usage", lambda slug: down if slug == SLUG else None)
+    rows = [{"slug": SLUG, "authenticated": True}]
+    inventory._apply_usage(rows)
+    assert rows[0]["usage"]["unavailable"] is True and "windows" not in rows[0]["usage"]
+
+    signed_in._policy = {"display_mode": "low_only"}
+    monkeypatch.setattr(account_usage_cache, "cached_account_usage", lambda slug: _snapshot(50.0, provider=slug))
+    rows = [{"slug": SLUG, "authenticated": True}]
+    inventory._apply_usage(rows)
+    assert set(rows[0]["usage"]) == {"windows"}

@@ -216,9 +216,11 @@ class CompactionWindowMixin:
             self.prepared_compaction.save(self, "chat closed", "chat_closed")
 
     def _forget_prepared_summary(self) -> None:
-        """/new or /reset (``on_session_reset``): drop the prepared summary and delete the session's saved copy."""
+        """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
+        touched here: a /resume or /branch switch also resets, after saving the chat it leaves
+        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
         if self.prepared_compaction is not None:
-            self.prepared_compaction.forget(self)
+            self.prepared_compaction.discard("user reset", "user_reset")
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""

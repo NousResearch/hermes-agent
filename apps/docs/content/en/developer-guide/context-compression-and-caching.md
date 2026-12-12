@@ -735,8 +735,8 @@ boundary (including a rebind to another session id on `/resume` or `/branch`) is
 cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown.
 
 A completed summary survives its chat closing. When the agent is released (gateway cache or idle
-eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, or the
-compressor is rebound to another session, the summary, its window and the message fingerprints the
+eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
+switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
 splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
 `prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
 profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it

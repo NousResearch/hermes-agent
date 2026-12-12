@@ -183,7 +183,7 @@ def test_deferred_startup_never_runs_the_check_inline(tmp_path: Path, monkeypatc
     assert record["tag"] == "gateway.previous_unclean_exit"
 
 
-def test_deferred_scan_appends_a_second_record_and_returns_the_verdict(tmp_path: Path) -> None:
+def test_deferred_scan_appends_a_second_record_and_returns_the_verdict(tmp_path: Path, caplog) -> None:
     _make_state_db(tmp_path, corrupt=True, journal_mode="wal")
     _write_sentinel(tmp_path)
 
@@ -201,6 +201,26 @@ def test_deferred_scan_appends_a_second_record_and_returns_the_verdict(tmp_path:
     assert deferred["prior_pid"] == _DEAD_PID
     assert verdict != "ok"
     assert evidence["state_db_integrity"] == verdict
+    assert any(r.levelno == logging.ERROR and verdict in r.getMessage() for r in caplog.records)
+
+
+def test_deferred_scan_deadline_leaves_integrity_unknown(tmp_path: Path, monkeypatch, caplog) -> None:
+    _make_state_db(tmp_path, corrupt=False, journal_mode="wal")
+    # Interrupt quick_check on its first progress callback, independent of scan speed.
+    monkeypatch.setattr("persistence.sqlite.admin._doctor._INTEGRITY_CHECK_PROGRESS_OPS", 1)
+    evidence = {"prior_pid": _DEAD_PID}
+
+    with caplog.at_level(logging.WARNING, logger="gateway.lifecycle_ledger"):
+        verdict = run_deferred_integrity_check(evidence, home=tmp_path, deadline_s=0)
+
+    assert verdict == "check-incomplete: exceeded 0s"
+    assert evidence["state_db_integrity"] == verdict
+    assert _exit_diag_records(tmp_path)[-1]["state_db_integrity"] == verdict
+    (record,) = [r for r in caplog.records if r.name == "gateway.lifecycle_ledger"]
+    assert record.levelno == logging.WARNING
+    message = record.getMessage().lower()
+    assert verdict in message and "unknown" in message
+    assert "repair" not in message and "hermes doctor" not in message
 
 
 def test_deferred_scan_never_raises(tmp_path: Path, monkeypatch) -> None:

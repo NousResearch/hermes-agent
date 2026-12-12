@@ -13,6 +13,7 @@ import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } fro
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { registry } from '@/contrib/registry'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
@@ -57,6 +58,7 @@ function attach(html: string): HTMLElement {
 
 afterEach(() => {
   $contextMenu.set(null)
+  clearNotifications()
   $connection.set(null)
   $shellChoice.set(null)
   $workspaceIsPage.set(false)
@@ -571,6 +573,27 @@ describe('AppContextMenu', () => {
     expect(screen.getByText('Save image as…')).toBeTruthy()
   })
 
+  it('reports a failed image save and lets the user cancel a retry quietly', async () => {
+    const saveImageFromUrl = vi.fn().mockRejectedValueOnce(new Error('Image is too large')).mockResolvedValue(false)
+    installBridge({ saveImageFromUrl })
+    mountMenu()
+    const host = attach('<img src="https://example.com/pic.png">')
+
+    fireEvent.contextMenu(host.firstElementChild!)
+    fireEvent.click(await screen.findByText('Save image as…'))
+    await waitFor(() => expect($notifications.get()[0]).toMatchObject({ kind: 'error', message: 'Image is too large' }))
+    clearNotifications()
+
+    fireEvent.contextMenu(host.firstElementChild!)
+    const save = await screen.findByText('Save image as…')
+    await act(async () => {
+      fireEvent.click(save)
+    })
+    expect(saveImageFromUrl).toHaveBeenCalledTimes(2)
+    expect(saveImageFromUrl).toHaveBeenLastCalledWith('https://example.com/pic.png')
+    expect($notifications.get()).toHaveLength(0)
+  })
+
   it('copies images via native bridge in Electron and via browser clipboard in Webapp', async () => {
     const contextMenuCopyImage = vi.fn().mockResolvedValue(undefined)
     installBridge({ contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage'] })
@@ -983,6 +1006,20 @@ describe('AppContextMenu guest (in-app browser)', () => {
 
     expect(await screen.findByText('Copy image')).toBeTruthy()
     expect(screen.getByText('Save image as…')).toBeTruthy()
+  })
+
+  it('reports a failed clipboard write when copying a guest image address', async () => {
+    const writeClipboard = vi.fn().mockRejectedValue(new Error('Clipboard access denied'))
+    installBridge({ writeClipboard })
+    mountMenu()
+    const srcURL = 'https://example.com/pic.png'
+    openGuestContextMenu(10, 10, guestParams({ srcURL }), guestHandle())
+
+    fireEvent.click(await screen.findByText('Copy image address'))
+    expect(writeClipboard).toHaveBeenCalledWith(srcURL)
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({ kind: 'error', message: 'Clipboard access denied' })
+    )
   })
 
   it('shows spell suggestions immediately for guest editables', async () => {

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hydrateFromSnapshot } from '@/lib/ui-preferences/sync'
+
 const LEGACY_VISIBLE_KEY = 'hermes.desktop.statusbarVisible'
 
 const loadStore = () => import('./statusbar-prefs')
@@ -87,6 +89,62 @@ describe('statusbar hidden items', () => {
     const reloaded = await loadStore()
 
     expect(reloaded.$statusbarHiddenIds.get()).toContain('approval-mode')
+  })
+
+  it('surfaces the context-usage readout for installs that hid it under the v2 defaults (HADESK-708)', async () => {
+    window.localStorage.setItem(
+      'hermes.desktop.statusbarHidden.v2',
+      JSON.stringify(['context-usage', 'cron', 'cache-hit-rate'])
+    )
+
+    const { $statusbarHiddenIds } = await loadStore()
+
+    // The meter was hidden by default and users could not find it after the
+    // redesign; the update brings it back without touching any other choice.
+    expect($statusbarHiddenIds.get()).toEqual(['cron', 'cache-hit-rate'])
+  })
+
+  it('surfaces the context-usage readout for installs that hid it under the v1 defaults too', async () => {
+    window.localStorage.setItem(
+      'hermes.desktop.statusbarHidden',
+      JSON.stringify(['approval-mode', 'context-usage', 'cron'])
+    )
+
+    const { $statusbarHiddenIds } = await loadStore()
+
+    // An install that never toggled an item under v2 jumps straight from v1:
+    // this migration surfaces both defaults it replaced, keeping the rest.
+    expect($statusbarHiddenIds.get()).toEqual(['cron'])
+  })
+
+  it('migrates a v2 layout that arrived through the machine-wide store (fresh origin)', async () => {
+    // A fresh Webapp/browser origin has no localStorage layout of its own; boot
+    // hydrates the shared store first, and `.v2` stays readable so the v3 seed
+    // can migrate those choices instead of silently restoring the defaults.
+    hydrateFromSnapshot({
+      exists: true,
+      generation: 'g1',
+      revision: 1,
+      values: { 'hermes.desktop.statusbarHidden.v2': JSON.stringify(['context-usage', 'cron']) }
+    })
+
+    const { $statusbarHiddenIds } = await loadStore()
+
+    expect($statusbarHiddenIds.get()).toEqual(['cron'])
+  })
+
+  it('ships the context-usage readout visible on a fresh install and still persists hiding it', async () => {
+    const first = await loadStore()
+
+    expect(first.STATUSBAR_HIDDEN_BY_DEFAULT).not.toContain('context-usage')
+    expect(first.$statusbarHiddenIds.get()).not.toContain('context-usage')
+
+    first.setStatusbarItemVisible('context-usage', false)
+
+    vi.resetModules()
+    const reloaded = await loadStore()
+
+    expect(reloaded.$statusbarHiddenIds.get()).toContain('context-usage')
   })
 })
 
@@ -176,7 +234,7 @@ describe('statusbar item order', () => {
     const { isSharedPreferenceKey } = await import('@/lib/ui-preferences/keys')
     const { $statusbarOrder } = await loadStore()
 
-    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v2')).toBe(true)
+    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v3')).toBe(true)
     expect(isSharedPreferenceKey(ORDER_KEY)).toBe(true)
 
     const moved = JSON.stringify(['approval-mode', 'workspace-cwd'])

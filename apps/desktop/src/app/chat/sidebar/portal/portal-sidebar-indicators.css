@@ -213,6 +213,66 @@
   color: var(--portal-sidebar-amber);
 }
 
+/* ── Running chat ring & unfinished chat cue (HADESK-708) ───────────────────────────────────── */
+
+/* A running chat wears a crisp inset ring with a slow breathing glow, so parallel sessions read as
+   busy from anywhere in the app: classic's glow band in the redesign's language. The ring rides the
+   row's `::after` fill layer, which already sits `calc(var(--portal-sidebar-chat-fill-gap) / 2) 0`
+   inside the row (portal-sidebar.css): hover/selected fills then sit flush inside the ring, and two
+   adjacent running rows keep the 4px gap instead of colliding as a 3px double border. It needs no
+   extra DOM, and the inset shadow cannot shift the row or overflow the sidebar's clip.
+   `stalled`, `delegating` and `background` are all authoritatively live (store/session-dot-state.ts),
+   so they keep the ring. A chat waiting on the user drops the motion for a static amber rim: the one
+   thing it wants is attention, not noise. */
+@keyframes portal-session-live-ring {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1.5px color-mix(in srgb, var(--portal-text-brand) 55%, transparent),
+      inset 0 0 0.75rem color-mix(in srgb, var(--portal-text-brand) 10%, transparent);
+  }
+
+  50% {
+    box-shadow:
+      inset 0 0 0 1.5px var(--portal-text-brand),
+      inset 0 0 1rem color-mix(in srgb, var(--portal-text-brand) 22%, transparent);
+  }
+}
+
+.portal-session-row[data-session-state='background']::after,
+.portal-session-row[data-session-state='delegating']::after,
+.portal-session-row[data-session-state='stalled']::after,
+.portal-session-row[data-session-state='working']::after {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--portal-text-brand) 55%, transparent),
+    inset 0 0 0.75rem color-mix(in srgb, var(--portal-text-brand) 10%, transparent);
+  opacity: 1;
+  animation: portal-session-live-ring var(--portal-motion-orbit) var(--portal-ease) infinite;
+}
+
+/* Keep the layer's selected fill for the open row; an unselected running row shows only the ring. */
+.portal-session-row[data-session-state='background']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='delegating']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='stalled']:not([aria-current='page'])::after,
+.portal-session-row[data-session-state='working']:not([aria-current='page'])::after {
+  background: transparent;
+}
+
+.portal-session-row[data-session-state='needs-input']::after {
+  box-shadow: inset 0 0 0 1.5px var(--portal-status-attention);
+  opacity: 1;
+}
+
+.portal-session-row[data-session-state='needs-input']:not([aria-current='page'])::after {
+  background: transparent;
+}
+
+/* A finished chat stays flagged until it is opened: the success dot gains a halo (portal-status-glyph
+   .css) and the title takes the open chat's weight, so it reads past its quieter neighbours. */
+.portal-session-row[data-session-state='unread'] .portal-session-title {
+  font-weight: var(--portal-weight-semibold);
+}
+
 /* ── Hover / focus subagent popover (Figma A, WCAG 1.4.13) ──────────────────────────────────── */
 
 .portal-subagent-popover {
@@ -336,6 +396,14 @@
     transition: none;
     transform: none;
   }
+
+  /* Running chats keep the ring, only its breathing stops. */
+  .portal-session-row[data-session-state='background']::after,
+  .portal-session-row[data-session-state='delegating']::after,
+  .portal-session-row[data-session-state='stalled']::after,
+  .portal-session-row[data-session-state='working']::after {
+    animation: none;
+  }
 }
 
 
@@ -361,4 +429,14 @@
 :root[data-renderer-animations-paused] .portal-subagent-popover {
   transition: none !important;
   transform: none;
+}
+
+:root[data-renderer-animations-paused]
+  :is(
+    .portal-session-row[data-session-state='background']::after,
+    .portal-session-row[data-session-state='delegating']::after,
+    .portal-session-row[data-session-state='stalled']::after,
+    .portal-session-row[data-session-state='working']::after
+  ) {
+  animation: none !important;
 }

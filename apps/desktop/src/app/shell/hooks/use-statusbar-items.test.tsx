@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import { StatusbarControls } from '@/app/shell/statusbar-controls'
+import { STATUSBAR_WAITING, StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
@@ -563,10 +563,10 @@ describe('context meter beside an agentless breakdown', () => {
     total: 110
   }
 
-  async function contextItem(sessionUsage: UsageStats) {
+  async function contextItem(sessionUsage: UsageStats, globalUsage: UsageStats = measured) {
     setStatusbarItemVisible('context-usage', true)
     setActiveSessionId('s1')
-    $currentUsage.set(measured)
+    $currentUsage.set(globalUsage)
     $sessionStates.set({ s1: { ...createClientSessionState(), usage: sessionUsage } as never })
 
     const requestGateway = vi.fn(async (method: string) =>
@@ -624,6 +624,30 @@ describe('context meter beside an agentless breakdown', () => {
     const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
 
     expect(item?.label).not.toBe(usageContextLabel(measured))
+  })
+
+  it('names the empty meter so a fresh chat still shows the readout (HADESK-708)', async () => {
+    const empty: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
+    const item = await contextItem(empty, empty)
+
+    // The redesign's bar drops waiting chips; the meter must therefore say what
+    // it is before the first turn reports numbers, not vanish.
+    expect(item?.label).toBe('Context meter')
+    expect(item?.label).not.toBe(STATUSBAR_WAITING)
+  })
+
+  it('shares the toggle name with the empty label so the collapsed list renders it once', async () => {
+    const empty: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
+    const item = (await contextItem(empty, empty))!
+
+    expect(item.label).toBe(item.toggleLabel)
+
+    render(<StatusbarControls items={[item]} sidebar />, { wrapper })
+
+    // Simple mode / the collapsed bar render `[toggleLabel] [label]`: two synonyms
+    // would read "Context meter   Context usage" instead of one clean name.
+    expect(screen.getAllByText('Context meter')).toHaveLength(1)
+    expect(screen.queryByText('Context usage')).toBeNull()
   })
 })
 

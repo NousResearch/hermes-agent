@@ -16,12 +16,12 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_recovery import (
-    abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
+    abort_turn_on_interrupt, compute_error_backoff, fallback_reset_at, free_tier_cooldown_ends_turn,
     interruptible_backoff_sleep, log_api_error_attempt,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
@@ -341,15 +341,14 @@ def settle_unrecovered_error(
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
     _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    # Built-in rate-limit/overloaded verdicts pin ``retryable=True`` so they stay on the backoff
+    # ladder; an explicit ``retryable=False`` (e.g. a monthly/daily allowance wall from a provider
+    # hook) skips same-provider retries and goes straight to configured fallback or terminal abort.
     is_client_error = (
         is_local_validation_error
         or shrink_spent
         or reasoning_spent
-        or (
-            not classified.retryable
-            and not classified.should_compress
-            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback)
-        )
+        or (not classified.retryable and not classified.should_compress)
     ) and not is_context_length_error
 
     if is_client_error:
@@ -389,7 +388,7 @@ def settle_unrecovered_error(
             if agent._has_pending_fallback():
                 _label = _NONRETRYABLE_LABELS.get(classified.reason, f"Non-retryable error (HTTP {status_code})")
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            reset_at = fallback_reset_at(error_context, classified)
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
@@ -423,7 +422,7 @@ def settle_unrecovered_error(
         if not _hook_declines_fallback:
             if agent._has_pending_fallback():
                 agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            reset_at = fallback_reset_at(error_context, classified)
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.

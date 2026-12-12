@@ -1,0 +1,23 @@
+name: offline-info
+title: Offline Info Manuals
+repo: https://github.com/nftpoetrist/hermes-offline-info
+sha: d86ee63ab53e72bc93b529c7f7ed1bfc8dc7af7e
+description: "Lets the agent search and read the GNU Info manuals on this machine without internet access: the full Texinfo documentation of coreutils, grep, sed, findutils, bash, make, gawk, Emacs, Elisp, Org and most other GNU software, as installed in /usr/share/info. info_list lists the manuals found under plugins.entries.offline-info.settings.paths, info_search looks up the manuals' own index entries and node names (like the info reader's index search; every word in the entry or its node, so 'sort -k' finds the -k entry of sort invocation) or the full text of nodes, and info_read returns a node as plain text with its up/next/prev nodes, menu and cross-references, from an index entry's line or an anchor, in parts. Reads single and split manuals, compressed with gzip, bzip2, xz or (Python 3.14) zstd, in the encoding each declares. Standard library only. Not affiliated with the GNU Project. Disclosure — reads only the Info files under the paths you configure and the subfiles their indirect tables name (a subfile name with a path separator or a leading dot is refused); folders are listed to find *.info files; writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands. Node text is returned as the manual's authors wrote it."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-offline-info#readme
+readme: true
+known_issues:
+  - "Nothing is indexed: each call reads the manuals it needs again (about 0.5 s for an index search over 71 manuals); pass manual to search one only."
+  - "Info manuals only: man pages are not read, and images are returned as their text or alt text."
+capabilities:
+  provides_tools:
+    - info_list
+    - info_search
+    - info_read
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

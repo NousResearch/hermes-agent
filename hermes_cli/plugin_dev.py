@@ -17,7 +17,9 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
 
-from hermes_constants import get_hermes_home
+from hermes_cli.config import load_config_readonly
+from hermes_cli.plugin_isolation import in_process_import_refusal
+from hermes_constants import get_hermes_home, get_hermes_home_override
 
 
 class _DoctorLoadError(RuntimeError):
@@ -56,6 +58,28 @@ def _stage_copy(source: Path, staged: Path) -> None:
     shutil.copytree(source, staged, ignore=_ignore)
 
 
+def _refuse_to_run(plugin_path: Path) -> None:
+    """Refuse before any plugin code runs when Doctor cannot keep it in this process and its temporary
+    home: under ``plugins.isolation: host`` (decided on the caller's config) third-party code never runs
+    here, and a context-bound profile home outranks the temporary ``HERMES_HOME``."""
+    if get_hermes_home_override() is not None:
+        raise _DoctorLoadError(
+            "Plugin Doctor cannot run while a profile home is bound to this context: the plugin would "
+            "register against that profile's real home instead of Doctor's temporary one")
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    bundled = plugin_path.is_relative_to(get_bundled_plugins_dir().resolve())
+    what = f"Plugin Doctor's import and registration check of {plugin_path.name!r}"
+    if in_process_import_refusal(what, source="bundled" if bundled else "user",
+                                 config=load_config_readonly() or {}) is not None:
+        # Doctor is a development check: point at a throwaway profile rather than at turning this
+        # profile's host isolation off.
+        raise _DoctorLoadError(
+            f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code never "
+            "runs inside the Hermes process); run it from a separate development profile that sets "
+            "plugins.isolation: in_process (hermes -p <dev-profile> plugins doctor <path>) instead of "
+            "changing this profile's setting")
+
+
 @contextmanager
 def _doctor_runtime(plugin_path: Path):
     """Load one plugin through the real runtime and restore global state afterwards.
@@ -63,6 +87,7 @@ def _doctor_runtime(plugin_path: Path):
     Private Doctor machinery, not a plugin test framework. Registration code runs under a temporary
     HERMES_HOME with outbound socket connects blocked.
     """
+    _refuse_to_run(plugin_path)
     stack = ExitStack()
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
@@ -102,7 +127,8 @@ def _doctor_runtime(plugin_path: Path):
     from tools.registry import registry
     entries_before = {entry.name: entry for entry in registry._snapshot_entries()}
     policy_before = dict(registry._plugin_override_policy)
-    modules_before = {name for name in sys.modules if _is_plugin_module(name)}
+    # list(sys.modules) is an atomic snapshot; the live dict races concurrent imports (#123926)
+    modules_before = {name for name in list(sys.modules) if _is_plugin_module(name)}
     manager = PluginManager()
     try:
         manifests = manager._scan_directory(plugins_root, source="user")
@@ -256,7 +282,7 @@ _STAGING_SKIPPED_DIRS = (".git", "__pycache__", ".pytest_cache")
 
 def _candidate_dirs(path: Path) -> list[Path]:
     """Subdirectories of *path* that could be plugins: not skipped by discovery or the staging copy."""
-    from hermes_cli.plugins_discovery import is_skipped_plugin_dir
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
 
     try:
         return sorted(
@@ -339,9 +365,11 @@ def _accepts_var_kwargs(callback: Any) -> bool:
 
 def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
     """Manifest v2 checks: versions, deps, pip declarations, config schema."""
-    import importlib.metadata
     import re as _re
+    import tomllib
     from hermes_cli.plugins import SUPPORTED_MANIFEST_VERSION
+    from hermes_cli.plugins_loader import unsatisfied_python_requirements
+    from pm.plugin_declarations import read_python_declaration
     mv = getattr(manifest, "manifest_version", 1)
     if mv > SUPPORTED_MANIFEST_VERSION:
         report.warning(
@@ -364,29 +392,23 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
                 "advisory; a missing dependency logs a warning at load")
 
     pydeps = getattr(manifest, "python_dependencies", []) or []
-    missing: list[str] = []
-    unpinned: list[str] = []
     for req in pydeps:
-        dist = _re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
         if not _re.search(r"<|==|~=", req):
-            unpinned.append(req)
-        if not dist:
-            continue
-        try:
-            importlib.metadata.version(dist)
-        except importlib.metadata.PackageNotFoundError:
-            missing.append(req)
-        except Exception:
-            continue
-    for req in unpinned:
-        report.warning(
-            f"python_dependencies entry {req!r} has no upper bound — "
-            "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
-    if missing:
-        report.warning(
-            "declared python_dependencies not installed: " + ", ".join(missing)
-            + " — install and enable the plugin with hermes plugins. "
-            "For an enabled plugin, run hermes pm repair, then restart Hermes.")
+            report.warning(
+                f"python_dependencies entry {req!r} has no upper bound — "
+                "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
+    try:
+        declaration = read_python_declaration(Path(manifest.path))
+    except tomllib.TOMLDecodeError as exc:
+        report.error(f"Invalid pyproject.toml: {exc}")
+    except (OSError, ValueError) as exc:
+        report.error(f"Cannot read plugin Python requirements: {exc}")
+    else:
+        if missing := unsatisfied_python_requirements(declaration.install_requirements):
+            report.error(
+                "Unsatisfied Python requirements in this runtime: " + ", ".join(missing)
+                + " — install and enable the plugin with hermes plugins. "
+                "For an enabled plugin, run hermes pm repair, then restart Hermes.")
 
     schema = getattr(manifest, "config_schema", {}) or {}
     if schema:

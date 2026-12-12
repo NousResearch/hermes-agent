@@ -403,6 +403,7 @@ def _validate_gateway_turn_rows(rows: dict[str, list[dict[str, Any]]]) -> None:
 # The metric names the scenario must produce, exactly, in SQLite and in the export.
 EXPECTED_METRIC_NAMES = frozenset({
     "hermes.client.active",
+    "hermes.config.off_default",  # the smoke config changes several shipped settings
     "hermes.context_peak.count",
     "hermes.extension.install.count",  # iuf c1
     "hermes.gateway.reply_latency",
@@ -561,6 +562,8 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
         snapshot["value"] != 1 or snapshot["dimensions"]["memory_provider"] != "builtin"
         # The smoke config leaves compression.prepare_ahead at its default.
         or snapshot["dimensions"]["compression_prepare_ahead"] != "off"
+        # The smoke home is a root profile with no group chats yet.
+        or snapshot["dimensions"]["group_chat_count_bucket"] != "0"
     ):
         raise AssertionError(f"Unexpected install snapshot: {snapshot}")
     [session] = by_name["hermes.session.count"]

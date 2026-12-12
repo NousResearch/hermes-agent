@@ -1,6 +1,8 @@
 import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
+import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
 
@@ -164,42 +166,79 @@ function selectBrowserFiles(
 ): Promise<string[]> {
   if (options?.directories) {return Promise.resolve([])}
 
-  return new Promise<string[]>((resolve, reject) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.multiple = Boolean(options?.multiple)
-    input.style.display = 'none'
+  const { promise, reject, resolve } = Promise.withResolvers<string[]>()
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = Boolean(options?.multiple)
+  input.style.display = 'none'
 
-    const extensions = (options?.filters || []).flatMap(filter => filter.extensions || [])
+  const extensions = (options?.filters || []).flatMap(filter => filter.extensions || [])
 
-    if (extensions.length) {
-      input.accept = extensions.map(extension => `.${extension.replace(/^\./, '')}`).join(',')
-    }
+  if (extensions.length) {
+    input.accept = extensions.map(extension => `.${extension.replace(/^\./, '')}`).join(',')
+  }
 
-    const finish = () => input.remove()
-    input.addEventListener(
-      'cancel',
-      () => {
-        finish()
-        resolve([])
-      },
-      { once: true }
-    )
-    input.addEventListener(
-      'change',
-      () => {
-        const files = Array.from(input.files || [])
-        finish()
+  const finish = () => input.remove()
+  input.addEventListener(
+    'cancel',
+    () => {
+      finish()
+      resolve([])
+    },
+    { once: true }
+  )
+  input.addEventListener(
+    'change',
+    () => {
+      // Snapshot the FileList before removing the input: detaching it clears
+      // the live list, and staging is asynchronous.
+      const files = Array.from(input.files || [])
+      finish()
 
-        const profile = options?.profile?.trim() || fallbackProfile || null
+      const profile = options?.profile?.trim() || fallbackProfile || null
 
-        void Promise.all(files.map(file => stageBrowserFile(bootstrap, file, profile, onStaged))).then(resolve, reject)
-      },
-      { once: true }
-    )
-    document.body.append(input)
-    input.click()
-  })
+      // A multi-select is one user action, so one refused file (over the
+      // upload cap, a proxy 413, a read error) must not discard its valid
+      // siblings. Stage every file, keep the successes, and name each
+      // failure in its own non-blocking notice. A batch where nothing
+      // staged still rejects, so the caller's single error toast stays.
+      void Promise.allSettled(files.map(file => stageBrowserFile(bootstrap, file, profile, onStaged))).then(results => {
+        const paths: string[] = []
+        const failures: { error: unknown; name: string }[] = []
+
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled') {
+            paths.push(result.value)
+          } else {
+            failures.push({ error: result.reason, name: files[index]?.name || 'file' })
+          }
+        })
+
+        if (failures.length > 0 && paths.length === 0) {
+          reject(failures[0]!.error)
+
+          return
+        }
+
+        for (const failure of failures) {
+          const reason = readableError(failure.error, '').message || 'upload failed'
+
+          notify({
+            kind: 'error',
+            title: translateNow('desktop.attachFailed'),
+            message: `Could not attach ${failure.name}: ${reason}`
+          })
+        }
+
+        resolve(paths)
+      })
+    },
+    { once: true }
+  )
+  document.body.append(input)
+  input.click()
+
+  return promise
 }
 
 interface BrowserUploadsOptions {

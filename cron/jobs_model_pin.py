@@ -32,5 +32,26 @@ def _main_model_pin() -> tuple[Optional[str], Optional[str]]:
     provider = None
     with contextlib.suppress(Exception):
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        provider = _normalize_job_optional_text(resolve_runtime_provider(requested=None).get("provider"))
+        runtime = resolve_runtime_provider(requested=None)
+        provider = _normalize_job_optional_text(runtime.get("provider"))
+        if provider and provider.lower() == "custom":
+            requested = _normalize_job_optional_text(runtime.get("requested_provider"))
+            from hermes_cli.runtime_provider import canonical_custom_identity
+            from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+            if requested and requested.lower() not in {"custom", "auto"} and _get_named_custom_provider(requested) is None:
+                # The resolver was asked for a route no configured entry names (a detected llama-server,
+                # an ``ollama``/``vllm`` alias): that name replays the same route; bare ``custom`` would
+                # not (#158383), and an entry that merely shares the URL holds another key.
+                provider = requested
+            else:
+                # Bare "custom" is the billing class shared by every named entry — pinning it loses the
+                # identity, and replaying it falls through the ladder to OpenRouter (#109765). Pin the
+                # durable identity, the same lookup session persistence heals with.
+                with contextlib.suppress(Exception):
+                    provider = canonical_custom_identity(
+                        base_url=str(runtime.get("base_url") or ""),
+                        config_provider=str(requested or ""),
+                        requested=str(requested or ""),
+                    ) or provider
     return (provider.lower() if provider else None), model

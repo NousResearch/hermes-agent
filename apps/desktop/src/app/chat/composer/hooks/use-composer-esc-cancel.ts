@@ -8,6 +8,8 @@ import { type ComposerTarget, getActiveComposer } from '../focus'
 interface UseComposerEscCancelOptions {
   awaitingInput: boolean
   busy: boolean
+  /** A recording dictation owns Escape (its strip cancels); a running turn must not also stop. */
+  dictating?: boolean
   onCancel: () => unknown
   /** This composer's focus-bus key. With N composers mounted (main + tiles),
    *  only the active one's Esc cancels — otherwise every busy tile stops. */
@@ -21,7 +23,13 @@ interface UseComposerEscCancelOptions {
  * the window listener registered exactly once while still reading fresh
  * busy/awaitingInput/onCancel each press.
  */
-export function useComposerEscCancel({ awaitingInput, busy, onCancel, target }: UseComposerEscCancelOptions) {
+export function useComposerEscCancel({
+  awaitingInput,
+  busy,
+  dictating = false,
+  onCancel,
+  target
+}: UseComposerEscCancelOptions) {
   // Intentional only: we bail if (a) the composer/another field already handled
   // Esc (defaultPrevented), (b) focus is in any input/textarea/contenteditable
   // (you're typing, not stopping), or (c) a dialog/popover is open — Esc must
@@ -32,7 +40,7 @@ export function useComposerEscCancel({ awaitingInput, busy, onCancel, target }: 
     // `awaitingInput`: the turn is parked on a clarify / approval / sudo / secret
     // prompt, which owns Esc (or is meant to persist) — never cancel the stream
     // out from under it.
-    if (event.key !== 'Escape' || event.defaultPrevented || !busy || awaitingInput) {
+    if (event.key !== 'Escape' || event.defaultPrevented || !busy || awaitingInput || dictating) {
       return
     }
 

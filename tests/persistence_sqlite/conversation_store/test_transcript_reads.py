@@ -80,7 +80,7 @@ class TestGetMessagesPagination:
         messages): indexed = ~12 handler calls, unindexed full-session
         scan = ~855. Threshold 300: >25x headroom above the indexed path,
         ~3x below the scan. Same pattern as the loader call-count pins in
-        tests/tools/test_approval_config_readonly.py."""
+        tests/approval/test_approval_config_readonly.py."""
         self._seed(db, n=3000)
         mid = get_messages(db, "s1", limit=1, offset=1500)[0]["id"]
         steps = [0]

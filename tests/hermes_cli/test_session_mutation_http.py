@@ -148,3 +148,52 @@ async def test_delete_reports_already_absent_only_for_rows_that_are_gone(tmp_pat
         assert unrestorable.status_code == 404 and unrestorable.json()['detail'] == 'not_found', unrestorable.text
         assert session_row(store, 'cold-api') is not None
         assert gone.status_code == 200 and gone.json() == {'ok': True, 'already_absent': True}, gone.text
+
+
+
+async def _dashboard(tmp_path, monkeypatch, sid, source='cron', **row):
+    """The dashboard router over a composed owner holding one cold routeless row; its actor is the real
+    ``_session_mutation_context`` operator, never a native transport."""
+    from hermes_cli.web_routers.sessions import manage_router
+    from hermes_cli import web_server as web
+    monkeypatch.setattr(web, '_SESSION_TOKEN', 'fixture-token')
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    app = FastAPI()
+    app.state.auth_required = False
+    app.include_router(manage_router)
+    store = storage_handle(tmp_path)
+    seed_session(store, sid, source, model='m-old', **row)
+    app.state.session_authority = SessionAuthority(
+        SimpleNamespace(_draining=False), profile_id=str(tmp_path), instance_id='owner',
+        epoch=store.runtime.begin_epoch(instance_id='owner'), persistence=store)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost',
+                               headers={'Authorization': 'Bearer fixture-token'})
+    return client, store
+
+
+FENCE = {'request_id': 'r1', 'expected_revision': 0, 'expected_generation': 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('row', [{}, {'user_id': 'cron-owner'}], ids=['unowned', 'cron-principal'])
+async def test_the_dashboard_deletes_and_archives_a_finished_cron_run(tmp_path, monkeypatch, row):
+    """#143845: the history claim check refused an operator's delete/archive of a cron run's row."""
+    client, store = await _dashboard(tmp_path, monkeypatch, 'cron_a', **row)
+    seed_session(store, 'cron_b', 'cron', **row)
+    async with client:
+        archived = await client.patch('/api/sessions/cron_b', json={**FENCE, 'archived': True})
+        deleted = await client.delete('/api/sessions/cron_a', params=FENCE)
+    assert archived.status_code == 200 and session_row(store, 'cron_b')['archived'] == 1, archived.text
+    assert deleted.status_code == 200 and session_row(store, 'cron_a') is None, deleted.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source,row', [('cron', {'user_id': 'uid:999999'}), ('webui', {})],
+                         ids=['foreign-stamp', 'non-cron'])
+async def test_the_dashboard_still_refuses_other_cold_history(tmp_path, monkeypatch, source, row):
+    """Knowing an old id is not ownership: a person's stamp or a non-cron row stays refused."""
+    client, store = await _dashboard(tmp_path, monkeypatch, 'cron_a', source=source, **row)
+    async with client:
+        reply = await client.delete('/api/sessions/cron_a', params=FENCE)
+    assert reply.status_code == 403 and reply.json()['detail'] == 'permission_denied', reply.text
+    assert session_row(store, 'cron_a') is not None

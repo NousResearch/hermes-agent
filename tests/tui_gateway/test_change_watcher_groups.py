@@ -414,6 +414,23 @@ def test_a_store_only_a_room_service_names_is_watched(room_watch, tmp_path):
     assert service.wakes == 1
 
 
+def test_the_first_room_another_process_creates_in_an_empty_store_wakes_its_driver(room_watch, tmp_path):
+    """A profile that hosted nothing backs its driver off toward a minute: the first room the CLI or a cron
+    job creates and posts in must wake it, as any later post does."""
+    _shared, tick, services, _events = room_watch
+    (tmp_path / "empty").mkdir()
+    store = _profile_store(tmp_path / "empty")
+    service = _Service(*store)
+    services.append(service)
+    tick()
+    tick()
+    assert service.wakes == 0, "an empty store that stays empty wakes nothing"
+    _room(store.store, "room-new", store.placement)
+    _post(store, 1, "room-new")
+    tick()
+    assert service.wakes == 1, "the first room in an empty store did not wake its driver"
+
+
 def test_a_room_service_starting_or_stopping_moves_its_live_signature(tmp_path):
     """groups.state drops driver_status while the room service is not running (session_group_controls._group),
     and no store write marks that: the worker's run state is the part of the signature that moves."""

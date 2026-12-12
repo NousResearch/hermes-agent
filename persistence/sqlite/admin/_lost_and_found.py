@@ -110,7 +110,7 @@ def _parse_sqlite3_cli_version(binary: str) -> Optional[tuple[int, int, int]]:
     match = re.search(rb"(\d+)\.(\d+)\.(\d+)", probe.stdout)
     if match is None:
         return None
-    return tuple(int(part) for part in match.groups())
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 _last_cli_refusal: dict[str, Any] = {}
@@ -670,7 +670,9 @@ def _insert_named_row(
     dest_index = {name: index for index, name in enumerate(dest_columns)}
     mapped: dict[str, Any] = {}
     for name, value in zip(layout, cells):
-        index = dest_index.get(name) if name is not None else None
+        if name is None:
+            continue
+        index = dest_index.get(name)
         if index is None:
             continue
         if value is None and index in notnull_substitutes:

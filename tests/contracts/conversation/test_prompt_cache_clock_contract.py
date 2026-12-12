@@ -46,7 +46,7 @@ def test_clock_round_trips_through_queue_usage_and_the_session_record(backend, s
     record = store.sessions.get(SID)
     assert record.prompt_cache_clock == CLOCK_A
     # CONTRACT: the row dict carries the clock as the column after ``transcript_revision``.
-    assert SESSION_ROW_COLUMNS[-2:] == ("transcript_revision", "prompt_cache_clock")
+    assert SESSION_ROW_COLUMNS.index("prompt_cache_clock") == SESSION_ROW_COLUMNS.index("transcript_revision") + 1
     assert record.as_session_row()["prompt_cache_clock"] == CLOCK_A
 
 

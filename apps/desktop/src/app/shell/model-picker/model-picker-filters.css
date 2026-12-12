@@ -1,0 +1,496 @@
+/* Portal-only model picker filter row, menus, and benchmark help popover.
+   Every rule is gated on the portal shell so Classic CSS/markup is untouched.
+   Values resolve through the redesign's semantic tokens; the local --mp-*
+   aliases only name the 7-state ladder once. */
+:root[data-shell='portal'] {
+  --mp-ink-4: color-mix(in srgb, var(--portal-text-primary) 4%, transparent);
+  --mp-ink-8: color-mix(in srgb, var(--portal-text-primary) 8%, transparent);
+  --mp-ink-10: color-mix(in srgb, var(--portal-text-primary) 10%, transparent);
+  --mp-ink-12: color-mix(in srgb, var(--portal-text-primary) 12%, transparent);
+  --mp-ink-50: color-mix(in srgb, var(--portal-text-primary) 50%, transparent);
+  --mp-ink-90: color-mix(in srgb, var(--portal-text-primary) 90%, transparent);
+  --mp-radius-menu: 10px;
+  --mp-radius-control: var(--portal-radius-floating);
+  --mp-radius-checkbox: var(--portal-radius-control);
+  --mp-type-13: 0.8125rem;
+  --mp-line-16: 16px;
+  --mp-line-20: 20px;
+  --mp-layer: 150;
+}
+
+:root[data-shell='portal'] .mp-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+:root[data-shell='portal'] .mp-search {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: 2.5rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--portal-raw-ink-10);
+  border-radius: var(--mp-radius-control);
+}
+
+:root[data-shell='portal'] .mp-search-icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--portal-raw-ink-60);
+}
+
+:root[data-shell='portal'] .mp-search-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--mp-line-20);
+}
+
+:root[data-shell='portal'] .mp-search-input::placeholder {
+  color: var(--portal-raw-ink-60);
+}
+
+:root[data-shell='portal'] .mp-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+:root[data-shell='portal'] .mp-control {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 2.5rem;
+  min-width: 96px;
+  padding: 0 10px;
+  border: 1px solid var(--portal-raw-ink-10);
+  border-radius: var(--mp-radius-control);
+  background: transparent;
+  color: var(--mp-ink-90);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: var(--mp-line-20);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .mp-control > svg {
+  flex: none;
+}
+
+:root[data-shell='portal'] .mp-control[aria-expanded='true'],
+:root[data-shell='portal'] .mp-control[data-applied='true'] {
+  background: var(--mp-ink-10);
+}
+
+@media (hover: hover) {
+  :root[data-shell='portal'] .mp-control:hover {
+    background: var(--mp-ink-4);
+  }
+
+  :root[data-shell='portal'] .mp-control[aria-expanded='true']:hover,
+  :root[data-shell='portal'] .mp-control[data-applied='true']:hover {
+    background: var(--mp-ink-12);
+  }
+
+  :root[data-shell='portal'] .mp-option:hover {
+    background: var(--mp-ink-4);
+  }
+
+  :root[data-shell='portal'] .mp-option[data-selected='true']:hover {
+    background: var(--mp-ink-12);
+  }
+
+  :root[data-shell='portal'] .mp-help-trigger:hover {
+    background: var(--mp-ink-4);
+  }
+
+  :root[data-shell='portal'] .mp-help-link:hover {
+    text-decoration: underline;
+  }
+}
+
+:root[data-shell='portal'] .mp-control:active {
+  background: var(--mp-ink-8);
+}
+
+:root[data-shell='portal'] .mp-control[aria-expanded='true']:active,
+:root[data-shell='portal'] .mp-control[data-applied='true']:active {
+  background: var(--mp-ink-12);
+}
+
+:root[data-shell='portal'] .mp-control:focus-visible,
+:root[data-shell='portal'] .mp-option:focus-visible,
+:root[data-shell='portal'] .mp-help-trigger:focus-visible,
+:root[data-shell='portal'] .mp-help-link:focus-visible,
+:root[data-shell='portal'] .mp-search:has(:focus-visible) {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .mp-provider-trigger {
+  min-width: 0;
+  gap: 6px;
+  padding-inline: 10px;
+  border-radius: var(--mp-radius-control);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .mp-provider-label {
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .mp-provider-caret {
+  flex: 0 0 auto;
+  width: 0.75rem;
+  height: 0.75rem;
+  color: var(--portal-raw-ink-60);
+}
+
+:root[data-shell='portal'] .mp-menu {
+  z-index: var(--mp-layer);
+  max-height: calc(100dvh / var(--browser-ui-scale, 1) - 16px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 224px;
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
+  padding: 12px 6px;
+  border: 1px solid var(--portal-stroke-floating-menu);
+  border-radius: var(--mp-radius-menu);
+  background: var(--portal-surface-floating);
+  color: var(--portal-text-primary);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
+}
+
+:root[data-shell='portal'] .mp-sort-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+:root[data-shell='portal'] .mp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+:root[data-shell='portal'] .mp-section-label {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding-inline: 10px;
+  color: var(--portal-raw-ink-60);
+  font-family: var(--portal-font-body);
+  font-size: var(--mp-type-13);
+  font-weight: var(--portal-weight-medium);
+  line-height: var(--mp-line-16);
+}
+
+:root[data-shell='portal'] .mp-section-label-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding-inline: 10px;
+}
+
+:root[data-shell='portal'] .mp-section-label-row .mp-section-label {
+  height: auto;
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .mp-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: transparent;
+  color: var(--mp-ink-90);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: var(--mp-line-20);
+  text-align: start;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .mp-option[data-selected='true'] {
+  background: var(--mp-ink-10);
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .mp-option-checkbox[aria-checked='true'] {
+  background: transparent;
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .mp-option:active {
+  background: var(--mp-ink-8);
+}
+
+:root[data-shell='portal'] .mp-option[data-selected='true']:active {
+  background: var(--mp-ink-12);
+}
+
+:root[data-shell='portal'] .mp-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .mp-option-check-icon {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .mp-checkbox {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--mp-ink-50);
+  border-radius: var(--mp-radius-checkbox);
+  color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] .mp-checkbox[data-checked='true'] {
+  border-color: var(--portal-surface-brand);
+  background: var(--portal-surface-brand);
+}
+
+/* The provider menu lists options directly (no .mp-section wrapper), so without an override it
+   inherits .mp-menu's 20px inter-section gap between every option. Match .mp-section's 4px
+   option gap while keeping option height, checkmark, and outer padding unchanged. */
+:root[data-shell='portal'] .mp-provider-menu {
+  width: 224px;
+  gap: 4px;
+}
+
+:root[data-shell='portal'] .mp-help-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+:root[data-shell='portal'] .mp-help-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-chip);
+  background: transparent;
+  color: var(--portal-raw-ink-60);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .mp-help-panel {
+  z-index: var(--mp-layer);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 300px;
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
+  padding: 16px;
+  border: 1px solid var(--portal-stroke-floating-menu);
+  border-radius: var(--mp-radius-menu);
+  background: var(--portal-surface-floating);
+  color: var(--portal-text-primary);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
+}
+
+/* The 8px crossing plus the panel's 1px border stays a hit target, so a mouse
+   trip between the ⓘ trigger and its panel never crosses a dead pixel seam. */
+:root[data-shell='portal'] .mp-help-bridge {
+  position: absolute;
+  top: -10px;
+  bottom: -10px;
+  width: 10px;
+}
+
+:root[data-shell='portal'] .mp-help-panel[data-placement^='right'] .mp-help-bridge {
+  left: -10px;
+}
+
+:root[data-shell='portal'] .mp-help-panel[data-placement^='left'] .mp-help-bridge {
+  right: -10px;
+}
+
+:root[data-shell='portal'] .mp-help-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: var(--mp-line-20);
+}
+
+:root[data-shell='portal'] .mp-help-body {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--mp-line-20);
+}
+
+:root[data-shell='portal'] .mp-help-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  color: var(--portal-text-brand);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: var(--mp-line-20);
+  text-decoration: none;
+}
+
+/* Narrow picker (<= 360px container, e.g. 390px and 320px viewports with 16px gutters):
+   keep Search editable, collapse Filter to an icon-only square button with tooltip + aria-label,
+   and fix the provider trigger to 108px so long provider names truncate cleanly before the caret. */
+:root[data-shell='portal'] .mp-bar[data-compact='true'] .mp-filter-trigger {
+  width: 2.5rem;
+  min-width: 2.5rem;
+  padding-inline: 0;
+  gap: 0;
+}
+
+:root[data-shell='portal'] .mp-bar[data-compact='true'] .mp-filter-label {
+  display: none;
+}
+
+:root[data-shell='portal'] .mp-bar[data-compact='true'] .mp-provider-trigger {
+  width: 6.75rem;
+  justify-content: space-between;
+  padding-inline: 0.5rem;
+  gap: 0.25rem;
+}
+
+:root[data-shell='portal'] .mp-bar[data-compact='true'] .mp-provider-label {
+  flex: 1 1 auto;
+  max-width: none;
+  text-align: start;
+}
+
+@container model-picker (max-width: 360px) {
+  :root[data-shell='portal'] .mp-filter-trigger {
+    width: 2.5rem;
+    min-width: 2.5rem;
+    padding-inline: 0;
+    gap: 0;
+  }
+
+  :root[data-shell='portal'] .mp-filter-label {
+    display: none;
+  }
+
+  :root[data-shell='portal'] .mp-provider-trigger {
+    width: 6.75rem;
+    justify-content: space-between;
+    padding-inline: 0.5rem;
+    gap: 0.25rem;
+  }
+
+  :root[data-shell='portal'] .mp-provider-label {
+    flex: 1 1 auto;
+    max-width: none;
+    text-align: start;
+  }
+}
+
+/* The favorite star on model rows. A starred row keeps its solid glyph on
+   screen at rest; an unstarred row keeps the star's fixed 1rem box — so the
+   model name never shifts — and fades the outline in on row hover, on the
+   keyboard-active row highlight, or on the button's own focus ring. Classic is
+   untouched: every rule below is gated on the portal shell. */
+:root[data-shell='portal'] .mp-favorite-star[data-favorite='false'] {
+  opacity: 0;
+  transition: opacity var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-slot='dropdown-menu-sub-trigger']:hover,
+    [data-slot='dropdown-menu-sub-trigger']:focus-within,
+    [data-slot='dropdown-menu-sub-trigger'][data-kb-active]
+  )
+  .mp-favorite-star[data-favorite='false'],
+:root[data-shell='portal'] .mp-favorite-star[data-favorite='false']:focus-visible {
+  opacity: 1;
+}
+
+/* Coarse pointers never hover, so the star must be reachable by tapping it. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] .mp-favorite-star[data-favorite='false'] {
+    opacity: 1;
+  }
+}
+
+/* Coarse pointers: all three top-row controls and list options expand uniformly to 44px. */
+@media (pointer: coarse) {
+  :root[data-shell='portal'] .mp-search,
+  :root[data-shell='portal'] .mp-control,
+  :root[data-shell='portal'] .mp-provider-trigger {
+    height: var(--portal-touch-target);
+  }
+
+  :root[data-shell='portal'] .mp-option {
+    min-height: var(--portal-touch-target);
+    height: auto;
+  }
+
+  :root[data-shell='portal'] .mp-bar[data-compact='true'] .mp-filter-trigger {
+    width: var(--portal-touch-target);
+    min-width: var(--portal-touch-target);
+  }
+
+  @container model-picker (max-width: 360px) {
+    :root[data-shell='portal'] .mp-filter-trigger {
+      width: var(--portal-touch-target);
+      min-width: var(--portal-touch-target);
+    }
+  }
+}

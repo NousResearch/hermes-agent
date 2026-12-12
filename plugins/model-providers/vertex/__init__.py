@@ -16,12 +16,12 @@ class VertexProfile(ProviderProfile):
 
     def build_extra_body(self, *, session_id: str | None = None, **context: Any) -> dict[str, Any]:
         """Emit ``extra_body.google.thinking_config`` like the ``gemini`` provider's OpenAI-compat subpath."""
+        from agent.gemini_model_family import build_gemini_thinking_config, snake_case_gemini_thinking_config
         from agent.reasoning_effort import gemini_top_thinking_level
-        from agent.transports.chat_completions import _build_gemini_thinking_config, _snake_case_gemini_thinking_config
 
-        raw = _build_gemini_thinking_config(context.get("model") or "", context.get("reasoning_config"))
+        raw = build_gemini_thinking_config(context.get("model") or "", context.get("reasoning_config"))
         raw = gemini_top_thinking_level(context.get("model"), context.get("reasoning_config"), raw) if raw else raw
-        thinking_config = _snake_case_gemini_thinking_config(raw) if raw else None
+        thinking_config = snake_case_gemini_thinking_config(raw) if raw else None
         return {"extra_body": {"google": {"thinking_config": thinking_config}}} if thinking_config else {}
 
 
@@ -30,6 +30,7 @@ vertex = VertexProfile(
     env_vars=(),  # OAuth2 via service account / ADC — not a static key env var
     base_url="https://aiplatform.googleapis.com",  # real base_url computed at runtime
     auth_type="vertex", default_aux_model="google/gemini-3.6-flash",
+    models_dev_id="google-vertex",
     supports_model_listing=False,  # no /models route on the OpenAI-compat endpoint; setup ships a curated list
 )
 

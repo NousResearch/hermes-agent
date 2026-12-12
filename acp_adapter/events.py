@@ -69,7 +69,7 @@ def _send_update(conn: acp.Client, session_id: str, loop: asyncio.AbstractEventL
 
 def _upgrade_queue(tool_call_ids: dict[str, deque[str]], name: str) -> deque[str] | None:
     """Fetch the per-tool FIFO of pending call IDs, upgrading a legacy bare-string entry in place."""
-    queue = tool_call_ids.get(name)
+    queue: Any = tool_call_ids.get(name)
     if isinstance(queue, str):
         queue = tool_call_ids[name] = deque([queue])
     return queue
@@ -140,7 +140,7 @@ def make_tool_progress_cb(
                 is_error=bool(kwargs.get("is_error")),
             )
             return
-        if event_type != "tool.started":
+        if event_type != "tool.started" or not name:
             return
         args = coerce_tool_args(args)
         tc_id = make_tool_call_id()
@@ -154,7 +154,8 @@ def make_tool_progress_cb(
             try:
                 from agent.display import capture_local_edit_snapshot
 
-                snapshot = capture_local_edit_snapshot(name, args)
+                # Turns run with task_id=session_id, the key the terminal backend is resolved by.
+                snapshot = capture_local_edit_snapshot(name, args, task_id=session_id)
             except Exception:
                 logger.debug("Failed to capture ACP edit snapshot for %s", name, exc_info=True)
         tool_call_meta[tc_id] = {"args": args, "snapshot": snapshot}
@@ -164,7 +165,7 @@ def make_tool_progress_cb(
             try:
                 from acp_adapter.edit_approval import build_edit_proposal, should_auto_approve_edit
 
-                proposal = build_edit_proposal(name, args)
+                proposal = build_edit_proposal(name, args, session_id)
                 if proposal is not None:
                     policy, cwd = edit_approval_policy_getter()
                     if should_auto_approve_edit(proposal, policy, cwd):

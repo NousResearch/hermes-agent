@@ -348,15 +348,15 @@ test('listProfileDirs skips files (not directories) and invalid names', () => {
 test('decideMigration prefers legacy over everything else', () => {
   const deps = baseDeps()
   const d = decideMigration('coder', ['writer'], ['coder', 'writer'], deps, () => null)
-  assert.deepEqual(d, { profile: 'coder' })
   assert.equal(d?._migrated, undefined)
+  assert.deepEqual(d, { profile: 'coder' })
 })
 
 test('decideMigration prefers a single running gateway profile', () => {
   const deps = baseDeps()
   const d = decideMigration(null, ['coder'], ['coder', 'writer'], deps, () => null)
-  assert.deepEqual(d, { profile: 'coder' })
   assert.equal(d?._migrated, undefined)
+  assert.deepEqual(d, { profile: 'coder' })
 })
 
 test('decideMigration falls through to scoring when multiple gateways run', () => {

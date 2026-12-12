@@ -14,7 +14,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Tuple, TypeGuard
 
 # Shed well under the limit: once cgroup ``memory.high`` throttling kicks in (swap full),
 # a SIGTERM flush cannot finish inside systemd's stop timeout.
@@ -41,7 +41,7 @@ class AgentCacheBounds:
     protect_recent: int = _DEFAULT_PROTECT_RECENT
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 

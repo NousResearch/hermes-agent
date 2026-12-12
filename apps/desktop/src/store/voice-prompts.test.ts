@@ -41,7 +41,7 @@ describe('voice answers to a card', () => {
     }
   )
 
-  it.each(['Yes, but delete the other folder first', 'okay so what does it touch', 'sure wait', 'maybe'])(
+  it.each(['Yes, but delete the other folder first', 'okay so what does it touch', 'sure wait', 'maybe', 'Okay and', 'yes but'])(
     'anything else stays pending: %j',
     said => {
       expect(spokenApproval(said)).toBeNull()

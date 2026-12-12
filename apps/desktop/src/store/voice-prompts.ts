@@ -115,12 +115,18 @@ const YES_WORDS =
 
 const FILLER_WORDS = "hermes|um|uh|well|please|and|then|just|it|that|that's|you|can|thanks|thank you"
 const YES_ONLY_RE = new RegExp(`^(?:(?:${FILLER_WORDS}) )*(?:${YES_WORDS})(?: (?:${YES_WORDS}|${FILLER_WORDS}))*$`)
+// "Okay and…" is a sentence the transcript cut off, not a yes.
+const TRAILING_OFF_RE = / (?:and|then|but|so|just|well|um|uh)$/
 
 /** A clear yes → once, a refusal anywhere → deny, anything else → null (the card stays pending). */
 export function spokenApproval(transcript: string): 'deny' | 'once' | null {
   const said = normalize(transcript)
 
-  return NO_RE.test(said) ? 'deny' : YES_ONLY_RE.test(said) ? 'once' : null
+  if (NO_RE.test(said)) {
+    return 'deny'
+  }
+
+  return YES_ONLY_RE.test(said) && !TRAILING_OFF_RE.test(said) ? 'once' : null
 }
 
 const ORDINALS: Readonly<Record<string, number>> = {

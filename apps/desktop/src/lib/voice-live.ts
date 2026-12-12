@@ -771,7 +771,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
     if (fragment.speaker === 'user' && said && fragment.startMs >= this.relayFromMs) {
       this.relaying = false
-      this.commentary.clear()
     }
 
     if (fragment.speaker === 'assistant' && said) {

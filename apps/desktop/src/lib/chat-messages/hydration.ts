@@ -479,13 +479,14 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
   return content
 }
 
-/** Each text part keeps the stored row it came from, and whether compaction archived that row. */
+/** Each text part keeps the stored row it came from, its session, and whether compaction archived it. */
 function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId: number | undefined) {
   if (rowId === undefined) {
     return
   }
 
   const archived = Boolean(message.compacted) && !message.active
+  const session = typeof message.session_id === 'string' && message.session_id ? message.session_id : undefined
 
   for (const part of parts) {
     if (part.type === 'text') {
@@ -493,6 +494,10 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
 
       if (archived) {
         part.sourceRowArchived = true
+      }
+
+      if (session) {
+        part.sourceSessionId = session
       }
     }
   }

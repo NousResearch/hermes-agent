@@ -13,7 +13,8 @@ import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $focusedStoredSessionId } from './session-focus'
+import { $focusedWorkspaceCwd, $sessionStates } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 // State for the review pane: the working-tree changed-file list, the selected
@@ -385,6 +386,26 @@ export function closeReview(): void {
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
   clearReviewSelection()
+}
+
+/** Where Review opens when the user asks without naming a chat (⌘G, the side panel's "+" menu,
+ *  the tree bringing the pane back): a focused split tile's repo and composer, the same folder
+ *  Files shows, else the main chat (a null scope follows its live cwd). */
+export function focusedReviewOrigin(): { cwd: null | string; target: string } {
+  const focused = $focusedStoredSessionId.get()
+
+  if (focused && focused !== $selectedStoredSessionId.get()) {
+    return { cwd: $focusedWorkspaceCwd.get().trim() || null, target: `tile:${focused}` }
+  }
+
+  return { cwd: null, target: 'main' }
+}
+
+/** ⌘G: toggle Review for the chat the user is working in. */
+export function toggleFocusedReview(): void {
+  const origin = focusedReviewOrigin()
+
+  toggleReview(origin.cwd, origin.target)
 }
 
 export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {

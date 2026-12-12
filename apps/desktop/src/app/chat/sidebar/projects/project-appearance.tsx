@@ -35,7 +35,11 @@ export const PROJECT_ICONS = [
   'key',
   'gift',
   'telescope',
-  'home'
+  'home',
+  'heart-filled',
+  'organization-filled',
+  'mic-filled',
+  'map-filled'
 ]
 
 interface ProjectAppearancePickerProps {
@@ -65,6 +69,7 @@ export function ProjectAppearancePicker({ color, icon, noColorLabel, onColor, on
           <Tip key={name} label={name}>
             <button
               aria-label={name}
+              aria-pressed={icon === name}
               className={cn(
                 'grid aspect-square place-items-center rounded-md text-(--ui-text-tertiary) transition hover:bg-(--ui-control-hover-background)',
                 icon === name && 'bg-(--ui-control-active-background) text-foreground'

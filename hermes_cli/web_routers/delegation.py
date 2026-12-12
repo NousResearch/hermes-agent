@@ -19,7 +19,8 @@ from fastapi import APIRouter, HTTPException
 from hermes_cli.web_deps import late
 from hermes_cli.web_models import DelegationBackendSelect, DelegationModelMapUpdate, DelegationProfileRoutesUpdate
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, is_redacted_credential_preview, redacted_credential_preview,
+    _profile_scope, config_write_allowed_or_409, config_write_scope,
+    is_redacted_credential_preview, redacted_credential_preview,
 )
 
 router = APIRouter()
@@ -36,13 +37,6 @@ _OPTION_TEXT_KEYS = ("name", "description", "provider", "model", "base_url", "ap
 
 def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
-
-
-def _managed_install(message: str) -> HTTPException:
-    """A package-manager-managed install's config.yaml is not ours to write (``save_config`` would skip it and
-    report nothing): 409 with core's one-line reason, which the page shows as the error. Not 403, which the
-    Desktop transport reads as an auth rejection and answers with a re-login."""
-    return HTTPException(status_code=409, detail=" ".join(message.split()))
 
 
 def _mapping(parent: Any, key: str) -> dict:
@@ -129,8 +123,8 @@ async def select_delegation_backend(body: DelegationBackendSelect, profile: Opti
             discover_plugins()
             try:
                 set_global_backend(name)
-            except PermissionError as exc:
-                raise _managed_install(str(exc)) from exc
+            except PermissionError as exc:  # core refuses a backend this profile cannot run
+                raise HTTPException(status_code=409, detail=" ".join(str(exc).split())) from exc
             except ValueError as exc:
                 raise _bad_request(str(exc)) from exc
 
@@ -213,9 +207,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
 
 
 def _write_backend_block(profile: Optional[str], backend: str, build: Callable[[dict], dict]) -> dict:
-    from hermes_cli.config import format_managed_message, is_managed
-    if is_managed():
-        raise _managed_install(format_managed_message(f"save delegation.backends.{backend}"))
+    config_write_allowed_or_409(f"save delegation.backends.{backend}")
     with config_write_scope(profile):
         config = load_config()
         blocks = _section(_section(config, "delegation"), "backends")

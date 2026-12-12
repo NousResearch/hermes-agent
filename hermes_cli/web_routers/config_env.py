@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from fastapi import APIRouter
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, config_write_allowed_or_409, http_failure,
     is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
@@ -25,7 +25,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -181,11 +181,9 @@ async def update_config(
     def _run():
         approvals_mode_changed = False
         with _profile_scope(body.profile or profile):
-            # save_config skips a package-managed config.yaml with only a stderr note; answering ok
-            # would report a save (or a Delete) that never happened. 409, not 403: the Desktop
-            # transport reads 403 as an auth rejection.
-            if is_managed():
-                raise HTTPException(status_code=409, detail=" ".join(format_managed_message("save configuration").split()))
+            # save_config skips a managed config-file with only a stderr note; answering ok
+            # would report a save (or a Delete) that never happened.
+            config_write_allowed_or_409("save configuration")
             # The dashboard form is schema-driven; root keys absent from the
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than

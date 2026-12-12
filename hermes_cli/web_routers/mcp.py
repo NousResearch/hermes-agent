@@ -19,7 +19,10 @@ from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oau
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
 from hermes_cli.web_models import MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPServerToolsUpdate
-from hermes_cli.web_routers._common import _profile_scope, config_write_scope, log as _log
+from hermes_cli.web_routers._common import (
+    _profile_scope, config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    log as _log,
+)
 
 router = APIRouter()
 
@@ -94,7 +97,9 @@ async def list_mcp_servers(profile: Optional[str] = None):
 
 @router.post("/api/mcp/servers")
 async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
-    from hermes_cli.mcp_config import _get_mcp_servers, _save_bearer_auth_token, _save_mcp_server, record_mcp_install
+    from hermes_cli.mcp_config import (
+        _env_key_for_server, _get_mcp_servers, _save_bearer_auth_token, _save_mcp_server, record_mcp_install,
+    )
 
     try:
         name, server_config, bearer_token = normalize_mcp_server_create(body)
@@ -106,6 +111,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
         # check sits under the same lock span so a concurrent add can't slip
         # between check and save.
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"add MCP server {name}")
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
@@ -117,6 +123,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
             if name in servers:
                 raise HTTPException(status_code=409, detail=f"Server '{name}' already exists")
             if bearer_token is not None:
+                env_write_allowed_or_409(_env_key_for_server(name), "set")
                 server_config["headers"] = _save_bearer_auth_token(name, bearer_token)
             return _save_mcp_server(name, server_config)
 
@@ -150,6 +157,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409("save the MCP server list")
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             _servers, plugins = server_configs_with_sources({})
@@ -170,6 +178,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409(f"remove MCP server {name}")
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
@@ -251,6 +260,8 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
 
         if user_config_ignored():
             raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
+        # The flow persists `auth: oauth` (and its client registration) through save_config.
+        config_write_allowed_or_409(f"authorize MCP server {name}")
     cfg = dict(servers[name])
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")
@@ -398,8 +409,8 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 enabled = save_mcp_server_enabled(name, body.enabled)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
-            except PermissionError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except PermissionError as exc:  # managed install / administrator-pinned setting
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "enabled": enabled}
@@ -418,8 +429,8 @@ async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: O
                 tools = save_mcp_server_tools_filter(name, include=body.include, exclude=body.exclude)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
-            except PermissionError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except PermissionError as exc:  # managed install / administrator-pinned setting
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "tools": tools}

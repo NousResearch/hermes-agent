@@ -49,7 +49,10 @@ vi.mock('./use-mic-recorder', async () => {
   }
 })
 
-vi.mock('@/lib/voice-client-direct', () => ({ fetchVoiceClientConfigFor: async () => live.config }))
+vi.mock('@/lib/voice-client-direct', () => ({
+  directTtsConfig: async () => null,
+  fetchVoiceClientConfigFor: async () => live.config
+}))
 
 vi.mock('@/lib/voice-stream', () => ({
   openDictationStream: async (_owner: unknown, _rate: number, onPartial: (text: string) => void, purpose: string) => {

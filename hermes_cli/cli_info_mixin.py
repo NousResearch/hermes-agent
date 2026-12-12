@@ -598,6 +598,20 @@ class CLIInfoMixin:
             sync_resume(force=True)
         return True
 
+    def _handle_bang_shell_command(self, cmd: str) -> bool:
+        """``/! <command>`` — the registry spelling of ``!<command>``; same gate, same handler.
+
+        ``!`` is a COMMAND_REGISTRY entry so /help, completion and the palette offer it like any
+        other command. This routes that spelling through :meth:`handle_bang_shell` instead of
+        leaving a registered command with no handler. Always returns True — a False would tell the
+        REPL to exit — and prints why when shell mode is off for this context (gateway/cron).
+        """
+        body = cmd.strip()
+        body = body[2:] if body.startswith("/!") else body[1:]
+        if not self.handle_bang_shell("!" + body.strip()):
+            self._console_print("[dim]Shell mode (!) is only available in the interactive CLI.[/]")
+        return True
+
     def _cmd_platforms(self, cmd: str) -> None:
         """``/platforms [list]`` shows status; pause/resume act on a running gateway's adapter."""
         from hermes_cli.cli_info_lines import platforms_verb_notice

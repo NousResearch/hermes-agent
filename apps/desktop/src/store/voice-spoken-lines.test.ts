@@ -391,4 +391,35 @@ describe('voice spoken lines are shown where they were said', () => {
       expect.objectContaining({ placement: 'work', text: "Sure, I'll find one." })
     ])
   })
+
+  it('a first request\'s acknowledgement, begun before the chat had a prompt, stays above the answer that beat it', () => {
+    $sessionStates.set({ rt: chatState('first-ack', []) })
+
+    const show = voiceSpokenLineRecorder('first-ack')
+    $sessionStates.set({
+      rt: chatState('first-ack', [prompt, { id: 'a1', role: 'assistant', text: 'Saturday is better.' }])
+    })
+    show?.("I'll compare the weekend forecasts.")
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('first-ack', 's1'))).toEqual([
+      expect.objectContaining({ placement: 'work', text: "I'll compare the weekend forecasts." })
+    ])
+  })
+
+  it('an acknowledgement begun before its request became a prompt row stays above the answer that beat it', () => {
+    const answered = [prompt, { id: 'a1', role: 'assistant' as const, text: 'Saturday is better.' }]
+    const request = { id: 'user-s2', role: 'user' as const, text: 'Just your top pick' }
+    $sessionStates.set({ rt: chatState('chat', answered) })
+
+    // "Going with just the top pick." begins with the hand-off; Hermes answers before it is filed.
+    const show = voiceSpokenLineRecorder('chat')
+    $sessionStates.set({
+      rt: chatState('chat', [...answered, request, { id: 'a2', role: 'assistant', text: 'My top pick is Shinjuku.' }])
+    })
+    show?.('Going with just the top pick.')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's2'))).toEqual([
+      expect.objectContaining({ placement: 'work', text: 'Going with just the top pick.' })
+    ])
+  })
 })

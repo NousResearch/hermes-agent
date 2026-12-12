@@ -33,6 +33,8 @@ export class ResponseTurns {
   private readonly relayedResponses = new Set<string>()
   /** Sent once the response in progress is done and the user is not talking. */
   private readonly afterResponse: Array<() => void> = []
+  /** The deferred turn restates Hermes' text (a long answer's close), not a progress line. */
+  private deferredRelayed = false
   private userSpeaking = false
   /**
    * The user's turn after they stop talking: `awaiting` the server's answer (up to
@@ -142,6 +144,12 @@ export class ResponseTurns {
       return
     }
 
+    // Hermes' answer is here: a progress line (or a hand-off's restatement) still waiting would be
+    // said after it, as if the task were still running, and restate the answer from its notes.
+    if (relayed && !this.deferredRelayed) {
+      this.afterResponse.length = 0
+    }
+
     if (!this.canStartTurn() || this.speechQueue.length > 0) {
       this.speechQueue.push({ relayed, text: trimmed })
 
@@ -161,6 +169,7 @@ export class ResponseTurns {
 
     if (!this.canStartTurn()) {
       this.afterResponse.splice(0, this.afterResponse.length, create)
+      this.deferredRelayed = relayed
     } else {
       create()
     }

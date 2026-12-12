@@ -20,13 +20,15 @@ import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
-import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
+import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
+import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
+import { LiveFinishedNote } from './live-voice-finished-note'
 import { delegationPrompt, delegationTurn } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
@@ -46,10 +48,6 @@ const STOP_FOLLOW_UP_MS = 1_500
 // GPT-Live cancels its own automatic spoken acknowledgement on ANY thinking append, so the
 // first status note waits until that acknowledgement has had time to start.
 const PROGRESS_NOTE_HOLD_MS = 2_500
-// The "task finished" note waits this long after the turn settles (the voice is about to say the
-// result) and then for a quiet moment, so it never lands over the result itself.
-const FINISHED_NOTE_HOLD_MS = 2_000
-const FINISHED_NOTE_POLL_MS = 300
 
 interface VoiceLiveConversationOptions {
   busy: boolean
@@ -91,9 +89,6 @@ interface VoiceLiveConversationOptions {
   voicePrompts?: VoicePrompts
   beforeMicOpen?: () => Promise<void> | void
 }
-
-/** How many recent utterances' owners are remembered (claims for one arrive within seconds). */
-const UTTERANCES_KEPT = 8
 
 /** Our own machine reasons a live call can end with, each with i18n copy. */
 const LIVE_ENDED_COPY: Record<string, 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit'> = {
@@ -196,12 +191,9 @@ export function useVoiceLiveConversation({
   const speakingRef = useRef(false)
   const userUtteranceRef = useRef('')
   const utteranceTimerRef = useRef<null | number>(null)
-  // The utterance the user is on (the transport's number, else counted here), and what each recent
-  // one went to: an utterance has ONE owner. The first claim (a delegation for it, the card it
-  // answers, the aside it becomes) decides, and every later claim reads that decision, even one
-  // made while the first is still awaiting the card's answer.
+  // The utterance the user is on (the transport's number, else counted here); `askedCard` keeps
+  // what each recent one went to.
   const utteranceIdRef = useRef(0)
-  const utteranceOwnersRef = useRef(new Map<number, null | Promise<boolean>>())
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
   // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
@@ -235,14 +227,17 @@ export function useVoiceLiveConversation({
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
-  // The card asked aloud (its key), and the one already answered by voice.
-  const askedPromptRef = useRef<null | string>(null)
-  const answeredPromptRef = useRef<null | string>(null)
+  // The card asked aloud and the user's spoken answer to it.
+  const [askedCard] = useState(() => new LiveAskedCard(() => latest.current.voicePrompts))
   const wasEnabledRef = useRef(enabled)
   // The settled delegation's "finished" note, waiting for a quiet moment.
-  const finishedNoteTimerRef = useRef<null | number>(null)
-  const finishedNoteRef = useRef<null | { delegationId: string; result: null | string; session: VoiceLiveTransport }>(
-    null
+  const [finishedNote] = useState(
+    () =>
+      new LiveFinishedNote({
+        delegating: () => delegationRef.current !== null,
+        floorFree: now => floorRef.current.free(now),
+        session: () => sessionRef.current
+      })
   )
 
   // The voice's own words as chat captions; what it reads for Hermes the transport marks `relayed`.
@@ -252,51 +247,6 @@ export function useVoiceLiveConversation({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
         isSpeaking: () => speakingRef.current
       })
-  )
-
-  const cancelFinishedNote = useCallback(() => {
-    finishedNoteRef.current = null
-
-    if (finishedNoteTimerRef.current !== null) {
-      window.clearInterval(finishedNoteTimerRef.current)
-      finishedNoteTimerRef.current = null
-    }
-  }, [])
-
-  const sendFinishedNote = useCallback(() => {
-    const pending = finishedNoteRef.current
-    cancelFinishedNote()
-
-    if (pending && sessionRef.current === pending.session && delegationRef.current === null) {
-      pending.session.think(pending.delegationId, voiceFinishedNote(pending.result))
-    }
-  }, [cancelFinishedNote])
-
-  /** Once the voice has finished saying the result, tell it the task is over: a later "how far along
-   *  are you?" must get "that's done", not the last progress note. Sent at the first quiet moment,
-   *  or as soon as the user speaks: a long result can run right up to their status question, and
-   *  the voice answers it before the floor is quiet again. Dropped if a new task starts. */
-  const scheduleFinishedNote = useCallback(
-    (session: VoiceLiveTransport, delegationId: string, result: null | string) => {
-      cancelFinishedNote()
-      finishedNoteRef.current = { delegationId, result, session }
-      const settledAt = Date.now()
-
-      finishedNoteTimerRef.current = window.setInterval(() => {
-        const now = Date.now()
-
-        if (sessionRef.current !== session || delegationRef.current !== null) {
-          cancelFinishedNote()
-
-          return
-        }
-
-        if (now - settledAt >= FINISHED_NOTE_HOLD_MS && floorRef.current.free(now)) {
-          sendFinishedNote()
-        }
-      }, FINISHED_NOTE_POLL_MS)
-    },
-    [cancelFinishedNote, sendFinishedNote]
   )
 
   const latest = useRef({
@@ -352,38 +302,6 @@ export function useVoiceLiveConversation({
     setActiveDelegation(id)
   }, [])
 
-  /** The user's words answering the card asked aloud: null when no asked card is pending, else
-   *  whether they answered it (then nothing else may use them). */
-  const answerAskedPrompt = useCallback((text: string): null | Promise<boolean> => {
-    const prompts = latest.current.voicePrompts
-    const prompt: null | VoicePrompt = prompts?.pending() ?? null
-
-    if (!prompts || !prompt || prompt.key !== askedPromptRef.current || !text.trim()) {
-      return null
-    }
-
-    if (answeredPromptRef.current === prompt.key) {
-      return Promise.resolve(true)
-    }
-
-    answeredPromptRef.current = prompt.key
-
-    return prompts.answer(prompt, text).then(
-      answered => {
-        if (!answered) {
-          answeredPromptRef.current = null
-        }
-
-        return answered
-      },
-      () => {
-        answeredPromptRef.current = null
-
-        return false
-      }
-    )
-  }, [])
-
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
   const unheardFinishedAnswer = useCallback((): string[] => {
@@ -395,29 +313,6 @@ export function useVoiceLiveConversation({
 
     return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
   }, [corrections, ledger])
-
-  /** Claim utterance `id`: whether its words answered the card asked aloud (null: no card was
-   *  pending when it was first claimed). Decided once per utterance (see utteranceOwnersRef). */
-  const claimUtterance = useCallback(
-    (id: number, text: string): null | Promise<boolean> => {
-      const owners = utteranceOwnersRef.current
-
-      if (!owners.has(id)) {
-        owners.set(id, answerAskedPrompt(text))
-
-        for (const old of owners.keys()) {
-          if (owners.size <= UTTERANCES_KEPT) {
-            break
-          }
-
-          owners.delete(old)
-        }
-      }
-
-      return owners.get(id) ?? null
-    },
-    [answerAskedPrompt]
-  )
 
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
@@ -446,7 +341,7 @@ export function useVoiceLiveConversation({
 
     userUtteranceRef.current = ''
     spokenLines.flush()
-    cancelFinishedNote()
+    finishedNote.cancel()
     const session = sessionRef.current
     sessionRef.current = null
     setDelegation(null)
@@ -456,7 +351,7 @@ export function useVoiceLiveConversation({
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [cancelFinishedNote, ledger, levelStore, setDelegation, spokenLines])
+  }, [finishedNote, ledger, levelStore, setDelegation, spokenLines])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -553,7 +448,7 @@ export function useVoiceLiveConversation({
      *  transcript): never ones that answered the card, and they concern the task only while it is
      *  open, or when they broke into its result. */
     const asideForTask = async (utterance: number, request: string) => {
-      const answeredCard = claimUtterance(utterance, request)
+      const answeredCard = askedCard.claim(utterance, request)
 
       return !(answeredCard && (await answeredCard)) && corrections.concernsTask(request, asideView)
     }
@@ -580,7 +475,7 @@ export function useVoiceLiveConversation({
         spokenLines.userSaid(fragment)
         floor.userHeard(Date.now())
         resultFlowingRef.current = false
-        sendFinishedNote()
+        finishedNote.send()
 
         // A new utterance (the transport numbers them; a delegation closes one) starts its own settle.
         const utterance =
@@ -608,7 +503,7 @@ export function useVoiceLiveConversation({
           utteranceTimerRef.current = null
           const utterance = userUtteranceRef.current
           userUtteranceRef.current = ''
-          void claimUtterance(utteranceIdRef.current, utterance)
+          void askedCard.claim(utteranceIdRef.current, utterance)
 
           if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
             stopTimerRef.current = window.setTimeout(() => {
@@ -697,7 +592,7 @@ export function useVoiceLiveConversation({
         spokenLines.delegated()
 
         // "The second one." / "Yes, go ahead." answers the card the turn is blocked on, not a new task.
-        const answering = claimUtterance(utterance, heard.prompt || heardPrompt)
+        const answering = askedCard.claim(utterance, heard.prompt || heardPrompt)
 
         if (answering && (await answering)) {
           delegatedThroughRef.current = heard.through
@@ -777,7 +672,7 @@ export function useVoiceLiveConversation({
 
         if (speaking) {
           resultFlowingRef.current = false
-          sendFinishedNote()
+          finishedNote.send()
         }
       },
       onSpeakingChange: speaking => {
@@ -833,13 +728,13 @@ export function useVoiceLiveConversation({
       latest.current.onFatalError?.()
     }
   }, [
-    claimUtterance,
+    askedCard,
     corrections,
     end,
+    finishedNote,
     ledger,
     levelStore,
     refreshStatus,
-    sendFinishedNote,
     setDelegation,
     spokenLines,
     unheardFinishedAnswer,
@@ -894,8 +789,8 @@ export function useVoiceLiveConversation({
       const prompts = latest.current.voicePrompts
       const prompt = prompts?.pending() ?? null
 
-      if (prompt && prompt.key !== askedPromptRef.current && floorRef.current.free(now)) {
-        askedPromptRef.current = prompt.key
+      if (prompt && askedCard.isNew(prompt) && floorRef.current.free(now)) {
+        askedCard.markAsked(prompt)
         session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
@@ -977,7 +872,7 @@ export function useVoiceLiveConversation({
       if (response) {
         if (driveReply(response, now, idleSettled)) {
           setDelegation(null)
-          scheduleFinishedNote(session, delegationId, response.text)
+          finishedNote.schedule(session, delegationId, response.text)
           refreshStatus()
         }
 
@@ -991,7 +886,7 @@ export function useVoiceLiveConversation({
         setDelegation(null)
 
         if (ledger.empty) {
-          scheduleFinishedNote(session, delegationId, null)
+          finishedNote.schedule(session, delegationId, null)
         }
 
         refreshStatus()
@@ -1004,11 +899,12 @@ export function useVoiceLiveConversation({
     return () => window.clearInterval(timer)
   }, [
     activeDelegation,
+    askedCard,
     busy,
     corrections,
+    finishedNote,
     ledger,
     refreshStatus,
-    scheduleFinishedNote,
     setDelegation,
     status
   ])

@@ -37,6 +37,7 @@ class _Runner:
         self.submitted: list[str] = []
         self.interrupts = 0
         self.busy = False
+        self.withdrawn: list[str] = []
 
     def submit(self, task):
         self.submitted.append(task)
@@ -51,6 +52,9 @@ class _Runner:
 
     def is_queue_empty(self):
         return True
+
+    def withdraw(self, texts):
+        self.withdrawn.extend(texts)
 
 
 @pytest.fixture
@@ -79,6 +83,7 @@ def test_ask_runs_a_turn_and_its_answer_is_spoken_verbatim(call):
 def test_second_ask_while_working_is_refused_and_a_steer_redirects_the_same_task(call):
     ctrl, session, runner, tool = call
     tool("ask_hermes", "c1", request="book a table for two on Friday")
+    assert ctrl.claim_turn("book a table for two on Friday")  # the surface starts its turn
     tool("ask_hermes", "c2", request="what's the weather")
     assert runner.submitted == ["book a table for two on Friday"]
     assert session.outputs[-1][1]["status"] == "busy"
@@ -96,6 +101,7 @@ def test_second_ask_while_working_is_refused_and_a_steer_redirects_the_same_task
 def test_cancelled_task_is_swallowed_silently(call):
     ctrl, session, runner, tool = call
     tool("ask_hermes", "c1", request="research e-bikes")
+    assert ctrl.claim_turn("research e-bikes")
     tool("cancel_hermes", "c2")
     assert runner.interrupts == 1
     assert session.outputs[-1] == ("c2", {"status": "cancelled"}, True)
@@ -113,3 +119,21 @@ def test_long_answer_is_cut_for_speech_but_keeps_the_question_it_asks():
     spoken = session.spoken[0]
     assert len(spoken.split()) < SPOKEN_WORD_CAP
     assert FULL_ANSWER_POINTER in spoken and spoken.endswith("Which one would you like?")
+
+
+def test_cancelling_a_task_still_queued_withdraws_it_and_interrupts_nothing(call):
+    """Queued behind a typed turn: the typed turn runs on; the hand-off never starts."""
+    ctrl, _session, runner, tool = call
+    tool("ask_hermes", "c1", request="research e-bikes")
+    tool("cancel_hermes", "c2")
+    assert runner.withdrawn == ["research e-bikes"] and runner.interrupts == 0
+    assert not ctrl.consult_active and not ctrl.owns_turn("research e-bikes")
+    tool("ask_hermes", "c3", request="what's the weather")  # free for the next task at once
+    assert runner.submitted[-1] == "what's the weather"
+
+
+def test_an_answer_the_ended_session_cannot_say_goes_back_to_the_surface(call):
+    ctrl, session, _runner, tool = call
+    tool("ask_hermes", "c1", request="list the files here")
+    session.speak_verbatim = lambda text: False  # the call ended while Hermes worked
+    assert not ctrl.on_turn_complete("list the files here", "Two files.")  # the surface delivers it

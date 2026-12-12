@@ -20,7 +20,7 @@ from typing import Any, Optional
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.voice_realtime.bridge import DiscordVoiceTurnRunner
-from hermes_cli.config import read_raw_config
+from hermes_cli.config import load_config_readonly
 from speech.voice.grok_live_client import GrokVoiceSurfaceConfig, load_surface_config
 from speech.voice.live_delegation import LiveDelegationController
 
@@ -72,7 +72,7 @@ class GatewayVoiceRealtimeMixin:
     ) -> None:
         """Dispatch a hand-off tool call from a Grok Voice session.
 
-        Registered as the Discord adapter's ``_voice_function_call_callback``
+        The function-call sink of the adapter's ``GrokVoiceCalls`` (``calls.py``)
         (bound to that adapter, like ``_voice_input_callback``: under
         multiplexing each profile's bot owns its own realtime session) and
         invoked from realtime-session threads — everything loop-bound is
@@ -126,8 +126,8 @@ class GatewayVoiceRealtimeMixin:
 
     @staticmethod
     def _voice_realtime_config() -> GrokVoiceSurfaceConfig:
-        """The ``voice`` section as the gateway reads it (raw YAML, not ``DEFAULT_CONFIG``)."""
-        return load_surface_config((read_raw_config() or {}).get("voice"))
+        """The effective ``voice`` section (managed layer and ``${VAR}`` expansion included)."""
+        return load_surface_config((load_config_readonly() or {}).get("voice"))
 
     def _session_realtime_config(self, session: Any) -> GrokVoiceSurfaceConfig:
         """The config *session* was started with (its own profile's ``voice``), else the gateway's.
@@ -212,27 +212,26 @@ class GatewayVoiceRealtimeMixin:
         session_for = getattr(adapter, "voice_realtime_session", None)
         return callable(session_for) and session_for(guild_id) is not None
 
-    def _voice_consult_owns_turn(self, source, message_type, message) -> bool:
-        """True when this turn is a running Grok Voice hand-off.
+    def _voice_consult_mark_turn(self, turn_ctx, message_type) -> None:
+        """Decide once, at turn start, whether this turn is a running Grok Voice hand-off.
 
-        The voice speaks for that turn (its acknowledgement and Hermes' answer):
-        every classic TTS path must stay silent, including streaming TTS
-        which starts before the turn completes. Resolves the guild through
-        the adapter's text-channel binding since ``_run_agent_inner`` has no
-        event object.
+        The voice speaks for that turn (its acknowledgement and Hermes' answer): every classic TTS
+        path stays silent, including streaming TTS, which starts before the turn completes; and
+        unless mirrored, no stream, commentary or tool progress posts to the bound text channel.
+        Decided per turn (the controller's own task), never from the guild's ``consult_active``:
+        a typed turn running beside a hand-off keeps its text. Resolves the guild through the
+        adapter's text-channel binding since ``_run_agent_inner`` has no event object.
         """
         if not getattr(self, "_voice_realtime_controllers", None):
-            return False
-        if str(getattr(message_type, "value", message_type) or "").lower() not in (
-            "voice",
-            "text",
-        ):
-            return False
-        binding = self._voice_realtime_binding_for_chat(source)
-        if binding is None:
-            return False
-        controller = self._voice_realtime_controller(*binding)
-        return controller is not None and controller.owns_turn(message)
+            return
+        if str(getattr(message_type, "value", message_type) or "").lower() not in ("voice", "text"):
+            return
+        binding = self._voice_realtime_binding_for_chat(turn_ctx.source)
+        controller = self._voice_realtime_controller(*binding) if binding is not None else None
+        if controller is None or not controller.claim_turn(turn_ctx.message):
+            return
+        turn_ctx.voice_consult_turn = True
+        turn_ctx.voice_consult_silent = not self._voice_discord_text_mirror(controller, reload=False)
 
 
 __all__ = ["GatewayVoiceRealtimeMixin"]

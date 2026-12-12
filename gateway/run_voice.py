@@ -23,6 +23,7 @@ from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.voice_realtime.calls import GrokVoiceCalls
 from gateway.voice_realtime.mixin import GatewayVoiceRealtimeMixin, _voice_controller_key
 
 logger = logging.getLogger("gateway.run")  # log-record parity with the origin module
@@ -86,9 +87,12 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         if hasattr(adapter, "_voice_input_callback"):
             adapter._voice_input_callback = functools.partial(
                 self._handle_voice_channel_input, adapter=adapter)
-        if hasattr(adapter, "_voice_function_call_callback"):
-            adapter._voice_function_call_callback = functools.partial(
-                self._handle_voice_channel_function_call, adapter=adapter)
+        # Grok Voice calls: the adapter offers its side (audio, roster, text channel) as a
+        # transport; the session owner lives here in core. Bound once, so a re-bind keeps the calls.
+        transport = getattr(adapter, "voice_call_transport", None)
+        if transport is not None and getattr(adapter, "_voice_live_calls", None) is None:
+            adapter._voice_live_calls = GrokVoiceCalls(transport, functools.partial(
+                self._handle_voice_channel_function_call, adapter=adapter))
 
     def _load_voice_modes(self) -> dict[str, str]:
         try:

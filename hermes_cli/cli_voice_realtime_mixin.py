@@ -58,6 +58,18 @@ class _CLIVoiceTurnRunner:
     def is_queue_empty(self) -> bool:
         return self._cli._pending_input.empty()
 
+    def withdraw(self, texts: list[str]) -> None:
+        from cli import _SeededQueryMessage  # lazy: cli imports this mixin
+
+        pending = self._cli._pending_input
+        with pending.mutex:  # queue.Queue: rebuild its deque in place, keeping everything else in order
+            kept = [item for item in pending.queue
+                    if not (isinstance(item, _SeededQueryMessage) and item.text in texts)]
+            removed = len(pending.queue) - len(kept)
+            pending.queue.clear()
+            pending.queue.extend(kept)
+            pending.unfinished_tasks = max(0, pending.unfinished_tasks - removed)
+
 
 class CLIVoiceRealtimeMixin:
     """Mixin holding interactive-CLI Grok Voice session glue."""
@@ -381,9 +393,9 @@ class CLIVoiceRealtimeMixin:
             return False
         sess = self._voice_rt_session
         if self._voice_recording and sess is not None and sess.speaking:
-            # Mid-speech: cut the audio, keep listening. A second press
-            # (once quiet) pauses as usual.
-            sess.clear_playout()
+            # Mid-speech: cut the answer (server side too, or the next audio delta resumes it),
+            # keep listening. A second press (once quiet) pauses as usual.
+            sess.cancel_response()
             app.invalidate()
             return True
         if self._voice_recording:
@@ -463,16 +475,23 @@ class CLIVoiceRealtimeMixin:
         ctrl = getattr(self, "_voice_rt_ctrl", None)
         return ctrl is not None and ctrl.owns_turn(message)
 
-    def _voice_realtime_consult_complete(
-        self, message, response: str, *, interrupted: bool = False
-    ) -> bool:
-        """Report a finished hand-off turn to the voice session.
-        True → the caller must skip local TTS (the voice speaks the answer).
-        An interrupted turn (steer) never completes the hand-off."""
+    def _voice_realtime_turn_surface(self, message) -> Optional[str]:
+        """``"voice-live"`` for the running hand-off's turn, else None. The gateway session gives
+        that surface the voice reasoning and the spoken-delegation note, as it does a Desktop
+        live-engine delegation (``gateway/session_surface.py``)."""
         ctrl = getattr(self, "_voice_rt_ctrl", None)
-        if ctrl is None:
-            return False
-        return ctrl.on_turn_complete(message, response, interrupted=interrupted)
+        return "voice-live" if ctrl is not None and ctrl.claim_turn(message) else None
+
+    def _voice_realtime_take_reply(self, turn, response: str) -> bool:
+        """Report a finished turn to the voice session. True → local TTS stays silent: the voice
+        speaks a hand-off's answer, and while it lives it owns the speaker for every turn (typed
+        ones included), or its speech and classic TTS would read the same reply twice. An
+        interrupted turn (steer) never completes the hand-off."""
+        ctrl = getattr(self, "_voice_rt_ctrl", None)
+        interrupted = bool(turn.result and turn.result.get("interrupted"))
+        if ctrl is not None and ctrl.on_turn_complete(turn.message, response, interrupted=interrupted):
+            return True
+        return self._voice_realtime_supervisor_active()
 
     def _voice_realtime_narrate_tool(self, function_name: str) -> None:
         """Throttled silent status note to the voice while a hand-off runs."""

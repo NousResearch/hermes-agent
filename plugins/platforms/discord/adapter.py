@@ -679,7 +679,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.voice.grok_voice import DiscordGrokVoice, load_discord_config
+from plugins.platforms.discord.voice.grok_voice import DiscordVoiceCallTransport
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
@@ -750,8 +750,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_fx_cfg: dict[str, Any] = self._load_voice_fx_config()
         # Grok Voice in voice channels (voice.grok_live.discord): per-guild sessions. The gateway
         # sets the hand-off callback, called from session threads: (guild_id, name, call_id, args_json).
-        self._grok_voice = DiscordGrokVoice(self)
-        self._voice_function_call_callback: Optional[Callable] = None
+        # Grok Voice: the gateway injects the session owner (gateway/voice_realtime/calls.py)
+        # into _voice_live_calls and drives it through this transport.
+        self.voice_call_transport = DiscordVoiceCallTransport(self)
+        self._voice_live_calls: Any = None
         # Threads the bot participated in (no @mention needed there); persisted across restarts.
         self._threads = ThreadParticipationTracker("discord")
         self._semantic_thread_renames = SemanticThreadRenames()
@@ -3057,9 +3059,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         return bool(mixers) and mixers.get(guild_id) is not None
 
     def voice_realtime_session(self, guild_id: int):
-        """The guild's live Grok Voice session (``voice/grok_voice.py``), or None."""
-        grok = getattr(self, "_grok_voice", None)
-        return grok.session(guild_id) if grok is not None else None
+        """The guild's live Grok Voice session, or None."""
+        calls = getattr(self, "_voice_live_calls", None)
+        return calls.session(guild_id) if calls is not None else None
 
     async def join_voice_channel(self, channel, *, text_channel_id: int | None = None, source: dict | None = None) -> bool:
         """Join a voice channel; returns True on success. ``text_channel_id`` stores the
@@ -3091,8 +3093,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
             # Grok Voice speaks through the mixer, so it forces a mixer install even with the
             # voice_fx extras off (the ambient bed stays fx-gated).
-            from hermes_cli.config import read_raw_config
-            rt_cfg = load_discord_config(((await asyncio.to_thread(read_raw_config)) or {}).get("voice"))
+            calls = getattr(self, "_voice_live_calls", None)
+            rt_cfg = await asyncio.to_thread(calls.load_config) if calls is not None else None
 
             # Mixer is best-effort; failure falls back to one-shot FFmpegPCMAudio playback.
             if getattr(self, "_voice_fx_cfg", {}).get("enabled") or rt_cfg is not None:
@@ -3101,14 +3103,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 except Exception as e:
                     logger.warning("Voice mixer failed to start: %s", e)
 
-            if rt_cfg is not None and self._voice_receivers.get(guild_id) is not None:
+            if calls is not None and rt_cfg is not None and self._voice_receivers.get(guild_id) is not None:
                 if self._voice_mixers.get(guild_id) is None:
                     # Without the mixer the voice has no output path: it would connect but be
                     # inaudible. Keep the classic pipeline instead of a silently mute bot.
                     logger.warning("Grok Voice needs the voice mixer, which is not installed (guild=%d); "
                                    "using the classic voice pipeline instead", guild_id)
                 else:
-                    self._grok_voice.start(guild_id, rt_cfg)
+                    calls.start(guild_id, rt_cfg)
 
             return True
 
@@ -3117,9 +3119,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         async with self._voice_locks.setdefault(guild_id, asyncio.Lock()):
             # Stop Grok Voice first (its mic bridge is fed by the receiver we are about to stop);
             # stop() joins worker threads, so keep it off the event loop.
-            grok = getattr(self, "_grok_voice", None)
-            if grok is not None and grok.has_session(guild_id):
-                await asyncio.to_thread(grok.stop, guild_id)
+            calls = getattr(self, "_voice_live_calls", None)
+            if calls is not None and calls.has_session(guild_id):
+                await asyncio.to_thread(calls.stop, guild_id)
 
             receiver = self._voice_receivers.pop(guild_id, None)
             pending_inputs = []
@@ -3311,8 +3313,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         last_keepalive = time.monotonic()
         try:
             while receiver._running:
-                grok = getattr(self, "_grok_voice", None)
-                rt = grok if grok is not None and grok.has_session(guild_id) else None
+                calls = getattr(self, "_voice_live_calls", None)
+                rt = calls if calls is not None and calls.has_session(guild_id) else None
                 if rt is not None and rt.session(guild_id) is None:
                     # Reconnects exhausted: reclaim threads and fall back to the classic
                     # silence-detection + STT path.
@@ -3332,7 +3334,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         pass
 
                 if rt is not None:
-                    rt.feed(guild_id, receiver)
+                    self.voice_call_transport.feed(guild_id, receiver)
                     continue
 
                 completed = receiver.check_silence()

@@ -19,6 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
@@ -354,6 +355,165 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             return _fail(f"Input.insertText failed: {response['error']}")
         return {"ok": True}
 
+    def _child_session_belongs_locked(self, parent_session_id: str, frame_session_id: str) -> bool:
+        """True when ``frame_session_id`` is a live OOPIF descendant of ``parent_session_id``."""
+        parent_by_sid = {
+            f.cdp_session_id: f.parent_session_id
+            for f in self._frames.values()
+            if f.is_oopif and f.cdp_session_id
+        }
+        cur = frame_session_id
+        for _ in range(8):
+            nxt = parent_by_sid.get(cur)
+            if not nxt:
+                return False
+            if nxt == parent_session_id:
+                return True
+            cur = nxt
+        return False
+
+    def child_iframe_sessions(self, *, parent_session_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return live attached OOPIF iframe sessions belonging to ``parent_session_id``
+        (default: the supervisor's current page session)."""
+        with self._state_lock:
+            if not self._active:
+                return []
+            target_parent = parent_session_id or self._page_session_id
+            if not target_parent or target_parent != self._page_session_id:
+                return []
+            frames = [
+                f for f in self._frames.values()
+                if f.is_oopif and f.cdp_session_id and self._child_session_belongs_locked(target_parent, f.cdp_session_id)
+            ]
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for f in frames:
+            sid = f.cdp_session_id or ""
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            origin = ""
+            for candidate in (f.origin, f.url):
+                if candidate and candidate.startswith(("http://", "https://")):
+                    try:
+                        parsed = urlsplit(candidate)
+                    except ValueError:
+                        continue
+                    if parsed.scheme and parsed.hostname:
+                        port = parsed.port
+                        default_port = 443 if parsed.scheme == "https" else 80
+                        host = parsed.hostname.lower()
+                        origin = f"{parsed.scheme.lower()}://{host}" + (
+                            f":{port}" if port and port != default_port else ""
+                        )
+                        break
+            out.append({
+                "frame_id": f.frame_id,
+                "session_id": sid,
+                "url": f.url,
+                "origin": origin,
+                "name": f.name,
+            })
+        return out
+
+    def evaluate_runtime_in_frame(self, expression: str, *, parent_session_id: str, frame_session_id: str,
+                                  return_by_value: bool = True, await_promise: bool = False,
+                                  timeout: float = 10.0) -> dict[str, Any]:
+        """Evaluate ``expression`` inside an attached OOPIF child frame of ``parent_session_id``.
+        Refuses if the supervisor moved off ``parent_session_id`` or if ``frame_session_id`` is no
+        longer an attached descendant of it."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return _fail("supervisor loop is not running")
+        with self._state_lock:
+            active, current = self._active, self._page_session_id
+            belongs = bool(active and parent_session_id and parent_session_id == current
+                           and self._child_session_belongs_locked(parent_session_id, frame_session_id))
+        if not active:
+            return _fail("supervisor is not active")
+        if not parent_session_id or parent_session_id != current:
+            return _fail(_SESSION_CHANGED, code="session_changed")
+        if not belongs:
+            return _fail("target iframe session is not attached to the validated page", code="frame_detached")
+
+        async def _eval(params: dict[str, Any]) -> Optional[tuple[dict[str, Any], int]]:
+            with self._state_lock:
+                still_ok = (self._page_session_id == parent_session_id
+                            and self._child_session_belongs_locked(parent_session_id, frame_session_id))
+                document = self._documents.get(parent_session_id, 0)
+            if not still_ok:
+                return None
+            return await self._cdp("Runtime.evaluate", params, session_id=frame_session_id, timeout=timeout), document
+
+        def _run_eval(by_value: bool) -> Optional[tuple[dict[str, Any], int]]:
+            params = {"expression": expression, "returnByValue": by_value,
+                      "awaitPromise": await_promise, "userGesture": True}
+            return _schedule(_eval(params), loop, timeout=timeout + 1)
+
+        try:
+            res = _run_eval(return_by_value)
+        except Exception as exc:  # health: allow BLE001 -- CDP frame eval returns structured failure, never raises
+            if not (return_by_value and "reference chain is too long" in str(exc).lower()):
+                return _err(exc)
+            try:
+                res = _run_eval(False)
+            except Exception as exc2:  # health: allow BLE001 -- fallback CDP eval returns structured failure
+                return _err(exc2)
+        if res is None:
+            return _fail(_SESSION_CHANGED, code="session_changed")
+        response, document = res
+        result_payload = response.get("result", {}) if isinstance(response, dict) else {}
+        exception_details = result_payload.get("exceptionDetails")
+        if exception_details:
+            exc_text = exception_details.get("text") or "JavaScript exception"
+            description = (exception_details.get("exception") or {}).get("description")
+            return _fail(f"{exc_text}: {description}" if description else exc_text)
+        result_obj = result_payload.get("result", {})
+        result_type = result_obj.get("type", "undefined")
+        if "value" in result_obj:
+            value = result_obj["value"]
+        elif result_type == "undefined":
+            value = None
+        else:
+            value = result_obj.get("description") or result_obj.get("unserializableValue")
+        return {"ok": True, "result": value, "result_type": result_type, "document": document}
+
+    def insert_text_in_frame(self, text: str, *, parent_session_id: str, frame_session_id: str,
+                             document: int, timeout: float = 5.0) -> dict[str, Any]:
+        """Type ``text`` as trusted CDP input into an attached OOPIF child frame of ``parent_session_id``."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return _fail("supervisor loop is not running")
+        with self._state_lock:
+            active, current = self._active, self._page_session_id
+            belongs = bool(active and parent_session_id and parent_session_id == current
+                           and self._child_session_belongs_locked(parent_session_id, frame_session_id))
+        if not active:
+            return _fail("supervisor is not active")
+        if not parent_session_id or parent_session_id != current:
+            return _fail(_SESSION_CHANGED, code="session_changed")
+        if not belongs:
+            return _fail("target iframe session is not attached to the validated page", code="frame_detached")
+
+        async def _type() -> Optional[dict[str, Any]]:
+            with self._state_lock:
+                moved = (self._page_session_id != parent_session_id
+                         or self._documents.get(parent_session_id, 0) != document
+                         or not self._child_session_belongs_locked(parent_session_id, frame_session_id))
+            if moved:
+                return None
+            return await self._cdp("Input.insertText", {"text": text}, session_id=frame_session_id, timeout=timeout)
+
+        try:
+            response = _schedule(_type(), loop, timeout=timeout + 1)
+            if response is None:
+                return _fail("the page navigated or moved since it was checked", code="document_changed")
+        except Exception as exc:  # health: allow BLE001 -- trusted iframe typing must report failure, never raise
+            return _err(exc)
+        if isinstance(response, dict) and response.get("error"):
+            return _fail(f"Input.insertText failed: {response['error']}")
+        return {"ok": True}
+
     def set_driven_target(self, target_id: Optional[str]) -> None:
         """Record the CDP target the task's browser_exec session drives (None: unknown)."""
         with self._state_lock:
@@ -419,7 +579,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
         try:
             return _schedule(_focus(), loop, timeout=timeout + 1)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- trusted iframe typing must report failure, never raise
             return _err(exc)
 
     # ── Supervisor loop internals ────────────────────────────────────────────

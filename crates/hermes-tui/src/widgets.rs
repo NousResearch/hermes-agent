@@ -1024,6 +1024,8 @@ pub(crate) fn help_modal_lines(palette: &Palette) -> Vec<Line<'static>> {
     for (key, action) in [
         ("Enter", "send prompt"),
         ("Ctrl+K", "command palette"),
+        ("Ctrl+N", "new session"),
+        ("Ctrl+S", "switch session"),
         ("Ctrl+T", "cycle theme"),
         ("Ctrl+B", "toggle sidebar"),
         ("Esc", "cancel / close"),

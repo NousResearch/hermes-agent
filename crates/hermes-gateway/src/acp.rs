@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 
 use hermes_agent::AIAgent;
 use hermes_core::{AgentEvent, HermesError, HermesResult, SessionId};
+use hermes_security::Redactor;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::server::{GatewayAgent, TurnControls, run_controlled_turn_prebooked};
+use crate::server::{GatewayAgent, TurnControls, redact_json_value, run_controlled_turn_prebooked};
 
 /// Serve Agent Client Protocol JSON-RPC over arbitrary asynchronous I/O.
 ///
@@ -67,7 +68,8 @@ pub(crate) async fn serve_acp_io_with_agent<R: AsyncBufRead + Unpin, W: AsyncWri
                         &outgoing_tx,
                         &mut tasks,
                         &mut initialized,
-                    ),
+                    )
+                    .await,
                     Err(error) => Some(rpc_error(Value::Null, -32700, "Parse error", Some(json!(error.to_string())))),
                 };
                 if let Some(response) = response {
@@ -96,7 +98,7 @@ pub(crate) async fn serve_acp_io_with_agent<R: AsyncBufRead + Unpin, W: AsyncWri
 }
 
 #[allow(clippy::too_many_lines)]
-fn handle_request(
+async fn handle_request(
     value: &Value,
     agent: &Arc<dyn GatewayAgent>,
     sessions: &Arc<Mutex<HashSet<SessionId>>>,
@@ -156,6 +158,14 @@ fn handle_request(
                 ));
             }
             let session_id = SessionId::generate();
+            if let Err(error) = agent.create_session(&session_id, "acp").await {
+                return Some(rpc_error(
+                    response_id,
+                    -32603,
+                    "Agent session creation failed",
+                    Some(json!(error.to_string())),
+                ));
+            }
             match sessions.lock() {
                 Ok(mut sessions) => {
                     sessions.insert(session_id.clone());
@@ -185,6 +195,14 @@ fn handle_request(
                     return Some(rpc_error(response_id, -32602, &message, None));
                 }
             };
+            if let Err(error) = agent.create_session(&session_id, "acp").await {
+                return Some(rpc_error(
+                    response_id,
+                    -32603,
+                    "Agent session persistence failed",
+                    Some(json!(error.to_string())),
+                ));
+            }
             let prebooked = match controls.begin(session_id.clone()) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -348,9 +366,10 @@ fn rpc_result(id: Value, result: Value) -> Value {
 }
 
 fn rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
+    let message = Redactor::redact_text(message, None);
     let mut error = json!({ "code": code, "message": message });
     if let Some(data) = data {
-        error["data"] = data;
+        error["data"] = redact_json_value(data);
     }
     let mut map = serde_json::Map::with_capacity(3);
     map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));

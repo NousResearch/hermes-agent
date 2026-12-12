@@ -13,7 +13,7 @@ use reqwest::{Client, Response, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use url::Url;
 
@@ -260,10 +260,10 @@ pub trait McpClient: Send + Sync {
     fn pin_store(&self) -> &Arc<ToolPinStore>;
 }
 
-/// SSRF-validated HTTP JSON-RPC MCP client.
+/// SSRF-validated HTTP JSON-RPC MCP client with DNS-address pinning.
 pub struct McpHttpClient {
     endpoint: Url,
-    client: Client,
+    allow_private: bool,
     pins: Arc<ToolPinStore>,
     next_id: AtomicU64,
 }
@@ -279,25 +279,26 @@ impl std::fmt::Debug for McpHttpClient {
 
 impl McpHttpClient {
     /// Construct a client that refuses private and local HTTP destinations.
+    ///
+    /// SSRF validation and DNS resolution run before every request.
     pub fn new(endpoint: impl AsRef<str>) -> HermesResult<Self> {
         Self::build(endpoint.as_ref(), false)
     }
 
     /// Construct a client that permits a private endpoint, for loopback tests.
+    ///
+    /// DNS resolution still runs on a blocking worker before every request.
     pub fn new_allow_private(endpoint: impl AsRef<str>) -> HermesResult<Self> {
         Self::build(endpoint.as_ref(), true)
     }
 
     fn build(endpoint: &str, allow_private: bool) -> HermesResult<Self> {
-        let endpoint = SsrfPolicy::validate_url(endpoint, allow_private)?;
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS))
-            .build()
-            .map_err(|error| HermesError::Tool(format!("cannot build MCP HTTP client: {error}")))?;
+        let endpoint = Url::parse(endpoint).map_err(|error| {
+            HermesError::Validation(format!("invalid MCP HTTP endpoint: {error}"))
+        })?;
         Ok(Self {
             endpoint,
-            client,
+            allow_private,
             pins: Arc::new(ToolPinStore::new()),
             next_id: AtomicU64::new(1),
         })
@@ -310,7 +311,7 @@ impl McpHttpClient {
         self
     }
 
-    /// Validated remote endpoint.
+    /// Configured remote endpoint, validated before every request.
     #[must_use]
     pub fn endpoint(&self) -> &Url {
         &self.endpoint
@@ -335,9 +336,11 @@ impl McpHttpClient {
     async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = JsonRpcRequest::new(id, method, params);
-        let response = self
-            .client
-            .post(self.endpoint.clone())
+        let (validated_url, pinned_addrs) =
+            resolve_url(self.endpoint.as_str(), self.allow_private).await?;
+        let client = http_client(&validated_url, &pinned_addrs)?;
+        let response = client
+            .post(validated_url)
             .json(&request)
             .send()
             .await
@@ -505,10 +508,11 @@ async fn stdio_round_trip(
 ) -> HermesResult<JsonRpcResponse> {
     session.stdin.write_all(encoded).await?;
     session.stdin.flush().await?;
-    let mut line = String::new();
+    let mut line = Vec::new();
+    let mut bounded = (&mut session.stdout).take((MAX_MCP_RESPONSE_BYTES + 1) as u64);
     let read = tokio::time::timeout(
         Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS),
-        session.stdout.read_line(&mut line),
+        bounded.read_until(b'\n', &mut line),
     )
     .await
     .map_err(|_| HermesError::Timeout("MCP stdio request timed out".to_owned()))??;
@@ -522,7 +526,7 @@ async fn stdio_round_trip(
             "MCP stdio response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
         )));
     }
-    Ok(serde_json::from_str(line.trim_end())?)
+    Ok(serde_json::from_slice(&line)?)
 }
 
 #[async_trait]
@@ -635,6 +639,29 @@ impl Tool for McpToolAdapter {
         let result = self.client.call_tool(&self.descriptor.name, args).await?;
         Ok(ToolResult::ok(serde_json::to_string_pretty(&result)?))
     }
+}
+
+async fn resolve_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
+    let raw_url = raw_url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+    })
+    .await
+    .map_err(|error| HermesError::Tool(format!("MCP URL resolution task failed: {error}")))?
+}
+
+fn http_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
+    let mut builder = Client::builder().redirect(Policy::none());
+    if let Some(url::Host::Domain(domain)) = validated_url.host() {
+        builder = builder.resolve_to_addrs(domain, pinned_addrs);
+    }
+    builder
+        .timeout(Duration::from_secs(MCP_REQUEST_TIMEOUT_SECS))
+        .build()
+        .map_err(|error| HermesError::Tool(format!("cannot build MCP HTTP client: {error}")))
 }
 
 async fn read_http_json<T>(response: Response) -> HermesResult<T>

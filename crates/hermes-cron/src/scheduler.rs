@@ -206,7 +206,9 @@ impl CronScheduler {
     /// Dispatches run concurrently, bounded by the scheduler semaphore. A
     /// stale job with additional past occurrences is either skipped or run
     /// once according to [`MissedRunPolicy`]. Every dispatched job advances
-    /// its next occurrence strictly beyond `now`, regardless of success.
+    /// its next occurrence strictly beyond `now`, regardless of success. An
+    /// unusable stored schedule records a failed run for only that job and
+    /// does not prevent healthy due jobs from executing.
     pub async fn tick_once(
         &self,
         now: DateTime<Utc>,
@@ -214,6 +216,7 @@ impl CronScheduler {
     ) -> HermesResult<Vec<CronRunRecord>> {
         let jobs = self.store.list_cron_jobs()?;
         let mut executions: Vec<ExecutionFuture<'_>> = Vec::new();
+        let mut failed_schedules = Vec::new();
 
         for job in jobs {
             let Some(scheduled_at) = job.next_run_at else {
@@ -223,15 +226,38 @@ impl CronScheduler {
                 continue;
             }
 
-            let expression = CronExpr::parse(&job.schedule)?;
-            let next_run_at = expression.next_after(now);
-            let missed = expression
-                .next_after(scheduled_at)
-                .is_some_and(|following| following <= now);
+            let expression = match CronExpr::parse(&job.schedule) {
+                Ok(expression) => expression,
+                Err(error) => {
+                    failed_schedules.push(self.record_schedule_failure(
+                        job,
+                        now,
+                        &format!("invalid stored cron schedule: {error}"),
+                    )?);
+                    continue;
+                }
+            };
+            let Some(next_run_at) = expression.next_after(now) else {
+                failed_schedules.push(self.record_schedule_failure(
+                    job,
+                    now,
+                    &format!("stored cron schedule has no occurrence after {now}"),
+                )?);
+                continue;
+            };
+            let Some(following) = expression.next_after(scheduled_at) else {
+                failed_schedules.push(self.record_schedule_failure(
+                    job,
+                    now,
+                    &format!("stored cron schedule has no occurrence after {scheduled_at}"),
+                )?);
+                continue;
+            };
+            let missed = following <= now;
 
             if missed && self.missed_run_policy == MissedRunPolicy::Skip {
                 let mut skipped = job;
-                skipped.next_run_at = next_run_at;
+                skipped.next_run_at = Some(next_run_at);
                 self.store.upsert_cron_job(&skipped)?;
                 let event = serde_json::json!({
                     "event": "cron_run_skipped",
@@ -251,17 +277,21 @@ impl CronScheduler {
                     ))
                 })?;
                 let result = self
-                    .execute_and_record(job, now, next_run_at, executor)
+                    .execute_and_record(job, now, Some(next_run_at), executor)
                     .await;
                 drop(permit);
                 result
             }));
         }
 
-        join_all(executions)
-            .await
-            .into_iter()
-            .collect::<HermesResult<Vec<_>>>()
+        let mut runs = failed_schedules;
+        runs.extend(
+            join_all(executions)
+                .await
+                .into_iter()
+                .collect::<HermesResult<Vec<_>>>()?,
+        );
+        Ok(runs)
     }
 
     /// Execute a job immediately, including when it is paused.
@@ -340,6 +370,37 @@ impl CronScheduler {
         self.store
             .get_cron_job(id)?
             .ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))
+    }
+
+    fn record_schedule_failure(
+        &self,
+        mut job: CronJobRecord,
+        now: DateTime<Utc>,
+        raw_summary: &str,
+    ) -> HermesResult<CronRunRecord> {
+        tracing::warn!(
+            job_id = %job.id,
+            job_name = %job.name,
+            reason = %raw_summary,
+            "cron job has an unusable stored schedule"
+        );
+        let summary = Redactor::redact_text(raw_summary, self.secrets.as_ref());
+        let status = "failed".to_owned();
+        let mut run = CronRunRecord {
+            id: 0,
+            job_id: job.id.clone(),
+            started_at: now,
+            finished_at: Some(now),
+            status: status.clone(),
+            summary,
+        };
+        run.id = self.store.record_cron_run(&run)?;
+
+        job.next_run_at = None;
+        job.last_run_at = Some(now);
+        job.last_status = Some(status);
+        self.store.upsert_cron_job(&job)?;
+        Ok(run)
     }
 
     async fn execute_and_record(

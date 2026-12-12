@@ -22,6 +22,9 @@ pub enum ProviderError {
     /// The provider returned malformed, incomplete, or unusable data.
     #[error("invalid provider response: {0}")]
     InvalidResponse(String),
+    /// The provider stream violated framing or resource bounds.
+    #[error("provider protocol error: {0}")]
+    Protocol(String),
     /// The request target was refused by SSRF validation.
     #[error("provider SSRF refusal: {0}")]
     Ssrf(String),
@@ -34,6 +37,7 @@ impl From<ProviderError> for HermesError {
             | ProviderError::Auth(message)
             | ProviderError::RateLimited(message)
             | ProviderError::InvalidResponse(message) => Self::Provider(message),
+            ProviderError::Protocol(message) => Self::Protocol(message),
             ProviderError::Ssrf(message) => Self::Security(message),
         }
     }

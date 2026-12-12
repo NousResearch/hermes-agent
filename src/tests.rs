@@ -484,4 +484,278 @@ mod cli_tests {
         );
         assert!(!home.path().join("config.yaml").exists());
     }
+
+    #[test]
+    fn no_color_flag_and_env_var_map_to_effective_no_color_without_breaking_parsing() {
+        // `--no-color` forces monochrome output and parsing stays valid.
+        let flagged = Cli::try_parse_from(["hermes", "--no-color", "version"]).unwrap();
+        assert!(flagged.effective_no_color());
+
+        // A non-empty ambient `NO_COLOR` flows through the same path: the CLI
+        // still parses and the flag mirrors the environment. (Env mutation is
+        // unavailable here: `set_var` is `unsafe` under edition 2024 and the
+        // crate forbids unsafe code.)
+        let plain = Cli::try_parse_from(["hermes", "version"]).unwrap();
+        let env_no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+        assert_eq!(plain.effective_no_color(), env_no_color);
+    }
+}
+
+/// Driver and approval-broker tests for the interactive terminal surface.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
+mod driver_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use clap::Parser;
+    use hermes_agent::{AIAgent, AgentConfig, ApprovalHandler, ApprovalRequest};
+    use hermes_core::{
+        AgentEvent, ApprovalChoice, HermesConfig, HermesHome, SecretScope, SessionId,
+    };
+    use hermes_providers::types::{LlmProvider, MockProvider};
+    use hermes_security::RiskLevel;
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{BackgroundProcessRegistry, LocalTerminal, TerminalBackend};
+    use hermes_tools::build_default_registry;
+    use hermes_tui::TuiDriver;
+    use tempfile::{TempDir, tempdir};
+
+    use crate::Cli;
+    use crate::app::Environment;
+    use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
+
+    /// Fully wired agent fixture whose approval prompts route through the
+    /// shared interactive broker.
+    struct DriverHarness {
+        _dir: TempDir,
+        agent: Arc<AIAgent>,
+        store: Arc<StateStore>,
+        approval: Arc<InteractiveApprovalHandler>,
+        secrets: Arc<SecretScope>,
+        session_id: SessionId,
+    }
+
+    impl DriverHarness {
+        fn new() -> Self {
+            let dir = tempdir().unwrap();
+            let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+            home.ensure_layout().unwrap();
+            let workspace = dir.path().join("workspace");
+            std::fs::create_dir_all(&workspace).unwrap();
+            let store = Arc::new(StateStore::open_in_memory().unwrap());
+            let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+            let secrets = Arc::new(SecretScope::in_memory());
+            let approval = Arc::new(InteractiveApprovalHandler::new(Arc::clone(&secrets)));
+            let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(Vec::new()));
+            let terminal: Arc<dyn TerminalBackend> =
+                Arc::new(LocalTerminal::new(workspace.clone()));
+            let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
+            let agent = AIAgent::new(
+                AgentConfig {
+                    config: HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                provider,
+                Arc::new(build_default_registry()),
+                Arc::clone(&store),
+                skills,
+                Arc::clone(&secrets),
+                Arc::clone(&approval) as Arc<dyn ApprovalHandler>,
+                terminal,
+                background,
+                Vec::new(),
+            )
+            .unwrap();
+            let session = agent.new_session("Driver test", "tui").unwrap();
+            Self {
+                _dir: dir,
+                agent: Arc::new(agent),
+                store,
+                approval,
+                secrets,
+                session_id: session.id,
+            }
+        }
+    }
+
+    fn approval_request(session_id: &SessionId, marker: &str) -> ApprovalRequest {
+        ApprovalRequest::new(
+            session_id.clone(),
+            "terminal".to_owned(),
+            serde_json::json!({ "command": format!("rm -rf {marker}") }),
+            "destructive command".to_owned(),
+            RiskLevel::High,
+        )
+    }
+
+    fn spawn_approval(
+        handler: Arc<InteractiveApprovalHandler>,
+        request: ApprovalRequest,
+    ) -> tokio::task::JoinHandle<ApprovalChoice> {
+        tokio::spawn(async move {
+            ApprovalHandler::request_approval(handler.as_ref(), request)
+                .await
+                .unwrap()
+        })
+    }
+
+    #[tokio::test]
+    async fn interactive_approval_round_trips_choices_and_survives_stray_responses() {
+        let harness = DriverHarness::new();
+        let driver = Arc::new(AgentTuiDriver::new(
+            Arc::clone(&harness.agent),
+            Arc::clone(&harness.store),
+            Arc::clone(&harness.approval),
+            Arc::clone(&harness.secrets),
+            harness.session_id.clone(),
+        ));
+        let mut events = driver.subscribe_events().await.unwrap();
+
+        // ApproveOnce round-trip: the prompt surfaces on the event stream and
+        // the parked decision resolves to the operator's choice.
+        let decision = spawn_approval(
+            Arc::clone(&harness.approval),
+            approval_request(&harness.session_id, "one"),
+        );
+        match tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            AgentEvent::ApprovalRequested {
+                tool,
+                command_preview,
+                risk,
+                reason,
+                ..
+            } => {
+                assert_eq!(tool, "terminal");
+                assert_eq!(risk, "high");
+                assert!(command_preview.contains("rm -rf one"));
+                assert_eq!(reason, "destructive command");
+            }
+            other => panic!("expected ApprovalRequested, got {other:?}"),
+        }
+        driver
+            .respond_approval(ApprovalChoice::ApproveOnce)
+            .await
+            .unwrap();
+        assert_eq!(
+            decision.await.unwrap(),
+            ApprovalChoice::ApproveOnce,
+            "the parked approval must resolve asynchronously"
+        );
+
+        // Deny round-trip.
+        let decision = spawn_approval(
+            Arc::clone(&harness.approval),
+            approval_request(&harness.session_id, "two"),
+        );
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        driver.respond_approval(ApprovalChoice::Deny).await.unwrap();
+        assert_eq!(decision.await.unwrap(), ApprovalChoice::Deny);
+
+        // A stray response with nothing pending never crashes the interface
+        // and reports a clean notice instead.
+        driver
+            .respond_approval(ApprovalChoice::ApproveSession)
+            .await
+            .unwrap();
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            AgentEvent::Status { level, .. } if level == "warn"
+        ));
+    }
+
+    #[tokio::test]
+    async fn superseded_and_dropped_approval_prompts_fail_closed() {
+        let harness = DriverHarness::new();
+        let mut prompts = harness.approval.subscribe();
+
+        // Wait for each prompt to be stored before superseding it, so the
+        // test never depends on task scheduling order.
+        let first = spawn_approval(
+            Arc::clone(&harness.approval),
+            approval_request(&harness.session_id, "first"),
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        let second = spawn_approval(
+            Arc::clone(&harness.approval),
+            approval_request(&harness.session_id, "second"),
+        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+
+        // The superseded prompt fails closed to Deny instead of hanging.
+        assert_eq!(first.await.unwrap(), ApprovalChoice::Deny);
+        assert!(
+            harness
+                .approval
+                .resolve_pending(ApprovalChoice::ApproveOnce)
+        );
+        assert_eq!(second.await.unwrap(), ApprovalChoice::ApproveOnce);
+
+        // With nothing pending, resolution reports that there is no prompt.
+        assert!(
+            !harness
+                .approval
+                .resolve_pending(ApprovalChoice::ApproveOnce)
+        );
+    }
+
+    #[tokio::test]
+    async fn build_agent_enforces_disabled_and_enabled_toolsets() {
+        let home = tempdir().unwrap();
+        let mut config = HermesConfig::default();
+        config.toolsets.disabled = vec!["terminal".to_owned()];
+        config
+            .save_atomic(&home.path().join("config.yaml"))
+            .unwrap();
+        let cli = Cli::try_parse_from(["hermes", "--home", home.path().to_str().unwrap(), "chat"])
+            .unwrap();
+        let environment = Environment::load(&cli).unwrap();
+        let runtime = environment.build_agent(&cli).await.unwrap();
+        assert!(
+            !runtime.tool_names.iter().any(|name| name == "terminal"),
+            "the disabled terminal toolset must exclude the terminal tool"
+        );
+        assert!(runtime.tool_names.iter().any(|name| name == "read_file"));
+
+        // Enabling an explicit subset keeps only that toolset.
+        let mut config = HermesConfig::default();
+        config.toolsets.enabled = vec!["filesystem".to_owned()];
+        config
+            .save_atomic(&home.path().join("config.yaml"))
+            .unwrap();
+        let environment = Environment::load(&cli).unwrap();
+        let runtime = environment.build_agent(&cli).await.unwrap();
+        let mut names = runtime.tool_names.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "patch_file".to_owned(),
+                "read_file".to_owned(),
+                "search_files".to_owned(),
+                "write_file".to_owned(),
+            ]
+        );
+    }
 }

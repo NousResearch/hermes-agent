@@ -187,13 +187,31 @@ impl ContextCompressor {
                 .first()
                 .is_some_and(|message| message.role == Role::System),
         );
-        let mut output = Vec::with_capacity(before_messages.saturating_sub(start) + 2);
+        let first_user = messages
+            .iter()
+            .position(|message| message.role == Role::User);
+        // In a single-user tool loop, keep the original request byte-for-byte
+        // and summarize only the repetition that follows it.
+        let preserve_initial_user = first_user.filter(|index| {
+            *index < start
+                && messages
+                    .get(start)
+                    .is_some_and(|message| message.role == Role::Assistant)
+                && !messages[*index + 1..start]
+                    .iter()
+                    .any(|message| message.role == Role::User)
+        });
+        let mut output = Vec::with_capacity(before_messages.saturating_sub(start) + 3);
         if system_offset == 1 {
             output.push(messages[0].clone());
         }
 
         let recent = &messages[start..];
-        if recent.is_empty() {
+        if let Some(index) = preserve_initial_user {
+            output.push(messages[index].clone());
+            output.push(summary_message(messages, start, summary));
+            output.extend(recent.iter().cloned());
+        } else if recent.is_empty() {
             output.push(summary_message(messages, start, summary));
         } else if recent[0].role == Role::User {
             let mut first = recent[0].clone();
@@ -221,6 +239,11 @@ impl ContextCompressor {
 
     /// Find the first retained message index, adjusted backwards to keep a
     /// tool result together with its assistant tool call.
+    ///
+    /// Multi-turn transcripts retain the most recent `keep` user turns. A
+    /// single-turn transcript with a long assistant/tool loop instead retains
+    /// at least `keep * 2` trailing messages, which allows old tool-call pairs
+    /// to be summarized without dropping the initial user request.
     fn recent_start(messages: &[Message], keep_recent_turns: usize) -> Option<usize> {
         if messages.len() <= 2 {
             return None;
@@ -236,10 +259,19 @@ impl ContextCompressor {
             .filter_map(|(index, message)| (message.role == Role::User).then_some(index))
             .collect();
         let keep = keep_recent_turns.max(1);
-        if user_positions.len() <= keep {
+        let candidate = if user_positions.len() > keep {
+            user_positions[user_positions.len() - keep]
+        } else {
+            messages.len().saturating_sub(keep.saturating_mul(2))
+        };
+        let mut start = candidate.max(system_offset.saturating_add(1));
+        if start >= messages.len()
+            || user_positions
+                .first()
+                .is_some_and(|first_user| start <= *first_user)
+        {
             return None;
         }
-        let mut start = user_positions[user_positions.len() - keep];
         while start > system_offset {
             match messages[start].role {
                 Role::Tool => {
@@ -258,7 +290,7 @@ impl ContextCompressor {
                 Role::Assistant | Role::System | Role::User => break,
             }
         }
-        (start > system_offset).then_some(start)
+        (start > system_offset && start < messages.len()).then_some(start)
     }
 
     /// Render a deterministic summary of everything before `start`.

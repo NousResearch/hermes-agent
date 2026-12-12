@@ -5,10 +5,14 @@
 //! private, link-local, CGNAT, multicast, documentation, benchmarking, and reserved
 //! ranges (for both IPv4 and IPv6) plus cloud metadata endpoints are refused unless
 //! the caller explicitly opts into private-address targeting with `allow_private`.
+//! Hostnames are matched with any fully-qualified trailing dots stripped, so
+//! `http://localhost./` is refused just like `http://localhost/`.
 //!
-//! The policy inspects only the *literal* host of the URL; DNS rebinding during a
-//! later connection attempt must be handled by the HTTP client (e.g. by pinning the
-//! resolved address back through [`SsrfPolicy::validate_ip`]).
+//! [`SsrfPolicy::validate_url`] inspects only the *literal* host of the URL. For
+//! DNS rebinding protection, pair it with [`SsrfPolicy::resolve_and_validate_url`],
+//! which resolves the host and validates every concrete address against
+//! [`SsrfPolicy::validate_ip`]; an HTTP client should then pin the connection to the
+//! returned addresses.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -61,6 +65,11 @@ const IPV6_BLOCKS: &[(Ipv6Addr, u8, &str)] = &[
     ),
     (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16, "IPv6 6to4"),
     (
+        Ipv6Addr::new(0x2001, 0x0002, 0, 0, 0, 0, 0, 0),
+        48,
+        "IPv6 benchmarking",
+    ),
+    (
         Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
         32,
         "IPv6 documentation",
@@ -69,6 +78,36 @@ const IPV6_BLOCKS: &[(Ipv6Addr, u8, &str)] = &[
         Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0),
         20,
         "IPv6 documentation",
+    ),
+    // NAT64 well-known prefix: the embedded IPv4 address is attacker-influenceable.
+    (
+        Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0, 0),
+        96,
+        "IPv6 NAT64",
+    ),
+    // NAT64 local-use prefix (locally administered translations).
+    (
+        Ipv6Addr::new(0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 0),
+        48,
+        "IPv6 NAT64 local-use",
+    ),
+    // IPv4-translated addresses (distinct from IPv4-mapped, handled recursively).
+    (
+        Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0),
+        96,
+        "IPv4-translated",
+    ),
+    // Deprecated site-local scope.
+    (
+        Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0),
+        10,
+        "IPv6 site-local",
+    ),
+    // Discard-only range.
+    (
+        Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0),
+        64,
+        "IPv6 discard-only",
     ),
 ];
 
@@ -126,7 +165,10 @@ impl SsrfPolicy {
             Host::Ipv4(addr) => Self::rejection_for_ip(IpAddr::V4(addr)),
             Host::Ipv6(addr) => Self::rejection_for_ip(IpAddr::V6(addr)),
             Host::Domain(domain) => {
-                let lowercase = domain.to_ascii_lowercase();
+                // Fully-qualified names carry a trailing dot (`localhost.`); strip
+                // all of them before suffix matching so `http://localhost./` and
+                // `http://metadata.google.internal./` cannot sneak past the blocklist.
+                let lowercase = domain.trim_end_matches('.').to_ascii_lowercase();
                 BLOCKED_HOST_SUFFIXES
                     .iter()
                     .find(|suffix| lowercase == **suffix || lowercase.ends_with(&**suffix))
@@ -147,7 +189,8 @@ impl SsrfPolicy {
     /// Blocks loopback, private, link-local, CGNAT, unspecified, broadcast, multicast,
     /// benchmarking, documentation, and reserved ranges for IPv4; and loopback,
     /// unspecified, unique-local, link-local, multicast, IPv4-mapped (recursively
-    /// checked as IPv4), IPv4-compatible, Teredo, 6to4, and documentation ranges for
+    /// checked as IPv4), IPv4-translated, NAT64 (well-known and local-use), Teredo,
+    /// 6to4, benchmarking, site-local, discard-only, and documentation ranges for
     /// IPv6.
     pub fn validate_ip(ip: IpAddr) -> HermesResult<()> {
         if let Some(reason) = Self::rejection_for_ip(ip) {
@@ -155,6 +198,55 @@ impl SsrfPolicy {
             return Err(SecurityViolation::Ssrf(format!("address {ip} is a {reason}")).into());
         }
         Ok(())
+    }
+
+    /// Validate `raw_url` and resolve its host, checking every resolved address.
+    ///
+    /// Combines [`SsrfPolicy::validate_url`] with actual host resolution
+    /// (`std::net::ToSocketAddrs`): the URL is parsed and checked as usual, the host
+    /// is resolved to concrete [`std::net::SocketAddr`]s, and — unless `allow_private`
+    /// is set — every resolved address is passed through [`SsrfPolicy::validate_ip`].
+    /// This closes the DNS rebinding window between "URL looks public" and "connection
+    /// goes somewhere else": a host that resolves to no address, or to any non-public
+    /// address, is rejected with [`hermes_core::HermesError::Security`].
+    pub fn resolve_and_validate_url(
+        raw_url: &str,
+        allow_private: bool,
+    ) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
+        use std::net::ToSocketAddrs;
+
+        let url = Self::validate_url(raw_url, allow_private)?;
+        let port = url.port_or_known_default().ok_or_else(|| {
+            SecurityViolation::Ssrf(format!("URL '{raw_url}' has no usable default port"))
+        })?;
+        let addrs: Vec<std::net::SocketAddr> = match url.host() {
+            Some(Host::Ipv4(ip)) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
+            Some(Host::Ipv6(ip)) => vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)],
+            Some(Host::Domain(domain)) => (domain, port)
+                .to_socket_addrs()
+                .map_err(|err| {
+                    SecurityViolation::Ssrf(format!("cannot resolve host '{domain}': {err}"))
+                })?
+                .collect(),
+            None => {
+                return Err(SecurityViolation::Ssrf(format!(
+                    "URL '{raw_url}' has no host component"
+                ))
+                .into());
+            }
+        };
+        if addrs.is_empty() {
+            return Err(SecurityViolation::Ssrf(format!(
+                "URL '{raw_url}' resolved to no addresses"
+            ))
+            .into());
+        }
+        if !allow_private {
+            for addr in &addrs {
+                Self::validate_ip(addr.ip())?;
+            }
+        }
+        Ok((url, addrs))
     }
 
     /// Human-readable rejection reason when `ip` is not safely reachable.

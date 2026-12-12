@@ -54,8 +54,8 @@ pub fn build_default_registry() -> ToolRegistry {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use axum::extract::State;
     use axum::response::{Html, Redirect};
@@ -65,7 +65,7 @@ mod tests {
     use hermes_core::{HermesError, Message, SessionId, SessionMetadata, TokenUsage};
     use hermes_skills::SkillManager;
     use hermes_storage::{MemoryScope, StateStore};
-    use hermes_terminal::{LocalTerminal, TerminalBackend};
+    use hermes_terminal::{ExecOutput, ExecRequest, LocalTerminal, TerminalBackend};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -98,6 +98,30 @@ mod tests {
 
     fn decoded(result: hermes_core::HermesResult<ToolResult>) -> Value {
         serde_json::from_str(&result.unwrap().output).unwrap()
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingTerminal {
+        request: Mutex<Option<ExecRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TerminalBackend for RecordingTerminal {
+        fn kind(&self) -> hermes_core::TerminalBackendKind {
+            hermes_core::TerminalBackendKind::Local
+        }
+
+        async fn execute(&self, req: &ExecRequest) -> hermes_core::HermesResult<ExecOutput> {
+            *self.request.lock().unwrap() = Some(req.clone());
+            Ok(ExecOutput {
+                exit_code: 0,
+                stdout: "recorded".to_owned(),
+                stderr: String::new(),
+                truncated: false,
+                timed_out: false,
+                duration_ms: 0,
+            })
+        }
     }
 
     async fn serve(app: Router) -> String {
@@ -182,6 +206,65 @@ mod tests {
             .unwrap();
         assert!(!result.is_error);
         assert!(result.output.contains("terminal-ok"));
+    }
+
+    #[tokio::test]
+    async fn terminal_rejects_background_start_on_non_local_backend() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        ctx.terminal = Arc::new(hermes_terminal::DockerTerminal::new("alpine:3.22"));
+        let error = TerminalTool::new()
+            .execute(
+                json!({"action": "bg_start", "command": "printf should-not-run"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("only supported on the local terminal backend")
+        );
+        assert!(ctx.bg_processes.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn terminal_clamps_model_supplied_output_limit() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        let terminal = Arc::new(RecordingTerminal::default());
+        ctx.terminal = terminal.clone();
+        TerminalTool::new()
+            .execute(
+                json!({"command": "ignored", "max_output_bytes": 4_194_304}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let request = terminal.request.lock().unwrap();
+        assert_eq!(request.as_ref().unwrap().max_output_bytes, Some(1_048_576));
+    }
+
+    #[tokio::test]
+    async fn terminal_rejects_loader_environment_variables() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        let terminal = Arc::new(RecordingTerminal::default());
+        ctx.terminal = terminal.clone();
+        let error = TerminalTool::new()
+            .execute(
+                json!({
+                    "command": "printf should-not-run",
+                    "env": {"LD_PRELOAD": "/tmp/untrusted.so"}
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)));
+        assert!(error.to_string().contains("LD_PRELOAD"));
+        assert!(terminal.request.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -310,6 +393,18 @@ mod tests {
                 .unwrap()
                 .contains("q=hermes+agent")
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_rejects_oversized_newline_less_response() {
+        let script = format!(
+            "read request; head -c {} /dev/zero",
+            MAX_MCP_RESPONSE_BYTES + 1
+        );
+        let client = McpStdioClient::new("sh", vec!["-c".to_owned(), script]);
+        let error = client.tools_call("echo", json!({})).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)));
+        assert!(error.to_string().contains("exceeds"));
     }
 
     #[test]
@@ -575,24 +670,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn todo_checklists_are_isolated_by_session() {
+        let directory = TempDir::new().unwrap();
+        let mut first = context(directory.path());
+        let mut second = context(directory.path());
+        first.session_id = SessionId("session-one".to_owned());
+        second.session_id = SessionId("session-two".to_owned());
+        let tool = TodoTool::new();
+
+        tool.execute(json!({"action": "add", "text": "first only"}), &first)
+            .await
+            .unwrap();
+        let second_initial = decoded(tool.execute(json!({"action": "list"}), &second).await);
+        assert_eq!(second_initial["count"], 0);
+
+        tool.execute(json!({"action": "add", "text": "second only"}), &second)
+            .await
+            .unwrap();
+        tool.execute(json!({"action": "toggle", "id": 1}), &first)
+            .await
+            .unwrap();
+        let second_after_toggle = decoded(tool.execute(json!({"action": "list"}), &second).await);
+        assert_eq!(second_after_toggle["count"], 1);
+        assert_eq!(second_after_toggle["items"][0]["text"], "second only");
+        assert_eq!(second_after_toggle["items"][0]["done"], false);
+
+        let cleared = decoded(tool.execute(json!({"action": "clear"}), &first).await);
+        assert_eq!(cleared["removed"], 1);
+        let second_after_clear = decoded(tool.execute(json!({"action": "list"}), &second).await);
+        assert_eq!(second_after_clear["count"], 1);
+        let first_after_clear = decoded(tool.execute(json!({"action": "list"}), &first).await);
+        assert_eq!(first_after_clear["count"], 0);
+    }
+
+    #[tokio::test]
     async fn cron_create_list_and_delete_use_store() {
         let directory = TempDir::new().unwrap();
         let ctx = context(directory.path());
         let tool = CronTool::new();
-        tool.execute(
-            json!({"action": "create", "id": "job-1", "name": "Brief", "schedule": "0 8 * * *", "prompt": "Summarize"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        let created = decoded(
+            tool.execute(
+                json!({"action": "create", "id": "job-1", "name": "Brief", "schedule": "0 8 * * *", "prompt": "Summarize"}),
+                &ctx,
+            )
+            .await,
+        );
+        assert!(created["job"]["next_run_at"].is_string());
         let listed = decoded(tool.execute(json!({"action": "list"}), &ctx).await);
         assert_eq!(listed["count"], 1);
         assert_eq!(listed["jobs"][0]["id"], "job-1");
+        assert!(listed["jobs"][0]["next_run_at"].is_string());
         let deleted = decoded(
             tool.execute(json!({"action": "delete", "id": "job-1"}), &ctx)
                 .await,
         );
         assert_eq!(deleted["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn cron_create_rejects_out_of_range_schedule() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let error = CronTool::new()
+            .execute(
+                json!({
+                    "action": "create",
+                    "name": "invalid",
+                    "schedule": "99 99 * * *",
+                    "prompt": "must not be stored"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)));
+        assert!(ctx.store.list_cron_jobs().unwrap().is_empty());
     }
 
     #[tokio::test]

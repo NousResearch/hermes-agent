@@ -108,10 +108,12 @@ pub enum ModalKind {
         call_id: String,
         /// Name of the tool requesting approval.
         tool: String,
-        /// Human-readable policy reason.
-        reason: String,
+        /// Redacted short preview of the gated invocation.
+        command: String,
         /// Assessed security risk.
         risk: RiskLevel,
+        /// Human-readable policy reason.
+        reason: String,
         /// Selected choice: once, session, or deny (zero through two).
         selected: usize,
     },
@@ -210,6 +212,8 @@ pub enum UiAction {
     NewSession,
     /// Persist and apply a theme selection.
     ChangeTheme(ThemeName),
+    /// Switch the active model and forward it to the driver.
+    ChangeModel(String),
     /// Request cancellation of the active turn.
     CancelTurn,
     /// Return an approval decision for a gated invocation.
@@ -328,6 +332,7 @@ impl AppState {
     }
 
     /// Applies one structured agent event to the visible state.
+    #[allow(clippy::too_many_lines)]
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TurnStarted { session_id, .. } => {
@@ -442,11 +447,56 @@ impl AppState {
             AgentEvent::Status { level, message } => {
                 self.status_banner = Some((level, message));
             }
+            AgentEvent::ApprovalRequested {
+                call_id,
+                tool,
+                command_preview,
+                risk,
+                reason,
+            } => {
+                self.modal = ModalKind::Approval {
+                    call_id,
+                    tool,
+                    command: command_preview,
+                    reason,
+                    risk: parse_risk_level(&risk),
+                    selected: 0,
+                };
+            }
+            AgentEvent::SessionSwitched {
+                session_id,
+                title,
+                usage,
+            } => {
+                self.session_id = session_id;
+                self.session_title = title;
+                self.usage = usage;
+                self.transcript.clear();
+                self.streaming_text.clear();
+                self.streaming_reasoning.clear();
+                self.is_busy = false;
+                self.scroll_offset = 0;
+                self.auto_follow = true;
+            }
+            AgentEvent::TurnFailed { session_id, error } => {
+                if session_id != self.session_id {
+                    return;
+                }
+                self.is_busy = false;
+                self.streaming_text.clear();
+                self.streaming_reasoning.clear();
+                self.set_status("error", error.clone());
+                self.transcript.push(TranscriptEntry::SystemNotice {
+                    level: "error".to_owned(),
+                    message: error,
+                });
+            }
         }
     }
 
     /// Handles one terminal key and returns an action for the application
     /// controller when the key requests work outside the UI.
+    #[allow(clippy::too_many_lines)]
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<UiAction> {
         if key.kind == KeyEventKind::Release {
             return None;
@@ -481,6 +531,14 @@ impl AppState {
                 }
                 KeyCode::Char('t') => {
                     self.show_thinking = !self.show_thinking;
+                    return None;
+                }
+                KeyCode::Char('n') => return Some(UiAction::NewSession),
+                KeyCode::Char('s') => {
+                    self.modal = ModalKind::SessionPicker {
+                        query: String::new(),
+                        selected: 0,
+                    };
                     return None;
                 }
                 _ => {}
@@ -965,13 +1023,14 @@ impl AppState {
                 if arguments.is_empty() {
                     let message = format!("Active model: {}", self.model);
                     self.set_status("info", message);
+                    None
                 } else {
                     self.model.clear();
                     self.model.push_str(arguments);
                     let message = format!("Active model set to {arguments}.");
                     self.set_status("info", message);
+                    Some(UiAction::ChangeModel(arguments.to_owned()))
                 }
-                None
             }
             "/skills" => {
                 self.set_status("info", "Skills are provided by the active agent runtime.");
@@ -1056,6 +1115,19 @@ fn previous_selection(selected: usize, length: usize) -> usize {
         length - 1
     } else {
         selected - 1
+    }
+}
+
+/// Parse a wire risk label into a [`RiskLevel`].
+///
+/// Unrecognized tiers fail closed to [`RiskLevel::Medium`] so an unknown
+/// label still gates the invocation behind approval.
+fn parse_risk_level(raw: &str) -> RiskLevel {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => RiskLevel::Low,
+        "high" => RiskLevel::High,
+        "critical" => RiskLevel::Critical,
+        _ => RiskLevel::Medium,
     }
 }
 

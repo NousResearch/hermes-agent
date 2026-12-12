@@ -125,7 +125,14 @@ where
     });
 
     let result = agent
-        .run_turn_with_limit(&child.id, &spec.prompt, cancel, spec.max_iterations.max(1))
+        .run_turn_with_delegation_limit(
+            &child.id,
+            &spec.prompt,
+            cancel,
+            spec.max_iterations.max(1),
+            depth.saturating_add(1),
+            max_depth,
+        )
         .await;
 
     match result {

@@ -35,8 +35,13 @@ const VALUE_PATTERN_SPECS: &[&str] = &[
 const BEARER_SPEC: &str = r"(?i)(\bbearer\s+)[a-z0-9._~+/=-]{16,}";
 
 /// Generic `password: ...` / `token = ...` assignments; keeps the key, redacts the value.
+///
+/// Matches both shell/YAML-style (`password: hunter2`, `api_key = "value"`) and
+/// JSON-quoted forms (`{"password": "secret123"}`): the optional quote before the
+/// `:` or `=` separator absorbs the closing quote of a JSON key, and the optional
+/// quote after it absorbs the opening quote of a JSON string value.
 const ASSIGNMENT_SPEC: &str =
-    r#"(?i)(password|secret|token|api_key)(\s*[:=]\s*)['"]?([^\s'"]{6,})['"]?"#;
+    r#"(?i)(password|secret|token|api_key)(\s*['"]?\s*[:=]\s*)['"]?([^\s'"]{6,})['"]?"#;
 
 /// Compiled credential-shape patterns.
 ///
@@ -122,5 +127,15 @@ mod tests {
         assert_eq!(VALUE_PATTERNS.len(), VALUE_PATTERN_SPECS.len());
         assert!(BEARER_PATTERN.is_some());
         assert!(ASSIGNMENT_PATTERN.is_some());
+    }
+
+    #[test]
+    fn redaction_covers_json_quoted_key_value_pairs() {
+        let input = r#"{"password": "secret123", "api_key": "value123"}"#;
+        let out = Redactor::redact_text(input, None);
+        assert!(!out.contains("secret123"), "{out}");
+        assert!(!out.contains("value123"), "{out}");
+        assert_eq!(out.matches("[REDACTED]").count(), 2, "{out}");
+        assert_eq!(out, r#"{"password": [REDACTED], "api_key": [REDACTED]}"#);
     }
 }

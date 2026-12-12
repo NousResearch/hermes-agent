@@ -12,6 +12,12 @@
 //! 4. the active [`ApprovalMode`] applied to a coarse risk classification of the
 //!    command (read-only, build, write, or network-facing).
 //!
+//! The classifier additionally hardens two bypass vectors: environment-assignment
+//! hijacking (`LD_PRELOAD`, `PATH`, `DYLD_*`, git/shell hook variables — whether
+//! passed via the terminal tool's `env` argument or as inline `KEY=VALUE` prefixes)
+//! and command/process substitutions (`$(...)`, backticks, `<(...)`, `>(...)`),
+//! both of which escalate the risk tier instead of being ignored.
+//!
 //! Anything unrecognized is classified as medium risk so the engine fails closed:
 //! unknown input asks for approval rather than silently proceeding.
 
@@ -149,11 +155,16 @@ const THREAT_RULE_SPECS: &[(&str, RiskLevel, &str)] = &[
 ];
 
 /// Single-word commands treated as low risk in command position.
+///
+/// Only truly read-only inspection commands belong here: anything that can execute
+/// arbitrary project code (build tools, test runners, script interpreters) must stay
+/// out, because `Makefile` targets, `conftest.py`, `build.rs`, npm lifecycle scripts,
+/// and `rg --pre` hooks all run attacker-controllable code.
 const LOW_RISK_BINARIES: &[&str] = &[
     "ls", "cat", "pwd", "echo", "printf", "date", "whoami", "id", "uname", "hostname", "which",
     "stat", "file", "wc", "head", "tail", "tree", "du", "df", "ps", "lsblk", "true", "false",
     "test", "cd", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath",
-    "readlink", "seq", "sleep", "rg", "grep", "jq", "make", "pytest", "jest",
+    "readlink", "seq", "sleep", "rg", "grep", "jq",
 ];
 
 /// Two-word commands (binary plus subcommand) treated as low risk.
@@ -170,22 +181,10 @@ const LOW_RISK_PREFIXES: &[&str] = &[
     "git blame",
     "git describe",
     "git shortlog",
-    "cargo test",
-    "cargo build",
-    "cargo check",
-    "cargo clippy",
-    "cargo fmt",
-    "cargo tree",
-    "cargo metadata",
-    "cargo doc",
-    "cargo bench",
     "go test",
     "go build",
     "go vet",
     "go fmt",
-    "npm test",
-    "yarn test",
-    "pnpm test",
 ];
 
 /// Single-word commands that reach the network or disrupt the host.
@@ -223,6 +222,68 @@ const HIGH_RISK_PREFIXES: &[&str] = &[
 
 /// `find` flags that turn a read-only search into a mutation.
 const MUTATING_FIND_FLAGS: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-fprint"];
+
+/// Environment variable keys that can hijack dynamic loaders, shells, language
+/// runtimes, or VCS tooling, turning an innocent-looking command into arbitrary
+/// code execution.
+const DANGEROUS_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "BASH_ENV",
+    "ENV",
+    "PATH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "PROMPT_COMMAND",
+    "IFS",
+    "PYTHONPATH",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "RUBYOPT",
+];
+
+/// Whether `key` names an environment variable that can hijack dynamic loaders,
+/// shells, language runtimes, or VCS tooling (including any `DYLD_` prefix on macOS).
+fn is_dangerous_env_key(key: &str) -> bool {
+    DANGEROUS_ENV_KEYS.contains(&key) || key.starts_with("DYLD_")
+}
+
+/// Description of the first dangerous key found in a terminal tool `env` argument.
+///
+/// Accepts the typical object form (`{"LD_PRELOAD": "/tmp/x"}`) and, defensively,
+/// string or string-array forms carrying `KEY=VALUE` entries. Returns `None` when no
+/// dangerous key is set.
+fn dangerous_env_reason(env: Option<&serde_json::Value>) -> Option<String> {
+    let env = env?;
+    let mut keys: Vec<String> = Vec::new();
+    match env {
+        serde_json::Value::Object(map) => keys.extend(map.keys().cloned()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(entry) = item.as_str()
+                    && let Some((key, _)) = entry.split_once('=')
+                {
+                    keys.push(key.to_owned());
+                }
+            }
+        }
+        serde_json::Value::String(entry) => {
+            if let Some((key, _)) = entry.split_once('=') {
+                keys.push(key.to_owned());
+            }
+        }
+        _ => {}
+    }
+    keys.into_iter()
+        .find(|key| is_dangerous_env_key(key))
+        .map(|key| {
+            format!(
+                "terminal env sets dangerous key '{key}' (dynamic loader, shell, or VCS hijack)"
+            )
+        })
+}
 
 /// One compiled row of the built-in threat table.
 #[derive(Debug)]
@@ -338,18 +399,32 @@ impl ApprovalEngine {
     /// Evaluate a tool invocation for approval.
     ///
     /// `terminal` calls delegate to [`ApprovalEngine::evaluate_command`] on their
-    /// `command` argument (a missing argument fails closed to approval). `write_file`,
+    /// `command` argument (a missing argument fails closed to approval), but first
+    /// their `env` argument is inspected: any key that can hijack a dynamic loader,
+    /// shell, language runtime, or VCS tooling (`LD_PRELOAD`, `PATH`, `DYLD_*`, ...)
+    /// escalates the whole invocation to `Critical` risk — it is never allowed in
+    /// `Safe` or `Smart` mode, regardless of allow patterns. `write_file`,
     /// `patch_file`, and `cronjob` are medium risk; `read_file`, `search_files`, and
     /// `todo` are low risk; every unrecognized tool is medium risk.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
         match tool_name {
-            "terminal" => match args.get("command").and_then(serde_json::Value::as_str) {
-                Some(command) => self.evaluate_command(command),
-                None => ApprovalDecision::RequireApproval {
-                    reason: "terminal invocation is missing its 'command' argument".to_owned(),
-                    risk: RiskLevel::Medium,
-                },
-            },
+            "terminal" => {
+                let decision = match args.get("command").and_then(serde_json::Value::as_str) {
+                    Some(command) => self.evaluate_command(command),
+                    None => ApprovalDecision::RequireApproval {
+                        reason: "terminal invocation is missing its 'command' argument".to_owned(),
+                        risk: RiskLevel::Medium,
+                    },
+                };
+                // Dangerous env keys escalate the entire invocation before any
+                // allow pattern (session or user-configured) can rescue it.
+                if let Some(reason) = dangerous_env_reason(args.get("env"))
+                    && !matches!(decision, ApprovalDecision::Deny { .. })
+                {
+                    return self.decide_by_risk(RiskLevel::Critical, reason);
+                }
+                decision
+            }
             "write_file" | "patch_file" | "cronjob" => self.decide_by_risk(
                 RiskLevel::Medium,
                 format!("tool '{tool_name}' mutates persistent state"),
@@ -430,6 +505,10 @@ fn classify_risk(command: &str) -> RiskLevel {
 }
 
 /// Classify one `&`/`;`/`|`-separated segment of a command line.
+///
+/// Any command or process substitution (`$(`, a backtick, `<(`, `>(`) escalates the
+/// segment to at least [`RiskLevel::High`]: substituted output feeds another command
+/// and can smuggle a whole second pipeline past per-command allowlists.
 fn classify_segment(segment: &str) -> RiskLevel {
     let mut risk: Option<RiskLevel> = None;
     for chunk in segment.split("$(").flat_map(|part| part.split('`')) {
@@ -440,17 +519,38 @@ fn classify_segment(segment: &str) -> RiskLevel {
     if contains_output_redirect(segment) {
         risk = risk.max(RiskLevel::Medium);
     }
+    if contains_substitution(segment) {
+        risk = risk.max(RiskLevel::High);
+    }
     risk
 }
 
+/// Whether a segment contains a command (`$(...)`, backticks) or process
+/// (`<(...)`, `>(...)`) substitution.
+fn contains_substitution(segment: &str) -> bool {
+    segment.contains("$(")
+        || segment.contains('`')
+        || segment.contains("<(")
+        || segment.contains(">(")
+}
+
 /// Classify one command substitution chunk starting at its command position.
+///
+/// Leading inline `KEY=VALUE` environment assignments are inspected, not skipped:
+/// an assignment to a dangerous key (see [`is_dangerous_env_key`]) escalates the
+/// chunk to [`RiskLevel::Critical`]. The executable token is normalized to its
+/// basename before list matching, so `/usr/bin/curl` classifies identically to
+/// `curl`.
 fn classify_chunk(chunk: &str) -> RiskLevel {
     let mut tokens = chunk
         .split_whitespace()
         .map(|token| token.trim_end_matches(')'));
     let mut binary = "";
     for token in tokens.by_ref() {
-        if is_env_assignment(token) {
+        if let Some(key) = env_assignment_key(token) {
+            if is_dangerous_env_key(key) {
+                return RiskLevel::Critical;
+            }
             continue;
         }
         binary = token;
@@ -459,11 +559,16 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
     if binary.is_empty() {
         return RiskLevel::Medium;
     }
+    let binary = executable_name(binary);
     let two_word = match tokens.next() {
         Some(second) => format!("{binary} {second}"),
         None => binary.to_owned(),
     };
     if HIGH_RISK_BINARIES.contains(&binary) || HIGH_RISK_PREFIXES.contains(&two_word.as_str()) {
+        return RiskLevel::High;
+    }
+    // `rg --pre CMD` pipes every searched file through an arbitrary command.
+    if binary == "rg" && chunk.contains("--pre") {
         return RiskLevel::High;
     }
     if binary == "find" && MUTATING_FIND_FLAGS.iter().any(|flag| chunk.contains(flag)) {
@@ -475,18 +580,26 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
     RiskLevel::Medium
 }
 
-/// Detect `FOO=bar`-style environment variable prefixes.
-fn is_env_assignment(token: &str) -> bool {
-    let Some((key, _)) = token.split_once('=') else {
-        return false;
-    };
+/// The `KEY` of a leading `FOO=bar`-style environment variable assignment, if `token`
+/// is a syntactically valid assignment.
+fn env_assignment_key(token: &str) -> Option<&str> {
+    let (key, _) = token.split_once('=')?;
     let mut chars = key.chars();
     match chars.next() {
-        Some(first) if first.is_ascii_alphabetic() || first == '_' => {
-            chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        }
-        _ => false,
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => chars
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            .then_some(key),
+        _ => None,
     }
+}
+
+/// Reduce a path-qualified executable (`/usr/bin/curl`, `./git`) to its basename so
+/// list matching sees the command that actually runs.
+fn executable_name(binary: &str) -> &str {
+    std::path::Path::new(binary)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(binary)
 }
 
 /// Detect a file-output redirection (`>`, `>>`, `2>file`), but not fd duplication (`2>&1`).

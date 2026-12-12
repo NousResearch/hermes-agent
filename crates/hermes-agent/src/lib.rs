@@ -45,11 +45,13 @@ mod tests {
     use hermes_storage::StateStore;
     use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, TerminalBackend};
     use hermes_tools::registry::ToolRegistry;
+    use hermes_tools::state_tools::DelegateTaskTool;
     use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
     use serde_json::Value;
     use tempfile::{TempDir, tempdir};
     use tokio::sync::broadcast::error::TryRecvError;
     use tokio::sync::watch;
+    use tokio::time::{Duration, timeout};
 
     use super::*;
 
@@ -108,6 +110,34 @@ mod tests {
             } else {
                 Ok(ToolResult::ok("tool-ok"))
             }
+        }
+    }
+
+    /// Tool that never completes, used to hold a batch open for cancellation.
+    struct PendingTool;
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for PendingTool {
+        fn name(&self) -> &str {
+            "pending_tool"
+        }
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn description(&self) -> &str {
+            "Block until the turn is cancelled."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            std::future::pending::<HermesResult<ToolResult>>().await
         }
     }
 
@@ -1454,5 +1484,370 @@ mod tests {
         assert_eq!(turn.usage, usage(1, 2));
         assert_eq!(turn.final_response, "final");
         assert!(turn.messages[0].created_at >= now);
+    }
+
+    #[test]
+    fn single_turn_tool_loop_compresses_without_splitting_pairs() {
+        let mut messages = vec![
+            Message::system("SYSTEM BYTES"),
+            Message::user("INITIAL USER PROMPT"),
+        ];
+        for index in 0..10 {
+            let call = tool_call(
+                &format!("call-{index}"),
+                "read_file",
+                serde_json::json!({"path": format!("{index}.txt")}),
+            );
+            messages.push(Message::assistant("", None, vec![call.clone()]));
+            messages.push(Message::tool_result(
+                call.id.clone(),
+                call.name.clone(),
+                format!("tool output {index}"),
+            ));
+        }
+        let compressor = ContextCompressor::new(hermes_core::CompressionConfig {
+            enabled: true,
+            threshold_pct: 1,
+            keep_recent_turns: 1,
+            model: None,
+        });
+        let outcome = compressor.compress_deterministic(&messages, 1);
+        assert!(outcome.compressed);
+        assert_eq!(outcome.messages[0], messages[0]);
+        assert_eq!(outcome.messages[1], messages[1]);
+        assert_eq!(
+            &outcome.messages[outcome.messages.len() - 2..],
+            &messages[messages.len() - 2..]
+        );
+        assert!(outcome.messages.iter().any(|message| {
+            message.role == Role::User && message.content.contains("<compressed_context>")
+        }));
+        for (index, message) in outcome.messages.iter().enumerate() {
+            for call in &message.tool_calls {
+                assert!(
+                    outcome.messages[index + 1..].iter().any(|candidate| {
+                        candidate.role == Role::Tool
+                            && candidate.tool_call_id.as_deref() == Some(call.id.as_str())
+                    }),
+                    "tool call {} was split from its result",
+                    call.id
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_request_emits_live_event() {
+        let (tool, _) = counting_tool("write_file", "filesystem", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveOnce,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-approval",
+                    "write_file",
+                    serde_json::json!({"path": "x", "content": "y"}),
+                )),
+                final_response("approved"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            handler,
+        );
+        let session = harness.agent.new_session("Approval event", "cli").unwrap();
+        let mut receiver = harness.agent.subscribe();
+        harness
+            .agent
+            .run_turn(&session.id, "write", watch::channel(false).1)
+            .await
+            .unwrap();
+        let events = drain_events(&mut receiver);
+        let requested = events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::ApprovalRequested {
+                    call_id,
+                    tool,
+                    command_preview,
+                    risk,
+                    reason,
+                } => Some((
+                    call_id.clone(),
+                    tool.clone(),
+                    command_preview.clone(),
+                    risk.clone(),
+                    reason.clone(),
+                )),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(requested.0, "call-approval");
+        assert_eq!(requested.1, "write_file");
+        assert!(!requested.2.is_empty());
+        assert_eq!(requested.3, "medium");
+        assert!(!requested.4.is_empty());
+    }
+
+    #[tokio::test]
+    async fn approve_session_is_isolated_between_sessions() {
+        let (tool, calls) = counting_tool("terminal", "terminal", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveSession,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-a",
+                    "terminal",
+                    serde_json::json!({"command": "mkdir build"}),
+                )),
+                final_response("first"),
+                tool_response(tool_call(
+                    "call-b",
+                    "terminal",
+                    serde_json::json!({"command": "mkdir build"}),
+                )),
+                final_response("second"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let first = harness.agent.new_session("First", "cli").unwrap();
+        let second = harness.agent.new_session("Second", "cli").unwrap();
+        harness
+            .agent
+            .run_turn(&first.id, "one", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        harness
+            .agent
+            .run_turn(&second.id, "two", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(handler.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn steer_session_is_isolated_between_sessions() {
+        let (tool, _) = counting_tool("read_file", "filesystem", false);
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-steer",
+                    "read_file",
+                    serde_json::json!({"path": "x"}),
+                )),
+                final_response("first complete"),
+                final_response("second before steer"),
+                final_response("second after steer"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let first = harness.agent.new_session("First steer", "cli").unwrap();
+        let second = harness.agent.new_session("Second steer", "cli").unwrap();
+        harness
+            .agent
+            .steer_session(&second.id, "SECOND-SESSION-ONLY STEER");
+        harness
+            .agent
+            .run_turn(&first.id, "one", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(
+            !harness
+                .store
+                .load_messages(&first.id)
+                .unwrap()
+                .iter()
+                .any(|message| message.content.contains("SECOND-SESSION-ONLY STEER"))
+        );
+        harness
+            .agent
+            .run_turn(&second.id, "two", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(
+            harness
+                .store
+                .load_messages(&second.id)
+                .unwrap()
+                .iter()
+                .any(|message| message.content.contains("SECOND-SESSION-ONLY STEER"))
+        );
+    }
+
+    #[tokio::test]
+    async fn mid_batch_cancellation_preserves_tool_call_pairing() {
+        let calls = vec![
+            tool_call(
+                "call-pending-1",
+                "pending_tool",
+                serde_json::json!({"step": 1}),
+            ),
+            tool_call(
+                "call-pending-2",
+                "pending_tool",
+                serde_json::json!({"step": 2}),
+            ),
+        ];
+        let response = ChatResponse {
+            message: Message::assistant("", None, calls),
+            usage: TokenUsage::default(),
+            finish_reason: "tool_calls".to_owned(),
+            model: "mock-model".to_owned(),
+        };
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![response],
+            vec![Arc::new(PendingTool) as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness
+            .agent
+            .new_session("Cancellation pairing", "cli")
+            .unwrap();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let mut receiver = harness.agent.subscribe();
+        let agent = Arc::clone(&harness.agent);
+        let session_id = session.id.clone();
+        let turn =
+            tokio::spawn(async move { agent.run_turn(&session_id, "start", cancel_rx).await });
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AgentEvent::ToolStarted { call_id, .. }) if call_id == "call-pending-1" => {
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        cancel_tx.send(true).unwrap();
+        let error = turn.await.unwrap().unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+        let messages = harness.store.load_messages(&session.id).unwrap();
+        let assistant_index = messages
+            .iter()
+            .position(|message| message.tool_calls.len() == 2)
+            .unwrap();
+        assert_eq!(messages[assistant_index].tool_calls[0].id, "call-pending-1");
+        assert_eq!(messages[assistant_index].tool_calls[1].id, "call-pending-2");
+        assert_eq!(messages[assistant_index + 1].role, Role::Tool);
+        assert_eq!(
+            messages[assistant_index + 1].tool_call_id.as_deref(),
+            Some("call-pending-1")
+        );
+        assert_eq!(messages[assistant_index + 2].role, Role::Tool);
+        assert_eq!(
+            messages[assistant_index + 2].tool_call_id.as_deref(),
+            Some("call-pending-2")
+        );
+        let events = drain_events(&mut receiver);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnFailed { session_id, .. } if session_id == &session.id
+        )));
+        assert_alternation(&messages);
+    }
+
+    #[test]
+    fn recursive_trajectory_redaction_preserves_valid_json() {
+        let secret = "quoted\"value\\with\nnewline";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("TOKEN", secret).unwrap();
+        let directory = tempdir().unwrap();
+        let writer = TrajectoryWriter::new(directory.path().join("trajectories"));
+        let call = tool_call(
+            "call-redact",
+            "read_file",
+            serde_json::json!({"nested": {"value": secret}, secret: "adjacent"}),
+        );
+        let messages = vec![
+            Message::system("system"),
+            Message::user(format!("leak {secret}")),
+            Message::assistant("", None, vec![call]),
+        ];
+        let turn = TrajectoryTurn::new(
+            SessionId("redaction".to_owned()),
+            1,
+            false,
+            TokenUsage::default(),
+            format!("final {secret}"),
+            messages,
+        );
+        let path = writer.write(&turn, &secrets).unwrap();
+        let raw = fs::read_to_string(path).unwrap();
+        assert!(!raw.contains(secret));
+        assert!(raw.contains("[REDACTED]"));
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert!(parsed["messages"].is_array());
+    }
+
+    #[tokio::test]
+    async fn runtime_model_switch_changes_chat_request_model() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![final_response("model switched")],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        harness.agent.set_model("runtime-model").unwrap();
+        assert_eq!(harness.agent.current_model(), "runtime-model");
+        let session = harness.agent.new_session("Model", "cli").unwrap();
+        harness
+            .agent
+            .run_turn(&session.id, "hello", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(
+            harness.provider.recorded_requests()[0].model,
+            "runtime-model"
+        );
+    }
+
+    #[tokio::test]
+    async fn llm_delegate_task_runs_a_real_subagent() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-delegate",
+                    "delegate_task",
+                    serde_json::json!({"task": "inspect the child transcript", "role": "researcher"}),
+                )),
+                final_response("child result"),
+                final_response("parent done"),
+            ],
+            vec![Arc::new(DelegateTaskTool::new()) as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let parent = harness.agent.new_session("Delegation", "cli").unwrap();
+        let outcome = harness
+            .agent
+            .run_turn(&parent.id, "delegate", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "parent done");
+        let children = harness.store.list_child_sessions(&parent.id).unwrap();
+        assert_eq!(children.len(), 1);
+        let messages = harness.store.load_messages(&parent.id).unwrap();
+        assert!(messages.iter().any(|message| {
+            message.role == Role::Tool && message.content.contains("child result")
+        }));
     }
 }

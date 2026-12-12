@@ -23,7 +23,7 @@ use tokio::net::TcpStream;
 use crate::app::{
     AgentJobExecutor, Environment, ensure_session, initial_tui_state, resolve_home, selected_theme,
 };
-use crate::driver::AgentTuiDriver;
+use crate::driver::{AgentTuiDriver, InteractiveApprovalHandler};
 use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
 use crate::{
     ChatArguments, Cli, Command, ConfigCommand, CronCommand, GatewayCommand, McpCommand,
@@ -60,20 +60,9 @@ async fn run_chat(
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
     let environment = Environment::load(cli)?;
-    let runtime = environment.build_agent(cli)?;
     let (session_id, title) = arguments.map_or((None, None), |arguments| {
         (arguments.session.as_deref(), arguments.title.as_deref())
     });
-    let workspace_root = runtime.agent.agent_config().workspace_root.clone();
-    let session = ensure_session(
-        &runtime.agent,
-        &runtime.store,
-        session_id,
-        title,
-        "cli",
-        &runtime.config,
-        &workspace_root,
-    )?;
 
     if let Some(prompt) = &cli.prompt {
         if prompt.trim().is_empty() {
@@ -81,6 +70,17 @@ async fn run_chat(
                 "prompt must not be empty".to_owned(),
             ));
         }
+        let runtime = environment.build_agent(cli).await?;
+        let workspace_root = runtime.agent.agent_config().workspace_root.clone();
+        let session = ensure_session(
+            &runtime.agent,
+            &runtime.store,
+            session_id,
+            title,
+            "cli",
+            &runtime.config,
+            &workspace_root,
+        )?;
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         let outcome = runtime
             .agent
@@ -103,16 +103,38 @@ async fn run_chat(
             ))
         }
     } else {
+        // Interactive turns broker approval prompts through the shared handler
+        // so the TUI modal can answer them while the agent parks on the turn.
+        let approval = Arc::new(InteractiveApprovalHandler::new(Arc::clone(
+            &environment.secrets,
+        )));
+        let approval_handler: Arc<dyn hermes_agent::ApprovalHandler> =
+            Arc::clone(&approval) as Arc<dyn hermes_agent::ApprovalHandler>;
+        let runtime = environment
+            .build_agent_with_approval(cli, approval_handler)
+            .await?;
+        let workspace_root = runtime.agent.agent_config().workspace_root.clone();
+        let session = ensure_session(
+            &runtime.agent,
+            &runtime.store,
+            session_id,
+            title,
+            "cli",
+            &runtime.config,
+            &workspace_root,
+        )?;
         let state = initial_tui_state(
             &environment.home,
             &runtime.config,
-            cli.no_color,
+            cli.effective_no_color(),
             &session,
             &runtime.store,
         )?;
         let driver = Arc::new(AgentTuiDriver::new(
             Arc::clone(&runtime.agent),
             Arc::clone(&runtime.store),
+            approval,
+            Arc::clone(&environment.secrets),
             session.id,
         ));
         hermes_tui::run_interactive_tui(state, driver).await
@@ -666,7 +688,7 @@ async fn run_gateway(
         GatewayCommand::Health => gateway_health(cli, printer).await,
         GatewayCommand::Serve { bind, port } => {
             let environment = Environment::load(cli)?;
-            let runtime = environment.build_agent(cli)?;
+            let runtime = environment.build_agent(cli).await?;
             let mut config = runtime.config.gateway.clone();
             if let Some(bind) = bind {
                 if bind.trim().is_empty() {
@@ -803,7 +825,7 @@ async fn gateway_health(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()
 }
 
 async fn run_acp(cli: &Cli) -> HermesResult<()> {
-    let runtime = Environment::load(cli)?.build_agent(cli)?;
+    let runtime = Environment::load(cli)?.build_agent(cli).await?;
     let reader = tokio::io::BufReader::new(tokio::io::stdin());
     let writer = tokio::io::stdout();
     hermes_gateway::serve_acp_io(reader, writer, runtime.agent).await
@@ -939,7 +961,7 @@ fn run_theme(cli: &Cli, command: &ThemeCommand, printer: &mut Printer<'_>) -> He
         }
         ThemeCommand::Preview => {
             let theme = selected_theme(cli, &environment.config);
-            let palette = Palette::for_theme(theme, cli.no_color);
+            let palette = Palette::for_theme(theme, cli.effective_no_color());
             let roles = palette_roles(palette);
             if printer.json {
                 let roles: Vec<Value> = roles

@@ -12,10 +12,14 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 
+use crate::build_hardened_client;
 use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
 };
+
+/// Maximum buffered bytes permitted for one newline-delimited SSE frame.
+const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 
 /// A provider for OpenAI and APIs implementing OpenAI Chat Completions.
 #[derive(Debug, Clone)]
@@ -46,7 +50,7 @@ impl OpenAiCompatibleProvider {
         Ok(Self {
             name: name.into(),
             endpoint,
-            client: Client::new(),
+            client: build_hardened_client()?,
             pool: Arc::new(pool),
             retry,
         })
@@ -344,6 +348,9 @@ async fn parse_stream(
                 Redactor::redact_text(&error.to_string(), None)
             ))
         })?;
+        if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(sse_buffer_limit_error());
+        }
         buffer.extend_from_slice(&incoming);
         while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
             let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
@@ -385,7 +392,7 @@ async fn parse_stream(
                 && !text.is_empty()
             {
                 content.push_str(text);
-                emit_chunk(&stream_tx, text, None, false);
+                emit_chunk(stream_tx.as_ref(), text, None, false).await;
             }
             let reasoning_delta = delta
                 .get("reasoning_content")
@@ -395,7 +402,7 @@ async fn parse_stream(
                 && !text.is_empty()
             {
                 reasoning.push_str(text);
-                emit_chunk(&stream_tx, "", Some(text), false);
+                emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for (position, call) in calls.iter().enumerate() {
@@ -430,7 +437,7 @@ async fn parse_stream(
         }
     }
 
-    emit_chunk(&stream_tx, "", None, true);
+    emit_chunk(stream_tx.as_ref(), "", None, true).await;
     let reasoning_opt = if reasoning.is_empty() {
         None
     } else {
@@ -488,21 +495,29 @@ fn finish_tool_calls(pending: BTreeMap<u64, PendingToolCall>) -> Vec<ToolCall> {
         .collect()
 }
 
-#[allow(clippy::ref_option)]
-fn emit_chunk(sender: &Option<ChunkSender>, delta: &str, reasoning: Option<&str>, done: bool) {
+async fn emit_chunk(
+    sender: Option<&ChunkSender>,
+    delta: &str,
+    reasoning: Option<&str>,
+    done: bool,
+) {
     if let Some(sender) = sender {
         if !delta.is_empty() {
-            let _ = sender.try_send(StreamChunk::TextDelta(delta.to_owned()));
+            let _ = sender.send(StreamChunk::TextDelta(delta.to_owned())).await;
         }
         if let Some(text) = reasoning
             && !text.is_empty()
         {
-            let _ = sender.try_send(StreamChunk::ReasoningDelta(text.to_owned()));
+            let _ = sender
+                .send(StreamChunk::ReasoningDelta(text.to_owned()))
+                .await;
         }
         if done {
-            let _ = sender.try_send(StreamChunk::Done {
-                finish_reason: "stop".to_owned(),
-            });
+            let _ = sender
+                .send(StreamChunk::Done {
+                    finish_reason: "stop".to_owned(),
+                })
+                .await;
         }
     }
 }
@@ -547,6 +562,10 @@ fn transport_error(message: &str) -> ProviderError {
 
 fn protocol_error(message: impl Into<String>) -> ProviderError {
     ProviderError::InvalidResponse(Redactor::redact_text(&message.into(), None))
+}
+
+fn sse_buffer_limit_error() -> ProviderError {
+    ProviderError::Protocol("SSE stream frame exceeded maximum buffer size".to_owned())
 }
 
 fn redacted_json(value: &Value) -> String {

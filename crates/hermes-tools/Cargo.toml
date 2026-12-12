@@ -12,6 +12,7 @@ workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 hermes-core.workspace = true
+hermes-cron.workspace = true
 hermes-security.workspace = true
 hermes-skills.workspace = true
 hermes-storage.workspace = true

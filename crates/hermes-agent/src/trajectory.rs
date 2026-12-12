@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use hermes_core::{HermesResult, Message, SecretScope, SessionId, TokenUsage, ensure_private_dir};
@@ -116,27 +118,53 @@ impl TrajectoryWriter {
         let encoded = serde_json::to_string_pretty(&record)?;
         let path = self.path_for(&turn.session_id);
         let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, encoded.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
-        }
+        write_private_file(&temporary, encoded.as_bytes())?;
         std::fs::rename(&temporary, &path)?;
         Ok(path)
     }
 }
 
 /// Redact every string inside a JSON value while preserving structure.
+///
+/// Recursing before serialization ensures secret values containing quotes,
+/// backslashes, or newlines cannot corrupt the surrounding JSON document.
 fn redact_value(value: &Value, secrets: &SecretScope) -> Value {
-    let Ok(encoded) = serde_json::to_string(value) else {
-        return Value::String("[unserializable]".to_owned());
-    };
-    let redacted = Redactor::redact_text(&encoded, Some(secrets));
-    match serde_json::from_str(&redacted) {
-        Ok(value) => value,
-        Err(_) => Value::String(redacted),
+    match value {
+        Value::String(text) => Value::String(Redactor::redact_text(text, Some(secrets))),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_value(item, secrets))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut redacted = serde_json::Map::with_capacity(map.len());
+            for (key, value) in map {
+                let key = Redactor::redact_text(key, Some(secrets));
+                redacted.insert(key, redact_value(value, secrets));
+            }
+            Value::Object(redacted)
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
     }
+}
+
+/// Create a new file with owner-only permissions before writing any bytes.
+fn write_private_file(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 /// Sanitize a session identifier for use as a single path component.

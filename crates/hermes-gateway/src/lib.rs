@@ -27,6 +27,8 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
     use std::fmt::Write as _;
+    use std::fs;
+    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -34,8 +36,10 @@ mod tests {
     use async_trait::async_trait;
     use axum::Router;
     use base64::Engine;
+    use hermes_agent::{AIAgent, AgentConfig};
     use hermes_core::{
-        ApprovalChoice, GatewayConfig, HermesError, HermesResult, SessionId, TokenUsage,
+        AgentEvent, ApprovalChoice, GatewayConfig, HermesConfig, HermesError, HermesHome,
+        HermesResult, SessionId, TokenUsage,
     };
     use hermes_cron::{CronScheduler, MissedRunPolicy};
     use hermes_security::PairingGate;
@@ -43,11 +47,13 @@ mod tests {
     use hmac::{Hmac, Mac};
     use serde_json::{Value, json};
     use sha2::Sha256;
+    use tempfile::{TempDir, tempdir};
     use tokio::io::{
         AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf,
         WriteHalf,
     };
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{mpsc, watch};
     use tokio::task::JoinHandle;
     use tokio::time::{sleep, timeout};
     use zeroize::Zeroizing;
@@ -87,10 +93,26 @@ mod tests {
             &self,
             _session_id: &SessionId,
             prompt: &str,
+            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            mut cancel: watch::Receiver<bool>,
         ) -> HermesResult<TurnOutput> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            if *cancel.borrow() {
+                return Err(HermesError::Cancelled(
+                    "mock turn cancelled before start".to_owned(),
+                ));
+            }
             if !self.delay.is_zero() {
-                sleep(self.delay).await;
+                tokio::select! {
+                    () = sleep(self.delay) => {}
+                    changed = cancel.changed() => {
+                        if changed.is_err() || *cancel.borrow() {
+                            return Err(HermesError::Cancelled(
+                                "mock turn cancelled".to_owned(),
+                            ));
+                        }
+                    }
+                }
             }
             let content = if prompt == "/echo" {
                 "echo".to_owned()
@@ -146,6 +168,42 @@ mod tests {
         gate.pair("webhook", "alice", &code).unwrap();
         drop(gate);
         fixture
+    }
+
+    struct ScriptedAgentFixture {
+        _dir: TempDir,
+        agent: Arc<AIAgent>,
+        store: Arc<StateStore>,
+    }
+
+    fn scripted_agent_fixture(responses: &[&str]) -> ScriptedAgentFixture {
+        let directory = tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = directory.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let agent = Arc::new(
+            AIAgent::new_scripted(
+                AgentConfig {
+                    config: HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                responses
+                    .iter()
+                    .map(|response| (*response).to_owned())
+                    .collect(),
+            )
+            .unwrap(),
+        );
+        ScriptedAgentFixture {
+            _dir: directory,
+            agent,
+            store,
+        }
     }
 
     struct TestResponse {
@@ -614,10 +672,13 @@ mod tests {
 
     impl AcpClient {
         fn new(agent: MockAgent) -> Self {
+            Self::new_with_backend(Arc::new(agent))
+        }
+
+        fn new_with_backend(backend: Arc<dyn GatewayAgent>) -> Self {
             let (client, server) = tokio::io::duplex(16 * 1024);
             let (reader, writer) = tokio::io::split(client);
             let (server_reader, server_writer) = tokio::io::split(server);
-            let backend: Arc<dyn GatewayAgent> = Arc::new(agent);
             Self {
                 reader: BufReader::new(reader).lines(),
                 writer,
@@ -776,6 +837,345 @@ mod tests {
         })).await;
         assert_eq!(client.next_response(5).await["error"]["code"], -32602);
         client.close().await;
+    }
+
+    async fn spawn_router(router: Router) -> (SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (address, task)
+    }
+
+    struct WsClient {
+        stream: TcpStream,
+        pending: Vec<u8>,
+    }
+
+    impl WsClient {
+        async fn connect(address: SocketAddr) -> Self {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let key =
+                base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
+            let request = format!(
+                "GET /api/ws HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            loop {
+                let mut buffer = [0_u8; 1024];
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "websocket handshake closed early");
+                response.extend_from_slice(&buffer[..read]);
+                if let Some(position) = response.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&response[..position + 4]).to_string();
+                    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+                    return Self {
+                        stream,
+                        pending: response[position + 4..].to_vec(),
+                    };
+                }
+            }
+        }
+
+        async fn send_text(&mut self, text: &str) {
+            let payload = text.as_bytes();
+            let mut frame = Vec::new();
+            frame.push(0x81);
+            if payload.len() < 126 {
+                frame.push(0x80 | u8::try_from(payload.len()).unwrap());
+            } else if let Ok(len16) = u16::try_from(payload.len()) {
+                frame.push(0x80 | 0x7e);
+                frame.extend_from_slice(&len16.to_be_bytes());
+            } else {
+                frame.push(0x80 | 0x7f);
+                frame.extend_from_slice(&u64::try_from(payload.len()).unwrap().to_be_bytes());
+            }
+            let mask = [0x12_u8, 0x34, 0x56, 0x78];
+            frame.extend_from_slice(&mask);
+            frame.extend(
+                payload
+                    .iter()
+                    .enumerate()
+                    .map(|(index, byte)| byte ^ mask[index % 4]),
+            );
+            self.stream.write_all(&frame).await.unwrap();
+            self.stream.flush().await.unwrap();
+        }
+
+        async fn read_bytes(&mut self, len: usize) -> Vec<u8> {
+            let mut output = Vec::with_capacity(len);
+            while output.len() < len {
+                if self.pending.is_empty() {
+                    let mut buffer = [0_u8; 1024];
+                    let read = self.stream.read(&mut buffer).await.unwrap();
+                    assert!(read > 0, "websocket closed mid-frame");
+                    self.pending.extend_from_slice(&buffer[..read]);
+                }
+                let take = (len - output.len()).min(self.pending.len());
+                output.extend(self.pending.drain(..take));
+            }
+            output
+        }
+
+        async fn next_text(&mut self) -> String {
+            loop {
+                let header = self.read_bytes(2).await;
+                let opcode = header[0] & 0x0f;
+                let masked = header[1] & 0x80 != 0;
+                let mut len = usize::from(header[1] & 0x7f);
+                if len == 126 {
+                    let extended = self.read_bytes(2).await;
+                    len = usize::from(u16::from_be_bytes([extended[0], extended[1]]));
+                } else if len == 127 {
+                    let extended = self.read_bytes(8).await;
+                    let mut bytes = [0_u8; 8];
+                    bytes.copy_from_slice(&extended);
+                    len = usize::try_from(u64::from_be_bytes(bytes)).unwrap();
+                }
+                let mut mask = None;
+                if masked {
+                    mask = Some(self.read_bytes(4).await);
+                }
+                let mut payload = self.read_bytes(len).await;
+                if let Some(mask) = mask {
+                    for (index, byte) in payload.iter_mut().enumerate() {
+                        *byte ^= mask[index % 4];
+                    }
+                }
+                match opcode {
+                    0x1 => return String::from_utf8(payload).unwrap(),
+                    0x8 => return String::new(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    async fn ws_responses(client: &mut WsClient, ids: &[i64]) -> Vec<Value> {
+        timeout(Duration::from_secs(3), async {
+            let mut found: Vec<Value> = Vec::new();
+            while found.len() < ids.len() {
+                let text = client.next_text().await;
+                if text.is_empty() {
+                    break;
+                }
+                let value: Value = serde_json::from_str(&text).unwrap();
+                let id = value.get("id").and_then(Value::as_i64);
+                if let Some(id) = id
+                    && ids.contains(&id)
+                    && !found
+                        .iter()
+                        .any(|existing| existing.get("id").and_then(Value::as_i64) == Some(id))
+                {
+                    found.push(value);
+                }
+            }
+            found
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn websocket_invalid_json_returns_parse_error() {
+        let fixture = fixture(None, None);
+        let (address, server) = spawn_router(fixture.router.clone()).await;
+        let mut client = WsClient::connect(address).await;
+        client.send_text("not-json").await;
+        let text = timeout(Duration::from_secs(2), client.next_text())
+            .await
+            .unwrap();
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["error"]["code"], -32700);
+        assert_ne!(response["error"]["code"], -32600);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn websocket_turn_send_and_immediate_cancel_are_race_free() {
+        let agent = MockAgent::new("too late").slow(Duration::from_secs(2));
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"ws-cancel-pairing").unwrap()));
+        let (router, _store, _controls) = build_router_for_test(
+            Arc::new(agent),
+            pairing,
+            None,
+            None,
+            GatewayConfig::default(),
+        )
+        .unwrap();
+        let (address, server) = spawn_router(router).await;
+        let mut client = WsClient::connect(address).await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session.create",
+                    "params": { "session_id": "ws-cancel" }
+                })
+                .to_string(),
+            )
+            .await;
+        let created = ws_responses(&mut client, &[1]).await;
+        assert_eq!(created[0]["result"]["id"], "ws-cancel");
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "turn.send",
+                    "params": { "session_id": "ws-cancel", "prompt": "work" }
+                })
+                .to_string(),
+            )
+            .await;
+        client
+            .send_text(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "turn.cancel",
+                    "params": { "session_id": "ws-cancel" }
+                })
+                .to_string(),
+            )
+            .await;
+        let responses = ws_responses(&mut client, &[2, 3]).await;
+        let cancel = responses
+            .iter()
+            .find(|response| response["id"] == json!(3))
+            .unwrap();
+        assert_eq!(cancel["result"]["cancelled"], true);
+        let send = responses
+            .iter()
+            .find(|response| response["id"] == json!(2))
+            .unwrap();
+        assert_eq!(send["error"]["code"], -32603);
+        assert!(
+            send["error"]["message"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("cancel")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn real_agent_forwards_live_events_through_gateway() {
+        let fixture = scripted_agent_fixture(&["live event response"]);
+        let session = fixture
+            .agent
+            .ensure_session(&SessionId("live-events".to_owned()), "ws")
+            .unwrap();
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let backend: Arc<dyn GatewayAgent> = fixture.agent.clone();
+        let output = run_controlled_turn(
+            backend,
+            Arc::new(TurnControls::default()),
+            session.id,
+            "hello".to_owned(),
+            Some(events_tx),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.content, "live event response");
+        let mut events = Vec::new();
+        while let Ok(event) = events_rx.try_recv() {
+            events.push(event);
+        }
+        let streamed = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TextDelta { delta } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert!(streamed.contains("live event response"));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnCompleted { final_response, .. }
+                if final_response == "live event response"
+        )));
+    }
+
+    #[tokio::test]
+    async fn real_acp_agent_persists_session_and_completes_prompt() {
+        let fixture = scripted_agent_fixture(&["real ACP response"]);
+        let backend: Arc<dyn GatewayAgent> = fixture.agent.clone();
+        let mut client = AcpClient::new_with_backend(backend);
+        client.initialize().await;
+        let session_id = client.new_session().await;
+        let session_key = SessionId(session_id.clone());
+        let metadata = fixture.store.get_session(&session_key).unwrap().unwrap();
+        assert_eq!(metadata.id, session_key);
+        let messages = fixture.store.load_messages(&session_key).unwrap();
+        assert!(
+            messages
+                .first()
+                .is_some_and(|message| message.content.contains("# Hermes Agent"))
+        );
+        client
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "Hello ACP" }]
+                }
+            }))
+            .await;
+        let response = client.next_response(3).await;
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(response.get("error").is_none());
+        client.close().await;
+    }
+
+    #[tokio::test]
+    async fn serve_rejects_unauthenticated_non_loopback_bind() {
+        let fixture = scripted_agent_fixture(&["unused"]);
+        let cron = Arc::new(
+            CronScheduler::new(Arc::clone(&fixture.store), 1, MissedRunPolicy::RunOnce).unwrap(),
+        );
+        let config = GatewayConfig {
+            bind: "0.0.0.0".to_owned(),
+            port: 0,
+            ..GatewayConfig::default()
+        };
+        let state = Arc::new(GatewayState {
+            agent: fixture.agent.clone(),
+            store: fixture.store.clone(),
+            cron,
+            coordinator: Arc::new(crate::guard::SessionTurnCoordinator::new()),
+            pairing: Arc::new(Mutex::new(PairingGate::new(b"serve-pairing").unwrap())),
+            bearer_token: None,
+            webhook_secret: None,
+            config,
+        });
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let error = serve(state, shutdown_rx).await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)));
+    }
+
+    #[test]
+    fn openai_prompt_preserves_multi_turn_context() {
+        let request = json!({
+            "messages": [
+                { "role": "system", "content": "system rules" },
+                { "role": "user", "content": "first question" },
+                { "role": "assistant", "content": "first answer" },
+                { "role": "user", "content": "final question" }
+            ]
+        });
+        let prompt = server::openai_prompt(&request).unwrap();
+        assert!(prompt.contains("system rules"));
+        assert!(prompt.contains("first question"));
+        assert!(prompt.contains("first answer"));
+        assert!(prompt.ends_with("final question"));
     }
 
     #[test]

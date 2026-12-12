@@ -1,10 +1,11 @@
 //! Planning, persistent state, skills, clarification, and delegation tools.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SessionId};
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{CronJobRecord, MemoryScope};
 use serde::{Deserialize, Serialize};
@@ -27,11 +28,12 @@ pub struct TodoItem {
     pub done: bool,
 }
 
-/// Mutex-backed task checklist shared by clones of the tool.
+type SessionChecklistMap = HashMap<SessionId, (u64, Vec<TodoItem>)>;
+
+/// Session-scoped task checklists shared by clones of the tool.
 #[derive(Debug, Clone)]
 pub struct TodoTool {
-    items: Arc<Mutex<Vec<TodoItem>>>,
-    next_id: Arc<Mutex<u64>>,
+    sessions: Arc<Mutex<SessionChecklistMap>>,
 }
 
 impl Default for TodoTool {
@@ -41,25 +43,18 @@ impl Default for TodoTool {
 }
 
 impl TodoTool {
-    /// Construct an empty checklist with 1-based item identifiers.
+    /// Construct empty session checklists with 1-based item identifiers.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            items: Arc::new(Mutex::new(Vec::new())),
-            next_id: Arc::new(Mutex::new(1)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    fn items(&self) -> HermesResult<MutexGuard<'_, Vec<TodoItem>>> {
-        self.items
+    fn sessions(&self) -> HermesResult<MutexGuard<'_, SessionChecklistMap>> {
+        self.sessions
             .lock()
             .map_err(|_| HermesError::Tool("todo checklist mutex is poisoned".to_owned()))
-    }
-
-    fn next_id(&self) -> HermesResult<MutexGuard<'_, u64>> {
-        self.next_id
-            .lock()
-            .map_err(|_| HermesError::Tool("todo identifier mutex is poisoned".to_owned()))
     }
 }
 
@@ -90,11 +85,14 @@ impl Tool for TodoTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         match action(&args)? {
             "add" => {
                 let text = required_any_string(&args, &["text", "item", "task"])?;
-                let mut next_id = self.next_id()?;
+                let mut sessions = self.sessions()?;
+                let (next_id, items) = sessions
+                    .entry(ctx.session_id.clone())
+                    .or_insert_with(|| (1, Vec::new()));
                 let id = *next_id;
                 *next_id = next_id.checked_add(1).ok_or_else(|| {
                     HermesError::Tool("todo item identifier space exhausted".to_owned())
@@ -104,18 +102,24 @@ impl Tool for TodoTool {
                     text: text.to_owned(),
                     done: false,
                 };
-                self.items()?.push(item.clone());
+                items.push(item.clone());
                 json_output(json!({"action": "add", "item": item}))
             }
             "list" => {
-                let items = self.items()?.clone();
+                let sessions = self.sessions()?;
+                let items = sessions
+                    .get(&ctx.session_id)
+                    .map_or_else(Vec::new, |(_, items)| items.clone());
                 json_output(json!({"action": "list", "items": items, "count": items.len()}))
             }
             "toggle" => {
                 let id = args.get("id").and_then(Value::as_u64).ok_or_else(|| {
                     HermesError::Validation("toggle requires a positive integer 'id'".to_owned())
                 })?;
-                let mut items = self.items()?;
+                let mut sessions = self.sessions()?;
+                let Some((_, items)) = sessions.get_mut(&ctx.session_id) else {
+                    return Err(HermesError::NotFound(format!("todo item {id}")));
+                };
                 let item = items
                     .iter_mut()
                     .find(|item| item.id == id)
@@ -124,11 +128,10 @@ impl Tool for TodoTool {
                 json_output(json!({"action": "toggle", "item": item}))
             }
             "clear" => {
-                let mut items = self.items()?;
-                let removed = items.len();
-                items.clear();
-                let mut next_id = self.next_id()?;
-                *next_id = 1;
+                let removed = self
+                    .sessions()?
+                    .remove(&ctx.session_id)
+                    .map_or(0, |(_, items)| items.len());
                 json_output(json!({"action": "clear", "removed": removed, "items": []}))
             }
             other => Err(unsupported_action("todo", other)),
@@ -398,7 +401,7 @@ impl Tool for CronTool {
                 "action": {"type": "string", "enum": ["list", "create", "delete"]},
                 "id": {"type": "string"},
                 "name": {"type": "string"},
-                "schedule": {"type": "string", "description": "Five-field cron expression"},
+                "schedule": {"type": "string", "description": "Five-field cron expression, @ macro, interval, or supported natural-language schedule"},
                 "prompt": {"type": "string"},
                 "platform": {"type": "string", "default": "cli"},
                 "target": {"type": "string"},
@@ -418,8 +421,10 @@ impl Tool for CronTool {
             }
             "create" => {
                 let name = required_string(&args, "name")?;
-                let schedule = required_string(&args, "schedule")?;
-                validate_schedule(schedule)?;
+                let schedule =
+                    hermes_cron::parse_schedule_input(required_string(&args, "schedule")?)?;
+                let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
+                let now = Utc::now();
                 let prompt = required_string(&args, "prompt")?;
                 let id = optional_string(&args, "id")
                     .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
@@ -434,11 +439,12 @@ impl Tool for CronTool {
                                 ))
                             })
                     })
-                    .transpose()?;
+                    .transpose()?
+                    .or_else(|| parsed_expr.next_after(now));
                 let job = CronJobRecord {
                     id,
                     name: name.to_owned(),
-                    schedule: schedule.to_owned(),
+                    schedule,
                     prompt: prompt.to_owned(),
                     platform: platform.to_owned(),
                     target: optional_string(&args, "target").map(str::to_owned),
@@ -446,7 +452,7 @@ impl Tool for CronTool {
                     next_run_at,
                     last_run_at: None,
                     last_status: None,
-                    created_at: Utc::now(),
+                    created_at: now,
                 };
                 ctx.store.upsert_cron_job(&job)?;
                 json_output(json!({"action": "create", "job": job}))
@@ -664,29 +670,6 @@ fn string_array(value: Option<&Value>) -> HermesResult<Vec<String>> {
                 })
         })
         .collect()
-}
-
-fn validate_schedule(schedule: &str) -> HermesResult<()> {
-    let macro_schedule = matches!(
-        schedule,
-        "@yearly" | "@annually" | "@monthly" | "@weekly" | "@daily" | "@midnight" | "@hourly"
-    );
-    let fields = schedule.split_whitespace().count();
-    if !macro_schedule && fields != 5 {
-        return Err(HermesError::Validation(
-            "cron schedule must have five fields or use a supported @ macro".to_owned(),
-        ));
-    }
-    if !schedule.chars().all(|character| {
-        character.is_ascii_alphanumeric()
-            || character.is_ascii_whitespace()
-            || matches!(character, '*' | '/' | ',' | '-' | '?' | '#' | '@')
-    }) {
-        return Err(HermesError::Validation(
-            "cron schedule contains unsupported characters".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 fn unsupported_action(tool: &str, action: &str) -> HermesError {

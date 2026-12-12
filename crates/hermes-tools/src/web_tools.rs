@@ -75,10 +75,10 @@ impl Tool for WebFetchTool {
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
         let url = required_string(&args, "url")?;
-        let validated = SsrfPolicy::validate_url(url, self.allow_private)?;
-        let client = web_client()?;
+        let (validated_url, pinned_addrs) = resolve_url(url, self.allow_private).await?;
+        let client = web_client(&validated_url, &pinned_addrs)?;
         let response = client
-            .get(validated.clone())
+            .get(validated_url.clone())
             .send()
             .await
             .map_err(|err| request_error(&err))?
@@ -94,7 +94,7 @@ impl Tool for WebFetchTool {
         let decoded = String::from_utf8_lossy(&body.bytes);
         let text = html_to_text(&decoded)?;
         json_output(json!({
-            "url": validated.as_str(),
+            "url": validated_url.as_str(),
             "status": status,
             "content_type": content_type,
             "text": text,
@@ -138,7 +138,10 @@ impl WebSearchTool {
         self.search_endpoint.as_deref()
     }
 
-    fn endpoint_for_query(&self, query: &str) -> HermesResult<Url> {
+    async fn endpoint_for_query(
+        &self,
+        query: &str,
+    ) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
         let Some(endpoint) = self
             .search_endpoint
             .as_deref()
@@ -149,17 +152,18 @@ impl WebSearchTool {
                 "web search endpoint is not configured".to_owned(),
             ));
         };
+        let has_placeholder = endpoint.contains("{query}");
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let raw = if endpoint.contains("{query}") {
+        let raw = if has_placeholder {
             endpoint.replace("{query}", &encoded)
         } else {
             endpoint.to_owned()
         };
-        let mut url = SsrfPolicy::validate_url(&raw, self.allow_private)?;
-        if !endpoint.contains("{query}") {
-            url.query_pairs_mut().append_pair("q", query);
+        let (mut validated_url, pinned_addrs) = resolve_url(&raw, self.allow_private).await?;
+        if !has_placeholder {
+            validated_url.query_pairs_mut().append_pair("q", query);
         }
-        Ok(url)
+        Ok((validated_url, pinned_addrs))
     }
 }
 
@@ -204,8 +208,9 @@ impl Tool for WebSearchTool {
             }));
         }
 
-        let endpoint = self.endpoint_for_query(query)?;
-        let response = web_client()?
+        let (endpoint, pinned_addrs) = self.endpoint_for_query(query).await?;
+        let client = web_client(&endpoint, &pinned_addrs)?;
+        let response = client
             .get(endpoint.clone())
             .send()
             .await
@@ -260,9 +265,24 @@ async fn read_bounded_response(mut response: Response) -> HermesResult<BoundedBo
     Ok(BoundedBody { bytes, truncated })
 }
 
-fn web_client() -> HermesResult<Client> {
-    Client::builder()
-        .redirect(Policy::none())
+async fn resolve_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> HermesResult<(Url, Vec<std::net::SocketAddr>)> {
+    let raw_url = raw_url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&raw_url, allow_private)
+    })
+    .await
+    .map_err(|error| HermesError::Tool(format!("web URL resolution task failed: {error}")))?
+}
+
+fn web_client(validated_url: &Url, pinned_addrs: &[std::net::SocketAddr]) -> HermesResult<Client> {
+    let mut builder = Client::builder().redirect(Policy::none());
+    if let Some(url::Host::Domain(domain)) = validated_url.host() {
+        builder = builder.resolve_to_addrs(domain, pinned_addrs);
+    }
+    builder
         .timeout(std::time::Duration::from_secs(WEB_REQUEST_TIMEOUT_SECS))
         .user_agent(concat!("hermes-tools/", env!("CARGO_PKG_VERSION")))
         .build()

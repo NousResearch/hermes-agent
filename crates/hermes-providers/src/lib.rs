@@ -2,6 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
+use hermes_core::{HermesError, HermesResult};
+use reqwest::Client;
+
 pub mod anthropic;
 pub mod catalog;
 pub mod openai;
@@ -18,6 +23,22 @@ pub use types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider, ProviderError, StreamChunk,
     ToolDefinition,
 };
+
+/// Build the hardened HTTP client shared by provider transports.
+///
+/// Redirects are disabled, connections time out after 30 seconds, and whole
+/// requests time out after five minutes. Client construction never panics; a
+/// builder failure is surfaced as [`HermesError::Provider`].
+pub(crate) fn build_hardened_client() -> HermesResult<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|error| {
+            HermesError::Provider(format!("failed to build hardened HTTP client: {error}"))
+        })
+}
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -43,7 +64,7 @@ mod tests {
     use axum::routing::post;
     use axum::{Json, Router};
     use hermes_core::{
-        AuxiliaryRouteConfig, HermesConfig, Message, SecretScope, TokenUsage, ToolCall,
+        AuxiliaryRouteConfig, HermesConfig, HermesError, Message, SecretScope, TokenUsage, ToolCall,
     };
     use serde_json::{Value, json};
     use tokio::task::JoinHandle;
@@ -184,6 +205,17 @@ mod tests {
             status: StatusCode::OK,
             content_type: "text/event-stream",
             body: body.to_owned(),
+        }
+    }
+
+    fn assert_strict_anthropic_alternation(messages: &[Value]) {
+        let roles = messages
+            .iter()
+            .filter_map(|message| message.get("role").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(roles.first().copied(), Some("user"));
+        for pair in roles.windows(2) {
+            assert_ne!(pair[0], pair[1], "adjacent messages repeated a role");
         }
     }
 
@@ -378,6 +410,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openai_rejects_oversized_newline_less_sse_frame() {
+        let body = "x".repeat(4 * 1024 * 1024 + 1);
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&body)]).await;
+        let provider = openai(&server, &["sk-oversized-abcdefghijklmnop"]);
+        let error = provider.complete(&request(true), None).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)));
+        assert!(error.to_string().contains("maximum buffer size"));
+    }
+
+    #[tokio::test]
     async fn openai_retries_429_and_rotates_the_key() {
         let first = "sk-first-abcdefghijklmnop";
         let second = "sk-second-abcdefghijklmnop";
@@ -540,6 +582,103 @@ mod tests {
             requests[0].body["tools"][0]["input_schema"]["type"],
             "object"
         );
+    }
+
+    #[test]
+    fn anthropic_coalesces_parallel_tool_results_into_one_user_message() {
+        let mut req = request(false);
+        req.messages = vec![
+            Message::user("run both reads"),
+            Message::assistant(
+                "",
+                None,
+                vec![
+                    ToolCall {
+                        id: "toolu_1".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "a.txt"}),
+                    },
+                    ToolCall {
+                        id: "toolu_2".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: json!({"path": "b.txt"}),
+                    },
+                ],
+            ),
+            Message::tool_result("toolu_1", "read_file", "one"),
+            Message::tool_result("toolu_2", "read_file", "two"),
+        ];
+        let body = anthropic::request_body(&req);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_strict_anthropic_alternation(messages);
+        assert_eq!(messages[2]["role"], "user");
+        let blocks = messages[2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(|block| block["type"] == "tool_result"));
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_1");
+        assert_eq!(blocks[1]["tool_use_id"], "toolu_2");
+    }
+
+    #[test]
+    fn anthropic_coalesces_tool_result_and_steer_into_one_user_message() {
+        let mut req = request(false);
+        req.messages = vec![
+            Message::user("inspect the file"),
+            Message::assistant(
+                "",
+                None,
+                vec![ToolCall {
+                    id: "toolu_9".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: json!({"path": "a.txt"}),
+                }],
+            ),
+            Message::tool_result("toolu_9", "read_file", "contents"),
+            Message::user("/steer inspect b.txt instead"),
+        ];
+        let body = anthropic::request_body(&req);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_strict_anthropic_alternation(messages);
+        assert_eq!(messages[2]["role"], "user");
+        let blocks = messages[2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_9");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "/steer inspect b.txt instead");
+    }
+
+    #[test]
+    fn anthropic_coalesces_consecutive_user_messages() {
+        let mut req = request(false);
+        req.messages = vec![
+            Message::user("first"),
+            Message::user("second"),
+            Message::assistant("acknowledged", None, Vec::new()),
+        ];
+        let body = anthropic::request_body(&req);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_strict_anthropic_alternation(messages);
+        assert_eq!(messages[0]["role"], "user");
+        let blocks = messages[0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "first");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "second");
+    }
+
+    #[tokio::test]
+    async fn anthropic_rejects_oversized_newline_less_sse_frame() {
+        let body = "x".repeat(4 * 1024 * 1024 + 1);
+        let server = spawn_server("/v1/messages", vec![sse_reply(&body)]).await;
+        let provider = anthropic(&server, &["anthropic-oversized-key"]);
+        let error = provider.complete(&request(true), None).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)));
+        assert!(error.to_string().contains("maximum buffer size"));
     }
 
     #[tokio::test]

@@ -19,6 +19,8 @@
 //! the agent to capture reusable workflows as skills without ever injecting
 //! anything into the system prompt.
 
+#![forbid(unsafe_code)]
+
 pub mod curator;
 pub mod error;
 pub mod frontmatter;

@@ -208,3 +208,29 @@ pub fn ensure_private_dir(dir: &Path) -> HermesResult<()> {
     }
     Ok(())
 }
+
+/// Create a brand-new file at `path` and write `bytes` into it with owner-only
+/// `0600` permissions from the very first byte on Unix.
+///
+/// The file is created with [`std::fs::OpenOptions::create_new`], so callers get an
+/// error instead of clobbering an existing file, and the mode is set at creation time
+/// (eliminating the `0644 -> 0600` umask race of create-then-chmod).
+#[cfg(unix)]
+pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
+/// Non-Unix fallback for [`write_private_new`] without ownership-only mode support.
+#[cfg(not(unix))]
+pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
+    std::fs::write(path, bytes)?;
+    Ok(())
+}

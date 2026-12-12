@@ -56,8 +56,8 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_parser = parse_theme, value_name = "THEME")]
     pub(crate) theme: Option<ThemeName>,
 
-    /// Disable ANSI colors and chromatic TUI palettes.
-    #[arg(long, env = "NO_COLOR", action = ArgAction::SetTrue, global = true)]
+    /// Disable ANSI colors and chromatic TUI palettes (also respects `NO_COLOR`).
+    #[arg(long, action = ArgAction::SetTrue, global = true)]
     pub(crate) no_color: bool,
 
     /// Emit structured JSON where the selected command supports it.
@@ -75,6 +75,13 @@ pub(crate) struct Cli {
     /// Command to execute instead of the default chat interface.
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
+}
+
+impl Cli {
+    /// Return whether color output is disabled via `--no-color` or a non-empty `NO_COLOR` env var.
+    pub(crate) fn effective_no_color(&self) -> bool {
+        self.no_color || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+    }
 }
 
 /// Top-level Hermes commands.
@@ -450,14 +457,15 @@ impl HermesHomeForError {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_tracing(cli.no_color);
+    init_tracing(cli.effective_no_color());
     tracing::debug!(
         has_subcommand = cli.command.is_some(),
         "dispatching Hermes command"
     );
 
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
+    // Do NOT hold `stdout.lock()` across async subcommands (`acp` and interactive TUI
+    // perform their own stdout I/O via Tokio/Crossterm and would otherwise deadlock).
+    let mut output = io::stdout();
     match commands::execute(&cli, &mut output).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

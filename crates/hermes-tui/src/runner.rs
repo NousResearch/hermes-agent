@@ -6,7 +6,8 @@
 //! and alternate-screen restoration, including unwinding after a panic.
 
 use std::future::Future;
-use std::io::{self, Write};
+use std::io;
+use std::io::Write;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use hermes_core::{AgentEvent, ApprovalChoice, HermesResult};
+use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -29,6 +30,12 @@ pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = HermesResult<T>> + Se
 
 /// Receiver for live [`AgentEvent`] updates.
 pub type TuiEventReceiver = mpsc::Receiver<AgentEvent>;
+
+/// Terminal input poll interval, which doubles as the redraw cadence.
+const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Bounded capacity of the terminal input channel.
+const INPUT_CHANNEL_CAPACITY: usize = 16;
 
 /// Transport boundary between the terminal UI and an agent implementation.
 ///
@@ -56,6 +63,14 @@ pub trait TuiDriver: Send + Sync {
 
     /// Subscribe to live turn, tool, reasoning, and subagent events.
     fn subscribe_events(&self) -> DriverFuture<'_, TuiEventReceiver>;
+
+    /// Update the active model identifier.
+    ///
+    /// The default accepts the request silently for drivers that cannot
+    /// change models at runtime.
+    fn set_model(&self, _model: String) -> DriverFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Restores raw mode and the alternate screen on every exit path.
@@ -121,15 +136,18 @@ impl Drop for TerminalGuard {
 
 /// Run the interactive terminal loop until the user asks to quit.
 ///
-/// The loop renders the state returned by the driver projection at a steady
-/// cadence, forwards keyboard intents through [`TuiDriver`], and drains live
-/// event updates.  Terminal state is always restored, including on early
-/// return or unwind.
+/// The loop renders at a steady cadence, forwards keyboard intents through
+/// [`TuiDriver`], and drains live event updates.  Terminal input is read on
+/// the blocking pool so incoming [`AgentEvent`]s render immediately without
+/// parking a Tokio worker thread, and recoverable driver errors are displayed
+/// as status banners instead of exiting the interface.  Terminal state is
+/// always restored, including on early return or unwind.
 ///
 /// # Errors
 ///
-/// Returns I/O errors from terminal setup, drawing, input polling, or terminal
-/// restoration, as well as driver errors produced while forwarding an action.
+/// Returns I/O errors from terminal setup, drawing, input reading, or terminal
+/// restoration.  Driver errors produced while forwarding an action are
+/// reported in-application and never abort the loop.
 pub async fn run_interactive_tui(
     mut state: AppState,
     driver: Arc<dyn TuiDriver>,
@@ -138,6 +156,8 @@ pub async fn run_interactive_tui(
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut events = driver.subscribe_events().await?;
+    let mut input = spawn_input_reader();
+    let mut events_closed = false;
 
     loop {
         while let Ok(event) = events.try_recv() {
@@ -150,48 +170,145 @@ pub async fn run_interactive_tui(
             break;
         }
 
-        if !event::poll(Duration::from_millis(50))? {
-            continue;
-        }
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        if let Some(action) = state.handle_key(key) {
-            match action {
-                UiAction::SubmitPrompt(prompt) => {
-                    driver.submit_prompt(prompt).await?;
+        tokio::select! {
+            maybe_event = events.recv(), if !events_closed => match maybe_event {
+                Some(event) => state.apply_agent_event(event),
+                None => events_closed = true,
+            },
+            maybe_input = input.recv() => match maybe_input {
+                Some(Ok(pressed)) => {
+                    if handle_input(&mut state, &driver, pressed).await {
+                        break;
+                    }
                 }
-                UiAction::Steer(prompt) => {
-                    driver.steer(prompt).await?;
+                Some(Err(error)) => return Err(HermesError::Io(error)),
+                None => {
+                    return Err(HermesError::Protocol(
+                        "the terminal input reader exited unexpectedly".to_owned(),
+                    ));
                 }
-                UiAction::CancelTurn => {
-                    driver.cancel().await?;
-                }
-                UiAction::NewSession => {
-                    driver.new_session().await?;
-                }
-                UiAction::SwitchSession(session_id) => {
-                    driver.switch_session(session_id.0).await?;
-                }
-                UiAction::ApprovalDecision { choice, .. } => {
-                    driver.respond_approval(choice).await?;
-                }
-                UiAction::ChangeTheme(_) => {
-                    // Theme mutation is already reflected in `state.theme` / `state.palette`.
-                }
-                UiAction::Quit => {
-                    let _ = driver.cancel().await;
-                    break;
-                }
-            }
+            },
+            () = tokio::time::sleep(INPUT_POLL_INTERVAL) => {}
         }
     }
 
     terminal.show_cursor()?;
     guard.restore()?;
     Ok(())
+}
+
+/// Apply one terminal key press, returning `true` when the user asked to quit.
+async fn handle_input(state: &mut AppState, driver: &Arc<dyn TuiDriver>, pressed: Event) -> bool {
+    let Event::Key(key) = pressed else {
+        return false;
+    };
+    if key.kind != KeyEventKind::Press {
+        return false;
+    }
+    let Some(action) = state.handle_key(key) else {
+        return false;
+    };
+    dispatch_action(state, driver, action).await
+}
+
+/// Forward one UI action to its driver, reporting failures in-application.
+///
+/// Driver errors never exit the interface: they are surfaced as an error
+/// status banner, and submit/cancel failures additionally clear the busy
+/// flag so a rejected turn cannot wedge the composer.
+async fn dispatch_action(
+    state: &mut AppState,
+    driver: &Arc<dyn TuiDriver>,
+    action: UiAction,
+) -> bool {
+    match action {
+        UiAction::SubmitPrompt(prompt) => {
+            if let Err(error) = driver.submit_prompt(prompt).await {
+                report_driver_error(state, &error);
+                state.is_busy = false;
+            }
+        }
+        UiAction::Steer(prompt) => {
+            if let Err(error) = driver.steer(prompt).await {
+                report_driver_error(state, &error);
+            }
+        }
+        UiAction::CancelTurn => {
+            if let Err(error) = driver.cancel().await {
+                report_driver_error(state, &error);
+                state.is_busy = false;
+            }
+        }
+        UiAction::NewSession => {
+            if let Err(error) = driver.new_session().await {
+                report_driver_error(state, &error);
+            }
+        }
+        UiAction::SwitchSession(session_id) => {
+            if let Err(error) = driver.switch_session(session_id.0).await {
+                report_driver_error(state, &error);
+            }
+        }
+        UiAction::ApprovalDecision { choice, .. } => {
+            if let Err(error) = driver.respond_approval(choice).await {
+                report_driver_error(state, &error);
+            }
+        }
+        UiAction::ChangeModel(model) => {
+            if let Err(error) = driver.set_model(model).await {
+                report_driver_error(state, &error);
+            }
+        }
+        UiAction::ChangeTheme(_) => {
+            // Theme mutation is already reflected in `state.theme` / `state.palette`.
+        }
+        UiAction::Quit => {
+            let _ = driver.cancel().await;
+            return true;
+        }
+    }
+    false
+}
+
+/// Display a recoverable driver failure as an in-application error banner.
+fn report_driver_error(state: &mut AppState, error: &HermesError) {
+    state.apply_agent_event(AgentEvent::Status {
+        level: "error".to_owned(),
+        message: error.to_string(),
+    });
+}
+
+/// Spawn the blocking-pool terminal reader and return its event channel.
+///
+/// Crossterm's global event source is owned exclusively by this one task, so
+/// polls never overlap and Tokio worker threads stay free for event streaming
+/// and rendering.  The reader exits once the channel closes or input fails.
+fn spawn_input_reader() -> mpsc::Receiver<io::Result<Event>> {
+    let (input_tx, input_rx) = mpsc::channel(INPUT_CHANNEL_CAPACITY);
+    tokio::task::spawn_blocking(move || {
+        loop {
+            if input_tx.is_closed() {
+                break;
+            }
+            match event::poll(INPUT_POLL_INTERVAL) {
+                Ok(true) => match event::read() {
+                    Ok(pressed) => {
+                        if input_tx.blocking_send(Ok(pressed)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = input_tx.blocking_send(Err(error));
+                        break;
+                    }
+                },
+                Ok(false) => {}
+                Err(error) => {
+                    let _ = input_tx.blocking_send(Err(error));
+                    break;
+                }
+            }
+        }
+    });
+    input_rx
 }

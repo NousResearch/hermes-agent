@@ -2,22 +2,30 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
-use hermes_agent::{AIAgent, AgentConfig, DenyAllApprovalHandler};
+use hermes_agent::{
+    AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalHandler, DenyAllApprovalHandler,
+};
 use hermes_core::{
-    AgentEvent, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult, Role,
-    SecretScope, SessionId, SessionMetadata, ThemeName, TokenUsage,
+    AgentEvent, ApprovalMode, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult,
+    Role, SecretScope, SessionId, SessionMetadata, ThemeName, TokenUsage,
 };
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
 use hermes_providers::ProviderRouter;
-use hermes_skills::SkillManager;
+use hermes_skills::{SkillManager, SkillSource};
 use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
-use hermes_tools::build_default_registry;
+use hermes_tools::{
+    McpClient, McpHttpClient, McpToolAdapter, ToolPinStore, ToolRegistry, build_default_registry,
+};
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 
 use crate::Cli;
+
+/// Timeout for one MCP server's tool discovery during agent construction.
+const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Loaded, profile-scoped inputs shared by CLI commands.
 pub(crate) struct Environment {
@@ -75,12 +83,38 @@ impl Environment {
     }
 
     /// Construct the profile's skill manager.
+    ///
+    /// When `HERMES_SKILLS_DIR` names an existing directory (for example
+    /// `/usr/share/hermes/skills` inside the Containerfile), it is mounted as
+    /// an additional bundled skills root.
     pub(crate) fn skills(&self) -> Arc<SkillManager> {
-        Arc::new(SkillManager::new(&self.home, Vec::new()))
+        let extra_roots = std::env::var_os("HERMES_SKILLS_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+            .map_or_default(|path| vec![(SkillSource::Bundled, path)]);
+        Arc::new(SkillManager::new(&self.home, extra_roots))
     }
 
-    /// Build a fully connected agent and its shared state store.
-    pub(crate) fn build_agent(&self, cli: &Cli) -> HermesResult<AgentRuntime> {
+    /// Build a fully connected agent with the fail-closed default approval
+    /// policy: non-interactive callers get [`DenyAllApprovalHandler`], and
+    /// [`AllowAllApprovalHandler`] is only used in `Yolo` mode.
+    pub(crate) async fn build_agent(&self, cli: &Cli) -> HermesResult<AgentRuntime> {
+        let config = self.effective_config(cli)?;
+        let handler: Arc<dyn ApprovalHandler> = if config.approval.mode == ApprovalMode::Yolo {
+            Arc::new(AllowAllApprovalHandler)
+        } else {
+            Arc::new(DenyAllApprovalHandler)
+        };
+        self.build_agent_with_approval(cli, handler).await
+    }
+
+    /// Build a fully connected agent whose gated tool calls resolve through
+    /// `approval_handler`, so interactive surfaces can broker approvals.
+    pub(crate) async fn build_agent_with_approval(
+        &self,
+        cli: &Cli,
+        approval_handler: Arc<dyn ApprovalHandler>,
+    ) -> HermesResult<AgentRuntime> {
         let config = self.effective_config(cli)?;
         self.home.ensure_layout()?;
         let workspace_root = canonical_workspace()?;
@@ -95,6 +129,9 @@ impl Environment {
             workspace_root.clone(),
             config.terminal.max_output_bytes,
         ));
+        let mut registry = build_default_registry().filtered(&config.toolsets);
+        register_mcp_tools(&config, &mut registry).await;
+        let tool_names = registry.names();
         let agent = Arc::new(AIAgent::new(
             AgentConfig {
                 config: config.clone(),
@@ -103,11 +140,11 @@ impl Environment {
                 home: self.home.clone(),
             },
             provider,
-            Arc::new(build_default_registry()),
+            Arc::new(registry),
             Arc::clone(&store),
             skills,
             Arc::clone(&self.secrets),
-            Arc::new(DenyAllApprovalHandler),
+            approval_handler,
             terminal,
             background,
             Vec::new(),
@@ -116,6 +153,7 @@ impl Environment {
             agent,
             store,
             config,
+            tool_names,
         })
     }
 
@@ -131,6 +169,79 @@ pub(crate) struct AgentRuntime {
     pub(crate) agent: Arc<AIAgent>,
     pub(crate) store: Arc<StateStore>,
     pub(crate) config: HermesConfig,
+    /// Names of the registered tools after toolset filtering, for tests and
+    /// diagnostics.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) tool_names: Vec<String>,
+}
+
+/// Discover and register tools from enabled HTTP MCP servers, best-effort.
+///
+/// Unreachable servers, invalid endpoints, and tools that fail pin
+/// verification are logged with `tracing` warnings and skipped so one broken
+/// server never aborts agent construction.  Stdio servers without an HTTP
+/// endpoint are left for explicit connection and not auto-discovered.
+async fn register_mcp_tools(config: &HermesConfig, registry: &mut ToolRegistry) {
+    if !config.toolsets.is_enabled("mcp") {
+        return;
+    }
+    for (name, server) in &config.mcp_servers {
+        if !server.enabled {
+            continue;
+        }
+        let Some(url) = server
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            tracing::debug!(server = %name, "skipping MCP server without an HTTP endpoint");
+            continue;
+        };
+        let pins = Arc::new(ToolPinStore::from_pins(server.pinned_tool_hashes.clone()));
+        let client = match McpHttpClient::new(url) {
+            Ok(client) => Arc::new(client.with_pin_store(pins)) as Arc<dyn McpClient>,
+            Err(error) => {
+                tracing::warn!(
+                    server = %name,
+                    %error,
+                    "skipping MCP server with an invalid endpoint"
+                );
+                continue;
+            }
+        };
+        let descriptors =
+            match tokio::time::timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools()).await {
+                Ok(Ok(descriptors)) => descriptors,
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        server = %name,
+                        %error,
+                        "MCP server unreachable; continuing without its tools"
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        server = %name,
+                        "MCP discovery timed out; continuing without its tools"
+                    );
+                    continue;
+                }
+            };
+        let count = descriptors.len();
+        for descriptor in descriptors {
+            match McpToolAdapter::new(Arc::clone(&client), descriptor) {
+                Ok(adapter) => registry.register(Arc::new(adapter)),
+                Err(error) => tracing::warn!(
+                    server = %name,
+                    %error,
+                    "skipping MCP tool that failed pin verification"
+                ),
+            }
+        }
+        tracing::info!(server = %name, tools = count, "registered MCP tools");
+    }
 }
 
 /// Resolve only the active home, without opening or creating profile state.

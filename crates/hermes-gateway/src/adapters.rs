@@ -13,6 +13,7 @@
 //! information.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
@@ -238,9 +239,6 @@ impl SenderAuth {
 /// Telegram Bot API adapter.
 #[derive(Clone)]
 pub struct TelegramAdapter {
-    /// HTTP client used for Bot API calls.
-    client: reqwest::Client,
-
     /// Bot token; never included in Debug output.
     bot_token: String,
 
@@ -258,16 +256,22 @@ impl TelegramAdapter {
         Self::with_client(default_http_client()?, bot_token, pairing)
     }
 
-    /// Construct a Telegram adapter with a caller-supplied HTTP client.
+    /// Construct a Telegram adapter with a compatibility HTTP client argument.
     ///
-    /// Callers are responsible for disabling redirects in custom clients so an
-    /// SSRF-vetted API endpoint cannot redirect into a private network.
+    /// Outbound requests are rebuilt on a redirect-disabled client whose DNS
+    /// resolution is pinned to SSRF-vetted addresses, so a redirect cannot
+    /// escape the approved destination.
     pub fn with_client(
-        client: reqwest::Client,
+        _client: reqwest::Client,
         bot_token: impl Into<String>,
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
-        Self::with_client_and_api_base(client, bot_token, DEFAULT_TELEGRAM_API_BASE, pairing)
+        Self::with_client_and_api_base(
+            default_http_client()?,
+            bot_token,
+            DEFAULT_TELEGRAM_API_BASE,
+            pairing,
+        )
     }
 
     /// Construct a Telegram adapter with a custom Bot API base URL.
@@ -284,7 +288,7 @@ impl TelegramAdapter {
     /// Construct a Telegram adapter with explicit client, token, endpoint, and
     /// pairing material.
     pub fn with_client_and_api_base(
-        client: reqwest::Client,
+        _client: reqwest::Client,
         bot_token: impl Into<String>,
         api_base: impl Into<String>,
         pairing: impl IntoPairingGate,
@@ -304,7 +308,6 @@ impl TelegramAdapter {
         let api_base = normalize_endpoint(api_base, false)?;
         let api_base = api_base.trim_end_matches('/').to_owned();
         Ok(Self {
-            client,
             bot_token,
             api_base,
             auth: SenderAuth::new(pairing)?,
@@ -369,7 +372,7 @@ impl PlatformAdapter for TelegramAdapter {
             chat_id: &msg.channel_id,
             text: &msg.text,
         };
-        post_json(&self.client, &url, &payload, "telegram sendMessage").await
+        post_validated_json(&url, false, &payload, "telegram sendMessage").await
     }
 }
 
@@ -386,9 +389,6 @@ struct TelegramSendMessage<'a> {
 /// Discord webhook adapter.
 #[derive(Clone)]
 pub struct DiscordAdapter {
-    /// HTTP client used for webhook calls.
-    client: reqwest::Client,
-
     /// Validated webhook URL; treated as a secret in Debug output.
     webhook_url: String,
 
@@ -405,15 +405,14 @@ impl DiscordAdapter {
         Self::with_client(default_http_client()?, webhook_url, pairing)
     }
 
-    /// Construct a Discord adapter with a caller-supplied HTTP client.
+    /// Construct a Discord adapter with a compatibility HTTP client argument.
     pub fn with_client(
-        client: reqwest::Client,
+        _client: reqwest::Client,
         webhook_url: impl Into<String>,
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
         let webhook_url = normalize_endpoint(webhook_url, false)?;
         Ok(Self {
-            client,
             webhook_url,
             auth: SenderAuth::new(pairing)?,
         })
@@ -472,7 +471,7 @@ impl PlatformAdapter for DiscordAdapter {
         normalize_endpoint(&self.webhook_url, false)?;
 
         let payload = DiscordWebhookMessage { content: &msg.text };
-        post_json(&self.client, &self.webhook_url, &payload, "discord webhook").await
+        post_validated_json(&self.webhook_url, false, &payload, "discord webhook").await
     }
 }
 
@@ -486,9 +485,6 @@ struct DiscordWebhookMessage<'a> {
 /// Slack incoming-webhook adapter.
 #[derive(Clone)]
 pub struct SlackAdapter {
-    /// HTTP client used for webhook calls.
-    client: reqwest::Client,
-
     /// Validated webhook URL; treated as a secret in Debug output.
     webhook_url: String,
 
@@ -505,15 +501,14 @@ impl SlackAdapter {
         Self::with_client(default_http_client()?, webhook_url, pairing)
     }
 
-    /// Construct a Slack adapter with a caller-supplied HTTP client.
+    /// Construct a Slack adapter with a compatibility HTTP client argument.
     pub fn with_client(
-        client: reqwest::Client,
+        _client: reqwest::Client,
         webhook_url: impl Into<String>,
         pairing: impl IntoPairingGate,
     ) -> HermesResult<Self> {
         let webhook_url = normalize_endpoint(webhook_url, false)?;
         Ok(Self {
-            client,
             webhook_url,
             auth: SenderAuth::new(pairing)?,
         })
@@ -572,7 +567,7 @@ impl PlatformAdapter for SlackAdapter {
         normalize_endpoint(&self.webhook_url, false)?;
 
         let payload = SlackWebhookMessage { text: &msg.text };
-        post_json(&self.client, &self.webhook_url, &payload, "slack webhook").await
+        post_validated_json(&self.webhook_url, false, &payload, "slack webhook").await
     }
 }
 
@@ -586,9 +581,6 @@ struct SlackWebhookMessage<'a> {
 /// Generic JSON webhook adapter.
 #[derive(Clone)]
 pub struct WebhookAdapter {
-    /// HTTP client used for webhook calls.
-    client: reqwest::Client,
-
     /// Validated outbound webhook URL.
     endpoint: String,
 
@@ -622,7 +614,7 @@ impl WebhookAdapter {
         )
     }
 
-    /// Construct a generic webhook adapter with a caller-supplied HTTP client.
+    /// Construct a generic webhook adapter with a compatibility HTTP client.
     pub fn with_client(
         client: reqwest::Client,
         endpoint: impl Into<String>,
@@ -633,14 +625,13 @@ impl WebhookAdapter {
 
     /// Construct a generic webhook adapter with explicit client and SSRF policy.
     pub fn with_client_and_private_access(
-        client: reqwest::Client,
+        _client: reqwest::Client,
         endpoint: impl Into<String>,
         pairing: impl IntoPairingGate,
         allow_private: bool,
     ) -> HermesResult<Self> {
         let endpoint = normalize_endpoint(endpoint, allow_private)?;
         Ok(Self {
-            client,
             endpoint,
             allow_private,
             auth: SenderAuth::new(pairing)?,
@@ -704,7 +695,7 @@ impl PlatformAdapter for WebhookAdapter {
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, WEBHOOK_PLATFORM, usize::MAX)?;
         normalize_endpoint(&self.endpoint, self.allow_private)?;
-        post_json(&self.client, &self.endpoint, &msg, "webhook delivery").await
+        post_validated_json(&self.endpoint, self.allow_private, &msg, "webhook delivery").await
     }
 }
 
@@ -758,6 +749,35 @@ fn default_http_client() -> HermesResult<reqwest::Client> {
                 error.without_url()
             ))
         })
+}
+
+/// Build a redirect-disabled client whose DNS answer is pinned to SSRF-vetted
+/// addresses, closing the rebinding window between validation and connection.
+fn pinned_http_client(domain: Option<&str>, addrs: &[SocketAddr]) -> HermesResult<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30));
+    if let Some(domain) = domain {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder.build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build pinned gateway HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+/// Resolve, validate, pin, and POST a JSON payload to an outbound URL.
+async fn post_validated_json<B: Serialize>(
+    target: &str,
+    allow_private: bool,
+    payload: &B,
+    operation: &str,
+) -> HermesResult<()> {
+    let (url, addrs) = SsrfPolicy::resolve_and_validate_url(target, allow_private)?;
+    let client = pinned_http_client(url.domain(), &addrs)?;
+    post_json(&client, url.as_str(), payload, operation).await
 }
 
 /// Normalize and SSRF-validate an outbound endpoint.

@@ -1,31 +1,38 @@
 //! Agent turn engine: prompt-stable sessions, streaming completions, guarded tool
 //! execution, `/steer` injection, context compression, and learning-loop nudges.
 
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::future::Future;
+use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use chrono::Utc;
 use hermes_core::{
     AgentEvent, ApprovalChoice, ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult,
-    Message, Role, SessionId, SessionMetadata, TokenUsage, ToolCall, truncate_head_tail,
+    Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, TokenUsage,
+    ToolCall, truncate_head_tail,
 };
 use hermes_providers::types::{
-    ChatRequest, ChatResponse, LlmProvider, StreamChunk, ToolDefinition,
+    ChatRequest, ChatResponse, LlmProvider, MockProvider, StreamChunk, ToolDefinition,
 };
-use hermes_security::{ApprovalDecision, ApprovalEngine, PathPolicy, Redactor};
+use hermes_security::{ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel};
 use hermes_skills::{
     LearningCurator, LearningNudgeConfig, SkillManager, build_user_message_injection,
     parse_slash_skill,
 };
 use hermes_storage::StateStore;
-use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
+use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, TerminalBackend};
 use hermes_tools::registry::ToolRegistry;
-use hermes_tools::trait_def::{ToolContext, ToolResult};
+use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::compressor::ContextCompressor;
-use crate::interceptor::{ApprovalHandler, ApprovalRequest, ToolInterceptor};
+use crate::delegate::SubagentSpec;
+use crate::interceptor::{
+    AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, ToolInterceptor,
+};
 use crate::prompt;
 use crate::trajectory::TrajectoryWriter;
 
@@ -63,8 +70,11 @@ pub struct TurnOutcome {
     pub compressed: bool,
 }
 
-/// Orchestrates prompt-stable agent turns over a provider, tools, and state store.
-pub struct AIAgent {
+/// Mutable state shared by every clone of an [`AIAgent`].
+///
+/// This type is public only to satisfy the public [`Deref`] implementation;
+/// all state is private and must be accessed through [`AIAgent`] methods.
+pub struct AgentInner {
     /// Static configuration and environment.
     config: AgentConfig,
     /// Language-model backend.
@@ -76,33 +86,62 @@ pub struct AIAgent {
     /// Skill registry used for slash invocations and catalog injection.
     skills: Arc<SkillManager>,
     /// Profile-scoped secret store used for redaction.
-    secrets: Arc<hermes_core::SecretScope>,
+    secrets: Arc<SecretScope>,
     /// Human approval callback used when the policy requires a decision.
     approval_handler: Arc<dyn ApprovalHandler>,
     /// Foreground command backend handed to tools.
     terminal: Arc<dyn TerminalBackend>,
     /// Background process registry handed to tools.
     bg_processes: Arc<BackgroundProcessRegistry>,
-    /// Mutable approval policy retaining session-wide approvals.
-    approval: Mutex<ApprovalEngine>,
-    /// Tool names approved for the remainder of the session.
-    session_approved_tools: Mutex<Vec<String>>,
+    /// Per-session approval engines retaining session-wide approvals.
+    session_approvals: Mutex<HashMap<SessionId, ApprovalEngine>>,
+    /// Tool names approved for the remainder of each session.
+    session_approved_tools: Mutex<HashMap<SessionId, HashSet<String>>>,
     /// Learning-loop cadence tracker.
     curator: Mutex<LearningCurator>,
     /// Ordered tool interceptors run before and after tool execution.
     interceptors: Vec<Arc<dyn ToolInterceptor>>,
     /// Live event broadcaster for CLI, TUI, and gateway subscribers.
     events: broadcast::Sender<AgentEvent>,
-    /// Pending `/steer` instructions for the active turn.
-    steer_queue: Mutex<Vec<String>>,
+    /// Pending session-scoped `/steer` instructions for the active turn.
+    steer_queue: Mutex<HashMap<SessionId, Vec<String>>>,
+    /// Backward-compatible global fallback steering queue.
+    global_steers: Mutex<Vec<String>>,
     /// Optional redacted trajectory writer.
-    trajectory: Option<TrajectoryWriter>,
+    trajectory: Mutex<Option<TrajectoryWriter>>,
+    /// Runtime-switchable provider model identifier.
+    model: RwLock<String>,
+}
+
+/// Orchestrates prompt-stable agent turns over a provider, tools, and state store.
+///
+/// Cloning an agent is cheap: all mutable runtime state lives behind an internal
+/// [`Arc`], which also allows delegation callbacks to run child turns without
+/// creating reference cycles or unbounded task recursion.
+#[derive(Clone)]
+pub struct AIAgent {
+    /// Shared runtime state.
+    inner: Arc<AgentInner>,
+}
+
+impl Deref for AIAgent {
+    type Target = AgentInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl AsRef<AIAgent> for AIAgent {
+    fn as_ref(&self) -> &Self {
+        self
+    }
 }
 
 impl AIAgent {
     /// Build a new agent from already-constructed shared dependencies.
     ///
-    /// The approval engine is compiled from `config.config.approval`, the
+    /// The approval engine is validated against `config.config.approval`, the
     /// learning curator cadence from `config.config.memory`, and a trajectory
     /// writer is created when `save_trajectories` is enabled.
     #[allow(clippy::too_many_arguments)]
@@ -112,7 +151,7 @@ impl AIAgent {
         tools: Arc<ToolRegistry>,
         store: Arc<StateStore>,
         skills: Arc<SkillManager>,
-        secrets: Arc<hermes_core::SecretScope>,
+        secrets: Arc<SecretScope>,
         approval_handler: Arc<dyn ApprovalHandler>,
         terminal: Arc<dyn TerminalBackend>,
         bg_processes: Arc<BackgroundProcessRegistry>,
@@ -125,7 +164,9 @@ impl AIAgent {
             ));
         }
 
-        let approval = ApprovalEngine::new(config.config.approval.clone())?;
+        // Validate the configured approval patterns eagerly; per-session engines
+        // are created lazily below so one session cannot widen another's policy.
+        let _validated = ApprovalEngine::new(config.config.approval.clone())?;
         let nudge_turns = if config.config.memory.enabled {
             config.config.memory.nudge_every_turns.max(1)
         } else {
@@ -139,9 +180,63 @@ impl AIAgent {
             .config
             .save_trajectories
             .then(|| TrajectoryWriter::new(config.home.trajectories_dir()));
+        let model = config.config.model.clone();
         let (events, _receiver) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
 
         Ok(Self {
+            inner: Arc::new(AgentInner {
+                config,
+                provider,
+                tools,
+                store,
+                skills,
+                secrets,
+                approval_handler,
+                terminal,
+                bg_processes,
+                session_approvals: Mutex::new(HashMap::new()),
+                session_approved_tools: Mutex::new(HashMap::new()),
+                curator: Mutex::new(curator),
+                interceptors,
+                events,
+                steer_queue: Mutex::new(HashMap::new()),
+                global_steers: Mutex::new(Vec::new()),
+                trajectory: Mutex::new(trajectory),
+                model: RwLock::new(model),
+            }),
+        })
+    }
+
+    /// Build an agent with a deterministic scripted provider and no tools.
+    ///
+    /// Each response string becomes one final assistant turn consumed in order.
+    /// This constructor is intended for gateway and transport integration tests
+    /// that need a real [`AIAgent`] without constructing every dependency.
+    pub fn new_scripted(
+        config: AgentConfig,
+        store: Arc<StateStore>,
+        responses: Vec<String>,
+    ) -> HermesResult<Self> {
+        config.home.ensure_layout()?;
+        let workspace_root = config.workspace_root.clone();
+        let home = config.home.clone();
+        let responses: Vec<ChatResponse> = responses
+            .into_iter()
+            .map(|text| ChatResponse {
+                message: Message::assistant(text, None, Vec::new()),
+                usage: TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: "mock-model".to_owned(),
+            })
+            .collect();
+        let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(responses));
+        let tools = Arc::new(ToolRegistry::new());
+        let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+        let secrets = Arc::new(SecretScope::in_memory());
+        let approval_handler: Arc<dyn ApprovalHandler> = Arc::new(AllowAllApprovalHandler);
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(NullTerminal);
+        let background = Arc::new(BackgroundProcessRegistry::new(&workspace_root));
+        Self::new(
             config,
             provider,
             tools,
@@ -150,15 +245,9 @@ impl AIAgent {
             secrets,
             approval_handler,
             terminal,
-            bg_processes,
-            approval: Mutex::new(approval),
-            session_approved_tools: Mutex::new(Vec::new()),
-            curator: Mutex::new(curator),
-            interceptors,
-            events,
-            steer_queue: Mutex::new(Vec::new()),
-            trajectory,
-        })
+            background,
+            Vec::new(),
+        )
     }
 
     /// Borrow the active typed [`HermesConfig`].
@@ -172,8 +261,49 @@ impl AIAgent {
     }
 
     /// Replace (or disable) the trajectory writer.
-    pub fn set_trajectory_writer(&mut self, writer: Option<TrajectoryWriter>) {
-        self.trajectory = writer;
+    pub fn set_trajectory_writer(&self, writer: Option<TrajectoryWriter>) {
+        match self.trajectory.lock() {
+            Ok(mut trajectory) => *trajectory = writer,
+            Err(poisoned) => *poisoned.into_inner() = writer,
+        }
+    }
+
+    /// Switch the provider model used by subsequent chat requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] when `model` is empty or contains
+    /// control characters.
+    pub fn set_model(&self, model: impl Into<String>) -> HermesResult<()> {
+        let model = model.into();
+        if model.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "model identifier must not be empty".to_owned(),
+            ));
+        }
+        if model.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "model identifier must not contain control characters".to_owned(),
+            ));
+        }
+        match self.model.write() {
+            Ok(mut current) => {
+                *current = model;
+                Ok(())
+            }
+            Err(poisoned) => {
+                *poisoned.into_inner() = model;
+                Ok(())
+            }
+        }
+    }
+
+    /// Return the provider model currently used by chat requests.
+    pub fn current_model(&self) -> String {
+        match self.model.read() {
+            Ok(model) => model.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     /// Create a new root session and persist its byte-stable system prompt at
@@ -182,17 +312,91 @@ impl AIAgent {
         self.create_session_with_parent(title, platform, None)
     }
 
-    /// Queue a `/steer` instruction to be delivered as a standalone user message
-    /// immediately after all tool results of the current iteration.
+    /// Ensure a caller-supplied session exists with the real rendered system
+    /// prompt, creating it when absent.
+    ///
+    /// This is used by transports such as ACP and WebSocket that generate session
+    /// identifiers before the first prompt arrives.
+    pub fn ensure_session(
+        &self,
+        session_id: &SessionId,
+        platform: &str,
+    ) -> HermesResult<SessionMetadata> {
+        if self.store.get_session(session_id)?.is_some() {
+            self.ensure_system_prompt(session_id)?;
+            return self
+                .store
+                .get_session(session_id)?
+                .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")));
+        }
+        let now = Utc::now();
+        let metadata = SessionMetadata {
+            id: session_id.clone(),
+            title: format!("{platform} session"),
+            platform: platform.to_owned(),
+            provider: self.provider.name().to_owned(),
+            model: self.current_model(),
+            cwd: self.config.workspace_root.display().to_string(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        self.store.create_session(&metadata)?;
+        let system = Message::system(self.render_system_prompt()?);
+        if let Err(error) = self.store.append_message(session_id, &system) {
+            let _ = self.store.delete_session(session_id);
+            return Err(error);
+        }
+        self.store
+            .get_session(session_id)?
+            .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")))
+    }
+
+    /// Queue a global fallback `/steer` instruction drained by the next turn of
+    /// any session. Prefer [`AIAgent::steer_session`] for multi-session callers.
     pub fn queue_steer(&self, instruction: impl Into<String>) {
+        self.steer(instruction);
+    }
+
+    /// Queue a global fallback `/steer` instruction.
+    ///
+    /// Existing single-session callers can keep using this method; it is drained
+    /// alongside the per-session queue selected by [`AIAgent::steer_session`].
+    pub fn steer(&self, instruction: impl Into<String>) {
+        let instruction = instruction.into();
+        if instruction.trim().is_empty() {
+            return;
+        }
+        match self.global_steers.lock() {
+            Ok(mut queue) => queue.push(instruction),
+            Err(poisoned) => poisoned.into_inner().push(instruction),
+        }
+    }
+
+    /// Queue a `/steer` instruction scoped to exactly one session.
+    pub fn steer_session(&self, session_id: &SessionId, instruction: impl Into<String>) {
         let instruction = instruction.into();
         if instruction.trim().is_empty() {
             return;
         }
         match self.steer_queue.lock() {
-            Ok(mut queue) => queue.push(instruction),
-            Err(poisoned) => poisoned.into_inner().push(instruction),
+            Ok(mut queues) => queues
+                .entry(session_id.clone())
+                .or_default()
+                .push(instruction),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .entry(session_id.clone())
+                .or_default()
+                .push(instruction),
         }
+    }
+
+    /// Backward-compatible alias for [`AIAgent::steer_session`].
+    pub fn steer_for(&self, session_id: &SessionId, instruction: impl Into<String>) {
+        self.steer_session(session_id, instruction);
     }
 
     /// Subscribe to live [`AgentEvent`] updates for this agent.
@@ -213,7 +417,7 @@ impl AIAgent {
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<TurnOutcome> {
         let limit = self.config.config.max_iterations;
-        self.run_turn_with_limit(session_id, user_input, cancel, limit)
+        self.run_turn_with_limit(session_id, user_input, cancel, limit, 0)
             .await
     }
 
@@ -237,35 +441,70 @@ impl AIAgent {
         let _ = self.events.send(event);
     }
 
-    /// Load session messages, ensuring index 0 holds the byte-stable system prompt.
-    fn load_or_init_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
-        let mut messages = self.store.load_messages(session_id)?;
-        if messages.is_empty() {
-            let system = Message::system(self.render_system_prompt()?);
-            self.store.append_message(session_id, &system)?;
-            messages.push(system);
-        } else if messages[0].role != Role::System {
-            let system = Message::system(self.render_system_prompt()?);
-            let mut repaired = Vec::with_capacity(messages.len() + 1);
-            repaired.push(system);
-            repaired.extend(messages.iter().cloned());
-            self.store.replace_messages_compressed(
-                session_id,
-                &repaired,
-                "inserted missing index-0 system prompt",
-            )?;
-            messages = repaired;
-        }
-        Ok(messages)
-    }
-
-    /// Run a turn with an explicit model-call limit, used by delegation.
+    /// Run a turn with an explicit model-call limit and delegation depth.
     pub(crate) async fn run_turn_with_limit(
         &self,
         session_id: &SessionId,
         user_input: &str,
         cancel: watch::Receiver<bool>,
         max_iterations: usize,
+        delegation_depth: usize,
+    ) -> HermesResult<TurnOutcome> {
+        self.run_turn_with_delegation_limit(
+            session_id,
+            user_input,
+            cancel,
+            max_iterations,
+            delegation_depth,
+            DEFAULT_MAX_DELEGATION_DEPTH,
+        )
+        .await
+    }
+
+    /// Run a turn with an explicit model-call limit and delegation budget.
+    pub(crate) fn run_turn_with_delegation_limit<'a>(
+        &'a self,
+        session_id: &'a SessionId,
+        user_input: &'a str,
+        cancel: watch::Receiver<bool>,
+        max_iterations: usize,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HermesResult<TurnOutcome>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let result = self
+                .run_turn_inner(
+                    session_id,
+                    user_input,
+                    cancel,
+                    max_iterations,
+                    delegation_depth,
+                    max_delegation_depth,
+                )
+                .await;
+            if let Err(error) = &result {
+                let message =
+                    Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+                self.emit_event(AgentEvent::TurnFailed {
+                    session_id: session_id.clone(),
+                    error: message,
+                });
+            }
+            result
+        })
+    }
+
+    /// Execute the body of one turn, emitting failure events from the wrapper.
+    #[allow(clippy::too_many_lines)]
+    async fn run_turn_inner(
+        &self,
+        session_id: &SessionId,
+        user_input: &str,
+        mut cancel: watch::Receiver<bool>,
+        max_iterations: usize,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
         let max_iterations = max_iterations.max(1);
@@ -302,9 +541,11 @@ impl AIAgent {
             iterations = iterations.saturating_add(1);
             self.maybe_compress(session_id, &mut messages, &mut compressed)?;
 
-            let response = self
-                .complete(messages.clone(), self.tool_definitions())
-                .await?;
+            let response = Self::await_with_cancel(
+                &mut cancel,
+                self.complete(messages.clone(), self.tool_definitions()),
+            )
+            .await??;
             usage.add_assign(response.usage);
             let assistant = Self::assistant_message(&response.message);
             let calls = assistant.tool_calls.clone();
@@ -312,7 +553,7 @@ impl AIAgent {
             messages.push(assistant.clone());
 
             if calls.is_empty() {
-                let steer = self.drain_steers();
+                let steer = self.drain_steers(session_id);
                 if !steer.is_empty() {
                     self.append_user_message(session_id, &mut messages, steer.join("\n\n"))?;
                     continue;
@@ -323,9 +564,34 @@ impl AIAgent {
             }
 
             total_tool_calls = total_tool_calls.saturating_add(calls.len());
-            for call in &calls {
-                Self::ensure_not_cancelled(&cancel)?;
-                let (tool_message, ok) = self.execute_tool_call(session_id, call).await;
+            for (index, call) in calls.iter().enumerate() {
+                if let Err(error) = Self::ensure_not_cancelled(&cancel) {
+                    self.persist_cancelled_tool_calls(session_id, &mut messages, &calls[index..])?;
+                    return Err(error);
+                }
+                let call_cancel = cancel.clone();
+                let executed = Self::await_with_cancel(
+                    &mut cancel,
+                    self.execute_tool_call(
+                        session_id,
+                        call,
+                        delegation_depth,
+                        max_delegation_depth,
+                        call_cancel,
+                    ),
+                )
+                .await;
+                let (tool_message, ok) = match executed {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        self.persist_cancelled_tool_calls(
+                            session_id,
+                            &mut messages,
+                            &calls[index..],
+                        )?;
+                        return Err(error);
+                    }
+                };
                 if !ok {
                     had_error_recovery = true;
                 }
@@ -333,7 +599,7 @@ impl AIAgent {
                 messages.push(tool_message);
             }
 
-            let mut injections = self.drain_steers();
+            let mut injections = self.drain_steers(session_id);
             if let Some(nudge) = self.maybe_learning_nudge(
                 total_tool_calls,
                 had_error_recovery,
@@ -349,7 +615,9 @@ impl AIAgent {
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
             self.maybe_compress(session_id, &mut messages, &mut compressed)?;
-            let response = self.complete(messages.clone(), Vec::new()).await?;
+            let response =
+                Self::await_with_cancel(&mut cancel, self.complete(messages.clone(), Vec::new()))
+                    .await??;
             iterations = iterations.saturating_add(1);
             usage.add_assign(response.usage);
 
@@ -381,7 +649,10 @@ impl AIAgent {
         self.store
             .update_session_usage(session_id, cumulative, message_count)?;
 
-        if let Some(writer) = &self.trajectory {
+        if let Some(writer) = match self.trajectory.lock() {
+            Ok(trajectory) => trajectory.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        } {
             writer.write_turn(
                 session_id,
                 turn_number,
@@ -422,7 +693,7 @@ impl AIAgent {
             title: title.to_owned(),
             platform: platform.to_owned(),
             provider: self.provider.name().to_owned(),
-            model: self.config.config.model.clone(),
+            model: self.current_model(),
             cwd: self.config.workspace_root.display().to_string(),
             parent_session_id,
             usage: TokenUsage::default(),
@@ -438,6 +709,48 @@ impl AIAgent {
         self.store
             .get_session(&metadata.id)?
             .ok_or_else(|| HermesError::NotFound(format!("session {}", metadata.id)))
+    }
+
+    /// Ensure an existing session has exactly one byte-stable index-0 system prompt.
+    fn ensure_system_prompt(&self, session_id: &SessionId) -> HermesResult<()> {
+        let mut messages = self.store.load_messages(session_id)?;
+        if messages.is_empty() {
+            let system = Message::system(self.render_system_prompt()?);
+            self.store.append_message(session_id, &system)?;
+        } else if messages[0].role != Role::System {
+            let system = Message::system(self.render_system_prompt()?);
+            let mut repaired = Vec::with_capacity(messages.len().saturating_add(1));
+            repaired.push(system);
+            repaired.append(&mut messages);
+            self.store.replace_messages_compressed(
+                session_id,
+                &repaired,
+                "inserted missing index-0 system prompt during session ensure",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Load session messages, ensuring index 0 holds the byte-stable system prompt.
+    fn load_or_init_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
+        let mut messages = self.store.load_messages(session_id)?;
+        if messages.is_empty() {
+            let system = Message::system(self.render_system_prompt()?);
+            self.store.append_message(session_id, &system)?;
+            messages.push(system);
+        } else if messages[0].role != Role::System {
+            let system = Message::system(self.render_system_prompt()?);
+            let mut repaired = Vec::with_capacity(messages.len() + 1);
+            repaired.push(system);
+            repaired.extend(messages.iter().cloned());
+            self.store.replace_messages_compressed(
+                session_id,
+                &repaired,
+                "inserted missing index-0 system prompt",
+            )?;
+            messages = repaired;
+        }
+        Ok(messages)
     }
 
     /// Render the canonical system prompt for a new session.
@@ -500,37 +813,105 @@ impl AIAgent {
         Ok(())
     }
 
-    /// Drain queued `/steer` instructions in FIFO order.
-    fn drain_steers(&self) -> Vec<String> {
-        match self.steer_queue.lock() {
+    /// Drain pending global and session-scoped `/steer` instructions for a
+    /// session in FIFO order.
+    pub fn drain_steers_for(&self, session_id: &SessionId) -> Vec<String> {
+        self.drain_steers(session_id)
+    }
+
+    /// Drain queued `/steer` instructions for one session in FIFO order.
+    fn drain_steers(&self, session_id: &SessionId) -> Vec<String> {
+        let mut drained = match self.global_steers.lock() {
             Ok(mut queue) => std::mem::take(&mut *queue),
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        }
-    }
-
-    /// Return whether a non-terminal tool was approved for this session.
-    fn tool_is_session_approved(&self, tool_name: &str) -> bool {
-        match self.session_approved_tools.lock() {
-            Ok(names) => names.iter().any(|name| name == tool_name),
-            Err(poisoned) => poisoned.into_inner().iter().any(|name| name == tool_name),
-        }
-    }
-
-    /// Remember a non-terminal tool approval for the remainder of the session.
-    fn approve_tool_for_session(&self, tool_name: &str) {
-        match self.session_approved_tools.lock() {
-            Ok(mut names) => {
-                if !names.iter().any(|name| name == tool_name) {
-                    names.push(tool_name.to_owned());
+        };
+        match self.steer_queue.lock() {
+            Ok(mut queues) => {
+                if let Some(mut session_queue) = queues.remove(session_id) {
+                    drained.append(&mut session_queue);
                 }
             }
             Err(poisoned) => {
-                let mut names = poisoned.into_inner();
-                if !names.iter().any(|name| name == tool_name) {
-                    names.push(tool_name.to_owned());
+                if let Some(mut session_queue) = poisoned.into_inner().remove(session_id) {
+                    drained.append(&mut session_queue);
                 }
             }
         }
+        drained
+    }
+
+    /// Return whether a non-terminal tool was approved for this session.
+    fn tool_is_session_approved(&self, session_id: &SessionId, tool_name: &str) -> bool {
+        match self.session_approved_tools.lock() {
+            Ok(sessions) => sessions
+                .get(session_id)
+                .is_some_and(|names| names.contains(tool_name)),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .get(session_id)
+                .is_some_and(|names| names.contains(tool_name)),
+        }
+    }
+
+    /// Remember a non-terminal tool approval for the remainder of one session.
+    fn approve_tool_for_session(&self, session_id: &SessionId, tool_name: &str) {
+        match self.session_approved_tools.lock() {
+            Ok(mut sessions) => {
+                sessions
+                    .entry(session_id.clone())
+                    .or_default()
+                    .insert(tool_name.to_owned());
+            }
+            Err(poisoned) => {
+                poisoned
+                    .into_inner()
+                    .entry(session_id.clone())
+                    .or_default()
+                    .insert(tool_name.to_owned());
+            }
+        }
+    }
+
+    /// Evaluate a tool against the approval engine scoped to one session.
+    fn evaluate_tool_for_session(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+    ) -> HermesResult<ApprovalDecision> {
+        let mut engines = match self.session_approvals.lock() {
+            Ok(engines) => engines,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match engines.entry(session_id.clone()) {
+            Entry::Vacant(entry) => {
+                let engine = ApprovalEngine::new(self.config.config.approval.clone())?;
+                Ok(entry
+                    .insert(engine)
+                    .evaluate_tool(&call.name, &call.arguments))
+            }
+            Entry::Occupied(entry) => {
+                Ok(entry.into_mut().evaluate_tool(&call.name, &call.arguments))
+            }
+        }
+    }
+
+    /// Record a session approval pattern without widening any other session.
+    fn approve_pattern_for_session(
+        &self,
+        session_id: &SessionId,
+        pattern: String,
+    ) -> HermesResult<()> {
+        let mut engines = match self.session_approvals.lock() {
+            Ok(engines) => engines,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let engine = match engines.entry(session_id.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(ApprovalEngine::new(self.config.config.approval.clone())?)
+            }
+            Entry::Occupied(entry) => entry.into_mut(),
+        };
+        engine.approve_pattern_for_session(pattern)
     }
 
     /// Ask the curator whether this turn warrants a learning nudge.
@@ -543,7 +924,6 @@ impl AIAgent {
         if *evaluated {
             return None;
         }
-        *evaluated = true;
         let mut curator = match self.curator.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -551,6 +931,7 @@ impl AIAgent {
         if curator.should_nudge(tool_calls, had_error_recovery) {
             let hint = curator.render_nudge_hint().to_owned();
             curator.record_nudge();
+            *evaluated = true;
             Some(hint)
         } else {
             None
@@ -603,7 +984,7 @@ impl AIAgent {
         tools: Vec<ToolDefinition>,
     ) -> HermesResult<ChatResponse> {
         let request = ChatRequest {
-            model: self.config.config.model.clone(),
+            model: self.current_model(),
             messages,
             tools,
             max_tokens: None,
@@ -645,12 +1026,20 @@ impl AIAgent {
     }
 
     /// Evaluate approval, invoke interceptors, and execute one tool call.
-    async fn execute_tool_call(&self, session_id: &SessionId, call: &ToolCall) -> (Message, bool) {
+    async fn execute_tool_call(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: watch::Receiver<bool>,
+    ) -> (Message, bool) {
         let started = Instant::now();
+        let summary = self.redacted_preview(&call.arguments.to_string(), 240);
         self.emit_event(AgentEvent::ToolStarted {
             call_id: call.id.clone(),
             name: call.name.clone(),
-            summary: self.redacted_preview(&call.arguments.to_string(), 240),
+            summary: summary.clone(),
         });
 
         let mut outcome: HermesResult<ToolResult> = Ok(ToolResult::ok(String::new()));
@@ -663,7 +1052,15 @@ impl AIAgent {
             }
         }
         if !blocked_by_interceptor {
-            outcome = self.execute_with_approval(session_id, call).await;
+            outcome = self
+                .execute_with_approval(
+                    session_id,
+                    call,
+                    delegation_depth,
+                    max_delegation_depth,
+                    &cancel,
+                )
+                .await;
         }
 
         let result = match outcome {
@@ -693,20 +1090,35 @@ impl AIAgent {
         &self,
         session_id: &SessionId,
         call: &ToolCall,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolResult> {
-        if call.name != "terminal" && self.tool_is_session_approved(&call.name) {
-            return self.run_registered_tool(session_id, call).await;
+        if call.name != "terminal" && self.tool_is_session_approved(session_id, &call.name) {
+            return self
+                .run_registered_tool(
+                    session_id,
+                    call,
+                    delegation_depth,
+                    max_delegation_depth,
+                    cancel,
+                )
+                .await;
         }
 
-        let decision = match self.approval.lock() {
-            Ok(engine) => engine.evaluate_tool(&call.name, &call.arguments),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .evaluate_tool(&call.name, &call.arguments),
-        };
+        let decision = self.evaluate_tool_for_session(session_id, call)?;
 
         match decision {
-            ApprovalDecision::Allow => self.run_registered_tool(session_id, call).await,
+            ApprovalDecision::Allow => {
+                self.run_registered_tool(
+                    session_id,
+                    call,
+                    delegation_depth,
+                    max_delegation_depth,
+                    cancel,
+                )
+                .await
+            }
             ApprovalDecision::Deny { reason, risk } => Ok(ToolResult::err(format!(
                 "Tool '{}' denied at {risk:?} risk: {reason}",
                 call.name
@@ -719,23 +1131,48 @@ impl AIAgent {
                     reason.clone(),
                     risk,
                 );
+                let summary = self.redacted_preview(&call.arguments.to_string(), 240);
+                self.emit_event(AgentEvent::ApprovalRequested {
+                    call_id: call.id.clone(),
+                    tool: call.name.clone(),
+                    command_preview: summary,
+                    risk: match request.risk {
+                        RiskLevel::Low => "low",
+                        RiskLevel::Medium => "medium",
+                        RiskLevel::High => "high",
+                        RiskLevel::Critical => "critical",
+                    }
+                    .to_owned(),
+                    reason: request.reason.clone(),
+                });
                 match self.approval_handler.request_approval(request).await {
                     Ok(ApprovalChoice::ApproveOnce) => {
-                        self.run_registered_tool(session_id, call).await
+                        self.run_registered_tool(
+                            session_id,
+                            call,
+                            delegation_depth,
+                            max_delegation_depth,
+                            cancel,
+                        )
+                        .await
                     }
                     Ok(ApprovalChoice::ApproveSession) => {
                         let pattern = approval_pattern_for_call(call);
-                        let update = match self.approval.lock() {
-                            Ok(mut engine) => engine.approve_pattern_for_session(pattern),
-                            Err(poisoned) => {
-                                poisoned.into_inner().approve_pattern_for_session(pattern)
-                            }
-                        };
-                        if let Err(error) = update {
-                            tracing::warn!(%error, "failed to persist session approval pattern");
+                        if let Err(error) = self.approve_pattern_for_session(session_id, pattern) {
+                            tracing::warn!(
+                                %error,
+                                "failed to persist per-session approval pattern"
+                            );
                         }
-                        self.approve_tool_for_session(&call.name);
-                        self.run_registered_tool(session_id, call).await
+                        self.approve_tool_for_session(session_id, &call.name);
+                        self.run_registered_tool(
+                            session_id,
+                            call,
+                            delegation_depth,
+                            max_delegation_depth,
+                            cancel,
+                        )
+                        .await
                     }
                     Ok(ApprovalChoice::Deny) => Ok(ToolResult::err(format!(
                         "Tool '{}' denied by operator at {risk:?} risk: {reason}",
@@ -757,11 +1194,45 @@ impl AIAgent {
         &self,
         session_id: &SessionId,
         call: &ToolCall,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolResult> {
         let mut approval_config = self.config.config.approval.clone();
         approval_config.mode = ApprovalMode::Yolo;
         let approval = ApprovalEngine::new(approval_config)?;
         let path_policy = PathPolicy::new(&self.config.workspace_root)?;
+        let subagent_runner = if delegation_depth < max_delegation_depth {
+            let agent = Arc::new(self.clone());
+            let parent_session_id = session_id.clone();
+            let cancel = cancel.clone();
+            let child_max_iterations = self.config.config.max_iterations;
+            let callback: SubagentCallback = Arc::new(move |task, label| {
+                let agent = Arc::clone(&agent);
+                let parent_session_id = parent_session_id.clone();
+                let cancel = cancel.clone();
+                Box::pin(async move {
+                    let spec = SubagentSpec {
+                        role: label,
+                        prompt: task,
+                        max_iterations: child_max_iterations,
+                    };
+                    let outcome = crate::delegate::run_subagent(
+                        agent,
+                        parent_session_id,
+                        spec,
+                        delegation_depth,
+                        max_delegation_depth,
+                        cancel,
+                    )
+                    .await?;
+                    Ok(outcome.summary)
+                })
+            });
+            Some(callback)
+        } else {
+            None
+        };
         let context = ToolContext {
             workspace_root: self.config.workspace_root.clone(),
             path_policy,
@@ -772,13 +1243,32 @@ impl AIAgent {
             bg_processes: Arc::clone(&self.bg_processes),
             session_id: session_id.clone(),
             secrets: Arc::clone(&self.secrets),
-            delegation_depth: 0,
-            max_delegation_depth: DEFAULT_MAX_DELEGATION_DEPTH,
-            subagent_runner: None,
+            delegation_depth,
+            max_delegation_depth,
+            subagent_runner,
         };
         self.tools
             .execute(&call.name, call.arguments.clone(), &context)
             .await
+    }
+
+    /// Persist synthetic tool results for calls cancelled before completion.
+    fn persist_cancelled_tool_calls(
+        &self,
+        session_id: &SessionId,
+        messages: &mut Vec<Message>,
+        calls: &[ToolCall],
+    ) -> HermesResult<()> {
+        for call in calls {
+            let message = Message::tool_result(
+                call.id.clone(),
+                call.name.clone(),
+                "Turn cancelled before tool execution completed.",
+            );
+            self.store.append_message(session_id, &message)?;
+            messages.push(message);
+        }
+        Ok(())
     }
 
     /// Redact and bound arbitrary text for event previews.
@@ -790,12 +1280,66 @@ impl AIAgent {
     /// Return an error when the user has requested cancellation.
     fn ensure_not_cancelled(cancel: &watch::Receiver<bool>) -> HermesResult<()> {
         if *cancel.borrow() {
-            Err(HermesError::Cancelled(
-                "agent turn cancelled by user".to_owned(),
-            ))
+            Err(Self::cancelled_error())
         } else {
             Ok(())
         }
+    }
+
+    /// Build the stable cancellation error used by all turn phases.
+    fn cancelled_error() -> HermesError {
+        HermesError::Cancelled("agent turn cancelled by user".to_owned())
+    }
+
+    /// Await `future` while honoring a cancellation watch channel.
+    ///
+    /// A dropped sender that never signalled cancellation is treated as
+    /// "cancellation unavailable" rather than as a cancellation request.
+    async fn await_with_cancel<T>(
+        cancel: &mut watch::Receiver<bool>,
+        future: impl Future<Output = T>,
+    ) -> HermesResult<T> {
+        if *cancel.borrow() {
+            return Err(Self::cancelled_error());
+        }
+        tokio::pin!(future);
+        loop {
+            if *cancel.borrow() {
+                return Err(Self::cancelled_error());
+            }
+            tokio::select! {
+                changed = cancel.changed() => {
+                    if *cancel.borrow() {
+                        return Err(Self::cancelled_error());
+                    }
+                    if changed.is_err() {
+                        return Ok(future.await);
+                    }
+                }
+                result = &mut future => return Ok(result),
+            }
+        }
+    }
+}
+
+/// Minimal terminal backend used by deterministic scripted agents.
+struct NullTerminal;
+
+#[async_trait::async_trait]
+impl TerminalBackend for NullTerminal {
+    fn kind(&self) -> TerminalBackendKind {
+        TerminalBackendKind::Local
+    }
+
+    async fn execute(&self, _request: &ExecRequest) -> HermesResult<ExecOutput> {
+        Ok(ExecOutput {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            timed_out: false,
+            duration_ms: 0,
+        })
     }
 }
 

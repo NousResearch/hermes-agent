@@ -1,6 +1,8 @@
 //! `hermes-core`: profile-scoped paths, typed config, secret scopes, i18n, context loading,
 //! and canonical wire types for the Hermes Agent Rust workspace.
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 pub mod context;
 pub mod error;
@@ -303,6 +305,70 @@ mod tests {
         let mut scope = SecretScope::load(&dir.path().join(".env"), false).unwrap();
         assert!(scope.set("VALID_KEY", "bad\0nul").is_err());
         assert!(scope.set("has-hyphen", "val").is_err());
+    }
+
+    #[test]
+    fn secret_scope_unescape_runs_left_to_right() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(
+            &path,
+            "DOUBLE=\"a\\\\nb\"\nTAB=\"x\\ty\"\nCR=\"r\\rc\"\nQUOTE=\"q\\\"z\"\n",
+        )
+        .unwrap();
+        let scope = SecretScope::load(&path, false).unwrap();
+        // A literal `\\n` unescapes to backslash + `n`, not backslash + newline.
+        assert_eq!(scope.get("DOUBLE").unwrap().as_str(), "a\\nb");
+        assert_eq!(scope.get("TAB").unwrap().as_str(), "x\ty");
+        assert_eq!(scope.get("CR").unwrap().as_str(), "r\rc");
+        assert_eq!(scope.get("QUOTE").unwrap().as_str(), "q\"z");
+    }
+
+    #[test]
+    fn secret_scope_debug_never_prints_values() {
+        let dir = tempdir().unwrap();
+        let mut scope = SecretScope::load(&dir.path().join(".env"), false).unwrap();
+        scope
+            .set("OPENAI_API_KEY", "sk-super-secret-value-000")
+            .unwrap();
+        let rendered = format!("{scope:?}");
+        assert!(!rendered.contains("sk-super-secret-value-000"));
+        assert!(rendered.contains("OPENAI_API_KEY"));
+        assert!(rendered.contains("fallback_process_env"));
+    }
+
+    #[test]
+    fn toolsets_defaults_match_registry_and_support_overrides() {
+        let cfg = HermesConfig::default();
+        for name in [
+            "filesystem",
+            "terminal",
+            "web",
+            "planning",
+            "memory",
+            "skills",
+            "cron",
+            "core",
+            "delegation",
+            "mcp",
+        ] {
+            assert!(cfg.toolsets.is_enabled(name), "{name} should default on");
+        }
+        for stale in [
+            "file",
+            "search",
+            "session_search",
+            "todo",
+            "cronjob",
+            "clarify",
+        ] {
+            assert!(!cfg.toolsets.is_enabled(stale), "{stale} is not a toolset");
+        }
+
+        let mut toggled = cfg;
+        toggled.toolsets.disabled.push("terminal".to_owned());
+        assert!(!toggled.toolsets.is_enabled("terminal"));
+        assert!(toggled.toolsets.is_enabled("web"));
     }
 
     #[test]

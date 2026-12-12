@@ -285,22 +285,33 @@ pub struct ToolsetsConfig {
 impl Default for ToolsetsConfig {
     fn default() -> Self {
         Self {
+            // Must mirror the toolset names registered by `hermes-tools`.
             enabled: vec![
-                "file".to_owned(),
+                "filesystem".to_owned(),
                 "terminal".to_owned(),
-                "search".to_owned(),
                 "web".to_owned(),
+                "planning".to_owned(),
                 "memory".to_owned(),
-                "session_search".to_owned(),
                 "skills".to_owned(),
-                "todo".to_owned(),
-                "cronjob".to_owned(),
+                "cron".to_owned(),
+                "core".to_owned(),
                 "delegation".to_owned(),
-                "clarify".to_owned(),
                 "mcp".to_owned(),
             ],
             disabled: Vec::new(),
         }
+    }
+}
+
+impl ToolsetsConfig {
+    /// Whether the toolset named `name` is enabled.
+    ///
+    /// The `disabled` list always wins: a toolset is enabled only when it appears in
+    /// `enabled` and does not appear in `disabled`, so any registered toolset name
+    /// can be toggled without touching the defaults.
+    pub fn is_enabled(&self, name: &str) -> bool {
+        self.enabled.iter().any(|entry| entry == name)
+            && !self.disabled.iter().any(|entry| entry == name)
     }
 }
 
@@ -394,6 +405,11 @@ impl HermesConfig {
     }
 
     /// Persist configuration atomically to `path` (`0600` permissions on Unix).
+    ///
+    /// The temporary file is created directly with owner-only `0600` permissions
+    /// (via [`std::fs::OpenOptions::create_new`] plus `mode(0o600)` on Unix) before
+    /// any bytes are written, eliminating the `0644 -> 0600` umask race of
+    /// create-then-chmod, and then renamed over `path`.
     pub fn save_atomic(&self, path: &Path) -> HermesResult<()> {
         self.validate()?;
         if let Some(parent) = path.parent()
@@ -403,12 +419,7 @@ impl HermesConfig {
         }
         let yaml = serde_yaml_ng::to_string(self)?;
         let tmp = path.with_extension(format!("yaml.tmp.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, yaml)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
+        crate::paths::write_private_new(&tmp, yaml.as_bytes())?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

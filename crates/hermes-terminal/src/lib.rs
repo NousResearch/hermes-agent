@@ -120,14 +120,15 @@ mod tests {
     }
 
     #[test]
-    fn build_clean_env_honors_explicit_values_and_strips_nuls() {
+    fn build_clean_env_honors_safe_explicit_values_and_strips_nuls() {
         let mut extra = BTreeMap::new();
         extra.insert("PATH".to_owned(), "/custom/bin".to_owned());
         extra.insert(
             "HERMES_EXPLICIT_TOKEN\0".to_owned(),
             "secret\0value".to_owned(),
         );
-        extra.insert("LD_PRELOAD".to_owned(), "/tmp/plugin.so".to_owned());
+        extra.insert("RUST_LOG".to_owned(), "debug".to_owned());
+        extra.insert("NO_COLOR".to_owned(), "1".to_owned());
         let env = build_clean_env(&extra);
         assert!(
             env.iter()
@@ -139,7 +140,47 @@ mod tests {
         );
         assert!(
             env.iter()
-                .any(|(key, value)| key == "LD_PRELOAD" && value == "/tmp/plugin.so")
+                .any(|(key, value)| key == "RUST_LOG" && value == "debug")
+        );
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == "NO_COLOR" && value == "1")
+        );
+    }
+
+    #[test]
+    fn build_clean_env_strips_loader_hooks_from_explicit_overrides() {
+        let mut extra = BTreeMap::new();
+        extra.insert("LD_PRELOAD".to_owned(), "/tmp/plugin.so".to_owned());
+        extra.insert("ld_library_path".to_owned(), "/tmp/loader-path".to_owned());
+        extra.insert(
+            "DYLD_INSERT_LIBRARIES".to_owned(),
+            "/tmp/injected.dylib".to_owned(),
+        );
+        extra.insert(
+            "dyld_framework_path".to_owned(),
+            "/tmp/frameworks".to_owned(),
+        );
+        extra.insert("BASH_ENV".to_owned(), "/tmp/bash-env".to_owned());
+        extra.insert(
+            "NODE_OPTIONS".to_owned(),
+            "--require /tmp/hook.js".to_owned(),
+        );
+        extra.insert("SAFE_APP_SETTING".to_owned(), "enabled".to_owned());
+
+        let env = build_clean_env(&extra);
+        for (key, _) in &env {
+            for blocked in ["LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "NODE_OPTIONS"] {
+                assert!(!key.eq_ignore_ascii_case(blocked), "leaked {key}");
+            }
+            let has_dyld_prefix = key
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("DYLD_"));
+            assert!(!has_dyld_prefix, "leaked {key}");
+        }
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == "SAFE_APP_SETTING" && value == "enabled")
         );
     }
 

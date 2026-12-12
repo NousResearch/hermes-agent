@@ -27,14 +27,27 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
-    use hermes_core::ThemeName;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use hermes_core::{AgentEvent, SessionId, ThemeName, TokenUsage};
+    use hermes_security::RiskLevel;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::style::Color;
 
-    use crate::state::AppState;
-    use crate::widgets::{UiView, navigation_target};
+    use crate::state::{AppState, ModalKind, TranscriptEntry, UiAction};
+    use crate::widgets::{ModalView, UiView, navigation_target};
+
+    fn app_state() -> AppState {
+        AppState::new(
+            "default",
+            "openai",
+            "gpt-4o",
+            ThemeName::Dark,
+            false,
+            SessionId("session-1".to_owned()),
+        )
+    }
 
     fn view_raw(theme: &str, trailing_fields: &str) -> UiView {
         let raw = format!(
@@ -458,5 +471,201 @@ mod tests {
             ", usage: TokenUsage { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }",
         );
         assert_eq!(view.cache_percent(), 0);
+    }
+
+    #[test]
+    fn approval_requested_event_opens_and_renders_the_approval_modal() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-1".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "rm -rf target".to_owned(),
+            risk: "high".to_owned(),
+            reason: "destructive command".to_owned(),
+        });
+        assert!(matches!(
+            &state.modal,
+            ModalKind::Approval {
+                call_id,
+                tool,
+                command,
+                risk,
+                reason,
+                selected,
+            } if call_id == "call-1"
+                && tool == "terminal"
+                && command == "rm -rf target"
+                && *risk == RiskLevel::High
+                && reason == "destructive command"
+                && *selected == 0
+        ));
+        let view = UiView::from_state(&state);
+        assert!(matches!(view.modal, Some(ModalView::Approval)));
+        assert_contains(&view, 90, 28, "Approval required");
+        assert_contains(&view, 90, 28, "rm -rf target");
+        assert_contains(&view, 90, 28, "[1] Approve once");
+        assert_contains(&view, 90, 28, "[2] Approve session");
+        assert_contains(&view, 90, 28, "[3] Deny");
+    }
+
+    #[test]
+    fn approval_requested_event_parses_every_risk_tier() {
+        let mut state = app_state();
+        for (label, expected) in [
+            ("low", RiskLevel::Low),
+            ("medium", RiskLevel::Medium),
+            ("high", RiskLevel::High),
+            ("critical", RiskLevel::Critical),
+            // Unknown tiers fail closed to the gated middle tier.
+            ("unexpected", RiskLevel::Medium),
+        ] {
+            state.apply_agent_event(AgentEvent::ApprovalRequested {
+                call_id: "call-1".to_owned(),
+                tool: "terminal".to_owned(),
+                command_preview: "echo hi".to_owned(),
+                risk: label.to_owned(),
+                reason: "gated".to_owned(),
+            });
+            assert_eq!(
+                state.modal,
+                ModalKind::Approval {
+                    call_id: "call-1".to_owned(),
+                    tool: "terminal".to_owned(),
+                    command: "echo hi".to_owned(),
+                    risk: expected,
+                    reason: "gated".to_owned(),
+                    selected: 0,
+                },
+                "risk label {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_switched_event_resets_state_and_applies_later_turn_events() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::TextDelta {
+            delta: "stale stream".to_owned(),
+        });
+        state.apply_agent_event(AgentEvent::ReasoningDelta {
+            delta: "stale reasoning".to_owned(),
+        });
+        state.transcript.push(TranscriptEntry::User {
+            content: "old message".to_owned(),
+            timestamp: chrono::Utc::now(),
+        });
+        state.is_busy = true;
+        state.scroll_offset = 12;
+        state.auto_follow = false;
+        let next = SessionId("session-2".to_owned());
+
+        state.apply_agent_event(AgentEvent::SessionSwitched {
+            session_id: next.clone(),
+            title: "Fresh session".to_owned(),
+            usage: TokenUsage {
+                input_tokens: 7,
+                ..TokenUsage::default()
+            },
+        });
+
+        assert_eq!(state.session_id, next);
+        assert_eq!(state.session_title, "Fresh session");
+        assert_eq!(state.usage.input_tokens, 7);
+        assert!(!state.is_busy);
+        assert!(state.transcript.is_empty());
+        assert!(state.streaming_text.is_empty());
+        assert!(state.streaming_reasoning.is_empty());
+        assert_eq!(state.scroll_offset, 0);
+        assert!(state.auto_follow);
+
+        // Subsequent turn events for the new session apply instead of being
+        // dropped as stale.
+        state.apply_agent_event(AgentEvent::TurnCompleted {
+            session_id: next,
+            final_response: "applied".to_owned(),
+            usage: TokenUsage::default(),
+        });
+        assert!(!state.is_busy);
+        assert!(state.transcript.iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::Assistant { content, .. } if content == "applied"
+        )));
+    }
+
+    #[test]
+    fn turn_failed_event_clears_busy_and_shows_error_status() {
+        let mut state = app_state();
+        state.is_busy = true;
+        state.apply_agent_event(AgentEvent::TextDelta {
+            delta: "half a reply".to_owned(),
+        });
+
+        state.apply_agent_event(AgentEvent::TurnFailed {
+            session_id: SessionId("session-1".to_owned()),
+            error: "provider timeout".to_owned(),
+        });
+
+        assert!(!state.is_busy);
+        assert!(state.streaming_text.is_empty());
+        let (level, message) = state.status_banner.clone().unwrap();
+        assert_eq!(level, "error");
+        assert!(message.contains("provider timeout"));
+        assert!(state.transcript.iter().any(|entry| matches!(
+            entry,
+            TranscriptEntry::SystemNotice { level, message }
+                if level == "error" && message.contains("provider timeout")
+        )));
+
+        // Failures for a different session never clear the local busy flag.
+        state.is_busy = true;
+        state.apply_agent_event(AgentEvent::TurnFailed {
+            session_id: SessionId("elsewhere".to_owned()),
+            error: "stale session failure".to_owned(),
+        });
+        assert!(state.is_busy);
+    }
+
+    #[test]
+    fn ctrl_n_and_ctrl_s_map_to_new_session_and_session_picker() {
+        let mut state = app_state();
+        let action = state
+            .handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL))
+            .unwrap();
+        assert_eq!(action, UiAction::NewSession);
+
+        state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            state.modal,
+            ModalKind::SessionPicker { ref query, selected } if query.is_empty() && selected == 0
+        ));
+    }
+
+    #[test]
+    fn slash_model_command_updates_state_and_returns_change_model_action() {
+        let mut state = app_state();
+        for ch in "/model gpt-4.1-mini".chars() {
+            state.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        let action = state
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(action, UiAction::ChangeModel("gpt-4.1-mini".to_owned()));
+        assert_eq!(state.model, "gpt-4.1-mini");
+
+        // The bare form only reports the active model and issues no action.
+        for ch in "/model".chars() {
+            state.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(
+            state
+                .status_banner
+                .as_ref()
+                .map(|(level, _)| level.as_str()),
+            Some("info")
+        );
     }
 }

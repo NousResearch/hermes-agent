@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -81,18 +82,96 @@ pub(crate) struct TurnOutput {
 
 #[async_trait]
 pub(crate) trait GatewayAgent: Send + Sync {
-    async fn execute_turn(&self, session_id: &SessionId, prompt: &str) -> HermesResult<TurnOutput>;
+    async fn execute_turn(
+        &self,
+        session_id: &SessionId,
+        prompt: &str,
+        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+        cancel: watch::Receiver<bool>,
+    ) -> HermesResult<TurnOutput>;
+
+    /// Ensure a transport-generated session exists with its real system prompt.
+    async fn create_session(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
+        Ok(())
+    }
+
+    /// Whether [`GatewayAgent::execute_turn`] forwards live agent events itself.
+    fn streams_events(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
 impl GatewayAgent for AIAgent {
-    async fn execute_turn(&self, session_id: &SessionId, prompt: &str) -> HermesResult<TurnOutput> {
-        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let output = self.run_turn(session_id, prompt, cancel_rx).await?;
+    async fn execute_turn(
+        &self,
+        session_id: &SessionId,
+        prompt: &str,
+        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+        cancel: watch::Receiver<bool>,
+    ) -> HermesResult<TurnOutput> {
+        let output = if let Some(events) = events {
+            let mut receiver = self.subscribe();
+            let (done_tx, mut done_rx) = watch::channel(false);
+            let forwarder = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        changed = done_rx.changed() => {
+                            if changed.is_err() || *done_rx.borrow() {
+                                loop {
+                                    match receiver.try_recv() {
+                                        Ok(event) => {
+                                            let _ = events.send(event);
+                                        }
+                                        Err(
+                                            tokio::sync::broadcast::error::TryRecvError::Lagged(_),
+                                        ) => {}
+                                        Err(
+                                            tokio::sync::broadcast::error::TryRecvError::Empty
+                                            | tokio::sync::broadcast::error::TryRecvError::Closed,
+                                        ) => break,
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                        event = receiver.recv() => {
+                            match event {
+                                Ok(event) => {
+                                    if events.send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let result = self.run_turn(session_id, prompt, cancel).await;
+            let _ = done_tx.send(true);
+            if let Err(error) = forwarder.await {
+                tracing::warn!(%error, "gateway event forwarder task failed");
+            }
+            result
+        } else {
+            self.run_turn(session_id, prompt, cancel).await
+        }?;
         Ok(TurnOutput {
             content: output.final_response,
             usage: output.usage,
         })
+    }
+
+    async fn create_session(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
+        AIAgent::ensure_session(self, session_id, platform).map(|_| ())
+    }
+
+    fn streams_events(&self) -> bool {
+        true
     }
 }
 
@@ -262,51 +341,57 @@ async fn run_controlled_turn_inner(
             queued.join("\n")
         )
     };
-    let (mut cancel, _active) = match prebooked {
+    let (cancel, _active) = match prebooked {
         Some(pair) => pair,
         None => controls.begin(session_id.clone())?,
     };
     if *cancel.borrow() {
         return Err(HermesError::Cancelled(
-            "turn stopped before execution".to_owned(),
+            "turn cancelled before execution".to_owned(),
         ));
     }
-    emit(
-        events.as_ref(),
-        AgentEvent::TurnStarted {
-            session_id: session_id.clone(),
-            turn: 1,
-        },
-    );
+    if !agent.streams_events() {
+        emit(
+            events.as_ref(),
+            AgentEvent::TurnStarted {
+                session_id: session_id.clone(),
+                turn: 1,
+            },
+        );
+    }
 
     let turn_session_id = session_id.clone();
-    let turn = agent.execute_turn(&turn_session_id, &prompt);
-    tokio::pin!(turn);
-    let output = tokio::select! {
-        result = &mut turn => result?,
-        changed = cancel.changed() => {
-            if changed.is_err() || *cancel.borrow() {
-                emit(events.as_ref(), AgentEvent::Status {
+    let output = match agent
+        .execute_turn(&turn_session_id, &prompt, events.clone(), cancel)
+        .await
+    {
+        Ok(output) => output,
+        Err(error @ HermesError::Cancelled(_)) => {
+            emit(
+                events.as_ref(),
+                AgentEvent::Status {
                     level: "warn".to_owned(),
                     message: "Turn cancelled.".to_owned(),
-                });
-                return Err(HermesError::Cancelled(session_id.to_string()));
-            }
-            turn.await?
+                },
+            );
+            return Err(error);
         }
+        Err(error) => return Err(error),
     };
 
-    for chunk in stable_chunks(&output.content) {
-        emit(events.as_ref(), AgentEvent::TextDelta { delta: chunk });
+    if !agent.streams_events() {
+        for chunk in stable_chunks(&output.content) {
+            emit(events.as_ref(), AgentEvent::TextDelta { delta: chunk });
+        }
+        emit(
+            events.as_ref(),
+            AgentEvent::TurnCompleted {
+                session_id,
+                final_response: output.content.clone(),
+                usage: output.usage,
+            },
+        );
     }
-    emit(
-        events.as_ref(),
-        AgentEvent::TurnCompleted {
-            session_id,
-            final_response: output.content.clone(),
-            usage: output.usage,
-        },
-    );
     Ok(output)
 }
 
@@ -483,32 +568,41 @@ async fn chat_completions(
     }
 }
 
-fn openai_prompt(request: &Value) -> Result<String, String> {
+/// Build a prompt containing prior conversation context and a clear final user
+/// request, or return a validation message for an empty transcript.
+pub(crate) fn openai_prompt(request: &Value) -> Result<String, String> {
     let messages = request
         .get("messages")
         .and_then(Value::as_array)
         .ok_or_else(|| "messages must be an array".to_owned())?;
-    let mut prompt = String::new();
-    for message in messages {
-        let role = message
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("user");
-        let content = message_content(message.get("content"));
-        if content.is_empty() {
-            continue;
-        }
-        if role == "user" {
-            prompt.clear();
-            prompt.push_str(&content);
-        } else if prompt.is_empty() {
-            prompt = format!("{role}: {content}");
-        }
-    }
-    if prompt.trim().is_empty() {
-        Err("at least one message with textual content is required".to_owned())
+    let contents: Vec<(&str, String)> = messages
+        .iter()
+        .filter_map(|message| {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            let content = message_content(message.get("content"));
+            (!content.is_empty()).then_some((role, content))
+        })
+        .collect();
+    let final_index = contents
+        .iter()
+        .rposition(|(role, _)| *role == "user")
+        .or_else(|| contents.len().checked_sub(1))
+        .ok_or_else(|| "at least one message with textual content is required".to_owned())?;
+    let (_, final_request) = &contents[final_index];
+    let context = contents[..final_index]
+        .iter()
+        .map(|(role, content)| format!("{role}: {content}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if context.is_empty() {
+        Ok(final_request.clone())
     } else {
-        Ok(prompt)
+        Ok(format!(
+            "Conversation context:\n{context}\n\nCurrent user request:\n{final_request}"
+        ))
     }
 }
 
@@ -607,9 +701,9 @@ async fn forward_openai_events(
             let _ = output.send(openai_chunk(&id, &model, None, None, Some("stop")));
         }
         Some(Err(error)) => {
+            let message = Redactor::redact_text(&error.to_string(), None);
             let _ = output.send(
-                json!({ "error": { "message": error.to_string(), "type": "agent_error" } })
-                    .to_string(),
+                json!({ "error": { "message": message, "type": "agent_error" } }).to_string(),
             );
         }
         None => {
@@ -690,7 +784,22 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
                     Some(Ok(WsMessage::Text(text))) => {
                         let value = match serde_json::from_str::<Value>(text.as_str()) {
                             Ok(value) => value,
-                            Err(error) => ws_rpc_error(Value::Null, -32700, "Parse error", Some(json!(error.to_string()))),
+                            Err(error) => {
+                                let response = ws_rpc_error(
+                                    Value::Null,
+                                    -32700,
+                                    "Parse error",
+                                    Some(json!(error.to_string())),
+                                );
+                                if writer
+                                    .send(WsMessage::Text(response.to_string().into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
                         };
                         if let Some(response) =
                             handle_ws_request(&value, &state, &outgoing_tx, &mut tasks)
@@ -802,7 +911,7 @@ fn handle_ws_request(
                 .and_then(Value::as_str)
             {
                 Some(prompt) if !prompt.trim().is_empty() => {
-                    spawn_ws_turn(
+                    return spawn_ws_turn(
                         state,
                         outgoing,
                         tasks,
@@ -810,7 +919,6 @@ fn handle_ws_request(
                         prompt.to_owned(),
                         response_id.clone(),
                     );
-                    return None;
                 }
                 _ => Err((
                     -32602,
@@ -886,27 +994,30 @@ fn spawn_ws_turn(
     session_id: SessionId,
     prompt: String,
     response_id: Value,
-) {
+) -> Option<Value> {
+    if let Err(error) = ensure_session(&state.store, &session_id, "ws", "hermes") {
+        return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+    }
+    // Pre-book the active-turn slot synchronously so an immediately following
+    // `turn.cancel` frame can never race the spawned `begin()` call.
+    let prebooked = match state.controls.begin(session_id.clone()) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
+        }
+    };
     let state = Arc::clone(state);
     let outgoing = outgoing.clone();
     tasks.spawn(async move {
         let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
         spawn_ws_event_forwarder(events_rx, &outgoing, session_id.clone());
-        if let Err(error) = ensure_session(&state.store, &session_id, "ws", "hermes") {
-            let _ = outgoing.send(ws_text(&ws_rpc_error(
-                response_id,
-                -32603,
-                &error.to_string(),
-                None,
-            )));
-            return;
-        }
-        let result = run_controlled_turn(
+        let result = run_controlled_turn_prebooked(
             state.agent.clone(),
             state.controls.clone(),
             session_id.clone(),
             prompt,
             Some(events_tx),
+            prebooked,
         )
         .await;
         let response = match result {
@@ -922,6 +1033,7 @@ fn spawn_ws_turn(
         };
         let _ = outgoing.send(ws_text(&response));
     });
+    None
 }
 
 fn spawn_ws_event_forwarder(
@@ -960,10 +1072,25 @@ fn ws_rpc_result(id: Value, result: Value) -> Value {
     Value::Object(map)
 }
 
+/// Recursively redact every string in a JSON error payload.
+pub(crate) fn redact_json_value(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(Redactor::redact_text(&text, None)),
+        Value::Array(items) => Value::Array(items.into_iter().map(redact_json_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (Redactor::redact_text(&key, None), redact_json_value(value)))
+                .collect(),
+        ),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value,
+    }
+}
+
 fn ws_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
+    let message = Redactor::redact_text(message, None);
     let mut error = json!({ "code": code, "message": message });
     if let Some(data) = data {
-        error["data"] = data;
+        error["data"] = redact_json_value(data);
     }
     let mut map = serde_json::Map::with_capacity(4);
     map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
@@ -1212,27 +1339,48 @@ fn hermes_error(error: &HermesError) -> Response {
 }
 
 fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    let message = Redactor::redact_text(&message.into(), None);
     (
         status,
-        axum::Json(json!({ "error": { "message": message.into() } })),
+        axum::Json(json!({ "error": { "message": message } })),
     )
         .into_response()
 }
 
 /// Listen on the configured gateway address until `shutdown` becomes true.
 ///
+/// Binding a non-loopback address without a bearer token fails closed unless
+/// `HERMES_GATEWAY_ALLOW_UNAUTHENTICATED=1` is explicitly set.
+///
 /// # Errors
 ///
-/// Returns an error if the listener cannot bind or the HTTP server fails.
+/// Returns an error if the bind address is invalid, an unauthenticated
+/// non-loopback bind is refused, the listener cannot bind, or the HTTP server
+/// fails.
 pub async fn serve(
     state: Arc<GatewayState>,
     mut shutdown: watch::Receiver<bool>,
 ) -> HermesResult<()> {
+    let ip: IpAddr = state.config.bind.parse().map_err(|error| {
+        HermesError::Config(format!(
+            "invalid gateway bind address '{}': {error}",
+            state.config.bind
+        ))
+    })?;
+    if !ip.is_loopback() && state.bearer_token.is_none() {
+        let explicitly_allowed =
+            std::env::var("HERMES_GATEWAY_ALLOW_UNAUTHENTICATED").is_ok_and(|value| value == "1");
+        if !explicitly_allowed {
+            return Err(HermesError::Security(format!(
+                "refusing unauthenticated non-loopback gateway bind on {ip}; configure a bearer token or set HERMES_GATEWAY_ALLOW_UNAUTHENTICATED=1"
+            )));
+        }
+    }
     if *shutdown.borrow() {
         return Ok(());
     }
-    let address = format!("{}:{}", state.config.bind, state.config.port);
-    let listener = TcpListener::bind(&address).await?;
+    let address = SocketAddr::new(ip, state.config.port);
+    let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "Hermes gateway listening");
     axum::serve(listener, build_router(state))
         .with_graceful_shutdown(async move {

@@ -340,4 +340,33 @@ pub enum AgentEvent {
         /// Human-readable message.
         message: String,
     },
+    /// Interactive approval requested for a gated tool call before execution.
+    ApprovalRequested {
+        /// Matching tool call ID awaiting the human decision.
+        call_id: String,
+        /// Tool name awaiting approval.
+        tool: String,
+        /// Redacted short preview of the invocation (e.g. command line).
+        command_preview: String,
+        /// Risk tier label (`low`, `medium`, `high`, `critical`).
+        risk: String,
+        /// Human-readable explanation surfaced with the approval prompt.
+        reason: String,
+    },
+    /// Active session switched (resume, `/new`, or subagent hand-off).
+    SessionSwitched {
+        /// Newly active session ID.
+        session_id: SessionId,
+        /// Human-readable title of the newly active session.
+        title: String,
+        /// Cumulative token usage carried into the session.
+        usage: TokenUsage,
+    },
+    /// Turn aborted with an error before producing a final response.
+    TurnFailed {
+        /// Active session ID.
+        session_id: SessionId,
+        /// Human-readable error description.
+        error: String,
+    },
 }

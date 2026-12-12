@@ -4,18 +4,46 @@
 //! `std::env`, eliminating cross-profile secret leakage in multiplexed gateways.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
 use crate::error::{HermesError, HermesResult};
 
+/// Process-environment keys whose values are treated as secrets by
+/// [`SecretScope::redact`] whenever the process-env fallback is active.
+const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+    "NOUS_API_KEY",
+    "HERMES_API_KEY",
+    "HERMES_GATEWAY_BEARER_TOKEN",
+    "HERMES_WEBHOOK_SECRET",
+    "TAVILY_API_KEY",
+    "BRAVE_API_KEY",
+];
+
 /// Scoped in-memory secret store synchronized with `<HERMES_HOME>/.env`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretScope {
     path: Option<PathBuf>,
     entries: BTreeMap<String, Zeroizing<String>>,
     fallback_process_env: bool,
+}
+
+impl fmt::Debug for SecretScope {
+    /// Debug-print only the backing path, key names, entry count, and fallback
+    /// state — never cleartext secret values.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretScope")
+            .field("path", &self.path)
+            .field("keys", &self.entries.keys().collect::<Vec<_>>())
+            .field("count", &self.entries.len())
+            .field("fallback_process_env", &self.fallback_process_env)
+            .finish()
+    }
 }
 
 impl Default for SecretScope {
@@ -112,6 +140,11 @@ impl SecretScope {
     }
 
     /// Persist all entries atomically to the owning `.env` file with `0600` permissions.
+    ///
+    /// The temporary file is created directly with owner-only `0600` permissions
+    /// (via [`std::fs::OpenOptions::create_new`] plus `mode(0o600)` on Unix) before
+    /// any secret bytes are written, eliminating the `0644 -> 0600` umask race of
+    /// create-then-chmod, and then renamed over the `.env` path.
     pub fn save_atomic(&self) -> HermesResult<()> {
         let Some(path) = &self.path else {
             return Err(HermesError::Config(
@@ -131,17 +164,17 @@ impl SecretScope {
             buf.push('\n');
         }
         let tmp = path.with_extension(format!("env.tmp.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, buf.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
+        crate::paths::write_private_new(&tmp, buf.as_bytes())?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
     /// Replace every known secret value (length >= 6, longest-first) in `text` with `[REDACTED]`.
+    ///
+    /// When this scope was loaded with `fallback_process_env`, the current values of
+    /// well-known environment secret keys (provider and gateway API keys, webhook
+    /// secrets, search API keys) are redacted as well, since the fallback could
+    /// resolve them for callers.
     pub fn redact(&self, text: &str) -> String {
         let mut vals: Vec<&str> = self
             .entries
@@ -149,6 +182,16 @@ impl SecretScope {
             .map(|v| v.as_str())
             .filter(|v| v.len() >= 6)
             .collect();
+        let env_vals: Vec<String> = if self.fallback_process_env {
+            KNOWN_ENV_SECRET_KEYS
+                .iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .filter(|val| val.len() >= 6)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        vals.extend(env_vals.iter().map(String::as_str));
         vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
         let mut out = text.to_owned();
         for val in vals {
@@ -183,12 +226,38 @@ fn unquote_env_value(raw: &str) -> String {
         && ((raw.starts_with('"') && raw.ends_with('"'))
             || (raw.starts_with('\'') && raw.ends_with('\'')))
     {
-        return raw[1..raw.len() - 1]
-            .replace("\\n", "\n")
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\");
+        return unescape_env_value(&raw[1..raw.len() - 1]);
     }
     raw.to_owned()
+}
+
+/// Unescape a quoted `.env` value in a single left-to-right character pass.
+///
+/// Recognized sequences: `\\` -> `\`, `\n` -> newline, `\r` -> CR, `\t` -> tab,
+/// `\"` -> `"`. Any other sequence is preserved verbatim. A single pass means a
+/// literal `\\n` (escaped backslash followed by `n`) correctly yields the two
+/// characters `\n` instead of an escaped-backslash-plus-newline.
+fn unescape_env_value(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') | None => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('"') => out.push('"'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+        }
+    }
+    out
 }
 
 fn quote_env_value(raw: &str) -> String {

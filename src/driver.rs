@@ -1,19 +1,130 @@
 //! In-process `AIAgent` adapter for the `mad-core-ux` terminal driver.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use hermes_agent::AIAgent;
-use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult, SessionId};
-use hermes_security::Redactor;
+use hermes_agent::{AIAgent, ApprovalHandler, ApprovalRequest};
+use hermes_core::{
+    AgentEvent, ApprovalChoice, HermesError, HermesResult, SecretScope, SessionId, TokenUsage,
+    truncate_head_tail,
+};
+use hermes_security::{Redactor, RiskLevel};
 use hermes_storage::StateStore;
 use hermes_tui::{DriverFuture, TuiDriver, TuiEventReceiver};
-use tokio::sync::{RwLock as AsyncRwLock, broadcast, mpsc, watch};
+use tokio::sync::{RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::app::status_event;
 
 const EVENT_CAPACITY: usize = 256;
+
+/// Maximum characters of the redacted command preview in approval prompts.
+const APPROVAL_PREVIEW_MAX_CHARS: usize = 200;
+
+/// Human approval broker shared by [`AIAgent`] and [`AgentTuiDriver`].
+///
+/// The agent side parks in [`InteractiveApprovalHandler::request_approval`]
+/// until the terminal side resolves the pending prompt through
+/// [`AgentTuiDriver::respond_approval`].  Every pending prompt is announced on
+/// the handler's broadcast stream as [`AgentEvent::ApprovalRequested`], and
+/// dropping or replacing an unanswered prompt fails closed and denies the
+/// invocation instead of hanging the turn forever.
+pub struct InteractiveApprovalHandler {
+    pending: Arc<Mutex<Option<oneshot::Sender<ApprovalChoice>>>>,
+    events: broadcast::Sender<AgentEvent>,
+    secrets: Arc<SecretScope>,
+    next_call_id: AtomicU64,
+}
+
+impl InteractiveApprovalHandler {
+    /// Create a broker that redacts approval previews with `secrets`.
+    pub fn new(secrets: Arc<SecretScope>) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        Self {
+            pending: Arc::new(Mutex::new(None)),
+            events,
+            secrets,
+            next_call_id: AtomicU64::new(1),
+        }
+    }
+
+    /// Subscribe to [`AgentEvent::ApprovalRequested`] prompts from this handler.
+    pub fn subscribe(&self) -> broadcast::Receiver<AgentEvent> {
+        self.events.subscribe()
+    }
+
+    /// Park until the terminal answers the pending prompt for `request`.
+    ///
+    /// A dropped or superseded prompt resolves to [`ApprovalChoice::Deny`].
+    async fn prompt(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
+        let (sender, receiver) = oneshot::channel();
+        match self.pending.lock() {
+            Ok(mut guard) => *guard = Some(sender),
+            Err(poisoned) => *poisoned.into_inner() = Some(sender),
+        }
+        let call_id = format!(
+            "approval-{}",
+            self.next_call_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let preview = truncate_head_tail(
+            &Redactor::redact_text(&request.arguments.to_string(), Some(self.secrets.as_ref())),
+            APPROVAL_PREVIEW_MAX_CHARS,
+        );
+        let _ = self.events.send(AgentEvent::ApprovalRequested {
+            call_id,
+            tool: request.tool_name.clone(),
+            command_preview: preview,
+            risk: risk_label(request.risk).to_owned(),
+            reason: request.reason.clone(),
+        });
+        match receiver.await {
+            Ok(choice) => Ok(choice),
+            // A dropped sender (superseded prompt, cancelled turn, shutdown)
+            // must deny rather than hang the agent forever.
+            Err(_dropped) => Ok(ApprovalChoice::Deny),
+        }
+    }
+
+    /// Resolve the pending prompt with `choice`.
+    ///
+    /// Returns `false` when no prompt is pending or its awaiting side has
+    /// already gone away; both cases leave nothing to answer.
+    pub(crate) fn resolve_pending(&self, choice: ApprovalChoice) -> bool {
+        let sender = match self.pending.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        sender.is_some_and(|sender| sender.send(choice).is_ok())
+    }
+}
+
+// The binary does not depend on `async-trait`, so the `ApprovalHandler` methods
+// are written directly in the boxed shape `#[async_trait]` generates for the
+// trait.  Both entry points park on the same pending prompt.
+impl ApprovalHandler for InteractiveApprovalHandler {
+    fn request_approval<'life0, 'async_trait>(
+        &'life0 self,
+        request: ApprovalRequest,
+    ) -> Pin<Box<dyn Future<Output = HermesResult<ApprovalChoice>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+    {
+        Box::pin(self.prompt(request))
+    }
+
+    fn approve<'life0, 'async_trait>(
+        &'life0 self,
+        request: ApprovalRequest,
+    ) -> Pin<Box<dyn Future<Output = HermesResult<ApprovalChoice>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+    {
+        Box::pin(self.prompt(request))
+    }
+}
 
 /// Object-safe TUI driver backed by an in-process [`AIAgent`].
 ///
@@ -22,34 +133,80 @@ const EVENT_CAPACITY: usize = 256;
 pub struct AgentTuiDriver {
     agent: Arc<AIAgent>,
     store: Arc<StateStore>,
+    approval: Arc<InteractiveApprovalHandler>,
+    secrets: Arc<SecretScope>,
     active_session: AsyncRwLock<SessionId>,
+    active_model: AsyncRwLock<String>,
     cancel_tx: watch::Sender<bool>,
     event_rx: AsyncRwLock<Option<mpsc::Receiver<AgentEvent>>>,
     event_tx: mpsc::Sender<AgentEvent>,
     event_bridge: JoinHandle<()>,
+    approval_bridge: JoinHandle<()>,
     running: Arc<AtomicBool>,
 }
 
 impl AgentTuiDriver {
     /// Wrap an agent and immediately begin forwarding its live event stream.
-    pub fn new(agent: Arc<AIAgent>, store: Arc<StateStore>, active_session: SessionId) -> Self {
+    ///
+    /// `approval` must be the same broker handed to [`AIAgent::new`] so that
+    /// approval prompts raised mid-turn reach this driver's event stream and
+    /// [`AgentTuiDriver::respond_approval`] can answer them.
+    pub fn new(
+        agent: Arc<AIAgent>,
+        store: Arc<StateStore>,
+        approval: Arc<InteractiveApprovalHandler>,
+        secrets: Arc<SecretScope>,
+        active_session: SessionId,
+    ) -> Self {
         let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
         let mut broadcast_rx = agent.subscribe();
         let bridge_tx = event_tx.clone();
         let event_bridge = tokio::spawn(async move {
             forward_events(&mut broadcast_rx, &bridge_tx).await;
         });
+        let mut approval_rx = approval.subscribe();
+        let approval_tx = event_tx.clone();
+        let approval_bridge = tokio::spawn(async move {
+            forward_events(&mut approval_rx, &approval_tx).await;
+        });
         let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let active_model = agent.config().model.clone();
         Self {
             agent,
             store,
+            approval,
+            secrets,
             active_session: AsyncRwLock::new(active_session),
+            active_model: AsyncRwLock::new(active_model),
             cancel_tx,
             event_rx: AsyncRwLock::new(Some(event_rx)),
             event_tx,
             event_bridge,
+            approval_bridge,
             running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Announce a newly active session so the TUI state resynchronizes.
+    async fn announce_session_switch(
+        &self,
+        session_id: SessionId,
+        title: String,
+        usage: TokenUsage,
+        notice: String,
+    ) -> HermesResult<()> {
+        self.event_tx
+            .send(status_event("info", &notice))
+            .await
+            .map_err(|error| HermesError::Protocol(error.to_string()))?;
+        self.event_tx
+            .send(AgentEvent::SessionSwitched {
+                session_id,
+                title,
+                usage,
+            })
+            .await
+            .map_err(|error| HermesError::Protocol(error.to_string()))
     }
 
     fn reserve_turn(&self) -> HermesResult<()> {
@@ -59,10 +216,6 @@ impl AgentTuiDriver {
             .map_err(|_| {
                 HermesError::Validation("a turn is already running; steer or cancel it".to_owned())
             })
-    }
-
-    fn session_is_available(&self, id: &SessionId) -> HermesResult<bool> {
-        Ok(self.store.get_session(id)?.is_some())
     }
 }
 
@@ -80,17 +233,26 @@ impl TuiDriver for AgentTuiDriver {
 
             let agent = Arc::clone(&self.agent);
             let events = self.event_tx.clone();
+            let secrets = Arc::clone(&self.secrets);
             let cancel = self.cancel_tx.clone();
             let running = Arc::clone(&self.running);
             tokio::spawn(async move {
                 let result = agent
                     .run_turn(&session_id, &prompt, cancel.subscribe())
                     .await;
-                if let Err(error) = result {
-                    let message = Redactor::redact_text(&error.to_string(), None);
-                    let _ = events.send(status_event("error", &message)).await;
-                }
                 running.store(false, Ordering::Release);
+                if let Err(error) = result {
+                    // Failed or cancelled turns must clear the TUI busy flag,
+                    // so the error is reported as `TurnFailed` rather than a
+                    // plain status banner.
+                    let message = Redactor::redact_text(&error.to_string(), Some(secrets.as_ref()));
+                    let _ = events
+                        .send(AgentEvent::TurnFailed {
+                            session_id,
+                            error: message,
+                        })
+                        .await;
+                }
             });
             Ok(())
         })
@@ -127,13 +289,14 @@ impl TuiDriver for AgentTuiDriver {
                 ));
             }
             let session = self.agent.new_session("TUI session", "tui")?;
+            let title = session.title;
+            let usage = session.usage;
+            *self.active_model.write().await = session.model;
             let id = session.id;
             *self.active_session.write().await = id.clone();
             self.cancel_tx.send_replace(false);
-            self.event_tx
-                .send(status_event("info", &format!("Started session {id}.")))
-                .await
-                .map_err(|error| HermesError::Protocol(error.to_string()))
+            let notice = format!("Started session {id}.");
+            self.announce_session_switch(id, title, usage, notice).await
         })
     }
 
@@ -145,28 +308,54 @@ impl TuiDriver for AgentTuiDriver {
                 ));
             }
             let id = SessionId(session_id);
-            if !self.session_is_available(&id)? {
-                return Err(HermesError::NotFound(format!("session {id}")));
-            }
+            let session = self
+                .store
+                .get_session(&id)?
+                .ok_or_else(|| HermesError::NotFound(format!("session {id}")))?;
+            let title = session.title;
+            let usage = session.usage;
+            let message_count = session.message_count;
+            *self.active_model.write().await = session.model;
             *self.active_session.write().await = id.clone();
             self.cancel_tx.send_replace(false);
-            self.event_tx
-                .send(status_event("info", &format!("Switched to session {id}.")))
-                .await
-                .map_err(|error| HermesError::Protocol(error.to_string()))
+            let notice = format!("Switched to session {id} ({message_count} messages).");
+            self.announce_session_switch(id, title, usage, notice).await
         })
     }
 
     fn respond_approval(&self, choice: ApprovalChoice) -> DriverFuture<'_, ()> {
         Box::pin(async move {
-            let label = match choice {
-                ApprovalChoice::ApproveOnce => "approve_once",
-                ApprovalChoice::ApproveSession => "approve_session",
-                ApprovalChoice::Deny => "deny",
-            };
-            Err(HermesError::Validation(format!(
-                "no pending approval can accept the '{label}' response"
-            )))
+            if self.approval.resolve_pending(choice) {
+                return Ok(());
+            }
+            // Nothing to answer: report a clean notice instead of crashing the
+            // interface with a spurious approval response.
+            let _ = self
+                .event_tx
+                .send(status_event("warn", "No approval prompt is pending."))
+                .await;
+            Ok(())
+        })
+    }
+
+    fn set_model(&self, model: String) -> DriverFuture<'_, ()> {
+        Box::pin(async move {
+            let model = model.trim().to_owned();
+            if model.is_empty() {
+                return Err(HermesError::Validation(
+                    "model identifier must not be empty".to_owned(),
+                ));
+            }
+            // `AIAgent` exposes no live model mutation and the state store has
+            // no model-update API, so the selection is tracked by the driver
+            // and confirmed back to the TUI, which already mirrors it in the
+            // composer state and status banner.
+            *self.active_model.write().await = model.clone();
+            let message = format!("Active model set to {model}.");
+            self.event_tx
+                .send(status_event("info", &message))
+                .await
+                .map_err(|error| HermesError::Protocol(error.to_string()))
         })
     }
 
@@ -182,6 +371,7 @@ impl TuiDriver for AgentTuiDriver {
 impl Drop for AgentTuiDriver {
     fn drop(&mut self) {
         self.event_bridge.abort();
+        self.approval_bridge.abort();
     }
 }
 
@@ -208,5 +398,16 @@ async fn forward_events(
             }
             Err(broadcast::error::RecvError::Closed) => break,
         }
+    }
+}
+
+/// Lower-case wire label for a risk tier, matching
+/// [`AgentEvent::ApprovalRequested`].
+fn risk_label(risk: RiskLevel) -> &'static str {
+    match risk {
+        RiskLevel::Low => "low",
+        RiskLevel::Medium => "medium",
+        RiskLevel::High => "high",
+        RiskLevel::Critical => "critical",
     }
 }

@@ -10,11 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermes_core::HermesResult;
+use hermes_core::{HermesError, HermesResult};
 use hermes_terminal::{ExecOutput, ExecRequest};
 use serde_json::{Value, json};
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
+
+const HARD_MAX_OUTPUT_BYTES: usize = 1_048_576;
 
 /// Execute commands in the foreground or manage background processes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,7 +75,7 @@ impl Tool for TerminalTool {
                 "max_output_bytes": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional per-command capture bound."
+                    "description": "Optional per-command capture bound, clamped to at most 1 MiB."
                 },
                 "id": {
                     "type": "string",
@@ -86,6 +88,11 @@ impl Tool for TerminalTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let action = optional_string(&args, "action", "run")?;
+        if action == "bg_start" && ctx.terminal.kind() != hermes_core::TerminalBackendKind::Local {
+            return Err(HermesError::Security(
+                "background processes are only supported on the local terminal backend; remote isolation backends cannot spawn local host processes".to_owned(),
+            ));
+        }
         match action.as_str() {
             "run" => run_foreground(&args, ctx).await,
             "bg_start" => start_background(&args, ctx),
@@ -180,7 +187,8 @@ fn build_request(args: &Value, ctx: &ToolContext) -> HermesResult<ExecRequest> {
         )
         .into());
     }
-    let max_output_bytes = optional_usize(args, "max_output_bytes")?;
+    let max_output_bytes =
+        optional_usize(args, "max_output_bytes")?.map(|value| value.min(HARD_MAX_OUTPUT_BYTES));
     if max_output_bytes == Some(0) {
         return Err(ToolError::InvalidArguments(
             "'max_output_bytes' must be greater than zero".to_owned(),
@@ -215,7 +223,7 @@ fn resolve_cwd(args: &Value, ctx: &ToolContext) -> HermesResult<PathBuf> {
 }
 
 /// Parse an optional string-to-string environment map.
-fn parse_env(args: &Value) -> Result<BTreeMap<String, String>, ToolError> {
+fn parse_env(args: &Value) -> HermesResult<BTreeMap<String, String>> {
     let Some(value) = args.get("env") else {
         return Ok(BTreeMap::new());
     };
@@ -227,12 +235,39 @@ fn parse_env(args: &Value) -> Result<BTreeMap<String, String>, ToolError> {
     })?;
     let mut env = BTreeMap::new();
     for (key, value) in object {
+        if is_dangerous_env_key(key) {
+            return Err(HermesError::Security(format!(
+                "environment variable '{key}' is forbidden because it can alter process loading or command execution"
+            )));
+        }
         let value = value.as_str().ok_or_else(|| {
             ToolError::InvalidArguments(format!("environment variable '{key}' must be a string"))
         })?;
         env.insert(key.clone(), value.to_owned());
     }
     Ok(env)
+}
+
+fn is_dangerous_env_key(key: &str) -> bool {
+    let normalized = key.to_ascii_uppercase();
+    matches!(
+        normalized.as_str(),
+        "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "LD_AUDIT"
+            | "BASH_ENV"
+            | "ENV"
+            | "PATH"
+            | "GIT_EXTERNAL_DIFF"
+            | "GIT_SSH_COMMAND"
+            | "GIT_EXEC_PATH"
+            | "PROMPT_COMMAND"
+            | "IFS"
+            | "PYTHONPATH"
+            | "NODE_OPTIONS"
+            | "PERL5OPT"
+            | "RUBYOPT"
+    ) || normalized.starts_with("DYLD_")
 }
 
 /// Render stdout, stderr, and terminal-state markers without losing either

@@ -11,10 +11,14 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 
+use crate::build_hardened_client;
 use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
 };
+
+/// Maximum buffered bytes permitted for one newline-delimited SSE frame.
+const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 
 /// A provider implementing Anthropic's `/messages` JSON and SSE protocols.
 #[derive(Debug, Clone)]
@@ -42,7 +46,7 @@ impl AnthropicProvider {
         };
         Ok(Self {
             endpoint,
-            client: Client::new(),
+            client: build_hardened_client()?,
             pool: Arc::new(pool),
             retry,
         })
@@ -155,14 +159,18 @@ impl LlmProvider for AnthropicProvider {
 
 pub(crate) fn request_body(request: &ChatRequest) -> Value {
     let mut system_parts = Vec::new();
-    let mut messages = Vec::new();
+    let mut messages = Vec::<WireMessage>::new();
     for message in &request.messages {
         if message.role == Role::System {
             system_parts.push(message.content.as_str());
         } else {
-            messages.push(message_body(message));
+            push_coalesced(&mut messages, message_body(message));
         }
     }
+    let messages = messages
+        .into_iter()
+        .map(WireMessage::into_json)
+        .collect::<Vec<_>>();
 
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(request.model));
@@ -202,9 +210,85 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
     Value::Object(body)
 }
 
-fn message_body(message: &Message) -> Value {
+/// One Anthropic wire message whose content can be a string or block array.
+#[derive(Debug)]
+struct WireMessage {
+    role: &'static str,
+    content: WireContent,
+}
+
+/// Anthropic accepts either plain text content or an array of content blocks.
+#[derive(Debug)]
+enum WireContent {
+    Text(String),
+    Blocks(Vec<Value>),
+}
+
+impl WireMessage {
+    fn into_json(self) -> Value {
+        let content = match self.content {
+            WireContent::Text(text) => Value::String(text),
+            WireContent::Blocks(blocks) => Value::Array(blocks),
+        };
+        json!({"role": self.role, "content": content})
+    }
+}
+
+/// Append a message, merging it into the previous message when the wire roles
+/// match so Anthropic's strict user/assistant alternation is preserved.
+fn push_coalesced(messages: &mut Vec<WireMessage>, next: WireMessage) {
+    if let Some(last) = messages.last_mut()
+        && last.role == next.role
+    {
+        merge_content(&mut last.content, next.content);
+        return;
+    }
+    messages.push(next);
+}
+
+fn merge_content(target: &mut WireContent, incoming: WireContent) {
+    let existing = std::mem::replace(target, WireContent::Text(String::new()));
+    *target = match (existing, incoming) {
+        (WireContent::Blocks(mut blocks), WireContent::Blocks(more)) => {
+            blocks.extend(more);
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Blocks(mut blocks), WireContent::Text(text)) => {
+            if !text.is_empty() {
+                blocks.push(text_block(&text));
+            }
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Text(text), WireContent::Blocks(more)) => {
+            let mut blocks = Vec::with_capacity(more.len() + 1);
+            if !text.is_empty() {
+                blocks.push(text_block(&text));
+            }
+            blocks.extend(more);
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Text(text), WireContent::Text(more)) => {
+            if text.is_empty() {
+                WireContent::Text(more)
+            } else if more.is_empty() {
+                WireContent::Text(text)
+            } else {
+                WireContent::Blocks(vec![text_block(&text), text_block(&more)])
+            }
+        }
+    };
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn message_body(message: &Message) -> WireMessage {
     match message.role {
-        Role::User | Role::System => json!({"role": "user", "content": message.content}),
+        Role::User | Role::System => WireMessage {
+            role: "user",
+            content: WireContent::Text(message.content.clone()),
+        },
         Role::Tool => {
             let mut result = Map::new();
             result.insert("type".to_owned(), json!("tool_result"));
@@ -213,15 +297,19 @@ fn message_body(message: &Message) -> Value {
                 json!(message.tool_call_id.clone().unwrap_or_default()),
             );
             result.insert("content".to_owned(), json!(message.content));
-            json!({"role": "user", "content": [Value::Object(result)]})
+            WireMessage {
+                role: "user",
+                content: WireContent::Blocks(vec![Value::Object(result)]),
+            }
         }
-        Role::Assistant if message.tool_calls.is_empty() => {
-            json!({"role": "assistant", "content": message.content})
-        }
+        Role::Assistant if message.tool_calls.is_empty() => WireMessage {
+            role: "assistant",
+            content: WireContent::Text(message.content.clone()),
+        },
         Role::Assistant => {
             let mut content = Vec::new();
             if !message.content.is_empty() {
-                content.push(json!({"type": "text", "text": message.content}));
+                content.push(text_block(&message.content));
             }
             content.extend(message.tool_calls.iter().map(|call| {
                 json!({
@@ -231,7 +319,10 @@ fn message_body(message: &Message) -> Value {
                     "input": call.arguments,
                 })
             }));
-            json!({"role": "assistant", "content": content})
+            WireMessage {
+                role: "assistant",
+                content: WireContent::Blocks(content),
+            }
         }
     }
 }
@@ -350,6 +441,9 @@ async fn parse_stream(
                 Redactor::redact_text(&error.to_string(), None)
             ))
         })?;
+        if buffer.len().saturating_add(incoming.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(sse_buffer_limit_error());
+        }
         buffer.extend_from_slice(&incoming);
         while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
             let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
@@ -412,7 +506,7 @@ async fn parse_stream(
                                     && !text.is_empty()
                                 {
                                     content.push_str(text);
-                                    emit_chunk(&stream_tx, text, None, false);
+                                    emit_chunk(stream_tx.as_ref(), text, None, false).await;
                                 }
                             }
                             Some("thinking") => {
@@ -420,7 +514,7 @@ async fn parse_stream(
                                     && !text.is_empty()
                                 {
                                     reasoning.push_str(text);
-                                    emit_chunk(&stream_tx, "", Some(text), false);
+                                    emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
                                 }
                             }
                             _ => {}
@@ -436,13 +530,13 @@ async fn parse_stream(
                         Some("text_delta") => {
                             if let Some(text) = delta.get("text").and_then(Value::as_str) {
                                 content.push_str(text);
-                                emit_chunk(&stream_tx, text, None, false);
+                                emit_chunk(stream_tx.as_ref(), text, None, false).await;
                             }
                         }
                         Some("thinking_delta") => {
                             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                                 reasoning.push_str(text);
-                                emit_chunk(&stream_tx, "", Some(text), false);
+                                emit_chunk(stream_tx.as_ref(), "", Some(text), false).await;
                             }
                         }
                         Some("input_json_delta") => {
@@ -493,7 +587,7 @@ async fn parse_stream(
         }
     }
 
-    emit_chunk(&stream_tx, "", None, true);
+    emit_chunk(stream_tx.as_ref(), "", None, true).await;
     let tool_calls = pending
         .into_iter()
         .map(|(index, call)| ToolCall {
@@ -539,21 +633,29 @@ fn merge_usage(mut current: TokenUsage, update: TokenUsage) -> TokenUsage {
     current
 }
 
-#[allow(clippy::ref_option)]
-fn emit_chunk(sender: &Option<ChunkSender>, delta: &str, reasoning: Option<&str>, done: bool) {
+async fn emit_chunk(
+    sender: Option<&ChunkSender>,
+    delta: &str,
+    reasoning: Option<&str>,
+    done: bool,
+) {
     if let Some(sender) = sender {
         if !delta.is_empty() {
-            let _ = sender.try_send(StreamChunk::TextDelta(delta.to_owned()));
+            let _ = sender.send(StreamChunk::TextDelta(delta.to_owned())).await;
         }
         if let Some(text) = reasoning
             && !text.is_empty()
         {
-            let _ = sender.try_send(StreamChunk::ReasoningDelta(text.to_owned()));
+            let _ = sender
+                .send(StreamChunk::ReasoningDelta(text.to_owned()))
+                .await;
         }
         if done {
-            let _ = sender.try_send(StreamChunk::Done {
-                finish_reason: "end_turn".to_owned(),
-            });
+            let _ = sender
+                .send(StreamChunk::Done {
+                    finish_reason: "end_turn".to_owned(),
+                })
+                .await;
         }
     }
 }
@@ -598,4 +700,8 @@ fn transport_error(message: &str) -> ProviderError {
 
 fn protocol_error(message: impl Into<String>) -> ProviderError {
     ProviderError::InvalidResponse(Redactor::redact_text(&message.into(), None))
+}
+
+fn sse_buffer_limit_error() -> ProviderError {
+    ProviderError::Protocol("SSE stream frame exceeded maximum buffer size".to_owned())
 }

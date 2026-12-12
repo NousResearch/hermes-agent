@@ -31,6 +31,26 @@ const INHERITABLE_ENV_KEYS: &[&str] = &[
     "LC_MONETARY",
 ];
 
+/// Loader and shell-hook variables that must never reach a child process, even
+/// when supplied as explicit overrides. Comparisons are case-insensitive, and
+/// every `DYLD_*` name is rejected.
+const BLOCKED_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "BASH_ENV",
+    "ENV",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "PROMPT_COMMAND",
+    "IFS",
+    "NODE_OPTIONS",
+    "PYTHONPATH",
+    "PERL5OPT",
+    "RUBYOPT",
+];
+
 /// Capture at most `max_bytes` of `bytes` with a clean head-and-tail split.
 ///
 /// Output is decoded as UTF-8 with replacement characters. When the input
@@ -54,9 +74,11 @@ pub fn capture_bounded(bytes: &[u8], max_bytes: usize) -> (String, bool) {
 /// Build the environment for a child process.
 ///
 /// Only a small allowlist of non-secret host variables is inherited. Explicit
-/// entries from `extra` are always honored (including names that would otherwise
-/// be filtered) and override inherited values. Embedded NUL bytes are removed
-/// from both keys and values so invalid environment entries cannot reach `exec`.
+/// entries from `extra` are honored unless they name a loader or shell-hook
+/// variable in `BLOCKED_ENV_KEYS` or start with `DYLD_`; blocked entries are
+/// dropped even when the caller supplies them directly. Accepted overrides
+/// replace inherited values. Embedded NUL bytes are removed from both keys and
+/// values so invalid environment entries cannot reach `exec`.
 pub fn build_clean_env(extra: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let mut env_map = BTreeMap::new();
 
@@ -68,13 +90,23 @@ pub fn build_clean_env(extra: &BTreeMap<String, String>) -> Vec<(String, String)
 
     for (key, value) in extra {
         let clean_key = strip_nuls(key);
-        if clean_key.is_empty() || clean_key.contains('=') {
+        if clean_key.is_empty() || clean_key.contains('=') || is_blocked_env_key(&clean_key) {
             continue;
         }
         env_map.insert(clean_key, strip_nuls(value));
     }
 
     env_map.into_iter().collect()
+}
+
+fn is_blocked_env_key(key: &str) -> bool {
+    let has_dyld_prefix = key
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("DYLD_"));
+    has_dyld_prefix
+        || BLOCKED_ENV_KEYS
+            .iter()
+            .any(|blocked| key.eq_ignore_ascii_case(blocked))
 }
 
 fn strip_nuls(value: &str) -> String {

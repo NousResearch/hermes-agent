@@ -92,10 +92,12 @@ Running `hermes` without arguments opens the interactive terminal interface. Its
 | Key | Action |
 |---|---|
 | `Ctrl+K` | Open the command palette. |
-| `Ctrl+T` | Cycle between Dark, Light, High-Contrast Dark, and High-Contrast Light. |
-| `Ctrl+B` | Toggle the context sidebar (sessions, tokens, subagents). |
+| `F4` | Cycle between Dark, Light, High-Contrast Dark, and High-Contrast Light. |
+| `Ctrl+T` / `F3` | Toggle expanded model thinking/reasoning blocks. |
+| `Ctrl+B` / `F2` | Toggle the context sidebar (sessions, tokens, subagents). |
 | `Ctrl+S` | Open the session picker modal. |
 | `Ctrl+N` | Start a new session. |
+| `F1` | Open keyboard shortcut help. |
 | `Esc` | Cancel an active turn or dismiss the active overlay. |
 
 ## Quickstart

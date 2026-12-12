@@ -172,9 +172,9 @@ class CredentialPoolSelectionMixin:
         stores = contextlib.ExitStack()
         try:
             stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
-            if (root := self._strict_borrowed_root) is not None:
+            if (root := self._strict_borrowed_root) is not None:  # ty: ignore[missing-attribute]
                 stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds, target_path=root))
-            elif not strict_refresh_enabled(self.provider):
+            elif not strict_refresh_enabled(self.provider):  # ty: ignore[missing-attribute]
                 stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
         except BaseException:
             stores.close()
@@ -541,8 +541,8 @@ class CredentialPoolSelectionMixin:
 
     def choose_for_request(self, *, model: Optional[str] = None) -> Optional[PooledCredential]:
         """Resolve a live OAuth row without committing the pool pick."""
-        with self._lock, self._store_synced(counters=True):
-            available, _ = self._available_entries(refresh=True, model=model)
+        with self._lock, self._store_synced(counters=True):  # ty: ignore[missing-attribute]
+            available, _ = self._available_entries(refresh=True, model=model)  # ty: ignore[missing-attribute]
             return self._strategy_pick(available) if available else None
 
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,

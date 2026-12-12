@@ -125,9 +125,35 @@ def _bound_probe_profile(api_key: object):
 
 
 def models_probe_identity(base_url: str, api_key: object):
+    if not api_key and not _live_credential_source_serves(base_url):
+        managed = _configured_oauth_probe(base_url)
+        if managed is not None:
+            return managed
     key = probe_api_key(api_key, base_url)
     profile = _bound_probe_profile(key)
     return (profile.oauth_base_url, key, profile) if profile else (base_url, key, None)
+
+
+def _configured_oauth_probe(base_url: str):
+    from agent.credential_pool import load_pool
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider import oauth_credential_pool
+    from providers import get_provider_profile
+
+    cfg = load_config_readonly().get("model")
+    if not isinstance(cfg, dict) or cfg.get("auth_mode") != "oauth":
+        return None
+    provider = cfg.get("provider")
+    profile = get_provider_profile(provider) if isinstance(provider, str) else None
+    if profile is None or profile.oauth_base_url != base_url:
+        return None
+    aux = sys.modules.get("agent.auxiliary_client")
+    pinned = aux._runtime_main_value("credential_id") if (
+        aux and aux._runtime_main_value("provider") == profile.name and aux._runtime_main_value("auth_mode") == "oauth"
+    ) else ""
+    pool = oauth_credential_pool(load_pool(profile.name), "oauth", credential_id=pinned)
+    row = pool.choose() if pool is not None else None
+    return base_url, row.access_token if row is not None else "", profile
 
 
 def probe_api_key(api_key: object, base_url: str) -> object:
@@ -140,11 +166,12 @@ def probe_api_key(api_key: object, base_url: str) -> object:
 
 def probe_headers(api_key: object, base_url: str, *, models_oauth=None) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
-    token = materialize_probe_api_key(probe_api_key(api_key, base_url))
+    token = materialize_probe_api_key(api_key if models_oauth is not None else probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
     if models_oauth is not None:
         excluded = {"authorization", *(name.lower() for name in models_oauth.oauth_stripped_headers)}
-        return {"Authorization": f"Bearer {token}", **{k: v for k, v in headers.items() if k.lower() not in excluded}}
+        return {**({"Authorization": f"Bearer {token}"} if token else {}),
+                **{k: v for k, v in headers.items() if k.lower() not in excluded}}
     if _bound_probe_profile(token) is not None:
         return {}
     return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}

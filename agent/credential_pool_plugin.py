@@ -85,11 +85,15 @@ def strict_refresh_availability(entry: PooledCredential, strict: bool, now: floa
     return rotate or (entry.expires_at_ms or 0) > int(now * 1000), rotate
 
 
-def cooling_oauth_bearer(entry: PooledCredential | None, now: float) -> PooledCredential | None:
-    if entry is not None and (entry.expires_at_ms or 0) > int(now * 1000):
-        state, _, deadline = refresh_fence_state(entry)
+def refresh_for_lease(pool: CredentialPool, entry: PooledCredential, now: float, strict: bool) -> PooledCredential | None:
+    rotated = pool._refresh_entry(entry, force=False)
+    if rotated is not None or not strict:
+        return rotated
+    current = pool._find(lambda row: row.id == entry.id)
+    if current is not None and (current.expires_at_ms or 0) > int(now * 1000):
+        state, _, deadline = refresh_fence_state(current)
         if state == "cooldown_until" and now < deadline:
-            return entry
+            return current
     return None
 
 

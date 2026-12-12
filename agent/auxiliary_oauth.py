@@ -103,7 +103,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
             return routed
     # Explicit api_key override (fallback_model / custom_providers entry) lets callers
     # authenticate where no built-in credential is registered for this alias.
-    api_key = aux._normalize_api_key(req.explicit_api_key) or api_key
+    api_key: Any = aux._normalize_api_key(req.explicit_api_key) or api_key
     raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
     if req.explicit_base_url:
         raw_base_url = req.explicit_base_url.strip().rstrip("/")
@@ -135,13 +135,12 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     headers = aux._endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = aux._create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
     from agent.provider_route_hooks import model_api_mode  # a Responses-only model: call_llm() streams responses
-    profile = profile if final_model and not req.raw_codex else None
-    if profile is not None and model_api_mode(profile, final_model) == "codex_responses":
+    if final_model and not req.raw_codex and profile is not None and model_api_mode(profile, final_model) == "codex_responses":
         logger.debug("resolve_provider_client: %s model %s needs Responses API — wrapping", provider, final_model)
         client = aux.CodexAuxiliaryClient(client, final_model)
     # api_mode handling for any API-key provider (direct OpenAI + codex model) and Anthropic-wire
     # endpoints (api.kimi.com/coding, /anthropic gateways) without per-provider branches.
-    client = aux._wrap_transport(req, client, final_model, raw_base_url, api_key)
+    client = aux._wrap_transport(req, client, final_model or "", raw_base_url, api_key)
     logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
     return aux._route_client(req, client, final_model)
 
@@ -221,5 +220,3 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
     if not entry_id and not digest:
         return ""
     return f"{normalized}:{mode}:{entry_id}:{digest}" if mode else f"{normalized}:{entry_id}:{digest}"
-
-

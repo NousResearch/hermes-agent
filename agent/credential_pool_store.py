@@ -135,5 +135,3 @@ def persist_pool_entries(
         return None
     return auth_mod.write_credential_pool(  # owned rows: the caller takes the store's order under its lock before writing
         provider, payloads, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids, token_bases=token_bases)
-
-

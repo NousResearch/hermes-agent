@@ -28,7 +28,7 @@ from agent.secret_scope import get_secret as _get_secret, get_secret_str
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
 from agent.credential_pool_plugin import (apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh,
-                                          cooling_oauth_bearer, refresh_fenced_row, strict_refresh_availability,
+                                          refresh_fenced_row, refresh_for_lease, strict_refresh_availability,
                                           strict_refresh_enabled)
 from agent.credential_pool_store import persist_pool_snapshot, strict_pool_snapshot
 from agent.credential_persistence import (
@@ -1930,9 +1930,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 if self.provider in _TOKENS_SINGLETON_PROVIDERS:
                     pending_refresh.append(entry)
                     continue
-                refreshed = self._refresh_entry(entry, force=False)
-                if refreshed is None and strict:
-                    refreshed = cooling_oauth_bearer(self._find(lambda row: row.id == entry.id), now)
+                refreshed = refresh_for_lease(self, entry, now, strict)
                 if refreshed is None:
                     continue
                 entry = refreshed

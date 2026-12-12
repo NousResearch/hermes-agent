@@ -384,7 +384,8 @@ def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):
     assert seen == [{"state": "in_flight", "generation": 0}]
     cooldown = oauth_rows()[0]["refresh_fence"]
     assert cooldown["state"] == "cooldown_until" and cooldown["deadline"] > time.time() + 40
-    assert load_pool("kilocode").select().access_token == "inference-1"
+    usable = load_pool("kilocode").select()
+    assert usable is not None and usable.access_token == "inference-1"
     assert backend.seq == 1
     backend.token_failure = None
     cli("auth", "reset", "kilocode")
@@ -425,6 +426,27 @@ def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatc
     assert next(form for path, _, form in backend.requests if path == "/revoke") == {"token": "refresh-1"}
 
 
+def test_top_level_logout_dispatches_declared_provider_hook(kilo, monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    actions = []
+
+    def handler(action, args):
+        actions.append(action)
+        return True
+
+    name = "fixture-owned-logout"
+    monkeypatch.setitem(providers._REGISTRY, name, ProviderProfile(
+        name=name, auth_type="oauth_external", owns_logout=True, auth_handler=handler,
+    ))
+    monkeypatch.setattr(auth, "is_known_auth_provider", lambda _: True)
+    cli("logout", "--provider", name)
+    monkeypatch.setattr(auth, "read_raw_config", lambda: {"model": {"provider": name}})
+    cli("logout")
+    assert actions == ["logout", "logout"]
+
+
 def test_fsync_failure_prevents_refresh_post(kilo, monkeypatch):
     import os
     import stat
@@ -459,7 +481,8 @@ def test_borrowed_pool_never_forks_after_named_profile_adds_a_row(kilo, tmp_path
         own_pool.add_entry(PooledCredential("kilocode", "own-api", "Own", "api_key", 0, "manual", "local-key"))
         borrowed.reset_status(root_id)
         assert not oauth_rows()
-        assert borrowed.try_refresh_matching(credential_id=root_id).access_token == "inference-2"
+        rotated = borrowed.try_refresh_matching(credential_id=root_id)
+        assert rotated is not None and rotated.access_token == "inference-2"
         cli("logout", "--provider", "kilocode")
         assert not any(path == "/revoke" for path, _, _ in backend.requests)
         assert auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "local-key"
@@ -494,7 +517,7 @@ def test_metadata_oauth_never_follows_redirect_or_tries_fallback_path(kilo, monk
     def send(request):
         seen.append((str(request.url), request.headers.get("authorization"),
                      request.headers.get("X-KiloCode-OrganizationId")))
-        return httpx.Response(307, headers={"location": "https://ai-gateway.kilo.ai/api/models"})
+        return httpx.Response(307, headers={"location": f"{GATEWAY}/another-models"})
 
     def client(**kwargs):
         return original_client(transport=httpx.MockTransport(send), **kwargs)
@@ -524,12 +547,12 @@ def test_auto_and_vision_follow_pinned_oauth_rotation_even_with_mixed_pool(kilo,
     runtime = {"provider": "kilocode", "model": "kilo/test-model", "base_url": GATEWAY, "auth_mode": "oauth",
                "credential_id": pinned["id"], "api_key": pinned["access_token"]}
     auto, _ = aux._get_cached_client("auto", "kilo/test-model", main_runtime=runtime)
-    assert auto.api_key == "inference-2"
+    assert auto is not None and auto.api_key == "inference-2"
     assert _force_refresh(pinned["id"]) == "inference-3"
     latest, _ = aux._get_cached_client("auto", "kilo/test-model", main_runtime=runtime)
-    assert latest is not auto and latest.api_key == "inference-3"
+    assert latest is not None and latest is not auto and latest.api_key == "inference-3"
     vision, _ = aux._vision_main_provider_client("kilocode", "kilo/test-model", runtime, None, None)
-    assert vision.api_key == "inference-3"
+    assert vision is not None and vision.api_key == "inference-3"
     vision.chat.completions.create(model="kilo/test-model", messages=[],
                                    extra_headers={"X-KiloCode-OrganizationId": "fixture-org"})
     assert "x-kilocode-organizationid" not in backend.requests[-1][1]
@@ -559,7 +582,7 @@ def test_api_key_only_auxiliary_prefers_pool_over_env(kilo, monkeypatch):
     cli("auth", "add", "kilocode", "--api-key", "pool-api-key")
     monkeypatch.setenv("KILOCODE_API_KEY", "environment-api-key")
     client, _ = aux._get_cached_client("kilocode", "kilo/test-model")
-    assert client.api_key == "pool-api-key"
+    assert client is not None and client.api_key == "pool-api-key"
 
 
 def test_startup_never_prints_any_part_of_oauth_bearer(kilo, monkeypatch, capsys):

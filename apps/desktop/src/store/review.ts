@@ -390,15 +390,14 @@ export function closeReview(): void {
 
 /** Where Review opens when the user asks without naming a chat (⌘G, the side panel's "+" menu,
  *  the tree bringing the pane back): a focused split tile's repo and composer, the same folder
- *  Files shows, else the main chat (a null scope follows its live cwd). */
+ *  Files shows, else the main chat (a null scope follows its live cwd). The folder and composer
+ *  always come from the same chat: a tile whose folder is not known yet falls back to the main
+ *  chat for both, since a null scope reads the main chat's repo. */
 export function focusedReviewOrigin(): { cwd: null | string; target: string } {
   const focused = $focusedStoredSessionId.get()
+  const tileCwd = focused && focused !== $selectedStoredSessionId.get() ? $focusedWorkspaceCwd.get().trim() : ''
 
-  if (focused && focused !== $selectedStoredSessionId.get()) {
-    return { cwd: $focusedWorkspaceCwd.get().trim() || null, target: `tile:${focused}` }
-  }
-
-  return { cwd: null, target: 'main' }
+  return tileCwd ? { cwd: tileCwd, target: `tile:${focused}` } : { cwd: null, target: 'main' }
 }
 
 /** ⌘G: toggle Review for the chat the user is working in. */

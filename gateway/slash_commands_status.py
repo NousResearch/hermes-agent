@@ -301,6 +301,8 @@ class GatewayStatusCommandsMixin:
 
     if TYPE_CHECKING:
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+        def _rehydrate_session_model_override(self, session_key: str) -> None: ...
+        def _session_model_override(self, session_key: str) -> dict | None: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -519,6 +521,12 @@ class GatewayStatusCommandsMixin:
             # messaging platforms). Fail-open: rendering errors never break /context.
             breakdown = await asyncio.to_thread(self._context_breakdown_block, agent, source, expanded) if agent else []
             return "\n".join(lines + ([""] + breakdown if breakdown else []))
+        if used > 0 and model_name:
+            return "\n".join([
+                t("gateway.context.header"), "",
+                t("gateway.context.model", model=model_name),
+                t("gateway.status.context_used", used=mark + _fmt(used)),
+            ])
         # Last resort: rough estimate from transcript
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
@@ -542,15 +550,26 @@ class GatewayStatusCommandsMixin:
         context_length = _n(ctx, "context_length")
         suffix = agent_context_suffix(agent) if context_length else ""
         model_name = _clean_str(getattr(agent, "model", "")) if agent is not None else ""
-        if not model_name and (store := self.persistence) is not None:
+        store = getattr(self, "persistence", None)
+        if not model_name and store is not None:
             row = await _quiet(lambda: store.aio.sessions.get(session_entry.session_id))
             model_name = _clean_str(row.model or "") if row is not None else ""
         if not context_length:
-            resolved = await self._resolve_route_context(source, model_name)
+            route = None
+            if agent is None and used and store is not None:
+                recent = await _quiet(lambda: store.aio.usage.recent_route(session_entry.session_id))
+                if recent is not None:
+                    model_name = _clean_str(recent.route.model) or model_name
+                    route = await self._context_override_for_completed_route(source, session_entry, recent)
+                    if route == {}:
+                        return used, 0, model_name, ""
+            resolved = await self._resolve_route_context(source, model_name, route)
             if resolved is not None:
                 model_name = model_name or resolved.model
                 context_length = _int_value(resolved.context_length)
                 suffix = {"config": " (pinned)", "default": " (fallback)"}.get(resolved.context_source, "")
+            if route and not context_length:
+                return used, 0, model_name, ""
         if not context_length and model_name:
             from agent.model_metadata import get_model_context_length
             context_length = _int_value(
@@ -558,6 +577,27 @@ class GatewayStatusCommandsMixin:
             )
             suffix = context_window_suffix(context_length, None, model=model_name)
         return used, context_length, model_name, suffix
+
+    async def _context_override_for_completed_route(self, source, session_entry, recent) -> dict | None:
+        """Return a matching override, {} for an unmatched override, or None for the default path."""
+        from hermes_cli.runtime_provider_custom import _route_key
+
+        def _read_override():
+            with self._profile_scope_for_source(source):
+                self._rehydrate_session_model_override(session_entry.session_key)
+                return self._session_model_override(session_entry.session_key)
+
+        override = await _quiet(lambda: asyncio.to_thread(_read_override))
+        if not override or not override.get("model"):
+            return None
+        recorded = recent.route
+        endpoint = _route_key(override.get("base_url"))
+        if (endpoint and endpoint == _route_key(recorded.billing_base_url)
+                and override.get("model") == recorded.model
+                and override.get("provider") == recorded.billing_provider):
+            return override
+        # A switch can describe the next turn, not the usage we're displaying.
+        return {}
 
     async def _resolve_route_context(self, source, model_name: str, route: dict | None = None):
         """``_resolve_gateway_model_context`` for a non-resident session, run off the event loop inside

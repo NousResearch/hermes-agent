@@ -376,8 +376,8 @@
 /* Settings › Appearance › Window Translucency: Glass puts the OS material (macOS vibrancy, the
    Windows 11 DWM backdrop) under the web contents, and it only shows where nothing above it is
    opaque. Classic's rule holds here too (styles.css, "ONE PAINTER"): <body> paints the tint, so the
-   canvas painters drop the art and its ground, the one opaque layer that hid the material on every
-   screen (HADESK-698). Unlayered, like the painters. */
+   canvas painters stand down and the rail and the chat sidebar show the material (HADESK-698).
+   Unlayered, like the painters. */
 :root[data-shell='portal'][data-hermes-glass]
   :is([data-contrib-shell], [data-overlay-surface][data-page-surface], [data-slot='page-toolbar']) {
   background: none;
@@ -390,54 +390,93 @@
 }
 
 /* Scope 'sidebar' (the default): the material left of the sidebar's edge, the content column opaque
-   beside it, as in classic (tokens/color.css paints <body> that way). A window whose backing is
-   transparent has no opaque root layer, and Chromium only draws LCD text (ClearType on Windows) into
-   a layer it knows is opaque, so each panel that carries the column's text paints its own opaque
-   ground (the stage's veil over the plain canvas, no art and no blend) and is its own layer. Without
-   that the column's text loses ClearType the moment the material shows (HADESK-669).
-   backface-visibility composites without the stacking context or fixed-position containing block a
-   transform or will-change would add. */
+   beside it, as in classic (tokens/color.css paints <body> that way). Two rules meet here:
+   - The artwork keeps its ground under Window Glass (63865abe4e1): the art the canvas painter stood
+     down for is painted by each panel of the column instead, under the panel's usual veil and on the
+     art's own ground. It is fixed to the window, so the picture still lines up across panels and the
+     column looks as it does without Glass.
+   - ClearType (HADESK-669): a window whose backing is transparent has no opaque root layer, and
+     Chromium draws LCD text only in a layer it knows is opaque, which a blended background is not.
+     So each panel is its own layer (backface-visibility: no fixed-position containing block, unlike
+     a transform) with a plain opaque ground, and its art is painted by a pseudo-element behind its
+     content (isolation keeps that pseudo above the ground). A scroller inside a panel is a layer of
+     its own and counts on that plain ground too. */
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
-  [data-tree-group]:not(
-    [data-pane-host],
-    [data-composer-owner],
-    [data-zone-pane='sessions'],
-    [data-zone-pane='files'],
-    [data-zone-pane='review'],
-    [data-zone-pane^='preview-tile']
+  :is(
+    [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']),
+    [data-overlay-surface][data-page-surface]
   ) {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), linear-gradient(var(--portal-surface-canvas));
+  background: var(--portal-surface-canvas);
+  /* A blend mode left on a plain ground still keeps Chromium from counting it opaque. */
+  background-blend-mode: normal;
   backface-visibility: hidden;
+  isolation: isolate;
 }
 
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  :is(
+    [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']),
+    [data-overlay-surface][data-page-surface]
+  )::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
+  content: '';
+  pointer-events: none;
+}
+
+/* Side tool panes wear the sidebar's veil, a route page none of its own (its parts carry theirs). */
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   [data-tree-group]:not([data-pane-host], [data-composer-owner]):is(
     [data-zone-pane='files'],
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
-  ) {
-  background:
-    var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)),
-    linear-gradient(var(--portal-surface-canvas));
-  backface-visibility: hidden;
+  )::after {
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
-/* A route overlay page covers the chat sidebar too, so beside the nav rail it is the content column. */
-:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar'] [data-overlay-surface][data-page-surface] {
-  background: linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
-  backface-visibility: hidden;
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  [data-overlay-surface][data-page-surface]::after {
+  background: var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: var(--artwork-blend);
 }
 
-/* The composer's floor and the sticky prompt edge repaint the art under their veil to match the
-   stage; with no art under Glass they match the stage's plain ground instead. */
-:root[data-shell='portal'][data-hermes-glass] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
-:root[data-shell='portal'][data-hermes-glass] [data-slot='aui_sticky-prompt-edge'] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), linear-gradient(var(--portal-surface-canvas));
+/* Classic's Glass rule re-tokens a raised card near-opaque (styles.css, [data-glass-raised]): over a
+   glass field that keeps the card solid. A redesign page's card sits in the column, so under Glass
+   it and its nav keep the page's own tokens and look as they do without Glass: art under the veil. */
+:root[data-shell='portal'][data-hermes-glass] [data-overlay-surface][data-page-surface] [data-glass-raised] {
+  --ui-chat-surface-background: var(--portal-page-background);
+  --ui-editor-surface-background: var(--portal-page-background);
+  --ui-sidebar-surface-background: var(--portal-page-sidebar-background);
 }
 
-/* Scope 'window': the whole field is glass, as in classic. The stage, the side panes and the bridge's
-   surface roles paint nothing, so <body>'s tint is the field; raised content ([data-glass-raised],
-   cards, the composer) keeps its own fill. The floor and the edge would be opaque bands across it. */
+/* A page's nav panel and raised card lay their veils over the page's art rather than blending a
+   copy of their own (their pseudo-elements are taken by the frame's sheen and highlight). */
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  [data-page-surface]
+  .page-sidebar-panel {
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background-blend-mode: normal;
+}
+
+:root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+  [data-overlay-surface][data-page-surface]
+  [data-glass-raised] {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background-blend-mode: normal;
+}
+
+/* Scope 'window': the whole field is glass, as in classic, so the art gives way to the material
+   there (the user's opt-in). The stage, the side panes, a page's nav panel and its raised cards
+   paint their veils alone, the same field as the column around them, and the bridge's surface
+   roles paint nothing, so <body>'s tint shows through. The composer keeps its own fill. The floor
+   and the edge would be opaque bands across it. */
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar']) {
   --ui-chat-surface-background: transparent;
   --ui-editor-surface-background: transparent;
@@ -448,4 +487,16 @@
   [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar']) [data-slot='aui_sticky-prompt-edge'] {
   background: none;
+}
+
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-page-surface]
+  .page-sidebar-panel {
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+}
+
+:root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-overlay-surface][data-page-surface]
+  [data-glass-raised] {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
 }

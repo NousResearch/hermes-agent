@@ -209,15 +209,10 @@ def _upsert_env_file(updates: dict[str, str], env_path: Path | None = None) -> P
 def _normalize_phone(number: str) -> str:
     if not number:
         raise TelephonyError("Phone number is required")
-    trimmed = number.strip()
-    if not trimmed.startswith("+"):
-        raise TelephonyError(
-            f"Phone number must be E.164 format (for example +15551234567), got: {number}"
-        )
-    digits = "+" + re.sub(r"\D", "", trimmed)
-    if len(digits) < 8:
-        raise TelephonyError(f"Phone number looks too short: {number}")
-    return digits
+    normalized = re.sub(r"[ ().-]", "", number.strip())
+    if not re.fullmatch(r"\+[1-9][0-9]{6,14}", normalized):
+        raise TelephonyError("Enter a complete E.164 phone number, for example +12025550123")
+    return normalized
 
 
 def _mask_phone(number: str) -> str:

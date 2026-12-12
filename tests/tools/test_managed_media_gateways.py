@@ -54,6 +54,17 @@ def _restore_tool_and_agent_modules():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_tool_registry(monkeypatch):
+    """Re-exec'd tool modules re-register into the worker's live registry (only ``tools`` is
+    faked, ``tools.registry`` stays real). Restoring ``sys.modules`` alone would leave e.g.
+    ``text_to_speech`` bound to an orphan module, so later files patching ``tools.tts_tool``
+    would miss the handler's globals. Registrations land in a throwaway copy instead."""
+    live = sys.modules.get("tools.registry")
+    if live is not None:
+        monkeypatch.setattr(live.registry, "_tools", dict(live.registry._tools))
+
+
+@pytest.fixture(autouse=True)
 def _enable_managed_nous_tools(monkeypatch):
     """Patch the source modules so managed_nous_tools_enabled() returns True
     even after tool modules are dynamically reloaded."""

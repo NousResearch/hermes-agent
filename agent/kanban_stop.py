@@ -8,10 +8,13 @@ instead of exiting.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Iterable, Optional
 
 from agent.delegation_context import owned_kanban_task
+
+logger = logging.getLogger(__name__)
 
 
 # Every tool that ends this worker's responsibility for the card, not just the two that
@@ -28,6 +31,17 @@ _TERMINAL_KANBAN_TOOLS = frozenset({
 })
 
 _DEFAULT_MAX_ATTEMPTS = 2
+
+# ``task_runs.outcome`` values that mean this worker already handed the card off durably,
+# so a transcript that lost the tool call to context compression still ended correctly.
+# ``crashed`` / ``timed_out`` / ``spawn_failed`` / ``gave_up`` / ``reclaimed`` / NULL are not
+# handoffs: a worker that died without a terminal call still gets the nudge.
+_TERMINAL_BOARD_OUTCOMES = frozenset({
+    "completed",
+    "blocked",
+    "review_requested",
+    "changes_requested",
+})
 
 
 def kanban_stop_nudge_enabled() -> bool:
@@ -61,6 +75,34 @@ def session_called_kanban_terminal(messages: Iterable[dict] | None) -> bool:
     return False
 
 
+def board_handoff_already_recorded(task_id: str) -> bool:
+    """True when the newest ``task_runs`` row for ``task_id`` already ended in a handoff.
+
+    Compression prunes old ``messages``, so the assistant/tool pair that carried
+    ``kanban_complete`` / ``kanban_block`` / ``kanban_request_review`` /
+    ``kanban_request_changes`` can be gone by turn end while the outcome is still on the
+    board. Read-only by contract: a missing board, an old schema, a locked DB or any other
+    read failure returns ``False`` so the caller keeps today's nudge instead of raising.
+    """
+    tid = (task_id or "").strip()
+    if not tid:
+        return False
+    try:
+        from hermes_cli import kanban_db, kanban_db_connect
+
+        # Never let a worker with no board on disk create one just to answer this.
+        if not kanban_db.kanban_db_path().exists():
+            return False
+        with kanban_db_connect.connect_closing() as conn:
+            run = kanban_db.latest_run(conn, tid)
+        return bool(run is not None and (run.outcome or "") in _TERMINAL_BOARD_OUTCOMES)
+    except Exception:
+        logger.debug(
+            "kanban board unreadable for task %s; keeping the stop nudge", tid, exc_info=True
+        )
+        return False
+
+
 def build_kanban_stop_nudge(
     *,
     messages: Iterable[dict] | None = None,
@@ -77,9 +119,15 @@ def build_kanban_stop_nudge(
     ):
         return None
 
-    tid = (task_id or os.environ.get("HERMES_KANBAN_TASK") or "").strip() or "this task"
-    # The transcript is the status source: this text is only reached when the session made no
-    # handoff call, so it never tells a worker to close a card it already sent to review.
+    tid = (task_id or os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+    # Cheap in-memory detector already ran above; only a worker whose live transcript has
+    # no terminal call falls back to the board. Compression can prune that call after a
+    # correct handoff, while ``task_runs.outcome`` stays durable.
+    if tid and board_handoff_already_recorded(tid):
+        return None
+    tid = tid or "this task"
+    # Reached only when neither the live transcript nor the board records a handoff, so it
+    # never tells a worker to close a card it already sent to review.
     return (
         "[System: You are a Hermes kanban worker. A plain-text reply is NOT a "
         "terminal state for the board.\n\n"
@@ -98,4 +146,9 @@ def build_kanban_stop_nudge(
     )
 
 
-__all__ = ["build_kanban_stop_nudge", "kanban_stop_nudge_enabled", "session_called_kanban_terminal"]
+__all__ = [
+    "board_handoff_already_recorded",
+    "build_kanban_stop_nudge",
+    "kanban_stop_nudge_enabled",
+    "session_called_kanban_terminal",
+]

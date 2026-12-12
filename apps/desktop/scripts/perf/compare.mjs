@@ -31,6 +31,7 @@ const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_f
 // (one commit against itself, 3 interleaved runs per side, blacksmith-4vcpu under xvfb: run
 // 48960993819): each is at least the widest single-run swing seen there, so one noisy
 // instance cannot trip a metric even before the median absorbs it.
+//   Each class is two independent comparisons (relative, absolute), never an additive mix.
 //   counts (render-churn): > +15% and > +5. Deterministic to within 11 per run in the A/A
 //     (`commits`), so they keep this tight rule, not the timing floors.
 //   event counts (slow frames, slow keystrokes, long tasks): > 1.5x and > +30 (A/A swing: 30).
@@ -47,29 +48,29 @@ const TIMING_FLOORS_MS = {
 // 45 ms from 100 ms up [41.5 reveal_max_ms, 31 transcript_longtask_ms].
 const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100 ? 45 : 12)
 
+// Whether `to` is more than `pct` percent past `from`, in integer-safe form (100 * 1.15 is
+// 114.99999999999999 in floating point, which would make an exact +15% read as over it).
+const pastPct = (from, to, pct) => Math.abs(to - from) * 100 > Math.abs(from) * pct
+
+// Each class: [relative %, absolute floor] to regress, [relative %] to improve.
+function judge(base, head, regressPct, improvePct, floor) {
+  if (head - base > floor && pastPct(base, head, regressPct)) return 'REGRESSED'
+  if (base - head > floor && pastPct(base, head, improvePct)) return 'improved'
+
+  return 'ok'
+}
+
 function classifyMetricDelta(metric, base, head) {
   const delta = Math.round((head - base) * 10) / 10
   const deltaPct = base > 0 ? Math.round(((head - base) / base) * 1000) / 10 : null
 
-  if (COUNT_METRICS.has(metric)) {
-    const regressed = head > base * 1.15 + 5
-    const improved = base > 0 && head < base * 0.85 - 5
+  const status = COUNT_METRICS.has(metric)
+    ? judge(base, head, 15, 15, 5)
+    : EVENT_SPIKE_METRICS.has(metric)
+      ? judge(base, head, 50, 33, 30)
+      : judge(base, head, 30, 25, timingFloorMs(metric, base))
 
-    return { delta, deltaPct, status: regressed ? 'REGRESSED' : improved ? 'improved' : 'ok' }
-  }
-
-  if (EVENT_SPIKE_METRICS.has(metric)) {
-    const regressed = head - base > 30 && head > base * 1.5
-    const improved = base - head > 30 && head < base * 0.67
-
-    return { delta, deltaPct, status: regressed ? 'REGRESSED' : improved ? 'improved' : 'ok' }
-  }
-
-  const absFloor = timingFloorMs(metric, base)
-  const regressed = head > base * 1.3 && head - base > absFloor
-  const improved = base > 0 && head < base * 0.75 && base - head > absFloor
-
-  return { delta, deltaPct, status: regressed ? 'REGRESSED' : improved ? 'improved' : 'ok' }
+  return { delta, deltaPct, status }
 }
 
 function median(values) {

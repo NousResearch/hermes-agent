@@ -114,6 +114,24 @@ describe('desktop perf same-VM comparator', () => {
     expect(status('stream', 'frame_p95_ms')).toBe('ok')
   })
 
+  it('applies the count rule as two separate thresholds: > +15% and > +5', () => {
+    const status = (base, head) =>
+      compareRuns(
+        { results: [{ metrics: { commits: base }, name: 'render-churn' }] },
+        { results: [{ metrics: { commits: head }, name: 'render-churn' }] }
+      ).scenarios[0].rows[0].status
+
+    expect(status(100, 116)).toBe('REGRESSED') // +16%, +16 (the old additive form needed > 120)
+    expect(status(100, 118)).toBe('REGRESSED')
+    expect(status(100, 115)).toBe('ok') // exactly +15%: not over it
+    expect(status(100, 105)).toBe('ok') // +5 is not > +5
+    expect(status(10, 16)).toBe('REGRESSED') // +6, +60%
+    expect(status(10, 15)).toBe('ok') // +50% but only +5
+    expect(status(1000, 1006)).toBe('ok') // > +5 but only +0.6%
+    expect(status(100, 84)).toBe('improved')
+    expect(status(100, 95)).toBe('ok')
+  })
+
   it('flags deterministic render-churn regressions tightly', () => {
     const base = {
       results: [

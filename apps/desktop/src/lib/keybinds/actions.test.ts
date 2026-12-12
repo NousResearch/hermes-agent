@@ -64,6 +64,17 @@ describe('KEYBIND_ACTIONS', () => {
     expect(keybindActionAllowedInEditableTarget('appearance.toggleMode', 'alt+x')).toBe(false)
   })
 
+  it('binds nav rail toggle to Alt+B and allows modified combos while typing in the composer', () => {
+    expect(keybindAction('view.toggleNavRail')).toMatchObject({
+      category: 'view',
+      defaults: ['alt+b'],
+      editableTargetPolicy: 'modified'
+    })
+    expect(keybindActionAllowedInEditableTarget('view.toggleNavRail', 'alt+b')).toBe(true)
+    expect(keybindActionAllowedInEditableTarget('view.toggleNavRail', 'b')).toBe(false)
+    expect(keybindActionAllowedInEditableTarget('view.toggleNavRail', 'shift+b')).toBe(false)
+  })
+
   // jsdom never reports a Mac platform, so this is the Windows/Linux default.
   // Don't fake the host OS — assert the chord this runtime actually ships.
   it('ships a voice chord that does not claim the sidebar chord or any other shipped combo', () => {

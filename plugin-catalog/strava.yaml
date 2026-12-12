@@ -1,0 +1,21 @@
+name: strava
+title: "Strava"
+repo: https://github.com/estoult/strava-mcp
+sha: 4a1380cc2cc9a4d74571a9c56aefa438ce9155ca
+subdir: plugin
+version: "0.1.0"
+description: "Read-only Strava for Hermes: athlete profile, training stats, recent activities, activity detail, and per-activity stream summaries through the standalone hermes-strava-mcp server (PyPI, spawned via uvx). Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/). Disclosure: every tool call goes to strava.com as the user's own Strava API app; the server stores and refreshes Strava OAuth tokens in its own state directory and rotates the refresh token on every refresh - portable packages have no oauth: route, so that lifecycle is self-managed (rule 11 question raised in the PR description for a maintainer ruling). All five tools are read-only; nothing is written to Strava; no telemetry."
+maintainer: estoult
+tier: community
+category: tools
+docs_url: https://github.com/estoult/strava-mcp/tree/main/plugin
+requires_hermes: ">=0.22.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - STRAVA_CLIENT_ID
+    - STRAVA_CLIENT_SECRET

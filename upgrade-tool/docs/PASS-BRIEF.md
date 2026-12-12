@@ -76,8 +76,18 @@ target release, which passes exist and which slots each has.
   had been used once'). It is pulled into the migration for ALL eligible data when what is written
   depends on nothing but the stored data and release constants (not on a request, not on which
   object a live caller selected, not on host state observed at run time such as Git, files outside
-  the installation, a network peer, a connected adapter or the time of use) and is exactly the
-  state the release's own conversion reaches for that object. It is NO LONGER required that the
+  the installation, a network peer or a connected adapter) and is exactly the state the release's
+  own conversion reaches for that object when it runs NOW. THE MIGRATION IS THE USE (the project
+  owner, 2026-12-12: 'everything is to happen at migration time'; 'do the same thing a Hermes
+  release would do, even if lazily'): the clock and fresh random ids are machine facts
+  (`machine.now()`, `machine.new_uuid_hex()`, `docs/DESIGN.md` section 5 rule 3) wherever the
+  tagged conversion, save or constructor itself consults them, also where the clock DECIDES (a
+  retention eviction, a merge by recency, an expiry the constructor applies) and not only where
+  it stamps. A unit the release runs as one (a constructor's backfill with its dependent
+  eviction, a save with its stamp) is done whole or not at all, never split with one half left
+  for a later start. No save is made only to refresh a stamp: where the converted content equals
+  the stored content nothing is written. What the tag does only on a selection or use path (the
+  caller's action) stays (b), whatever clock it reads. It is NO LONGER required that the
   target treats an unconverted object the same way: name the readers that now see the converted
   form (at the target and at 1.0.2) in the module docstring. It stays (b) when the write IS the
   caller's action or choice (a reopen, a selection, an acknowledgement, a claim) rather than a new

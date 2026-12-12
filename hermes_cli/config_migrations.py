@@ -11,6 +11,7 @@ import contextvars
 import copy
 import functools
 import logging
+import os
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -930,6 +931,107 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         config["mcp_servers"] = raw_mcp_servers
 
 
+#: The ``human_delay.mode`` values the gateway loader applies (``run_config_loaders``). Anything
+#: else warns per profile per load and silently falls back to the natural range — 59 writes that
+#: fallback in instead.
+_HUMAN_DELAY_MODES = frozenset({"off", "natural", "custom"})
+
+
+def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 58 → 59: a fleet build shipped these same repairs stamped 58, before upstream's own v58
+    # (the voice default) used the number, so homes that build stamped skip every step at or
+    # below their stamp. The repairs therefore land at 59 and run stamp-independent like 46 and
+    # 50: every trigger is a value nothing valid reads any more (a dead managed-browser pin, a
+    # removed human_delay mode, a config-only toolset name, a timed session_reset it only
+    # reports on), so re-running never overrides a choice the runtime honours — and a future
+    # Managed Chromium rotation heals at the next boot without another version bump. Each
+    # trigger disappears when remediated, so re-running writes nothing.
+    added: list[str] = []
+    messages: list[str] = []
+
+    browser = _dict_at(config, "browser")
+    pinned = browser.get("executable_path")
+    if isinstance(pinned, str) and pinned.strip():
+        expanded = os.path.expanduser(pinned.strip())
+        if re.search(r"chromium-\d+", expanded) and not os.path.isfile(expanded):
+            del browser["executable_path"]
+            config["browser"] = browser
+            added.append(f"cleared browser.executable_path ({pinned.strip()} is gone; Managed Chromium rotated)")
+            messages.append(
+                "  ✓ Cleared browser.executable_path — the pinned managed Chromium build is no longer "
+                "on disk, so Hermes will use its current Chromium again.")
+
+    def _apply(document: dict[str, Any], mutation: Callable[[], None], report: Callable[[], list[str]],
+               message: Callable[[], list[str]]) -> None:
+        """Apply a document mutation and its report only when the mutation changes anything,
+        so the probe pass (input == output) stays untouched when no trigger is present."""
+        before = copy.deepcopy(document)
+        mutation()
+        if document == before:
+            return
+        added.extend(report())
+        messages.extend(message())
+
+    delay = _dict_at(config, "human_delay")
+    mode = delay.get("mode")
+    if isinstance(mode, str) and mode.strip().lower() not in _HUMAN_DELAY_MODES:
+        def _repair_delay() -> None:
+            delay["mode"] = "natural"
+            config["human_delay"] = delay
+
+        _apply(
+            config, _repair_delay,
+            report=lambda: [f'human_delay.mode: {mode.strip().lower()!r} → "natural" (removed mode)'],
+            message=lambda: [f'  ✓ human_delay.mode "{mode.strip()}" is no longer valid '
+                             '(off/natural/custom); set to "natural".'])
+
+    from hermes_cli.session_reset_retirement import format_notice, reset_plugin_enabled, retired_reset_policy
+
+    retired = retired_reset_policy(config)
+    if retired is not None:
+        try:
+            plugin_on = reset_plugin_enabled()
+        except Exception:
+            plugin_on = False
+        if not plugin_on:
+            results["warnings"].append(format_notice(*retired))
+
+    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS
+
+    saved = config.get("platform_toolsets")
+    dropped: list[str] = []
+    if isinstance(saved, dict):
+        for platform, toolsets in list(saved.items()):
+            if not isinstance(toolsets, list):
+                continue
+            keep = [toolset for toolset in toolsets
+                    if not (isinstance(toolset, str) and toolset.strip() in _CONFIG_ONLY_TOOLSETS)]
+            if len(keep) == len(toolsets):
+                continue
+            dropped.clear()
+            dropped.append(f"{platform}: " + ", ".join(dict.fromkeys(
+                str(toolset).strip() for toolset in toolsets
+                if isinstance(toolset, str) and toolset.strip() in _CONFIG_ONLY_TOOLSETS)))
+
+            def _drop(saved=saved, platform=platform, keep=keep) -> None:
+                saved[platform] = keep
+                if config.get("platform_toolsets") != saved:
+                    config["platform_toolsets"] = saved
+
+            _apply(
+                config, _drop,
+                report=lambda: [f"removed config-only toolset entries from platform_toolsets ({'; '.join(dropped)})"],
+                message=lambda: [f"  ✓ Removed {'; '.join(dropped)} from platform_toolsets — those names "
+                                 "are configured separately."])
+
+    if added:
+        _keep()
+        results["config_added"].extend(added)
+        if not quiet:
+            for message in messages:
+                _print(message)
+
+
 def _migrate_to_58(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 57 → 58: voice.voice_chat_mode now defaults to "auto" (a live speech-to-speech engine when
     # an OpenAI / xAI / Gemini key resolves). An existing home that never picked an engine had
@@ -1105,6 +1207,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "to a number to restore a cap."))),
     # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
     (58, _migrate_to_58),
+    # 58 → 59: remediate the values a fleet v58 build left invalid (see _migrate_to_59).
+    (59, _migrate_to_59),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1116,9 +1220,11 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
 #: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
-#: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
+#: wrote it. v59 is in: a dead managed-browser pin, a removed human_delay mode, a config-only
+#: toolset name and a retired reset policy are dead whoever wrote them. v58 is in: an unset
+#: voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 59})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch
@@ -1127,8 +1233,11 @@ LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51
 #: reads, or reads exactly as the step resolves it (v46's `disabled`), qualifies: re-running it
 #: changes no behaviour and never overrides a value something consumes. The value-based steps such a home also skipped (44 curator defaults, 45
 #: connections, 47 threshold_tokens) are NOT re-run: past the stamp, their trigger value may be
-#: the user's own choice.
-STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
+#: the user's own choice. 59 joins them: every one of its triggers is a value nothing valid reads
+#: any more (a dead managed-browser pin, a removed human_delay mode, a config-only toolset name,
+#: a timed session_reset it only reports on), so re-running it never overrides a choice the
+#: runtime honours — and a Managed Chromium rotation heals at the next boot without a version bump.
+STAMP_INDEPENDENT_STEPS = frozenset({46, 50, 59})
 
 
 def migration_due(current_ver: int, latest_ver: int) -> bool:

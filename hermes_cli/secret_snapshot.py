@@ -5,10 +5,10 @@ its value from the highest layer that supplies it, and ``ProfileSecretSnapshot.p
 which layer that was. ``agent.secret_scope.build_profile_secret_scope`` and
 ``tui_gateway.launch_profile_policy.launch_secret_scope`` return a snapshot's ``as_env()``.
 
-The layers are read before the walk, and some look past their own file: a ``${VAR}`` in either dotenv
-layer resolves as ``load_hermes_dotenv`` resolves it (against the process env for the process's own profile,
+The layers are read raw, the walk picks each name's winner, and a ``${VAR}`` in a value a dotenv layer won
+then resolves as ``load_hermes_dotenv`` resolves it (against the process env for the process's own profile,
 process-global names only for another; a templated process-global name the managed file also sets takes the
-managed file's result), and only the process's own profile gets the allow-all grant.
+managed file's result). Only the process's own profile gets the allow-all grant.
 
 Process-global names (``profile_env.is_global_env``) never come from a profile's sources or its managed
 layer: readers take those from ``os.environ``. The launch process's ``.op.env`` and the project ``.env`` are
@@ -21,7 +21,7 @@ import enum
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Mapping, Optional
+from typing import Mapping, Optional
 
 from hermes_cli import profile_env
 
@@ -86,11 +86,13 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
         for name, value in layers[layer].items():
             values[name] = value
             provenance[name] = layer
+    _expand_winning_templates(home, values, provenance, process_home=process_home, template_env=template_env)
     return ProfileSecretSnapshot(home, values, provenance)
 
 
 def _layers(home: Path, *, process_home: Optional[bool], template_env: Optional[dict[str, str]],
             launch_env: Optional[Mapping[str, str]]) -> dict[Layer, dict[str, str]]:
+    """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first."""
     from gateway.config_loader import bridged_allow_all_users
     from hermes_cli.managed_scope import load_managed_env  # fail-open: {} when no managed scope
     from hermes_constants import is_launch_only_env_key
@@ -105,8 +107,6 @@ def _layers(home: Path, *, process_home: Optional[bool], template_env: Optional[
     except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
         sources = {}
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
-    _expand_dotenv_templates(home, dotenv, managed, shadowed=sources.keys() | managed.keys(),
-                             process_home=process_home, template_env=template_env)
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
@@ -125,31 +125,34 @@ def _owns(home: Path, process_home: Optional[bool]) -> bool:
     return profile_env.is_process_home(home) if process_home is None else process_home
 
 
-def _expand_dotenv_templates(home: Path, dotenv: dict[str, str], managed: dict[str, str], *, shadowed: AbstractSet[str],
-                             process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
-    """Resolve ``${VAR}`` / ``${VAR:-default}`` in the two dotenv layers, in place, with ``load_hermes_dotenv``'s
-    own resolver, so the scope and ``os.environ`` agree on what a file says: ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}``
-    otherwise reached cron delivery as the literal template (#137080). A ``.env`` name in *shadowed* (a higher
-    layer supplies it) is left as written.
+_DOTENV_LAYERS = (Layer.PROFILE_DOTENV, Layer.MANAGED_DOTENV)
+
+
+def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Mapping[str, Layer], *,
+                              process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
+    """Resolve ``${VAR}`` / ``${VAR:-default}`` in each value a dotenv layer won, in place, with
+    ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
+    ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal template
+    (#137080). A value another layer won (a secret source's) is used as given.
 
     Another profile's references resolve against process-global vars only: the launch process's shell exports
     and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}`` in a satellite must take its
     default, never the gateway's key."""
-    own_templated = [k for k, v in dotenv.items() if "${" in v and k not in shadowed]
-    managed_templated = [k for k, v in managed.items() if "${" in v]
-    if not own_templated and not managed_templated:
+    templated = [k for k, v in values.items() if provenance[k] in _DOTENV_LAYERS and "${" in v]
+    if not templated:
         return
     from hermes_cli.env_loader import resolve_home_dotenv_layers
     owned = _owns(home, process_home)
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it.
     live_names = profile_env.is_global_env if owned and template_env is not None else None
-    own, managed_resolved = resolve_home_dotenv_layers(home, process_home=owned,
-                                                       lookup_env=template_env if owned else None,
-                                                       live_names=live_names)
-    # A templated name the managed file also sets takes the merged result, as the load publishes it: for a
-    # process-global one (which the managed layer here leaves out) that is the managed file's value. References
-    # inside the profile's file still resolve within it.
-    merged = {**own, **managed_resolved}
-    dotenv.update((k, merged[k]) for k in own_templated if k in merged)
-    managed.update((k, managed_resolved[k]) for k in managed_templated if k in managed_resolved)
+    own, managed = resolve_home_dotenv_layers(home, process_home=owned,
+                                              lookup_env=template_env if owned else None, live_names=live_names)
+    # A process-global name the profile templates and the managed file also sets (the managed layer here leaves
+    # it out, so the profile wins it) resolves to the managed file's value, as the load publishes it. Every other
+    # profile winner keeps its own file's resolution; references inside that file resolve within it.
+    managed_globals = {k: v for k, v in managed.items() if profile_env.is_global_env(k)}
+    resolved = {Layer.PROFILE_DOTENV: {**own, **managed_globals}, Layer.MANAGED_DOTENV: managed}
+    for name in templated:
+        if name in resolved[provenance[name]]:
+            values[name] = resolved[provenance[name]][name]

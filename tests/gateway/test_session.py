@@ -847,7 +847,7 @@ class TestDiscordProspectiveThreadRecovery:
         original = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
         entry = original.get_or_create_session(first)
         original.append_to_transcript(entry.session_id, {"role": "user", "content": "first thread"})
-        original._db.close()
+        original.close_all_db_handles()
         (tmp_path / "sessions.json").unlink(missing_ok=True)
         return entry
 

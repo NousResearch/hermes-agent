@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream'
 
-import { renderSync } from '@hermes/ink'
+import { renderSync, stringWidth } from '@hermes/ink'
 import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { expect, it } from 'vitest'
 import { buildProcessRows, PROCESS_RETAIN_SECONDS, type ProcessEntry } from '../app/processRoster.js'
 import { AgentsPanelView, buildProcessBlock, splitDockBudget } from '../components/agentsPanel.js'
 import { buildAgentRows, dockRowLimit } from '../lib/agentRows.js'
+import { PROCESS_GLYPH } from '../lib/processGlyph.js'
 import { DEFAULT_THEME } from '../theme.js'
 import type { SubagentProgress } from '../types.js'
 
@@ -89,6 +90,37 @@ it('reads a silent process as running once it outlives the startup grace, not st
 
   expect(rows.find(r => r.id === 'young')).toMatchObject({ status: 'running', detail: 'starting' })
   expect(rows.find(r => r.id === 'old')).toMatchObject({ status: 'running', detail: 'running' })
+})
+
+it("reads the shared gateway owner's process rows: elapsed from started_epoch, last line from output_tail", () => {
+  // The owner answers `process.list` with `started_epoch` + `output_tail`, never `uptime_seconds` / `output_preview`.
+  const owner = (id: string, startedAgo: number, tail: string, exitedAgo?: number): ProcessEntry => ({
+    session_id: id,
+    command: 'exec x11vnc -forever',
+    status: exitedAgo == null ? 'running' : 'exited',
+    started_epoch: NOW - startedAgo,
+    exited_at: exitedAgo == null ? null : NOW - exitedAgo,
+    exit_code: exitedAgo == null ? null : 0,
+    output_tail: tail
+  })
+
+  const rows = buildProcessRows(
+    [owner('silent', 57_830, ''), owner('chatty', 30, 'listening on :5900\n'), owner('done', 20, '', 5)],
+    NOW * 1000
+  )
+
+  expect(rows.find(r => r.id === 'silent')).toMatchObject({ elapsedSeconds: 57_830, detail: 'running' })
+  expect(rows.find(r => r.id === 'chatty')).toMatchObject({ elapsedSeconds: 30, detail: 'last: listening on :5900' })
+  expect(rows.find(r => r.id === 'done')).toMatchObject({ status: 'done', elapsedSeconds: 15 })
+})
+
+it('draws every process glyph in one cell, so a ticking row repaints in place', () => {
+  // Ink measures text-default emoji (⚙ ✔) as two cells where terminals draw one; a row whose
+  // elapsed time ticks then repaints one column off (`019s · runnng`).
+  for (const { glyph } of Object.values(PROCESS_GLYPH)) {
+    expect(stringWidth(glyph)).toBe(1)
+    expect(/\p{Emoji}/u.test(glyph)).toBe(false)
+  }
 })
 
 it('paints a Processes block under the agents without letting either block hide the other', () => {

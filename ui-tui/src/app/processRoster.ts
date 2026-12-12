@@ -6,16 +6,20 @@ import { $uiState } from './uiStore.js'
 
 // Background `terminal(background=true)` processes owned by this session, as the
 // gateway's `process.list` reports them. Session-local presentation only.
+// The shared gateway owner answers `started_epoch` + `output_tail`; a standalone
+// sidecar answers the registry's `list_sessions` row (`uptime_seconds` + `output_preview`).
 
 export interface ProcessEntry {
   session_id: string
   command?: string
   status?: string
+  started_epoch?: number | null
   uptime_seconds?: number | null
   exit_code?: number | null
   exited_at?: number | null
   completion_reason?: string | null
   output_preview?: string
+  output_tail?: string | null
 }
 
 export interface ProcessRow {
@@ -58,7 +62,7 @@ export const processStatus = (entry: ProcessEntry): ProcessRow['status'] => {
   return REASON_STATUS[entry.completion_reason ?? ''] ?? (entry.exit_code ? 'failed' : 'done')
 }
 
-const lastOutputLine = (preview: string | undefined): string => {
+const lastOutputLine = (preview: null | string | undefined): string => {
   for (const line of (preview ?? '').split('\n').reverse()) {
     const text = line.replace(/\s+/g, ' ').trim()
 
@@ -84,6 +88,16 @@ export const processVerdict = (row: ProcessRow, exitCode: number | null | undefi
   return `${verdict} · ${row.sinceExitSeconds}s ago`
 }
 
+/** Seconds the process has run (until its exit once finished). `started_epoch` ticks with
+ * `nowMs` between polls; `uptime_seconds` is a server-side reading taken at poll time. */
+const elapsedSeconds = (entry: ProcessEntry, nowS: number, exitedAt: number, sinceExitSeconds: number): number => {
+  if (entry.started_epoch != null) {
+    return Math.max(0, Math.floor((exitedAt || nowS) - entry.started_epoch))
+  }
+
+  return Math.max(0, entry.uptime_seconds ?? 0) - sinceExitSeconds
+}
+
 /** Running processes first (longest running first), then recently exited ones
  * newest-exit first; exits older than the retention window are dropped. */
 export const buildProcessRows = (processes: readonly ProcessEntry[], nowMs: number): ProcessRow[] => {
@@ -101,8 +115,8 @@ export const buildProcessRows = (processes: readonly ProcessEntry[], nowMs: numb
 
     const row: ProcessRow = {
       command: (entry.command ?? '').replace(/\s+/g, ' ').trim() || 'background process',
-      detail: lastOutputLine(entry.output_preview),
-      elapsedSeconds: Math.max(0, entry.uptime_seconds ?? 0) - sinceExitSeconds,
+      detail: lastOutputLine(entry.output_tail ?? entry.output_preview),
+      elapsedSeconds: elapsedSeconds(entry, nowS, exitedAt, sinceExitSeconds),
       id: entry.session_id,
       sinceExitSeconds,
       status

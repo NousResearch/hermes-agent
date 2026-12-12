@@ -107,7 +107,7 @@ describe('portal composer card structure (HADESK-378)', () => {
 
   it('renders the amber `Approvals off` chip outside the card in Simple mode', async () => {
     setInterfaceMode('simple')
-    $approvalModes.set({ default: 'off' })
+    $approvalModes.set({ 'local::default': 'off' })
 
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
@@ -127,9 +127,22 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(await screen.findByRole('menuitemradio', { name: /Manual/i })).toBeTruthy()
   })
 
+  it('keeps a Simple-mode warning while the agent gateway is down and its mode is unread', () => {
+    // No socket is open in this harness: an agent once read as Off whose gateway dropped must
+    // not lose its warning to an assumed Smart.
+    setInterfaceMode('simple')
+    $approvalModes.set({})
+
+    const { container } = renderPortal()
+    const chip = container.querySelector<HTMLElement>('.portal-approvals-off')
+
+    expect(chip).toBeTruthy()
+    expect(chip!.textContent).toContain('Approvals unknown')
+  })
+
   it('renders nothing under the card in Simple mode while approvals are on', () => {
     setInterfaceMode('simple')
-    $approvalModes.set({ default: 'smart' })
+    $approvalModes.set({ 'local::default': 'smart' })
 
     const { container } = renderPortal()
 
@@ -314,6 +327,39 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     expect(editor!.textContent).toBe('こんにちは')
   })
 
+  it('never re-mounts the headline in the frame after a committing compositionend (#168319)', async () => {
+    const { container } = renderPortal('rt-ime-commit-frame')
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+    fireEvent.compositionStart(editor!)
+    editor!.textContent = '你好'
+    await waitFor(() => expect(placeholder()).toBeNull())
+
+    let mounts = 0
+    const observer = new MutationObserver(() => {
+      if (placeholder()) {
+        mounts += 1
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    fireEvent.compositionEnd(editor!)
+    // Right after the commit, before the composer store catches up with the flushed text.
+    expect(placeholder()).toBeNull()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    observer.disconnect()
+
+    expect(mounts).toBe(0)
+    expect(placeholder()).toBeNull()
+
+    // The hold lets go once the store has the text: emptying the draft brings the hint back
+    // without a blur or a session switch.
+    editor!.textContent = ''
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeTruthy())
+  })
+
   it('heals the reactive flag when a keydown proves the composition already ended', async () => {
     const { container } = renderPortal('rt-ime-heal')
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
@@ -359,5 +405,46 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     await waitFor(() =>
       expect(view.container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
     )
+  })
+})
+
+describe('portal composer placeholder over a draft (#166717)', () => {
+  it('takes the cycling headline down for a typed space, as the classic editor does', async () => {
+    const { container } = renderPortal('rt-space')
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+    expect(placeholder()).toBeTruthy()
+
+    editor!.textContent = ' '
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeNull())
+
+    editor!.textContent = ''
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeTruthy())
+  })
+})
+
+// The status drawer's relations are anchored on the drawer and the grip, never on the dock (an
+// ancestor of the editor, where a `:has()` restyled the thread per keystroke). Those sibling
+// selectors only match while the composer renders the drawer before the composer root, and the
+// grip before the surface, under one parent each.
+describe('status drawer sibling order the drawer relations read', () => {
+  it.each([
+    ['classic', false],
+    ['portal', true]
+  ])('%s: the drawer precedes the composer root and the grip precedes the surface', (_shell, portal) => {
+    $shellChoice.set(portal)
+    const { container } = render(<Harness />)
+
+    expect(container.querySelector("[data-slot='composer-dock'] > .status-drawer ~ [data-slot='composer-root']")).toBeTruthy()
+    expect(container.querySelector(".status-drawer-toggle ~ [data-slot='composer-surface']")).toBeTruthy()
+  })
+
+  it('portal: the open drawer relation reaches the portal composer', () => {
+    const { container } = renderPortal()
+
+    expect(container.querySelector('[data-redesigned-composer] > .status-drawer ~ [data-portal-composer]')).toBeTruthy()
   })
 })

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voiceSilenceMs } from '@/store/voice-prefs'
+import { fakeSharedMic } from '@/test/fake-shared-mic'
 
 import {
   bargeInTriggerLevels,
@@ -433,5 +434,45 @@ describe('barge capture on the audio clock', () => {
     await flushMicrotasks()
 
     expect(onUtterance).not.toHaveBeenCalled()
+  })
+})
+
+describe('monitorSpeechDuringPlayback — shared conversation mic', () => {
+  async function msToTrip(echoCancellation: boolean) {
+    const shared = fakeSharedMic({ audioTimeMs: () => captureClock, echoCancellation })
+    const getUserMedia = vi.spyOn(navigator.mediaDevices, 'getUserMedia')
+    let playing = false
+    const onSpeech = vi.fn()
+    const stop = monitorSpeechDuringPlayback({ isPlaying: () => playing, mic: shared.mic, onSpeech })
+
+    const feed = (ms: number, level: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 16) {
+        now += 16
+        captureClock = now
+        shared.emitLevel(level, now)
+      }
+    }
+
+    await flushMicrotasks()
+    feed(600, 0) // calibrate the quiet floor
+    playing = true
+    feed(700, 0) // past the playback-onset grace window
+    let speech = 0
+
+    while (!onSpeech.mock.calls.length && speech < 1_000) {
+      feed(16, 0.4)
+      speech += 16
+    }
+
+    stop()
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(shared.mic.release).not.toHaveBeenCalled()
+
+    return speech
+  }
+
+  it('interrupts echo-cancelled playback after ~180 ms of speech, keeping ~300 ms otherwise', async () => {
+    expect(await msToTrip(true)).toBeLessThanOrEqual(200)
+    expect(await msToTrip(false)).toBeGreaterThanOrEqual(240)
   })
 })

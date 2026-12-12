@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugins.platforms.discord.adapter import VoiceReceiver
+from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
 BOT_ID = 9999
 

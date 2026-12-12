@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -461,6 +462,109 @@ def test_pip_entry_point_without_distribution_is_unknown_not_guessed():
 
 
 # ── run_checks composition ───────────────────────────────────────────
+
+
+@pytest.fixture
+def warm_catalog(tmp_path, monkeypatch):
+    from hermes_cli import plugin_catalog as catalog, plugins_cmd, plugins_updates
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(catalog, "get_catalog_dir", lambda: tmp_path / "empty")
+    monkeypatch.setattr(catalog, "_live_fetch_failed_until", 0.0)
+    monkeypatch.setattr(plugins_updates, "check_pip_plugins", lambda **kw: [])
+    plugins = plugins_cmd._plugins_dir()
+    names = ("demo", "second")
+    old = "a" * 40
+    for name in names:
+        (plugins / name).mkdir()
+        (plugins / name / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0\n")
+    records = {name: {"revision": old, "catalog": {"name": name, "sha": old, "pin": old}} for name in names}
+    (plugins / ".install-metadata.json").write_text(json.dumps(records))
+
+    def payload(sha):
+        return json.dumps({"entries": [{"name": name, "repo": f"https://github.com/example/{name}",
+                                        "sha": sha} for name in names]}).encode()
+
+    cache = catalog._live_cache_path()
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_bytes(payload(old))
+    download = Mock(return_value=payload("b" * 40))
+    monkeypatch.setattr(catalog, "_download_live_catalog", download)
+    return plugins, download
+
+
+@pytest.mark.parametrize("action", ["cli", "desktop", "offline", "direct"])
+def test_explicit_catalog_check(warm_catalog, action, capsys, monkeypatch):
+    from argparse import Namespace
+    from hermes_cli import plugin_catalog as catalog, plugins_cmd
+
+    plugins, download = warm_catalog
+    cache = catalog._live_cache_path()
+    original = cache.read_bytes()
+    assert [r.latest for r in run_checks(plugins, include_pip=False)] == ["a" * 40] * 2
+    download.assert_not_called()
+    if action == "offline":
+        download.side_effect = OSError("offline")
+    if action == "desktop":
+        from tui_gateway import server
+
+        monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: [
+            (n, "1.0", "", "user", plugins / n, n) for n in ("demo", "second")])
+        result = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "check"}})["result"]
+        assert [r["catalog_sha"] for r in result["plugins"]] == ["b" * 40] * 2
+        rows = result["check_results"]
+    elif action == "direct":
+        with catalog.refresh_catalog_once():
+            rows = [r.to_json() for r in run_checks(plugins, include_pip=False)]
+    else:
+        plugins_cmd.cmd_check_updates(Namespace(json=True))
+        rows = json.loads(capsys.readouterr().out)
+    download.assert_called_once()
+    expected = "a" * 40 if action == "offline" else "b" * 40
+    assert [r["latest"] for r in rows] == [expected] * 2
+    assert all(r["update_available"] == (action != "offline") for r in rows)
+    if action == "offline":
+        assert cache.read_bytes() == original
+
+
+@pytest.mark.parametrize("action", ["single", "all", "desktop_single", "desktop_all"])
+def test_explicit_catalog_update(warm_catalog, action, monkeypatch):
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update_all import cmd_update_all
+    from tui_gateway import server
+
+    _, download = warm_catalog
+    pins = []
+
+    def preview(target, url, sha):
+        pins.append(sha)
+        raise plugins_cmd.PluginOperationError("stop at preview")
+
+    monkeypatch.setattr(plugins_cmd, "_clone_plugin_repo", preview)
+    if action == "desktop_all":
+        server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "update_all"}})
+    elif action == "desktop_single":
+        server.handle_request({"id": "1", "method": "plugins.manage",
+                               "params": {"action": "update", "name": "demo"}})
+    else:
+        with pytest.raises(SystemExit, match="1"):
+            if action == "all":
+                cmd_update_all(yes=True)
+            else:
+                plugins_cmd.cmd_update("demo")
+    assert pins == ["b" * 40] * (2 if action.endswith("all") else 1)
+    download.assert_called_once()
+
+
+def test_no_catalog_refresh_for_non_catalog_install(warm_catalog):
+    from hermes_cli import plugin_catalog as catalog, plugins_cmd
+
+    plugins, download = warm_catalog
+    (plugins / ".install-metadata.json").write_text(json.dumps({"demo": {"pinned": True}}))
+    with catalog.refresh_catalog_once():
+        run_checks(plugins, include_pip=False)
+    assert not plugins_cmd.dashboard_update_user_plugin("demo")["ok"]
+    download.assert_not_called()
 
 
 def test_run_checks_never_mutates(tmp_path):

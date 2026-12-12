@@ -1030,6 +1030,18 @@ class SessionPersistenceMixin:
         self._reconcile_recovered_routing_locked()
         return self._routing_data_locked(), self._next_full_snapshot_generation_locked()
 
+    def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]:
+        """Snapshot for ``_persist_routing_data`` after ``_lock`` is released, taken in the critical
+        section that mutated the index: its generation orders it after every earlier write, so a
+        delayed older rewrite is skipped and an older fast UPSERT yields to it. Each *replaced* key
+        now names another route: its revision moves on, superseding a ``_save_entry`` still running
+        for the old one. Never reads state.db (``_snapshot_routing_locked`` may): ``_ensure_loaded``
+        reconciles a fallback-only load off-lock, and until then the save reaches only the mirror.
+        Lock held."""
+        for key in replaced:
+            self._bump_key_revision_locked(key)
+        return self._routing_data_locked(), self._next_full_snapshot_generation_locked()
+
     def _routing_data_locked(self) -> dict[str, Any]:
         """Every row a full write persists: held unparsed rows, then live entries (a live entry under the
         same key wins). Lock held."""

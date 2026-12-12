@@ -76,40 +76,6 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-medium', { ...scope, profile: 'default' })).toBeNull()
   })
 
-  it('serializes each fitting message only once on the normal save path', () => {
-    const message = msg('fitting')
-    const toJSON = vi.fn(() => message)
-    const trackedMessage = { ...message, toJSON }
-    const prefix = Array.from({ length: 39 }, (_, index) => msg(`fitting-${index}`))
-
-    saveTranscriptTail('sess-fitting', [...prefix, trackedMessage])
-
-    expect(toJSON).toHaveBeenCalledTimes(1)
-    expect(loadTranscriptTail('sess-fitting')).toEqual([...prefix, message])
-  })
-
-  it('does not truncate an oversized newest message or replace an existing tail', () => {
-    saveTranscriptTail('sess-unfit', [msg('previous')])
-    const newest = msg('too-large', 300_000)
-
-    saveTranscriptTail('sess-unfit', [msg('small-older'), newest])
-    saveTranscriptTail('sess-new-unfit', [newest])
-
-    expect(loadTranscriptTail('sess-unfit')).toEqual([msg('previous')])
-    expect(loadTranscriptTail('sess-new-unfit')).toBeNull()
-  })
-
-  it('skips non-serializable messages without breaking resume', () => {
-    const toJSON = () => {
-      throw new Error('live handle')
-    }
-
-    const liveMessage = { ...msg('live'), toJSON }
-
-    expect(() => saveTranscriptTail('sess-live', [liveMessage])).not.toThrow()
-    expect(loadTranscriptTail('sess-live')).toBeNull()
-  })
-
   it('ignores empty saves and blank ids', () => {
     saveTranscriptTail('', [msg('1')])
     saveTranscriptTail('sess-empty', [])

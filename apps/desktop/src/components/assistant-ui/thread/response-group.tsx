@@ -215,7 +215,8 @@ export const ResponseMessages = memo(
  * A background delivery (an async delegation result, a background process
  * notice) joins the section, but the turn it wakes is new work. Each stretch
  * between deliveries folds on its own, so the answer written before a delivery
- * stays visible, and the stretches share the section's one "Worked for" line.
+ * stays visible, and the stretches share the section's one "Worked for" line. A turn woken by a
+ * prompt the live view never paints (`hiddenPromptAfter` on the reply before it) is new work too.
  */
 export function responseTurnWorkFoldSignature(
   messages: ThreadMessages,
@@ -248,6 +249,10 @@ export function responseTurnWorkFoldSignature(
     stretches
       .at(-1)!
       .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
+
+    if (message.metadata?.custom?.hiddenPromptAfter) {
+      stretches.push({ rows: [] })
+    }
   }
 
   const folds = stretches.flatMap(({ rows, start }) => {

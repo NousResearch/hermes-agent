@@ -562,11 +562,9 @@ def arm_shutdown_watchdog(
             with contextlib.suppress(Exception):
                 stream.flush()
         # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-        # (never strand locks), then drain the log queue so logger.critical lands before os._exit.
+        # (never strand locks), then drain the async log queue so the logger.critical above
+        # actually reaches the file before os._exit bypasses atexit. (#66892)
         with contextlib.suppress(Exception):
-            # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-            # (locks must never be stranded), then drain the async log queue so the logger.critical above
-            # actually reaches the file before os._exit bypasses atexit. (#66892)
             from gateway.status import remove_pid_file, release_gateway_runtime_lock
             remove_pid_file()
             release_gateway_runtime_lock()

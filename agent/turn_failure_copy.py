@@ -226,6 +226,11 @@ _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
 
 # Terminal copy for a non-retryable provider rejection, keyed by classifier reason.
 _NONRETRYABLE_COPY: dict[str, str] = {
+    FailoverReason.rate_limit.value: (
+        "{label} reached a usage or quota limit for '{model}', and retrying won't help until the "
+        "limit resets. Wait for the limit to refresh, configure a fallback provider with "
+        "`hermes fallback add`, or switch models with /model."
+    ),
     FailoverReason.reasoning_configuration.value: (
         "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort "
         "in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
@@ -290,6 +295,10 @@ def is_free_model(model: Any) -> bool:
     return str(model or "").strip().endswith(":free")
 
 
+_NONRETRYABLE_RATE_LIMIT_NO_FALLBACK_COPY = (
+    "{label} reached a usage or quota limit for '{model}', and retrying won't help until the "
+    "limit resets. Wait for the limit to refresh or switch models with /model."
+)
 _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
@@ -445,7 +454,7 @@ def site_copy(code: str, **fields: Any) -> str:
 
 
 def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, reset_seconds: Optional[float] = None,
-                   error: Any = None) -> str:
+                   error: Any = None, allow_fallback_hint: bool = True) -> str:
     """Chat copy once retries + fallback are exhausted (``max_retries_exhausted_result``). A rate
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
@@ -464,10 +473,11 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
                      "Send /retry after that, or switch models with /model.")
     else:
         situation = f"it looks temporarily unavailable. {_NEXT_STEPS_RETRY}"
-    return (
-        f"{lead} — {situation} To avoid this in future, "
-        f"add a backup provider with `hermes fallback add`.\n\nProvider said: {summary}"
+    fallback_hint = (
+        " To avoid this in future, add a backup provider with `hermes fallback add`."
+        if allow_fallback_hint else ""
     )
+    return f"{lead} — {situation}{fallback_hint}\n\nProvider said: {summary}"
 
 
 def limit_reset_copy(resets_at: float, now: Optional[float] = None) -> str:
@@ -608,7 +618,12 @@ def nonretryable_copy(
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
-        if classified.reason is FailoverReason.data_policy_denied and is_free_model(model):
+        if (
+            classified.reason is FailoverReason.rate_limit
+            and (getattr(classified, "error_context", None) or {}).get("hook_declines_fallback")
+        ):
+            template = _NONRETRYABLE_RATE_LIMIT_NO_FALLBACK_COPY
+        elif classified.reason is FailoverReason.data_policy_denied and is_free_model(model):
             template = DATA_POLICY_FREE_MODEL_COPY
     prefix_hint = (
         f" If you typed the name yourself it may be missing its vendor prefix — did you mean "
@@ -645,6 +660,7 @@ class _Defaults(dict):
 
 # Terminal status label per non-retryable reason (default names the HTTP status).
 _NONRETRYABLE_LABELS = {
+    FailoverReason.rate_limit: "Usage limit reached",
     FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",

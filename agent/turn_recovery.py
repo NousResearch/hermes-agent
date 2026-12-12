@@ -25,6 +25,9 @@ from agent.native_compaction import is_native_compaction_rejection, native_compa
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
+from agent.fallback_cooldown import (
+    classified_reset_at, fallback_reset_at, merge_classified_reset_context, resolve_limit_reset_epoch,
+)
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
@@ -591,9 +594,10 @@ def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
 
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
-    credential, until its reset; every other failure passes the error context through unchanged."""
+    credential, until its reset; any other failure applies a hook's classified ``reset_at`` (including
+    explicit ``None`` suppression) before passing the context through."""
     if not (getattr(classified, "error_context", None) or {}).get("usage_window"):
-        return error_context
+        return merge_classified_reset_context(error_context, classified)
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
 
@@ -850,15 +854,14 @@ def _with_delivered_partial(final_response: str, error_summary: str, delivered: 
     return f"{_delivered}\n\n{final_response}", True
 
 
-def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
-    """Epoch seconds when the provider says its limit lifts (Retry-After header, ``resets_at`` /
-    ``retry_after`` body fields, "try again in N" text) — the same datum the backoff honours."""
-    from agent.credential_pool import _parse_absolute_timestamp
-
+def limit_reset_epoch(agent: Any, api_error: Exception, classified: Any = None) -> Optional[float]:
+    """Epoch seconds when the provider says its limit lifts (hook or Retry-After/body)."""
     try:
-        return _parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at"))
-    except Exception:  # advisory only — never break the error path
-        return None
+        err_ctx = agent._extract_api_error_context(api_error)
+    except Exception:
+        logger.debug("limit_reset_epoch context extraction failed", exc_info=True)
+        err_ctx = None
+    return resolve_limit_reset_epoch(err_ctx, classified)
 
 
 # Responses for other failures can still carry rate-limit headers; a reset time only explains a limit.
@@ -870,7 +873,7 @@ def _stamp_limit_reset(result: dict[str, Any], agent: Any, api_error: Exception,
     same sentence appended to the chat text every plain surface (CLI/TUI/gateway) renders (#98852)."""
     if classified.reason not in _LIMIT_REASONS:
         return
-    resets_at = limit_reset_epoch(agent, api_error)
+    resets_at = limit_reset_epoch(agent, api_error, classified=classified)
     if resets_at is None:
         return
     result["failure_resets_at"] = resets_at
@@ -1098,11 +1101,10 @@ def nonretryable_client_error_result(
     # Content-policy blocks: the provider refused this prompt, so recovery is a rephrase
     # or another model, not key/retry advice.
     if classified.reason == FailoverReason.content_policy_blocked:
-        _vlines(
-            agent,
-            f"   💡 {CONTENT_POLICY_NEXT_STEPS}",
-            "      To route future blocks to another provider automatically: hermes fallback add",
-        )
+        _cp_lines = [f"   💡 {CONTENT_POLICY_NEXT_STEPS}"]
+        if not (getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"):
+            _cp_lines.append("      To route future blocks to another provider automatically: hermes fallback add")
+        _vlines(agent, *_cp_lines)
     # Prompt-injection guardrail (OpenRouter Guardrails #155460): an account-level content filter
     # judged the payload before any model ran, so the fix is a dashboard setting — never
     # key/retry/User-Agent advice.
@@ -1238,7 +1240,7 @@ def max_retries_exhausted_result(
             _billing_guidance = _billing_or_entitlement_message(**_billing_kw)
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
-        _reset = reset_hint(api_error)
+        _reset = reset_hint(api_error, classified=classified)
         agent._emit_diagnostic_status(TerminalFailureText(
             f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}"
             f"{f' (resets in {_reset})' if _reset else ''}"
@@ -1294,10 +1296,11 @@ def max_retries_exhausted_result(
     else:
         # Every surface reads final_response (the 💡 lines above are CLI-only), so the chat
         # text carries the plain what-happened + next step itself.
-        _reset_at = classified.error_context.get("reset_at")
+        _reset_at = classified_reset_at(classified)
         _final_response = exhausted_copy(
             classified.reason.value, label=provider_label_for(provider), attempts=attempts, error=api_error,
-            summary=_final_summary, reset_seconds=_reset_at - time.time() if _reset_at else None,
+            summary=_final_summary, reset_seconds=_reset_at - time.time() if _reset_at is not None else None,
+            allow_fallback_hint=not (getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"),
         )
         if _welcome_hint:
             _final_response = _welcome_tier_guidance(classified, model=model, in_chat=True)
@@ -1475,24 +1478,23 @@ _ZAI_POLICY_NOTES = {
 }
 
 
-def reset_hint(api_error: Exception) -> str:
-    """``"~13m"`` until the ``reset_at`` parsed from *api_error* (epoch s/ms or ISO-8601), else ``""``.
+def reset_hint(api_error: Exception, classified: Any = None) -> str:
+    """``"~13m"`` until the ``reset_at`` parsed from *classified* / *api_error* (epoch s/ms or ISO-8601), else ``""``.
 
     A bare "Rate limited. Waiting 60s" hides the one fact that decides whether to wait or switch
     models (#26889): a per-minute throttle and a 13-minute plan window look identical without it."""
     from agent.agent_runtime_helpers import extract_api_error_context
-    from agent.credential_pool import _parse_absolute_timestamp
     from agent.usage_pricing import format_duration_compact
-    reset_at = extract_api_error_context(api_error).get("reset_at")
+    reset_at = fallback_reset_at(extract_api_error_context(api_error), classified)
     if reset_at is None:
         return ""
-    remaining = (_parse_absolute_timestamp(reset_at) or 0.0) - time.time()
+    remaining = reset_at - time.time()
     return f"~{format_duration_compact(remaining)}" if remaining >= 1 else ""
 
 
 def compute_error_backoff(
     agent: Any, api_error: Exception, *, retry_count: int, max_retries: int, is_rate_limited: bool,
-    is_zai_coding_overload: bool, base_url: Any, model: Any,
+    is_zai_coding_overload: bool, base_url: Any, model: Any, classified: Any = None,
 ) -> float:
     """Pick the wait before the next API retry and announce it. Retry-After wins for
     rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``); otherwise
@@ -1521,7 +1523,7 @@ def compute_error_backoff(
         wait_time, _backoff_policy = adaptive_rate_limit_backoff(
             retry_count, base_url=str(base_url), model=model, error=api_error, default_wait=wait_time,
         )
-    _reset = reset_hint(api_error) if _adaptive else ""
+    _reset = reset_hint(api_error, classified=classified) if _adaptive else ""
     _free_busy = is_rate_limited and on_free_model(agent, base_url)
     _wait_reason = ("The free model is busy" if _free_busy
                     else "Provider overloaded" if is_zai_coding_overload and not is_rate_limited else "Rate limited")
@@ -1954,13 +1956,11 @@ def route_classified_error(
         # upstream-aggregator 429 — the pool can't help, always fall back.
         # Fixes #11314.
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
-        pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
-        )
+        pool_may_recover = False if (_is_upstream or _err_ctx.get("hook_declines_rotation")) else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            reset_at = fallback_reset_at(error_context, classified)
+            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at, retryable=classified.retryable):
                 return _fallback_break()
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:

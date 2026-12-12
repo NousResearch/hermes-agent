@@ -126,6 +126,37 @@ describe('GPT-Live: a promised hand-off it never opens', () => {
     expect(call.delegations.map(delegation => delegation.id)).toEqual(['item_1'])
   })
 
+  it('a delegation GPT-Live opens after the recovery is that request, answered under its id', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    await smallTalkThenRequest(call)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(3_100)
+    call.delegates('item_late')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(call.delegations.map(delegation => delegation.id)).toEqual(['recovered_1'])
+    call.session.speak('recovered_1', 'Minus 12 and clear.')
+    const said = call.sent.filter(event => event.type === 'session.commentary.append').at(-1)
+    expect(said).toMatchObject({ content: 'Minus 12 and clear.', delegation_id: 'item_late' })
+  })
+
+  it('a late word of the same request keeps the promise the voice already made', async () => {
+    vi.useFakeTimers()
+    const call = await connected()
+
+    call.userSays('Can you look up the weather at Mount Fuji')
+    await vi.advanceTimersByTimeAsync(700)
+    call.voiceSays("Sure, I'll check that.")
+    await vi.advanceTimersByTimeAsync(300)
+    call.userSays(' right now?')
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(call.delegations).toHaveLength(1)
+    expect(call.delegations[0].prompt).toContain('right now?')
+  })
+
   it('a question the voice answers itself is never handed to Hermes', async () => {
     vi.useFakeTimers()
     const call = await connected()
@@ -196,7 +227,9 @@ const PROMISES = [
   "Sure thing, I'll get the time in Lisbon.",
   'Yeah, let me take a look.',
   'Looking into that now.',
-  "Okay, I'll run the tests."
+  "Okay, I'll run the tests.",
+  "Sure, I'll compare Lisbon, Madrid and Rome.",
+  'Okay, checking Rome.'
 ]
 
 const ANSWERS = [
@@ -219,7 +252,12 @@ const ANSWERS = [
   'Cancelled.',
   'Sounds like a plan.',
   "Of course. A haiku is a three-line poem with five, seven and five syllables, often about nature and the seasons, and it comes from Japan, so I'll check nothing.",
-  'No problem.'
+  'No problem.',
+  'One moment means a short period of time.',
+  "'Checking' is spelled with a c-k.",
+  'Checking is what you do before you cash a check.',
+  'Which one should I check first, Paris or Rome?',
+  'Do you want me to look that up?'
 ]
 
 describe('promisesWork', () => {

@@ -1,4 +1,5 @@
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
+import { promisesWork } from '@/lib/voice-live-promise'
 import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 
 /**
@@ -28,10 +29,6 @@ const OVER_RESULT_GRACE_MS = 1_500
 const ASIDE_REPLY_WAIT_MS = 4_000
 const ASIDE_REPLY_QUIET_MS = 700
 const ASIDE_REPLY_POLL_MS = 200
-/** The voice answered with a promise of work it cannot do itself (it has no tools): "Sure, I'll
- *  compare Lisbon, Madrid and Rome", "Okay, checking Rome". Live, GPT-Live says exactly this both
- *  when it hands the change off and when it forgets to. */
-const PROMISED_WORK = /\b(i'll|i will|let me|checking|comparing)\b/i
 
 /** What the voice said after the user's last words in `context`. */
 function voiceReplyAfterUser(context: readonly LiveTranscriptFragment[]): string {
@@ -232,6 +229,9 @@ export class LiveVoiceCorrections {
       }
     }
 
-    return current() && !view.taskOpen() && PROMISED_WORK.test(reply)
+    // The voice answered with a promise of work it cannot do itself ("Sure, I'll compare Lisbon,
+    // Madrid and Rome", "Okay, checking Rome"): GPT-Live says it both when it hands the change off
+    // and when it forgets to.
+    return current() && !view.taskOpen() && promisesWork(reply)
   }
 }

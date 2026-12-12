@@ -1372,7 +1372,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
-            return final_response
+            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
+            # twice), but a TTS result's [[audio_as_voice]] still applies: without it the reply's
+            # audio arrives as a file card instead of a voice bubble.
+            if "[[audio_as_voice]]" in final_response:
+                return final_response
+            _tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []), history_offset=len(agent_history), history_media_paths=set())
+            return "[[audio_as_voice]]\n" + final_response if has_voice_directive else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that

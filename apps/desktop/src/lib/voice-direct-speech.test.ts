@@ -84,6 +84,7 @@ function host() {
     onFailure: vi.fn(),
     onFirstAudio: vi.fn(),
     output: (context: AudioContext) => context.destination,
+    sounding: vi.fn(),
     track: () => () => undefined
   }
 }

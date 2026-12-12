@@ -37,6 +37,10 @@ let sequence = 0
 // starts muted; the monitor that set it clears it (a cough, the barge-in, its teardown).
 let silenced = false
 const outputs = new Map<AudioContext, GainNode>()
+// When each playback context's last scheduled speech ends (its own clock, seconds). The playback
+// status stays 'speaking' for a whole session, through a tool run's silence; this is when audio
+// actually comes out of the speakers.
+const soundingUntil = new Map<AudioContext, number>()
 let claimTurnKey: string | null = null
 let inFlight: { done: Promise<boolean>; turnKey: string } | null = null
 
@@ -112,6 +116,11 @@ function firstAudible(options: VoicePlaybackOptions | undefined) {
 // spin-up before the first sample, which is the delay the cache exists to remove.
 let clipCtx: AudioContext | null = null
 
+/** `context` plays speech from now until `until` (its clock, seconds). */
+function markSounding(context: AudioContext, until: number) {
+  soundingUntil.set(context, Math.max(soundingUntil.get(context) ?? 0, until))
+}
+
 function clipContext(): AudioContext {
   clipCtx ??= new AudioContext()
 
@@ -147,6 +156,7 @@ function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: V
 
     const stop = () => {
       source.stop()
+      soundingUntil.delete(context)
       finish()
     }
 
@@ -156,6 +166,7 @@ function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: V
     liveStops.add(stop)
     source.onended = finish
     source.start()
+    markSounding(context, context.currentTime + buffer.duration)
     endAudible = markSpeechAudible(speakableText)
     setVoicePlaybackState(currentState('speaking', options))
     firstAudible(options)
@@ -199,6 +210,24 @@ export function isVoicePlaybackSilenced(): boolean {
   return silenced
 }
 
+/** Speech is coming out right now: a scheduled source is playing, or the audio element is. */
+export function isVoicePlaybackSounding(): boolean {
+  for (const [context, until] of soundingUntil) {
+    if (context.state === 'closed') {
+      soundingUntil.delete(context)
+    } else if (context.state === 'running' && context.currentTime < until) {
+      return true
+    }
+  }
+
+  return Boolean(currentAudio && !currentAudio.paused && !currentAudio.ended)
+}
+
+/** The reply is audible: sounding and not muted by a talk-over. The mic's echo evidence reads this. */
+export function isVoiceReplyAudible(): boolean {
+  return isVoicePlaybackSounding() && !silenced
+}
+
 export function stopVoicePlayback() {
   inFlight = null
   sequence += 1
@@ -210,6 +239,7 @@ export function stopVoicePlayback() {
   }
 
   liveStops.clear()
+  soundingUntil.clear()
   endAudibleSpeech()
 
   if (currentAudio) {
@@ -342,6 +372,7 @@ function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions):
   return openClientDirectSpeechSession(tts, {
     onFailure: reportVoiceSpeechFailure,
     output: speechOutput,
+    sounding: markSounding,
     onFirstAudio: () => {
       setVoicePlaybackState(currentState('speaking', options))
       firstAudible(options)
@@ -397,7 +428,11 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
         // already closed
       }
 
-      void context?.close().catch(() => undefined)
+      if (context) {
+        soundingUntil.delete(context)
+        void context.close().catch(() => undefined)
+      }
+
       context = null
       resolve(value)
     }
@@ -471,6 +506,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
     source.start(startAt)
     nextStartAt = startAt + buffer.duration
+    markSounding(context, nextStartAt)
 
     if (!started) {
       started = true

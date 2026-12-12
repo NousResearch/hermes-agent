@@ -10,7 +10,7 @@ import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import {
-  isVoicePlaybackSilenced,
+  isVoiceReplyAudible,
   markVoicePlaybackInterrupted,
   playSpeechText,
   silenceVoicePlayback,
@@ -200,8 +200,9 @@ function speakVoiceAck(
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
-/** A reply is audible right now: playing and not muted for a talk-over (voice-barge-in). */
-const replyAudible = () => $voicePlayback.get().status === 'speaking' && !isVoicePlaybackSilenced()
+/** A reply is coming out of the speakers right now, not muted for a talk-over (voice-barge-in). */
+const replyAudible = () => isVoiceReplyAudible()
+
 
 export function useVoiceConversation({
   activeToolLabel,

@@ -35,6 +35,14 @@ class CaptureContext extends EventTarget {
     return this.tap
   }
 
+  createChannelMerger() {
+    return { connect: vi.fn() }
+  }
+
+  createGain() {
+    return { connect: vi.fn(), gain: { value: 1 } }
+  }
+
   changeState(state: AudioContextState) {
     this.state = state
     this.dispatchEvent(new Event('statechange'))
@@ -339,6 +347,45 @@ it('opens the conversation without waiting for the uncancelled twin, and closes 
 
   mic.release()
   twin.resolve({ getAudioTracks: () => [twinTrack], getTracks: () => [twinTrack] } as unknown as MediaStream)
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(twinTrack.stop).toHaveBeenCalledOnce()
+})
+
+it('stops an uncancelled twin that attached before End when the conversation releases the mic', async () => {
+  const twinTrack = { getSettings: () => ({ echoCancellation: false }), stop: vi.fn() }
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        if (audio.echoCancellation === false) {
+          return { getAudioTracks: () => [twinTrack], getTracks: () => [twinTrack] }
+        }
+
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+
+        return { getTracks: () => [track] }
+      }
+    }
+  })
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+  await flush()
+
+  // Attached and live: End is the only thing that closes it.
+  expect(twinTrack.stop).not.toHaveBeenCalled()
+
+  mic.release()
   await flush()
   expect(tracks[0].stop).toHaveBeenCalledOnce()
   expect(twinTrack.stop).toHaveBeenCalledOnce()

@@ -2,12 +2,16 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_NEW_SESSION = {
+  newSessionIn: 'New chat in',
+  blank: 'Start blank chat',
+  blankHint: 'Uses the default agent on this machine.'
+}
+
 const copy = {
-  en: {
-    newSessionIn: 'New chat in',
-    blank: 'Start blank chat',
-    blankHint: 'Uses the default agent on this machine.'
-  },
+  en: EN_NEW_SESSION,
+  it: EN_NEW_SESSION,
   fr: {
     newSessionIn: 'Nouvelle discussion avec',
     blank: 'Démarrer une discussion vierge',

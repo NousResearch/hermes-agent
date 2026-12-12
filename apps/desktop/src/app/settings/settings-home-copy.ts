@@ -46,62 +46,66 @@ export interface SettingsHomeCopy {
   rows: Record<SettingsHomeRowId, string>
 }
 
-const COPY: Record<BundledLocale, SettingsHomeCopy> = {
-  en: {
-    description: {
-      firstVisit:
-        'How Hermes works for you, across every agent. Settings for a single agent live on that agent’s page.',
-      dismissed:
-        'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_SETTINGS_HOME_COPY: SettingsHomeCopy = {
+  description: {
+    firstVisit:
+      'How Hermes works for you, across every agent. Settings for a single agent live on that agent’s page.',
+    dismissed:
+      'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
+  },
+  agentSettingsLink: 'Go to agent settings',
+  banner: {
+    title: 'These settings apply to every agent',
+    body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
+    dismiss: 'Got it',
+    agentSettings: 'Go to agent settings'
+  },
+  sections: {
+    account: {
+      title: 'Your account and data',
+      description: 'Who is signed in, your plan, what you have used, and your past chats.'
     },
-    agentSettingsLink: 'Go to agent settings',
-    banner: {
-      title: 'These settings apply to every agent',
-      body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
-      dismiss: 'Got it',
-      agentSettings: 'Go to agent settings'
+    models: {
+      title: 'Models',
+      description: 'Choose the main model, backup fallbacks, subagents, and provider keys.'
     },
-    sections: {
-      account: {
-        title: 'Your account and data',
-        description: 'Who is signed in, your plan, what you have used, and your past chats.'
-      },
-      models: {
-        title: 'Models',
-        description: 'Choose the main model, backup fallbacks, subagents, and provider keys.'
-      },
-      look: {
-        title: 'Look and feel',
-        description: 'How Hermes looks, and how it gets your attention.'
-      },
-      computers: {
-        title: 'Your computers',
-        description: 'Where your agents run, and whether Hermes is running well there.'
-      },
-      help: {
-        title: 'Help and advanced',
-        description: 'Updates, guides, and options for power users. Most people never need Advanced.'
-      }
+    look: {
+      title: 'Look and feel',
+      description: 'How Hermes looks, and how it gets your attention.'
     },
-    modelsRowLabel: 'Models & fallbacks',
-    rows: {
-      billing: 'Your Nous account, plan and billing',
-      usage: 'How much AI you have used, by model and by agent',
-      sessions: 'Archiving old chats, and where new chats start',
-      models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
-      backup: 'Back up your settings, or move them to another computer',
-      providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
-      appearance: 'Light or dark, text size, language and background',
-      notifications: 'Alerts when Hermes needs you, and its sounds',
-      keybinds: 'Keys for common actions, and how to change them',
-      gateway: 'Computers your agents run on, and connecting more of them',
-      system: 'Check that Hermes is running well on this computer, and fix problems',
-      about: 'Your version, and getting the latest one',
-      documentation: 'Guides and answers on the Hermes website',
-      plugins: 'Settings pages added by your installed plugins',
-      advanced: 'Startup, limits, import and export, and other technical options'
+    computers: {
+      title: 'Your computers',
+      description: 'Where your agents run, and whether Hermes is running well there.'
+    },
+    help: {
+      title: 'Help and advanced',
+      description: 'Updates, guides, and options for power users. Most people never need Advanced.'
     }
   },
+  modelsRowLabel: 'Models & fallbacks',
+  rows: {
+    billing: 'Your Nous account, plan and billing',
+    usage: 'How much AI you have used, by model and by agent',
+    sessions: 'Archiving old chats, and where new chats start',
+    models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
+    backup: 'Back up your settings, or move them to another computer',
+    providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
+    appearance: 'Light or dark, text size, language and background',
+    notifications: 'Alerts when Hermes needs you, and its sounds',
+    keybinds: 'Keys for common actions, and how to change them',
+    gateway: 'Computers your agents run on, and connecting more of them',
+    system: 'Check that Hermes is running well on this computer, and fix problems',
+    about: 'Your version, and getting the latest one',
+    documentation: 'Guides and answers on the Hermes website',
+    plugins: 'Settings pages added by your installed plugins',
+    advanced: 'Startup, limits, import and export, and other technical options'
+  }
+}
+
+const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+  en: EN_SETTINGS_HOME_COPY,
+  it: EN_SETTINGS_HOME_COPY,
   fr: {
     description: {
       firstVisit:

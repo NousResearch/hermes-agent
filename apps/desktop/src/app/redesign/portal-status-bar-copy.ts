@@ -11,14 +11,18 @@ interface StatusBarCopy {
   reorderInstructions: string
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_PORTAL_STATUS_BAR_COPY: StatusBarCopy = {
+  collapse: 'Collapse status bar',
+  open: 'Open status bar',
+  resetOrder: 'Reset order',
+  reorderInstructions:
+    'To move this item, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, or Escape to cancel.'
+}
+
 const copy = {
-  en: {
-    collapse: 'Collapse status bar',
-    open: 'Open status bar',
-    resetOrder: 'Reset order',
-    reorderInstructions:
-      'To move this item, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, or Escape to cancel.'
-  },
+  en: EN_PORTAL_STATUS_BAR_COPY,
+  it: EN_PORTAL_STATUS_BAR_COPY,
   fr: {
     collapse: 'Réduire la barre d’état',
     open: 'Ouvrir la barre d’état',

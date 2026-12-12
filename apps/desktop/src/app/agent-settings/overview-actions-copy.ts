@@ -2,16 +2,20 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_OVERVIEW_ACTIONS_COPY = {
+  disconnectedTitle: '{name} is disconnected',
+  disconnectedHelp: 'Messages sent there won’t reach this agent until you reconnect.',
+  duplicate: 'Duplicate agent',
+  setDefault: 'Set as default agent',
+  openInNewWindow: 'Open agent in new window',
+  copyPath: 'Copy agent folder path',
+  defaultUnavailable: 'Setting a default agent is unavailable for this machine in this app.'
+}
+
 const copy = {
-  en: {
-    disconnectedTitle: '{name} is disconnected',
-    disconnectedHelp: 'Messages sent there won’t reach this agent until you reconnect.',
-    duplicate: 'Duplicate agent',
-    setDefault: 'Set as default agent',
-    openInNewWindow: 'Open agent in new window',
-    copyPath: 'Copy agent folder path',
-    defaultUnavailable: 'Setting a default agent is unavailable for this machine in this app.'
-  },
+  en: EN_OVERVIEW_ACTIONS_COPY,
+  it: EN_OVERVIEW_ACTIONS_COPY,
   fr: {
     disconnectedTitle: '{name} est déconnecté',
     disconnectedHelp:

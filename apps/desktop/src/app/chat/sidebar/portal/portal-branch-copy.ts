@@ -16,14 +16,18 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_PORTAL_BRANCH_COPY: PortalBranchCopy = {
+  moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
+  branchOf: parentTitle => `branch of ${parentTitle}`,
+  branchedFrom: { before: 'Branched from ', after: '' },
+  openParentChat: parentTitle => `Open parent chat: ${parentTitle}`,
+  untitledChat: 'Untitled chat'
+}
+
 const COPY: Record<BundledLocale, PortalBranchCopy> = {
-  en: {
-    moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
-    branchOf: parentTitle => `branch of ${parentTitle}`,
-    branchedFrom: { before: 'Branched from ', after: '' },
-    openParentChat: parentTitle => `Open parent chat: ${parentTitle}`,
-    untitledChat: 'Untitled chat'
-  },
+  en: EN_PORTAL_BRANCH_COPY,
+  it: EN_PORTAL_BRANCH_COPY,
   zh: {
     moreBranches: count => `还有 ${count} 个分支`,
     branchOf: parentTitle => `分支自 ${parentTitle}`,

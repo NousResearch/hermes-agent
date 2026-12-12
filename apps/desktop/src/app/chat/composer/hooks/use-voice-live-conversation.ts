@@ -566,7 +566,9 @@ export function useVoiceLiveConversation({
 
         const ignored =
           options?.action === 'aside'
-            ? !(await asideForTask(utterance, withoutTaskStatus(options.request ?? '', 'aside')))
+            ? // Judged whole: "Use Rome. How's it going?" is a change even though "Use Rome." alone is
+              // too short to read as one; Hermes still gets only the change (heardPrompt).
+              !(await asideForTask(utterance, options.request ?? ''))
             : asksStatus(heardPrompt, options?.action)
 
         if (ignored) {

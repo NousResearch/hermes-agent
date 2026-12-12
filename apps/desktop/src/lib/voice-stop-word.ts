@@ -172,7 +172,8 @@ const STATUS_QUESTIONS: readonly string[] = [
 ]
 
 const STATUS_QUESTION = new RegExp(
-  `^(?:(?:so|and|um|uh|okay|ok|hey|hermes) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
+  // A leading reaction ("Okay.", "Thanks.") does not make a status question a request.
+  `^(?:(?:so|and|um|uh|okay|ok|hey|hermes|thanks|thank you|great|cool|nice|alright|all right|got it|perfect) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
 )
 
 /** True when the whole utterance asks how the running task is going ("how far along are you?"). */

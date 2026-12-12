@@ -20,13 +20,13 @@ const {
   closeSecondaryGateways,
   configureGatewayRegistry,
   disposeSecondariesForConnection,
-  liveSecondaryConnectionIds,
   openGatewayForAgent,
   requestGatewayForAgent,
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } = await import('./gateway')
 
+const { liveSecondaryConnectionIds } = await import('./gateway-live-secondaries')
 const { startPersistentGateways } = await import('./gateway-persistence')
 const { onKeptRouteOpened } = await import('./gateway-kept-routes')
 

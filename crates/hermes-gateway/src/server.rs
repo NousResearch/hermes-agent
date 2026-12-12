@@ -1,0 +1,1279 @@
+//! OpenAI-compatible HTTP, JSON-RPC WebSocket, and signed webhook servers.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use base64::Engine;
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt, stream};
+use hermes_agent::AIAgent;
+use hermes_core::{
+    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SessionId,
+    SessionMetadata, TokenUsage,
+};
+use hermes_cron::CronScheduler;
+use hermes_security::{PairingGate, Redactor};
+use hermes_storage::StateStore;
+use hmac::{Hmac, Mac};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::protocol::{OpenAiChatResponse, PROTOCOL_VERSION};
+
+type HmacSha256 = Hmac<Sha256>;
+type SharedSender = mpsc::UnboundedSender<WsMessage>;
+
+/// Shared state required by every gateway surface.
+pub struct GatewayState {
+    /// Agent which executes conversation turns.
+    pub agent: Arc<AIAgent>,
+    /// Persistent session and transcript store.
+    pub store: Arc<StateStore>,
+    /// Persistent cron scheduler.
+    pub cron: Arc<CronScheduler>,
+    /// Cross-surface turn coordinator.
+    pub coordinator: Arc<crate::guard::SessionTurnCoordinator>,
+    /// Pairing registry for messaging-platform senders.
+    pub pairing: Arc<Mutex<PairingGate>>,
+    /// Optional bearer credential for HTTP and WebSocket clients.
+    pub bearer_token: Option<Zeroizing<String>>,
+    /// Optional shared secret for `x-hermes-signature` webhook verification.
+    pub webhook_secret: Option<Zeroizing<String>>,
+    /// Listener and platform configuration.
+    pub config: GatewayConfig,
+}
+
+struct RuntimeState {
+    agent: Arc<dyn GatewayAgent>,
+    store: Arc<StateStore>,
+    cron: Arc<CronScheduler>,
+    _coordinator: Option<Arc<crate::guard::SessionTurnCoordinator>>,
+    pairing: Arc<Mutex<PairingGate>>,
+    bearer_token: Option<Zeroizing<String>>,
+    webhook_secret: Option<Zeroizing<String>>,
+    config: GatewayConfig,
+    controls: Arc<TurnControls>,
+}
+
+/// Result of an agent turn, normalized for all gateway wire formats.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnOutput {
+    pub(crate) content: String,
+    pub(crate) usage: TokenUsage,
+}
+
+#[async_trait]
+pub(crate) trait GatewayAgent: Send + Sync {
+    async fn execute_turn(&self, session_id: &SessionId, prompt: &str) -> HermesResult<TurnOutput>;
+}
+
+#[async_trait]
+impl GatewayAgent for AIAgent {
+    async fn execute_turn(&self, session_id: &SessionId, prompt: &str) -> HermesResult<TurnOutput> {
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let output = self.run_turn(session_id, prompt, cancel_rx).await?;
+        Ok(TurnOutput {
+            content: output.final_response,
+            usage: output.usage,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ControlAction {
+    Stop,
+    Approve(ApprovalChoice),
+    Pair(String),
+    None,
+}
+
+pub(crate) fn control_action(input: &str) -> ControlAction {
+    let trimmed = input.trim();
+    let mut words = trimmed.split_whitespace();
+    let Some(command) = words.next() else {
+        return ControlAction::None;
+    };
+    match command.to_ascii_lowercase().as_str() {
+        "/stop" | "/cancel" => ControlAction::Stop,
+        "/approve" => match words.next().map(str::to_ascii_lowercase).as_deref() {
+            Some("deny" | "no" | "reject") => ControlAction::Approve(ApprovalChoice::Deny),
+            Some("session" | "always") => ControlAction::Approve(ApprovalChoice::ApproveSession),
+            _ => ControlAction::Approve(ApprovalChoice::ApproveOnce),
+        },
+        "/deny" | "/reject" => ControlAction::Approve(ApprovalChoice::Deny),
+        "/pair" => words.next().map_or(ControlAction::None, |code| {
+            ControlAction::Pair(code.to_owned())
+        }),
+        _ => ControlAction::None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TurnControls {
+    active: Mutex<HashMap<SessionId, watch::Sender<bool>>>,
+    steering: Mutex<HashMap<SessionId, Vec<String>>>,
+    approvals: Mutex<HashMap<String, ApprovalChoice>>,
+}
+
+impl TurnControls {
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> HermesResult<(watch::Receiver<bool>, ActiveTurn)> {
+        let mut active = self.active.lock().map_err(|_| {
+            HermesError::Storage("turn cancellation registry is poisoned".to_owned())
+        })?;
+        if active.contains_key(&session_id) {
+            return Err(HermesError::Validation(format!(
+                "session '{session_id}' already has a running turn"
+            )));
+        }
+        let (sender, receiver) = watch::channel(false);
+        active.insert(session_id.clone(), sender);
+        drop(active);
+        Ok((
+            receiver,
+            ActiveTurn {
+                controls: Arc::clone(self),
+                session_id,
+            },
+        ))
+    }
+
+    pub(crate) fn cancel(&self, session_id: &SessionId) -> bool {
+        let Ok(active) = self.active.lock() else {
+            return false;
+        };
+        let Some(sender) = active.get(session_id) else {
+            return false;
+        };
+        sender.send(true).is_ok()
+    }
+
+    fn steer(&self, session_id: SessionId, text: String) -> HermesResult<()> {
+        let mut steering = self
+            .steering
+            .lock()
+            .map_err(|_| HermesError::Storage("turn steering registry is poisoned".to_owned()))?;
+        steering.entry(session_id).or_default().push(text);
+        Ok(())
+    }
+
+    fn take_steering(&self, session_id: &SessionId) -> Vec<String> {
+        self.steering
+            .lock()
+            .ok()
+            .and_then(|mut steering| steering.remove(session_id))
+            .unwrap_or_default()
+    }
+
+    fn approve(&self, approval_id: String, choice: ApprovalChoice) {
+        if let Ok(mut approvals) = self.approvals.lock() {
+            approvals.insert(approval_id, choice);
+        }
+    }
+}
+
+pub(crate) struct ActiveTurn {
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+}
+
+impl Drop for ActiveTurn {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.controls.active.lock() {
+            active.remove(&self.session_id);
+        }
+    }
+}
+
+/// Execute a turn with both ingress and execution-layer control interception.
+pub(crate) async fn run_controlled_turn(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+) -> HermesResult<TurnOutput> {
+    run_controlled_turn_inner(agent, controls, session_id, prompt, events, None).await
+}
+
+/// Execute a turn using a pre-registered [`ActiveTurn`] handle so cancellation
+/// sent on the caller's loop before task scheduling cannot race `begin`.
+pub(crate) async fn run_controlled_turn_prebooked(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    prebooked: (watch::Receiver<bool>, ActiveTurn),
+) -> HermesResult<TurnOutput> {
+    run_controlled_turn_inner(agent, controls, session_id, prompt, events, Some(prebooked)).await
+}
+
+async fn run_controlled_turn_inner(
+    agent: Arc<dyn GatewayAgent>,
+    controls: Arc<TurnControls>,
+    session_id: SessionId,
+    prompt: String,
+    events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    prebooked: Option<(watch::Receiver<bool>, ActiveTurn)>,
+) -> HermesResult<TurnOutput> {
+    match control_action(&prompt) {
+        ControlAction::Stop => {
+            controls.cancel(&session_id);
+            return Err(HermesError::Cancelled(
+                "turn stopped by control command".to_owned(),
+            ));
+        }
+        ControlAction::Approve(choice) => {
+            controls.approve(session_id.to_string(), choice);
+            return Ok(TurnOutput {
+                content: "Approval decision recorded.".to_owned(),
+                usage: TokenUsage::default(),
+            });
+        }
+        ControlAction::Pair(_) | ControlAction::None => {}
+    }
+
+    let queued = controls.take_steering(&session_id);
+    let prompt = if queued.is_empty() {
+        prompt
+    } else {
+        format!(
+            "{prompt}\n\nAdditional user steering:\n{}",
+            queued.join("\n")
+        )
+    };
+    let (mut cancel, _active) = match prebooked {
+        Some(pair) => pair,
+        None => controls.begin(session_id.clone())?,
+    };
+    if *cancel.borrow() {
+        return Err(HermesError::Cancelled(
+            "turn stopped before execution".to_owned(),
+        ));
+    }
+    emit(
+        events.as_ref(),
+        AgentEvent::TurnStarted {
+            session_id: session_id.clone(),
+            turn: 1,
+        },
+    );
+
+    let turn_session_id = session_id.clone();
+    let turn = agent.execute_turn(&turn_session_id, &prompt);
+    tokio::pin!(turn);
+    let output = tokio::select! {
+        result = &mut turn => result?,
+        changed = cancel.changed() => {
+            if changed.is_err() || *cancel.borrow() {
+                emit(events.as_ref(), AgentEvent::Status {
+                    level: "warn".to_owned(),
+                    message: "Turn cancelled.".to_owned(),
+                });
+                return Err(HermesError::Cancelled(session_id.to_string()));
+            }
+            turn.await?
+        }
+    };
+
+    for chunk in stable_chunks(&output.content) {
+        emit(events.as_ref(), AgentEvent::TextDelta { delta: chunk });
+    }
+    emit(
+        events.as_ref(),
+        AgentEvent::TurnCompleted {
+            session_id,
+            final_response: output.content.clone(),
+            usage: output.usage,
+        },
+    );
+    Ok(output)
+}
+
+pub(crate) fn stable_chunks(text: &str) -> Vec<String> {
+    const MAX_CHUNK_CHARS: usize = 96;
+    let mut chunks = Vec::new();
+    let mut remaining = text;
+    while remaining.chars().count() > MAX_CHUNK_CHARS {
+        let boundary = remaining
+            .char_indices()
+            .nth(MAX_CHUNK_CHARS)
+            .map_or(remaining.len(), |(index, _)| index);
+        let split = remaining[..boundary]
+            .rfind(|character: char| character.is_ascii_whitespace())
+            .map_or(boundary, |index| index + 1);
+        chunks.push(remaining[..split].to_owned());
+        remaining = &remaining[split..];
+    }
+    if !remaining.is_empty() {
+        chunks.push(remaining.to_owned());
+    }
+    chunks
+}
+
+fn emit(events: Option<&mpsc::UnboundedSender<AgentEvent>>, event: AgentEvent) {
+    if let Some(events) = events {
+        let _ = events.send(event);
+    }
+}
+
+/// Construct all gateway routes around shared state.
+#[allow(clippy::needless_pass_by_value)]
+pub fn build_router(state: Arc<GatewayState>) -> Router {
+    let runtime = Arc::new(RuntimeState {
+        agent: state.agent.clone(),
+        store: state.store.clone(),
+        cron: state.cron.clone(),
+        _coordinator: Some(state.coordinator.clone()),
+        pairing: state.pairing.clone(),
+        bearer_token: state.bearer_token.clone(),
+        webhook_secret: state.webhook_secret.clone(),
+        config: state.config.clone(),
+        controls: Arc::new(TurnControls::default()),
+    });
+    router_from_runtime(runtime)
+}
+
+fn router_from_runtime(state: Arc<RuntimeState>) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/api/ws", get(websocket_upgrade))
+        .route("/webhooks/{platform}", post(webhook))
+        .with_state(state)
+}
+
+async fn healthz() -> impl IntoResponse {
+    axum::Json(json!({
+        "status": "ok",
+        "protocol": PROTOCOL_VERSION,
+        "version": crate::CRATE_VERSION
+    }))
+}
+
+/// Check bearer credentials with content-time-independent equality.
+pub fn bearer_authorized(headers: &HeaderMap, expected: Option<&Zeroizing<String>>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let Some(header) = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let mut fields = header.split_whitespace();
+    let (Some(scheme), Some(token), None) = (fields.next(), fields.next(), fields.next()) else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("bearer")
+        && Redactor::constant_time_eq(token.as_bytes(), expected.as_bytes())
+}
+
+fn require_auth(state: &RuntimeState, headers: &HeaderMap) -> Result<(), Response> {
+    if bearer_authorized(headers, state.bearer_token.as_ref()) {
+        Ok(())
+    } else {
+        Err(error_response(StatusCode::UNAUTHORIZED, "Unauthorized"))
+    }
+}
+
+async fn models(State(state): State<Arc<RuntimeState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "object": "list",
+            "data": [{
+                "id": "hermes",
+                "object": "model",
+                "created": 0,
+                "owned_by": "hermes"
+            }]
+        })),
+    )
+        .into_response()
+}
+
+async fn chat_completions(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    payload: Bytes,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    if !state.config.enable_openai_api {
+        return error_response(StatusCode::NOT_FOUND, "OpenAI API is disabled");
+    }
+    let request = match serde_json::from_slice::<Value>(&payload) {
+        Ok(request) => request,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    let validating: Result<crate::protocol::OpenAiChatRequest, _> =
+        serde_json::from_value(request.clone());
+    if let Err(error) = validating {
+        return error_response(StatusCode::BAD_REQUEST, error.to_string());
+    }
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or("hermes")
+        .to_owned();
+    let prompt = match openai_prompt(&request) {
+        Ok(prompt) => prompt,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let session_id = headers
+        .get("x-hermes-session-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| valid_session_id(value))
+        .map_or_else(SessionId::generate, |value| SessionId(value.to_owned()));
+    if let Err(error) = ensure_session(&state.store, &session_id, "openai", &model) {
+        return hermes_error(&error);
+    }
+    let response_id = format!("chatcmpl-{}", Uuid::new_v4());
+    if request.get("stream").and_then(Value::as_bool) == Some(true) {
+        stream_chat(state, session_id, prompt, &model, &response_id)
+    } else {
+        match run_controlled_turn(
+            state.agent.clone(),
+            state.controls.clone(),
+            session_id,
+            prompt,
+            None,
+        )
+        .await
+        {
+            Ok(output) => {
+                let value = openai_response_value(&response_id, &model, &output);
+                match serde_json::from_value::<OpenAiChatResponse>(value) {
+                    Ok(response) => (StatusCode::OK, axum::Json(response)).into_response(),
+                    Err(error) => {
+                        error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                    }
+                }
+            }
+            Err(error) => hermes_error(&error),
+        }
+    }
+}
+
+fn openai_prompt(request: &Value) -> Result<String, String> {
+    let messages = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "messages must be an array".to_owned())?;
+    let mut prompt = String::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user");
+        let content = message_content(message.get("content"));
+        if content.is_empty() {
+            continue;
+        }
+        if role == "user" {
+            prompt.clear();
+            prompt.push_str(&content);
+        } else if prompt.is_empty() {
+            prompt = format!("{role}: {content}");
+        }
+    }
+    if prompt.trim().is_empty() {
+        Err("at least one message with textual content is required".to_owned())
+    } else {
+        Ok(prompt)
+    }
+}
+
+fn message_content(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn stream_chat(
+    state: Arc<RuntimeState>,
+    session_id: SessionId,
+    prompt: String,
+    model: &str,
+    response_id: &str,
+) -> Response {
+    let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let (result_tx, result_rx) = mpsc::unbounded_channel::<HermesResult<TurnOutput>>();
+    tokio::spawn(async move {
+        let result = run_controlled_turn(
+            state.agent.clone(),
+            state.controls.clone(),
+            session_id,
+            prompt,
+            Some(events_tx),
+        )
+        .await;
+        let _ = result_tx.send(result);
+    });
+    let (done_tx, done_rx) = mpsc::unbounded_channel::<String>();
+    let stream_id = response_id.to_owned();
+    let stream_model = model.to_owned();
+    tokio::spawn(forward_openai_events(
+        events_rx,
+        result_rx,
+        done_tx,
+        stream_id,
+        stream_model,
+    ));
+    let initial = Some(openai_chunk(
+        response_id,
+        model,
+        Some("assistant"),
+        None,
+        None,
+    ));
+    let body = stream::unfold(
+        (initial, done_rx, false),
+        |(initial, mut receiver, finished)| async move {
+            if finished {
+                return None;
+            }
+            if let Some(initial) = initial {
+                return Some((
+                    Ok::<Event, Infallible>(sse(initial)),
+                    (None, receiver, false),
+                ));
+            }
+            receiver.recv().await.map(|data| {
+                let finished = data == "[DONE]";
+                (
+                    Ok::<Event, Infallible>(sse(data)),
+                    (None, receiver, finished),
+                )
+            })
+        },
+    );
+    Sse::new(body).into_response()
+}
+
+async fn forward_openai_events(
+    mut events: mpsc::UnboundedReceiver<AgentEvent>,
+    mut result: mpsc::UnboundedReceiver<HermesResult<TurnOutput>>,
+    output: mpsc::UnboundedSender<String>,
+    id: String,
+    model: String,
+) {
+    while let Some(event) = events.recv().await {
+        if let AgentEvent::TextDelta { delta } = event
+            && output
+                .send(openai_chunk(&id, &model, None, Some(&delta), None))
+                .is_err()
+        {
+            return;
+        }
+    }
+    match result.recv().await {
+        Some(Ok(_)) => {
+            let _ = output.send(openai_chunk(&id, &model, None, None, Some("stop")));
+        }
+        Some(Err(error)) => {
+            let _ = output.send(
+                json!({ "error": { "message": error.to_string(), "type": "agent_error" } })
+                    .to_string(),
+            );
+        }
+        None => {
+            let _ = output.send(json!({ "error": { "message": "agent turn ended without a result", "type": "agent_error" } }).to_string());
+        }
+    }
+    let _ = output.send("[DONE]".to_owned());
+}
+
+fn sse(data: String) -> Event {
+    Event::default().data(data)
+}
+
+fn openai_chunk(
+    id: &str,
+    model: &str,
+    role: Option<&str>,
+    content: Option<&str>,
+    finish: Option<&str>,
+) -> String {
+    let mut delta = json!({});
+    if let Some(role) = role {
+        delta["role"] = json!(role);
+    }
+    if let Some(content) = content {
+        delta["content"] = json!(content);
+    }
+    json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": Utc::now().timestamp(),
+        "model": model,
+        "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }]
+    })
+    .to_string()
+}
+
+fn openai_response_value(id: &str, model: &str, output: &TurnOutput) -> Value {
+    json!({
+        "id": id,
+        "object": "chat.completion",
+        "created": Utc::now().timestamp(),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": output.content },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": output.usage.input_tokens,
+            "completion_tokens": output.usage.output_tokens,
+            "total_tokens": output.usage.total()
+        }
+    })
+}
+
+async fn websocket_upgrade(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers) {
+        return response;
+    }
+    upgrade
+        .on_upgrade(move |socket| serve_websocket(state, socket))
+        .into_response()
+}
+
+async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
+    let (mut writer, mut reader) = socket.split();
+    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<WsMessage>();
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            incoming = reader.next() => {
+                match incoming {
+                    Some(Ok(WsMessage::Text(text))) => {
+                        let value = match serde_json::from_str::<Value>(text.as_str()) {
+                            Ok(value) => value,
+                            Err(error) => ws_rpc_error(Value::Null, -32700, "Parse error", Some(json!(error.to_string()))),
+                        };
+                        if let Some(response) =
+                            handle_ws_request(&value, &state, &outgoing_tx, &mut tasks)
+                            && writer
+                                .send(WsMessage::Text(response.to_string().into()))
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Ping(payload))) => {
+                        if writer.send(WsMessage::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {
+                        let response = ws_rpc_error(Value::Null, -32600, "Binary frames are not JSON-RPC", None);
+                        if writer.send(WsMessage::Text(response.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            outgoing = outgoing_rx.recv() => {
+                match outgoing {
+                    Some(message) => {
+                        if writer.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            completed = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Err(error)) = completed
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error, "WebSocket turn task failed");
+                }
+            }
+        }
+    }
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    let _ = writer.close().await;
+}
+
+fn handle_ws_request(
+    value: &Value,
+    state: &Arc<RuntimeState>,
+    outgoing: &SharedSender,
+    tasks: &mut JoinSet<()>,
+) -> Option<Value> {
+    let id = value.get("id").cloned();
+    let response_id = id.clone().unwrap_or(Value::Null);
+    let has_id = id.is_some();
+    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return has_id.then(|| ws_rpc_error(response_id, -32600, "jsonrpc must be '2.0'", None));
+    }
+    let Some(method) = value.get("method").and_then(Value::as_str) else {
+        return has_id.then(|| ws_rpc_error(response_id, -32600, "method is required", None));
+    };
+    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    let result = match method {
+        "health" => Ok(json!({
+            "status": "ok",
+            "protocol": PROTOCOL_VERSION,
+            "version": crate::CRATE_VERSION
+        })),
+        "session.create" => {
+            let session_id = optional_session(&params).unwrap_or_else(SessionId::generate);
+            let model = params
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("hermes");
+            match ensure_session(&state.store, &session_id, "ws", model) {
+                Ok(metadata) => to_value(&metadata),
+                Err(error) => Err((-32603, error.to_string())),
+            }
+        }
+        "session.list" => {
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(50, |limit| limit.min(100) as usize);
+            let offset = params
+                .get("offset")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0);
+            match state.store.list_sessions(limit, offset) {
+                Ok(sessions) => to_value(&sessions),
+                Err(error) => Err((-32603, error.to_string())),
+            }
+        }
+        "session.history" => match required_ws_session(&params) {
+            Ok(session_id) => match state.store.load_messages(&session_id) {
+                Ok(messages) => to_value(&messages),
+                Err(error) => Err((-32603, error.to_string())),
+            },
+            Err(error) => Err(error),
+        },
+        "turn.send" => match required_ws_session(&params) {
+            Ok(session_id) => match params
+                .get("prompt")
+                .or_else(|| params.get("text"))
+                .and_then(Value::as_str)
+            {
+                Some(prompt) if !prompt.trim().is_empty() => {
+                    spawn_ws_turn(
+                        state,
+                        outgoing,
+                        tasks,
+                        session_id.clone(),
+                        prompt.to_owned(),
+                        response_id.clone(),
+                    );
+                    return None;
+                }
+                _ => Err((
+                    -32602,
+                    "turn.send requires non-empty prompt text".to_owned(),
+                )),
+            },
+            Err(error) => Err(error),
+        },
+        "turn.steer" => match required_ws_session(&params) {
+            Ok(session_id) => match params
+                .get("prompt")
+                .or_else(|| params.get("text"))
+                .and_then(Value::as_str)
+            {
+                Some(text) if !text.trim().is_empty() => {
+                    match state.controls.steer(session_id.clone(), text.to_owned()) {
+                        Ok(()) => Ok(json!({ "session_id": session_id, "queued": true })),
+                        Err(error) => Err((-32603, error.to_string())),
+                    }
+                }
+                _ => Err((
+                    -32602,
+                    "turn.steer requires non-empty prompt text".to_owned(),
+                )),
+            },
+            Err(error) => Err(error),
+        },
+        "turn.cancel" => match required_ws_session(&params) {
+            Ok(session_id) => Ok(
+                json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) }),
+            ),
+            Err(error) => Err(error),
+        },
+        "approval.respond" => {
+            let approval_id = params
+                .get("approval_id")
+                .or_else(|| params.get("approvalId"))
+                .and_then(Value::as_str)
+                .unwrap_or("current");
+            match params
+                .get("choice")
+                .or_else(|| params.get("decision"))
+                .and_then(Value::as_str)
+                .and_then(parse_approval_choice)
+            {
+                Some(choice) => {
+                    state.controls.approve(approval_id.to_owned(), choice);
+                    Ok(json!({ "approval_id": approval_id, "accepted": true }))
+                }
+                None => Err((
+                    -32602,
+                    "choice must be approve_once, approve_session, or deny".to_owned(),
+                )),
+            }
+        }
+        "cron.list" => match state.cron.list_jobs() {
+            Ok(jobs) => to_value(&jobs),
+            Err(error) => Err((-32603, error.to_string())),
+        },
+        _ => Err((-32601, "Method not found".to_owned())),
+    };
+    let response = match result {
+        Ok(result) => ws_rpc_result(response_id, result),
+        Err((code, message)) => ws_rpc_error(response_id, code, &message, None),
+    };
+    Some(response)
+}
+
+fn spawn_ws_turn(
+    state: &Arc<RuntimeState>,
+    outgoing: &SharedSender,
+    tasks: &mut JoinSet<()>,
+    session_id: SessionId,
+    prompt: String,
+    response_id: Value,
+) {
+    let state = Arc::clone(state);
+    let outgoing = outgoing.clone();
+    tasks.spawn(async move {
+        let (events_tx, events_rx) = mpsc::unbounded_channel::<AgentEvent>();
+        spawn_ws_event_forwarder(events_rx, &outgoing, session_id.clone());
+        if let Err(error) = ensure_session(&state.store, &session_id, "ws", "hermes") {
+            let _ = outgoing.send(ws_text(&ws_rpc_error(
+                response_id,
+                -32603,
+                &error.to_string(),
+                None,
+            )));
+            return;
+        }
+        let result = run_controlled_turn(
+            state.agent.clone(),
+            state.controls.clone(),
+            session_id.clone(),
+            prompt,
+            Some(events_tx),
+        )
+        .await;
+        let response = match result {
+            Ok(output) => ws_rpc_result(
+                response_id,
+                json!({
+                    "session_id": session_id,
+                    "response": output.content,
+                    "usage": output.usage
+                }),
+            ),
+            Err(error) => ws_rpc_error(response_id, -32603, &error.to_string(), None),
+        };
+        let _ = outgoing.send(ws_text(&response));
+    });
+}
+
+fn spawn_ws_event_forwarder(
+    mut events: mpsc::UnboundedReceiver<AgentEvent>,
+    outgoing: &SharedSender,
+    session_id: SessionId,
+) {
+    let outgoing = outgoing.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let notification = json!({
+                "jsonrpc": "2.0",
+                "method": "event",
+                "params": { "session_id": session_id, "event": event }
+            });
+            if outgoing.send(ws_text(&notification)).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn ws_text(value: &Value) -> WsMessage {
+    WsMessage::Text(value.to_string().into())
+}
+
+fn ws_rpc_result(id: Value, result: Value) -> Value {
+    let mut map = serde_json::Map::with_capacity(4);
+    map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    map.insert("id".to_owned(), id);
+    map.insert(
+        "protocol".to_owned(),
+        Value::String(PROTOCOL_VERSION.to_owned()),
+    );
+    map.insert("result".to_owned(), result);
+    Value::Object(map)
+}
+
+fn ws_rpc_error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
+    let mut error = json!({ "code": code, "message": message });
+    if let Some(data) = data {
+        error["data"] = data;
+    }
+    let mut map = serde_json::Map::with_capacity(4);
+    map.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    map.insert("id".to_owned(), id);
+    map.insert(
+        "protocol".to_owned(),
+        Value::String(PROTOCOL_VERSION.to_owned()),
+    );
+    map.insert("error".to_owned(), error);
+    Value::Object(map)
+}
+
+fn required_ws_session(params: &Value) -> Result<SessionId, (i64, String)> {
+    optional_session(params).ok_or_else(|| (-32602, "session_id is required".to_owned()))
+}
+
+fn optional_session(params: &Value) -> Option<SessionId> {
+    params
+        .get("session_id")
+        .or_else(|| params.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|id| valid_session_id(id))
+        .map(|id| SessionId(id.to_owned()))
+}
+
+fn parse_approval_choice(raw: &str) -> Option<ApprovalChoice> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "approve" | "approve_once" | "once" | "yes" => Some(ApprovalChoice::ApproveOnce),
+        "approve_session" | "session" | "always" => Some(ApprovalChoice::ApproveSession),
+        "deny" | "reject" | "no" => Some(ApprovalChoice::Deny),
+        _ => None,
+    }
+}
+
+fn to_value<T: Serialize>(value: &T) -> Result<Value, (i64, String)> {
+    serde_json::to_value(value).map_err(|error| (-32603, error.to_string()))
+}
+
+async fn webhook(
+    State(state): State<Arc<RuntimeState>>,
+    Path(platform): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !matches!(
+        platform.as_str(),
+        "telegram" | "discord" | "slack" | "webhook"
+    ) {
+        return error_response(StatusCode::NOT_FOUND, "Unsupported webhook platform");
+    }
+    let Some(secret) = state.webhook_secret.as_ref() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Webhook authentication is not configured",
+        );
+    };
+    let signature = headers
+        .get("x-hermes-signature")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !verify_webhook_signature(secret.as_bytes(), &body, signature) {
+        return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
+    }
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(payload) => payload,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    let Some(sender_id) = webhook_sender(&platform, &payload) else {
+        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
+    };
+    let text = webhook_text(&payload).unwrap_or_default();
+    if let ControlAction::Pair(code) = control_action(&text) {
+        return match state.pairing.lock() {
+            Ok(mut gate) => match gate.pair(&platform, &sender_id, &code) {
+                Ok(()) => (StatusCode::OK, axum::Json(json!({ "paired": true }))).into_response(),
+                Err(error) => error_response(StatusCode::FORBIDDEN, error.to_string()),
+            },
+            Err(_) => error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Pairing registry is unavailable",
+            ),
+        };
+    }
+    let configured_sender = state
+        .config
+        .allow_from
+        .iter()
+        .any(|allowed| allowed == &sender_id || allowed == &format!("{platform}:{sender_id}"));
+    let paired_sender = match state.pairing.lock() {
+        Ok(gate) => gate.is_authorized(&platform, &sender_id),
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Pairing registry is unavailable",
+            );
+        }
+    };
+    if !configured_sender && !paired_sender {
+        return error_response(StatusCode::FORBIDDEN, "Sender is not paired");
+    }
+    let session_id = webhook_session(&platform, &sender_id);
+    match control_action(&text) {
+        ControlAction::Stop => {
+            return (
+                StatusCode::OK,
+                axum::Json(json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) })),
+            )
+                .into_response();
+        }
+        ControlAction::Approve(choice) => {
+            state.controls.approve(session_id.to_string(), choice);
+            return (StatusCode::OK, axum::Json(json!({ "accepted": true }))).into_response();
+        }
+        ControlAction::Pair(_) | ControlAction::None => {}
+    }
+    if text.trim().is_empty() {
+        return (
+            StatusCode::ACCEPTED,
+            axum::Json(json!({ "accepted": true })),
+        )
+            .into_response();
+    }
+    if let Err(error) = ensure_session(&state.store, &session_id, &platform, "hermes") {
+        return hermes_error(&error);
+    }
+    match run_controlled_turn(
+        state.agent.clone(),
+        state.controls.clone(),
+        session_id,
+        text,
+        None,
+    )
+    .await
+    {
+        Ok(output) => (
+            StatusCode::OK,
+            axum::Json(json!({ "response": output.content, "usage": output.usage })),
+        )
+            .into_response(),
+        Err(error) => hermes_error(&error),
+    }
+}
+
+pub(crate) fn verify_webhook_signature(secret: &[u8], body: &[u8], signature: &str) -> bool {
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(body);
+    let expected = mac.finalize().into_bytes();
+    let supplied = signature
+        .strip_prefix("sha256=")
+        .unwrap_or(signature)
+        .trim();
+    if let Ok(decoded) = hex::decode(supplied) {
+        return Redactor::constant_time_eq(&expected, &decoded);
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(supplied)
+        .is_ok_and(|decoded| Redactor::constant_time_eq(&expected, &decoded))
+}
+
+fn webhook_sender(platform: &str, payload: &Value) -> Option<String> {
+    let value = match platform {
+        "telegram" => payload
+            .pointer("/message/from/id")
+            .or_else(|| payload.pointer("/callback_query/from/id")),
+        "discord" => payload
+            .pointer("/author/id")
+            .or_else(|| payload.pointer("/member/user/id")),
+        "slack" => payload
+            .pointer("/event/user")
+            .or_else(|| payload.get("user_id")),
+        _ => payload.get("sender_id").or_else(|| payload.get("user_id")),
+    }?;
+    match value {
+        Value::String(id) if !id.trim().is_empty() => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+    .filter(|id| id.len() <= 128 && !id.chars().any(char::is_control))
+}
+
+fn webhook_text(payload: &Value) -> Option<String> {
+    payload
+        .get("text")
+        .or_else(|| payload.pointer("/message/text"))
+        .or_else(|| payload.get("content"))
+        .or_else(|| payload.pointer("/event/text"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+}
+
+fn webhook_session(platform: &str, sender_id: &str) -> SessionId {
+    let digest = Sha256::digest(format!("{platform}:{sender_id}").as_bytes());
+    SessionId(format!("webhook-{}", hex::encode(digest)[..32].to_owned()))
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+fn ensure_session(
+    store: &StateStore,
+    id: &SessionId,
+    platform: &str,
+    model: &str,
+) -> HermesResult<SessionMetadata> {
+    if let Some(metadata) = store.get_session(id)? {
+        return Ok(metadata);
+    }
+    let now = Utc::now();
+    let metadata = SessionMetadata {
+        id: id.clone(),
+        title: format!("{platform} session"),
+        platform: platform.to_owned(),
+        provider: "gateway".to_owned(),
+        model: model.to_owned(),
+        cwd: "/".to_owned(),
+        parent_session_id: None,
+        usage: TokenUsage::default(),
+        message_count: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    store.create_session(&metadata)?;
+    store.append_message(
+        id,
+        &Message::system("You are Hermes, a helpful AI assistant."),
+    )?;
+    Ok(metadata)
+}
+
+fn hermes_error(error: &HermesError) -> Response {
+    let status = match error {
+        HermesError::Validation(_) | HermesError::Protocol(_) => StatusCode::BAD_REQUEST,
+        HermesError::NotFound(_) => StatusCode::NOT_FOUND,
+        HermesError::Security(_) => StatusCode::FORBIDDEN,
+        HermesError::Cancelled(_) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    error_response(status, error.to_string())
+}
+
+fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        axum::Json(json!({ "error": { "message": message.into() } })),
+    )
+        .into_response()
+}
+
+/// Listen on the configured gateway address until `shutdown` becomes true.
+///
+/// # Errors
+///
+/// Returns an error if the listener cannot bind or the HTTP server fails.
+pub async fn serve(
+    state: Arc<GatewayState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> HermesResult<()> {
+    if *shutdown.borrow() {
+        return Ok(());
+    }
+    let address = format!("{}:{}", state.config.bind, state.config.port);
+    let listener = TcpListener::bind(&address).await?;
+    tracing::info!(%address, "Hermes gateway listening");
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(async move {
+            loop {
+                if *shutdown.borrow_and_update() {
+                    break;
+                }
+                if shutdown.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn build_router_for_test(
+    agent: Arc<dyn GatewayAgent>,
+    pairing: Arc<Mutex<PairingGate>>,
+    bearer_token: Option<Zeroizing<String>>,
+    webhook_secret: Option<Zeroizing<String>>,
+    config: GatewayConfig,
+) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
+    let store = Arc::new(StateStore::open_in_memory()?);
+    let cron = Arc::new(CronScheduler::new(
+        store.clone(),
+        2,
+        hermes_cron::MissedRunPolicy::RunOnce,
+    )?);
+    let controls = Arc::new(TurnControls::default());
+    let runtime = Arc::new(RuntimeState {
+        agent,
+        store: store.clone(),
+        cron,
+        _coordinator: None,
+        pairing,
+        bearer_token,
+        webhook_secret,
+        config,
+        controls: controls.clone(),
+    });
+    Ok((router_from_runtime(runtime), store, controls))
+}

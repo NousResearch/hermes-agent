@@ -11,14 +11,8 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 crossterm.workspace = true
-hermes-agent.workspace = true
 hermes-core.workspace = true
-hermes-cron.workspace = true
-hermes-providers.workspace = true
 hermes-security.workspace = true
-hermes-skills.workspace = true
-hermes-storage.workspace = true
-hermes-tools.workspace = true
 pulldown-cmark.workspace = true
 ratatui.workspace = true
 serde.workspace = true

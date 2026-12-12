@@ -270,3 +270,21 @@ def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Opti
     # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
     from browser import harness_launcher
     return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins)]
+
+
+_INLINE_LAUNCHER = """\
+import runpy, sys, types
+shot = types.ModuleType('hermes_browser_use_shot'); sys.modules[shot.__name__] = shot
+exec(compile({source!r}, 'hermes_browser_use_shot.py', 'exec'), shot.__dict__)
+import browser_harness.helpers
+shot.install(browser_harness.helpers, activate={activate!r})
+runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
+"""
+
+
+def inline_launcher(activate: str) -> str:
+    """``harness_command``'s launcher with this module's SOURCE inlined instead of loaded by path, for a
+    harness running where no Hermes checkout exists (``browser.harness_placement: sandbox``)."""
+    with open(os.path.abspath(__file__), encoding="utf-8-sig") as fh:
+        source = fh.read()
+    return _INLINE_LAUNCHER.format(source=source, activate=activate)

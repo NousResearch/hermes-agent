@@ -214,9 +214,21 @@ def create_sandbox_session(cache_key: str) -> dict[str, Any]:
             raise
     info = _session_record("sb", f"ws://127.0.0.1:{local_port}{found[1]}", {"local": True, "sandbox": True})
     _confirm(info["cdp_url"], env, found[0])
-    info.update(shared_profile=True, launcher_key=key)
+    # The same browser as seen from INSIDE the sandbox: browser.harness_placement: sandbox runs the harness
+    # there and connects on the sandbox loopback, never through the host forward.
+    info.update(shared_profile=True, launcher_key=key, sandbox_cdp_url=f"ws://127.0.0.1:{found[0]}{found[1]}")
     logger.info("Created sandbox browser session %s for %s", info["session_name"], cache_key)
     return info
+
+
+def exec_target():
+    """``(env, user)`` the sandbox browser runs in: where browser.harness_placement: sandbox runs the harness.
+    Raises when the sandbox is gone (never a host fallback)."""
+    from bots.desktop import runtime as _bd_runtime, sandbox_host
+    env = _bd_runtime._sandbox_env(create=False)
+    if env is None:
+        raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run the browser")
+    return env, sandbox_host._user_for(env)
 
 
 def _confirm(cdp_url: str, env, port: int) -> None:

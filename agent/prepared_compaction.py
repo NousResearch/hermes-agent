@@ -49,6 +49,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
+from agent.native_compaction import native_compaction_enabled
+
 logger = logging.getLogger(__name__)
 
 # Start a pass once the real prompt count is within this fraction of the
@@ -378,7 +380,7 @@ class PreparedCompaction:
             return True  # compression off, or a background-review fork of the live session
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
-            or getattr(agent, "codex_responses_native_compaction", False)
+            or native_compaction_enabled(agent)
             or getattr(compressor, "_micro_compact_enabled", False)
         ):
             return True  # another path owns compaction, or history is rewritten every turn

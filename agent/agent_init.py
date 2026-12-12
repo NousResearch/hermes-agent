@@ -31,6 +31,7 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
+from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
@@ -1259,10 +1260,8 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._auto_recovery_cycles = 5
 
 
-def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:
-    """``int(raw)`` when positive, else None. ``reject`` lists types refused outright (bool, float)."""
-    if reject and isinstance(raw, reject):
-        return None
+def _positive_int(raw: Any) -> Optional[int]:
+    """``int(raw)`` when positive, else None."""
     try:
         parsed = int(raw)
     except (TypeError, ValueError):
@@ -1301,8 +1300,7 @@ def _compression_threshold(agent, cfg: dict[str, Any]) -> tuple[float, bool]:
     return threshold, notice_enabled
 
 
-def _compression_codex_settings(cfg: dict[str, Any]) -> tuple[str, bool, Optional[int]]:
-    """``codex_app_server_auto`` / ``codex_responses_native`` / ``codex_responses_compact_threshold``."""
+def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     app_server_auto = str(cfg.get("codex_app_server_auto", "native") or "native").lower()
     if app_server_auto not in {"native", "hermes", "off"}:
         _ra().logger.warning(
@@ -1311,20 +1309,7 @@ def _compression_codex_settings(cfg: dict[str, Any]) -> tuple[str, bool, Optiona
             app_server_auto,
         )
         app_server_auto = "native"
-    # Native Responses server-side compaction (opt-in; gate in agent/native_compaction.py).
-    # Truthy coercion so "false"/"off" strings stay disabled.
-    responses_native = is_truthy_value(cfg.get("codex_responses_native", False))
-    _raw = cfg.get("codex_responses_compact_threshold")
-    compact_threshold = None
-    if _raw is not None:
-        compact_threshold = _positive_int(_raw, reject=(bool, float))
-        if compact_threshold is None:
-            _ra().logger.warning(
-                "Invalid compression.codex_responses_compact_threshold=%r; "
-                "using the automatic threshold derived from local compression.",
-                _raw,
-            )
-    return app_server_auto, responses_native, compact_threshold
+    return app_server_auto
 
 
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
@@ -1350,7 +1335,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
     from agent.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
-    app_server_auto, responses_native, compact_threshold = _compression_codex_settings(cfg)
+    responses_native, compact_threshold = native_compaction_settings(cfg)
     # Opt-in idle compaction: compact up front when a session resumes after this many
     # seconds idle (0 = disabled). Consumed by build_turn_context().
     idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
@@ -1397,7 +1382,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         micro_compact_defrag_tokens=max(
             1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
         ),
-        codex_app_server_auto=app_server_auto,
+        codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=idle_compact_after_seconds,
@@ -1852,7 +1837,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native
     agent.codex_responses_compact_threshold = cs.codex_responses_compact_threshold
-    from agent.native_compaction import resolve_native_compaction_capabilities
     agent.runtime_capabilities = resolve_native_compaction_capabilities(
         model=agent.model, base_url=agent.base_url, provider=agent.provider,
         is_codex_backend=(agent.provider or "").strip().lower() == "openai-codex",

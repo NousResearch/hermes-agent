@@ -11,6 +11,44 @@ from tests.tui_gateway.test_tui_gateway_server_rewind_and_profile_paths import _
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
 _reap_leaked_notification_pollers = _base._reap_leaked_notification_pollers
 _ImmediateThread = _base._ImmediateThread
+
+
+def _recording_threads(threads: list):
+    """A ``threading.Thread`` stand-in that records constructions into *threads*.
+
+    Workers are captured, never run: ``start()`` is a no-op and ``is_alive()``
+    reports True so callers that wait on the handle proceed. Construction order
+    says nothing about which worker belongs to the method under test (see
+    ``_prompt_submit_threads``), so callers select by name.
+    """
+
+    class _RecordedThread:
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
+            self.target = target
+            self.name = name
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    return _RecordedThread
+
+
+def _prompt_submit_threads(threads: list) -> list:
+    """The prompt-submit workers among the threads a test recorded.
+
+    ``server.threading`` is the ``threading`` module itself, so patching it
+    captures every thread the process constructs while the request runs --
+    including unrelated background workers. On Darwin the deleted-WAL holder
+    scan starts its own thread (``hermes_state_dbfile``), and it lands first,
+    so construction order says nothing about which thread belongs to the
+    method under test. Identify the worker by the name ``prompt.submit`` gives
+    it (``prompt-submit-<sid>``).
+    """
+    return [thread for thread in threads if (thread.name or "").startswith("prompt-submit-")]
 _dispatch_sync = _base._dispatch_sync
 _route_store = _base._route_store
 _session = _base._session
@@ -1242,7 +1280,7 @@ def test_run_prompt_submit_registers_turn_thread_for_interrupt(monkeypatch):
     calls = {"interrupted": False, "started": False}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
 
         def start(self):
@@ -1313,8 +1351,9 @@ def test_interrupt_before_agent_ready_prevents_late_turn_start(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1351,14 +1390,14 @@ def test_interrupt_before_agent_ready_prevents_late_turn_start(monkeypatch):
         )
         assert submit.get("result"), f"got error: {submit.get('error')}"
         assert session["running"] is True
-        assert len(threads) == 1
+        assert len(_prompt_submit_threads(threads)) == 1
 
         stop = server.handle_request(
             {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
         )
         assert stop.get("result"), f"got error: {stop.get('error')}"
 
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         assert calls["run_prompt"] == 0
         assert session["running"] is False
@@ -1383,8 +1422,9 @@ def test_cancelled_turn_before_agent_ready_emits_error_event(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1431,7 +1471,7 @@ def test_cancelled_turn_before_agent_ready_emits_error_event(monkeypatch):
 
         # The deferred run thread now wakes up; without the emit it would bail
         # silently and the Desktop would never learn the turn was dropped.
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         assert calls["run_prompt"] == 0
         assert session["running"] is False
@@ -1455,8 +1495,9 @@ def test_session_not_running_before_agent_ready_emits_error_event(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1499,7 +1540,7 @@ def test_session_not_running_before_agent_ready_emits_error_event(monkeypatch):
         with session["history_lock"]:
             session["running"] = False
 
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         assert calls["run_prompt"] == 0
         assert session.get("inflight_turn") is None
@@ -1521,8 +1562,9 @@ def test_slow_agent_build_delivers_prompt_instead_of_timing_out(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1578,7 +1620,7 @@ def test_slow_agent_build_delivers_prompt_instead_of_timing_out(monkeypatch):
         )
         assert submit.get("result"), f"got error: {submit.get('error')}"
 
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         # The message was DELIVERED, not dropped, and no error event fired.
         assert calls["run_prompt"] == 1
@@ -1597,8 +1639,9 @@ def test_slow_agent_build_emits_keyed_progress_notice(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1653,7 +1696,7 @@ def test_slow_agent_build_emits_keyed_progress_notice(monkeypatch):
         )
         assert submit.get("result"), f"got error: {submit.get('error')}"
 
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         assert calls["run_prompt"] == 1
         shows = [e for e in emitted if e and e[0] == "notification.show" and e[1] == "sid"]
@@ -1681,8 +1724,9 @@ def test_agent_build_failure_surfaces_error_and_drops_turn(monkeypatch):
     calls = {"run_prompt": 0}
 
     class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
+        def __init__(self, target=None, daemon=None, name=None, **_thread_options):
             self.target = target
+            self.name = name
             threads.append(self)
 
         def start(self):
@@ -1725,7 +1769,7 @@ def test_agent_build_failure_surfaces_error_and_drops_turn(monkeypatch):
         )
         assert submit.get("result"), f"got error: {submit.get('error')}"
 
-        threads[0].target()
+        _prompt_submit_threads(threads)[0].target()
 
         assert calls["run_prompt"] == 0
         assert session["running"] is False

@@ -76,6 +76,11 @@ export const arDiagnostics = {
     voice: {
       configureSpeechToText: 'اضبط تحويل الكلام إلى نص لاستخدام وضع الصوت.',
       couldNotStartSession: 'تعذر بدء جلسة الصوت',
+      autoFallback: (engine, vendor, next) => `لم يبدأ ${engine} بحسابك في ${vendor}، لذا يستخدم الوضع التلقائي ${next} لهذه المكالمة.`,
+      authFallbackQuota: (engine, account, vendor) => `نفدت حصة الصوت في ${account}، لذا تعمل مكالمة ${engine} هذه عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
+      authFallbackRefused: (engine, account, vendor) => `رفضت خطة ${account} تشغيل ${engine}، لذا تعمل هذه المكالمة عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. حوّل ${engine} إلى مفتاح ${vendor} API لمتابعة الحديث.` : `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. أضف مفتاح ${vendor} API لمتابعة الحديث.`,
+      useApiKey: vendor => `استخدام مفتاح ${vendor} API`,
       microphoneAccessDenied: 'تم رفض الوصول إلى الميكروفون.',
       microphoneConstraintsUnsupported: 'قيود الميكروفون غير مدعومة على هذا الجهاز.',
       microphoneFailed: 'فشل الميكروفون',

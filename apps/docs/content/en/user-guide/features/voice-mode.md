@@ -157,6 +157,21 @@ This loop continues until you press **Ctrl+B** during recording (exits continuou
 The record key is configurable via `voice.record_key` in `~/.hermes/config.yaml` (default: `ctrl+b`).
 :::
 
+### Grok Voice in the CLI
+
+With `voice.voice_chat_mode: grok-live`, `/voice on` in the classic CLI (`hermes chat`) opens a live call with xAI's Grok Voice instead of push-to-talk: the same engine, persona and hand-off tools as the [Desktop live engines](#desktop-live-voice-engines-gpt-live-grok-voice-gemini-live). Grok answers small talk, general knowledge and arithmetic at once; anything that needs tools, your files or current information becomes a normal Hermes turn in the open session (with its tools, approvals and memory), and Hermes' answer is spoken word for word. Your words (`🎙`) and what the voice says (`🔊`) are printed as they happen.
+
+```yaml
+voice:
+  voice_chat_mode: grok-live   # auto stays on push-to-talk in the CLI
+  grok_live:
+    voice: ara                 # ara | eve | rex | sal | leo
+    full_duplex: false         # true = mic stays hot while it speaks (wear headphones)
+    idle_pause_seconds: 120    # pause listening after this much silence (0 = never)
+```
+
+It needs an xAI credential (`XAI_API_KEY`, `hermes auth add xai`, or `voice.grok_live.api_key`) and the `voice` extra (sounddevice, numpy, websockets). Listening is continuous: **Ctrl+B** pauses and resumes it (and cuts the voice off mid-sentence), Ctrl+C on an idle call ends it, and saying a stop phrase ends the voice chat. A call that cannot connect (no credential, a refused key) says why and falls back to push-to-talk. `auto` keeps the CLI on push-to-talk so an upgrade never starts a metered live call; the TUI (`hermes --tui`) keeps push-to-talk.
+
 ### Response guidance
 
 When your reply will be heard rather than read, Hermes adds a short note to that one message telling the model to answer the way it would out loud: one to three short sentences, no markdown, lists, tables or code blocks, each number said once in one unit system, no URLs read aloud ("the details are in the chat" for long content), no announcement of what it is about to do (the spoken acknowledgement already covers the wait), and a reply that starts with the answer. It applies to:
@@ -260,18 +275,20 @@ The chained loop above is one way to wire the desktop voice chat. The others rep
 
 | Engine | `voice_chat_mode` | Needs | How Hermes' answer is spoken |
 |---|---|---|---|
-| OpenAI GPT-Live (`gpt-live-1`, WebRTC) | `gpt-live` | `OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key` | paraphrased by the voice; $0.05 per minute of session time |
-| xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | `XAI_API_KEY`, `hermes auth add xai`, or `voice.grok_live.api_key` | spoken word for word as it streams |
-| Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GEMINI_LIVE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
+| OpenAI GPT-Live (`gpt-live-1`, WebRTC) | `gpt-live` | a ChatGPT sign-in (`hermes auth add openai-codex`) and/or an OpenAI API key (`OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key`) | paraphrased by the voice; the plan's voice allowance on ChatGPT, $0.05 per minute on a key |
+| xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | a SuperGrok / X Premium+ sign-in (`hermes auth add xai-oauth`), `XAI_API_KEY`, or `voice.grok_live.api_key` | spoken word for word as it streams |
+| Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
 
 ```yaml
 voice:
   voice_chat_mode: auto         # auto (new installs) | chained | gpt-live | grok-live | gemini-live
   greeting: true                # the voice says "Hey, what can I do?" when a call connects
   gpt_live:
+    auth: auto                  # auto (ChatGPT sign-in first, then the API key) | subscription | api_key
     voice: cedar                # cedar, marin, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
   grok_live:
+    auth: auto                  # auto (SuperGrok / X Premium+ sign-in first, then the API key) | subscription | api_key
     model: grok-voice-latest
     voice: ara                  # ara, eve, rex, sal, leo
     instructions: ""
@@ -283,11 +300,27 @@ voice:
     turn_detection: balanced    # patient | balanced | snappy
 ```
 
-`auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice.
+`auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice. A key being present is not proof the vendor accepts it: when `auto`'s engine refuses the session (a rejected key, an account without access, a vendor outage), that call moves on to the next engine with a key, then to chained, and one notice says which engine it used and why. An engine you chose explicitly is never swapped: its failure is reported with the vendor's reason.
+
+None of the live engines is served by a Nous subscription: each runs on your own OpenAI, xAI or Google account. The chained loop works with Nous alone (Nous-managed speech-to-text and text-to-speech). In the voice menu, an engine without a credential has a row that opens **Settings → Providers → API keys** on that vendor's key, and GPT-Live and Grok Voice also get a sign-in row.
+
+#### Subscription or API key
+
+GPT-Live and Grok Voice run on either a consumer subscription sign-in (ChatGPT for GPT-Live; SuperGrok / X Premium+ through `hermes auth add xai-oauth` for Grok Voice) or your own API key. `voice.gpt_live.auth` and `voice.grok_live.auth` choose, per engine:
+
+| `auth` | Uses | When the plan refuses the call or its voice allowance is used up |
+|---|---|---|
+| `auto` (default) | the sign-in first, then the API key | the call moves to the API key (billed per minute) and a notice says so |
+| `subscription` | the sign-in only | the call does not start; the notice offers **Use <vendor> API key**, which switches the engine to `api_key` |
+| `api_key` | the API key only (`voice.<engine>.api_key`, else the env/Keys-page key) | the vendor's error |
+
+In the Desktop app, **Settings → Voice → Conversation** shows, under the engine picker, each live engine's sign-in and key (connected or not, with **Sign in** and **Add API key** buttons), the choice above, and which credential the next call will use. The status route reports the same per engine (`auth`, `credentials.subscription`, `credentials.api_key`, `source`), never the credentials. Gemini Live has no subscription option: no Google plan covers the Live API (the Google AI plan in other apps is a text-models-only pilot), so it always needs a Gemini API key.
 
 How it works: the vendor key never leaves the machine. For GPT-Live the machine exchanges the desktop's WebRTC offer for the session (`POST /api/audio/voice-live/session`); for Grok Voice and Gemini Live it mints a short-lived token with the persona and the hand-off tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) locked in, and the desktop dials the vendor with that token. The token fetch is prewarmed when you hover the voice button, so a call starts without waiting on it. Each delegation becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose); `steer_hermes` redirects the turn already running. The voice acknowledges a hand-off by restating it in a few words ("I'll grab the top three stories from Hacker News.") and stays conversational while Hermes works: it answers side questions and small talk itself without touching the running task, and confirms a change or a cancel out loud. Tool activity is fed to the voice as quiet context so it can tell you what is happening if you ask; a task that runs 12 seconds with nobody speaking gets one short spoken progress line from that context, then at most one every 20 seconds, never while you talk. The answer is streamed back sentence by sentence, but never over you: while you are talking, or the voice is answering something you just asked, the rest of the answer waits for a quiet moment (and is dropped if you have since asked for something new). Hanging up does not stop a delegated turn: it finishes in the chat. When the turn stops to ask you something (a clarify question) or for permission (a command, folder or site approval), every Desktop voice chat, live or chained, asks it out loud once ("Which table should I book? Your options: 1, 7 pm; 2, 8 pm." / "Hermes wants to run …. Should it go ahead? Say yes or no.") and your next words answer it: a choice by name or position ("the second one", "option 3", "the last"), or "yes / go ahead" and "no / don't" for an approval. The card on screen keeps working as usual. Saying the stop phrase ends the conversation.
 
-Not supported in these modes: the Nous-managed audio proxy (direct keys only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
+GPT-Live on a ChatGPT subscription: with no OpenAI key, GPT-Live runs on the profile's ChatGPT sign-in (the same one ChatGPT models use) as `gpt-live-1-codex`, dialed through ChatGPT's own voice-call endpoint, and the voice menu's "Sign in with ChatGPT" row starts that sign-in. With `auth: auto` the sign-in is used even when an OpenAI key exists; the key takes over only when ChatGPT refuses the call or the plan's weekly voice allowance is spent (ChatGPT answers 429 "Voice is unavailable until usage resets…"). That endpoint has its own voice catalog (`sol`, `arbor`, `breeze`, `cove`, `ember`, `juniper`, `maple`, `spruce`, `vale`); an API-only `voice.gpt_live.voice` such as `cedar` is left out and ChatGPT's default voice speaks. The status route reports which credential is in use (`source`: `voice.gpt_live.api_key`, `OpenAI API key` or `ChatGPT subscription`).
+
+Not supported in these modes: the Nous-managed audio proxy (direct keys or the ChatGPT sign-in only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
 
 ### Voice chat model
 
@@ -512,6 +545,21 @@ When the bot joins a voice channel, it:
 3. **Transcribes** the audio via Whisper STT (local, Groq, or OpenAI)
 4. **Processes** through the full agent pipeline (session, tools, memory)
 5. **Speaks** the reply back in the voice channel via TTS
+
+### Grok Voice in voice channels
+
+With `voice.grok_live.discord: true`, `/voice join` puts Grok Voice in the call instead of the record → STT → agent → TTS loop: it converses in the channel and hands real work to Hermes as turns in the bound text channel's session, then says Hermes' answer. The join reply names the pipeline that engaged, and a call that loses Grok Voice for good falls back to classic transcription with a note in the text channel.
+
+```yaml
+voice:
+  grok_live:
+    discord: true
+    require_wake_name: auto      # auto: with 2+ people in the call, start or end with a wake name
+    wake_names: []               # extra names; the bot's own name and "Hermes" always count
+    discord_text_mirror: false   # true: also post Hermes' answers to the text channel
+```
+
+With two or more people in the channel, only an utterance that starts or ends with a wake name ("Hermes, check the build") can start work, so a side conversation never does. Hand-offs are voice-only by default (no `[Voice]` echo, no tool-progress bubbles in the text channel); the session history keeps the full text either way. The voice needs the voice mixer, which is installed for the call automatically, and an xAI credential on the gateway host.
 
 ### Text Channel Integration
 

@@ -1824,6 +1824,25 @@ stt:
   #     command: "custom-asr --input {input_path} --output {output_path}"
   #     normalize: true  # requires ffmpeg; default false
 
+# =============================================================================
+# Grok Voice in the CLI and Discord voice channels
+# =============================================================================
+# xAI's realtime speech-to-speech voice holds the conversation and hands real
+# work to Hermes (the same Grok Voice engine as the desktop app). Needs an xAI
+# credential (XAI_API_KEY in .env, or `hermes auth add xai`). See docs: User
+# Guide → Features → Voice Mode.
+# voice:
+#   voice_chat_mode: grok-live   # /voice on in the CLI talks to Grok Voice
+#                                # (auto stays on the chained pipeline in the CLI)
+#   grok_live:
+#     voice: ara                 # ara | eve | rex | sal | leo
+#     full_duplex: false         # true = mic stays hot while it speaks (headphones)
+#     idle_pause_seconds: 120    # CLI: pause the hot mic after silence (0 = never)
+#     discord: false             # also run Grok Voice in Discord voice channels
+#     require_wake_name: auto    # auto: with 2+ humans in the channel, say "Hermes"
+#     # wake_names: ["Jarvis"]   # extra 1-2 word names; the bot's name is included
+#     # discord_text_mirror: false  # true = also post answers to the bound text channel
+
 # Text-to-speech. Only the deepinfra block is documented here — the
 # remaining providers (edge, openai, xai, minimax, mistral, gemini,
 # elevenlabs, neutts, kittentts, piper) inherit sensible defaults from

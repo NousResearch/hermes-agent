@@ -781,6 +781,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
     agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    agent._voice_aside_pending = session.pop("voice_aside", None)
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 

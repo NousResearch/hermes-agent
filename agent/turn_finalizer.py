@@ -662,6 +662,8 @@ def _settle_leftover_steer(agent, result) -> None:
     leftover = settle_turn_end_steer(agent)
     if leftover:
         result["pending_steer"] = leftover
+        from agent.voice_turn_route import note_leftover_aside
+        note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
 
 
 def finalize_turn(

@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 interface StatusBarCopy {
@@ -74,8 +75,10 @@ const copy = {
   }
 } satisfies Record<BundledLocale, StatusBarCopy>
 
+export const portalStatusBarCopy = redesignCopy('portalStatusBar', copy)
+
 export function usePortalStatusBarCopy(): StatusBarCopy {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return portalStatusBarCopy(locale)
 }

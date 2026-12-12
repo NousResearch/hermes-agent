@@ -710,6 +710,8 @@ gateway:
     channel_joined: |-
       Canal vocal **{name}** rejoint.
       Je lirai mes réponses à voix haute et je vous écouterai. Utilisez /voice leave pour me déconnecter.
+    channel_pipeline_supervisor: "Pipeline vocal : **superviseur en temps réel (grok)** — réponses instantanées, le vrai travail est délégué à Hermes."
+    channel_pipeline_classic: "Pipeline vocal : **transcription classique** (enregistrement → STT → agent → TTS)."
     channel_not_joined: "Pas dans un canal vocal."
     channel_left: "Canal vocal quitté."
     transcript_echo: "**[Voix]** <@{user}> : {text}"
@@ -1416,6 +1418,7 @@ platform:
       ack_4: "Une seconde."
       ack_5: "Je m'en occupe."
       left_inactivity: "Canal vocal quitté (délai d'inactivité dépassé)."
+      realtime_lost: "*Voix en temps réel perdue — retour à la transcription classique.*"
     security:
       unauthorized_slash_alert: |-
         ⚠️ Tentative de commande slash Discord non autorisée
@@ -2510,6 +2513,31 @@ cli:
     label_recording: "  Enregistrement : {value}"
     label_record_key: "  Touche d'enregistrement : {shortcut}"
     label_requirements: "Prérequis :"
+    realtime:
+      enabled_suffix: " — temps réel (grok)"
+      auto_listen_hint: "L'écoute démarre automatiquement — parlez simplement"
+      record_key_hint: "{shortcut} pour mettre en pause/reprendre l'écoute"
+      start_failed: "Échec du démarrage de la voix en temps réel : {error}"
+      connecting: "Connexion de la voix en temps réel (grok)..."
+      input_unavailable: "Entrée vocale indisponible : {error}"
+      paused: "Écoute en temps réel en pause — {shortcut} pour reprendre."
+      idle_paused: "Aucune parole depuis un moment — écoute en temps réel en pause ({shortcut} pour reprendre)."
+      unsaid: "Non prononcé (le chat vocal s'est terminé pendant la pause) : {text}"
+      ready: "🎙 Voix en temps réel prête — parlez simplement."
+      ready_hint: "({shortcut} met en pause)"
+      reconnecting: "Reconnexion de la voix en temps réel…"
+      unavailable: "Voix en temps réel indisponible ({detail})."
+      configured_unavailable: "Voix en temps réel configurée mais indisponible : {detail}"
+      approval_spoken: "Hermes a besoin de votre approbation dans le terminal."
+      status_line: "  Temps réel : {state} — xAI grok S2S, brain : {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "connecté"
+      state_connecting: "connexion en cours"
+      state_listening: "en écoute"
+      state_paused: "en pause"
+      state_failed: "échec (repli classique actif)"
+      state_idle: "activé (inactif)"
+      brain_supervisor: "supervisor (grok discute, Hermes est consulté)"
   render:
     response_transformed: "[Réponse transformée après la diffusion en continu]"
     banner_tagline: "{name} - Framework d'agent IA"

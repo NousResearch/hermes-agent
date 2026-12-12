@@ -1,18 +1,9 @@
 import { paletteToggle } from '@/app/command-palette/contrib'
 import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
-import { allPaneIds, findGroupOfPane, type LayoutNode, type SplitNode } from '@/components/pane-shell/tree/model'
-import {
-  $layoutTree,
-  $narrowViewport,
-  isPaneVisible,
-  moveTreePane,
-  restoreTreePane,
-  togglePaneVisible
-} from '@/components/pane-shell/tree/store'
+import { isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
-import { $portalShell } from '@/store/shell-variant'
 
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
@@ -56,49 +47,6 @@ function scheduleFocusAttempt(attempts: number): void {
   })
 }
 
-/** The innermost split holding both panes, or null when they share a group or one is missing. */
-function splitJoining(node: LayoutNode, a: string, b: string): null | SplitNode {
-  if (node.type !== 'split') {
-    return null
-  }
-
-  const both = node.children.find(child => {
-    const ids = allPaneIds(child)
-
-    return ids.includes(a) && ids.includes(b)
-  })
-
-  if (both) {
-    return splitJoining(both, a, b)
-  }
-
-  const ids = allPaneIds(node)
-
-  return ids.includes(a) && ids.includes(b) ? node : null
-}
-
-/**
- * Below its wide breakpoint the redesign shows its tool panel as a sheet, but a terminal beside the
- * chat kept its column's width in the grid and crushed the chat to a sliver on a phone (HADESK-665).
- * There it docks under the chat instead, as classic's bottom terminal does; a wide window gathers it
- * back into the panel (prepareDeveloperToolPanel). Beside means the split joining the two panes is a
- * row: a terminal already above or below the chat, in a preset's own band (Terminal deck, Quad) or
- * stacked with it stays where the user's layout puts it.
- */
-function dockTerminalUnderChat(): void {
-  const tree = $layoutTree.get()
-
-  if (!tree || !$portalShell.get() || !$narrowViewport.get()) {
-    return
-  }
-
-  const chat = findGroupOfPane(tree, 'workspace')
-
-  if (chat && splitJoining(tree, 'workspace', 'terminal')?.orientation === 'row') {
-    moveTreePane('terminal', { groupId: chat.id, pos: 'bottom' })
-  }
-}
-
 /**
  * User toggle of the terminal pane. The reveal direction claims keyboard
  * focus; the hide direction does not.
@@ -108,7 +56,6 @@ export function toggleTerminalPane(): void {
 
   if (revealed) {
     prepareDeveloperToolPanel('terminal')
-    dockTerminalUnderChat()
     restoreTreePane('terminal')
   } else if (!hideDeveloperToolPanel('terminal')) {
     togglePaneVisible('terminal')

@@ -6,8 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { $workspaceIsPage } from '@/app/routes'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
-import { allPaneIds, findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import {
+  $activePresetId,
+  $hiddenTreePanes,
+  $layoutTree,
+  $userPlacedPanes,
+  isPaneVisible
+} from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -206,14 +212,11 @@ it('keeps an unlisted tile’s explicit owner alias when opening its settings', 
 })
 
 // A phone has neither the status bar nor the side panel's `+` menu, so the chat bar's View menu is
-// its one touch path to the terminal, as the classic bottom bar's button was (HADESK-665). There the
-// terminal docks under the chat: left in the tool panel's column it kept the column's width and
-// crushed the chat to a sliver.
-it('opens and closes the terminal under the chat from the View menu at phone width', () => {
+// its one touch path to the terminal, as the classic bottom bar's button was (HADESK-665). Where it
+// shows on a phone is phone-terminal-dock.ts's job (phone-terminal-dock.test.ts).
+it('opens and closes the terminal from the View menu at phone width', () => {
   $widthClass.set('compact')
-  $layoutTree.set(
-    split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID, 'terminal'], { id: 'tools' })])
-  )
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]))
   $hiddenTreePanes.set(new Set(['terminal']))
 
   try {
@@ -235,12 +238,6 @@ it('opens and closes the terminal under the chat from the View menu at phone wid
 
     fireEvent.click(terminalItem())
     expect(isPaneVisible('terminal')).toBe(true)
-    // The terminal's zone sits under the chat's, not in the tool panel's column beside it.
-    const tree = $layoutTree.get()!
-    const chatColumn =
-      tree.type === 'split' ? tree.children.find(child => allPaneIds(child).includes('workspace')) : null
-    expect(chatColumn?.type === 'split' && chatColumn.orientation).toBe('column')
-    expect(chatColumn && allPaneIds(chatColumn)).toEqual(['workspace', 'terminal'])
 
     fireEvent.click(terminalItem())
     expect(isPaneVisible('terminal')).toBe(false)
@@ -250,16 +247,18 @@ it('opens and closes the terminal under the chat from the View menu at phone wid
   }
 })
 
-// A preset that gives the terminal its own full-width band (Terminal deck, Quad) already keeps it
-// clear of the chat: opening it on a phone must not rewrite the chosen layout into a custom one.
-it('leaves a preset terminal band where it is when opened at phone width', () => {
-  const deck = split('column', [
-    split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID], { id: 'tools' })]),
-    group(['terminal', 'review'], { id: 'deck' })
+// A medium window (a half-screen Desktop window) is not a phone: opening the terminal there keeps
+// the user's layout as saved, its preset and its pins, with the terminal in the side panel.
+it('keeps the saved layout, preset and pins when opening the terminal at medium width', () => {
+  const sideColumn = split('row', [
+    group(['workspace'], { id: 'main' }),
+    group([OVERVIEW_PANE_ID, 'terminal'], { id: 'tools' })
   ])
 
-  $widthClass.set('compact')
-  $layoutTree.set(deck)
+  $widthClass.set('medium')
+  $layoutTree.set(sideColumn)
+  $activePresetId.set('default')
+  $userPlacedPanes.set(new Set())
   $hiddenTreePanes.set(new Set(['terminal']))
 
   try {
@@ -277,70 +276,12 @@ it('leaves a preset terminal band where it is when opened at phone width', () =>
     fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.terminal }))
 
     expect(isPaneVisible('terminal')).toBe(true)
-    expect(allPaneIds($layoutTree.get()!)).toEqual(allPaneIds(deck))
-    expect(findGroupOfPane($layoutTree.get()!, 'terminal')?.id).toBe('deck')
+    expect(allPaneIds($layoutTree.get()!)).toEqual(allPaneIds(sideColumn))
+    expect(findGroupOfPane($layoutTree.get()!, 'terminal')?.id).toBe('tools')
+    expect($activePresetId.get()).toBe('default')
+    expect($userPlacedPanes.get().has('terminal')).toBe(false)
   } finally {
     $widthClass.set('wide')
     $hiddenTreePanes.set(new Set())
   }
 })
-
-// Wherever a layout puts the terminal, opening it on a phone leaves it above or below the chat,
-// never in a row beside it, nested rows included.
-it.each([
-  ['a side column', split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })])],
-  [
-    'a row nested in a column',
-    split('row', [
-      group(['sessions'], { id: 'side' }),
-      split('column', [
-        split('row', [group(['workspace'], { id: 'main' }), group(['terminal'], { id: 'tools' })]),
-        group(['review'], { id: 'band' })
-      ])
-    ])
-  ],
-  [
-    'a band below the chat row',
-    split('column', [
-      split('row', [group(['workspace'], { id: 'main' }), group([OVERVIEW_PANE_ID], { id: 'tools' })]),
-      group(['terminal'], { id: 'deck' })
-    ])
-  ]
-])('never leaves the terminal beside the chat at phone width (%s)', (_name, layout) => {
-  const joining = (node: LayoutNode): LayoutNode | null => {
-    if (node.type !== 'split') {
-      return null
-    }
-
-    const inner = node.children.find(child => ['workspace', 'terminal'].every(id => allPaneIds(child).includes(id)))
-
-    return inner ? (joining(inner) ?? inner) : node
-  }
-
-  $widthClass.set('compact')
-  $layoutTree.set(layout)
-  $hiddenTreePanes.set(new Set(['terminal']))
-
-  try {
-    render(
-      <MemoryRouter>
-        <PortalConversationHeader paneId="session-tile:chat" />
-      </MemoryRouter>
-    )
-
-    fireEvent.pointerDown(screen.getByRole('button', { name: en.keybinds.categories.view }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: 'mouse'
-    })
-    fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.terminal }))
-
-    const joined = joining($layoutTree.get()!)
-    expect(isPaneVisible('terminal')).toBe(true)
-    expect(joined?.type === 'split' && joined.orientation).toBe('column')
-  } finally {
-    $widthClass.set('wide')
-    $hiddenTreePanes.set(new Set())
-  }
-})
-

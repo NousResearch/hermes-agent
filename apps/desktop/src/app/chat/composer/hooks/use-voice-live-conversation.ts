@@ -689,6 +689,12 @@ export function useVoiceLiveConversation({
             : asksStatus(heardPrompt, options?.action)
 
         if (ignored) {
+          // The voice answers a status question itself: those words are handled, never the next
+          // request's. An aside that is not about the task may be half of a new request, so it stays.
+          if (options?.action !== 'aside') {
+            delegatedThroughRef.current = heard.through
+          }
+
           return
         }
 

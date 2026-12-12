@@ -205,7 +205,7 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
       }
 
       fetchedAt = Date.now()
-      noteRosterAnswered(askedAt)
+      noteRosterAnswered(askedAt, roster.sources)
     })
     .catch((error: unknown) => {
       // A failed enumeration keeps the last roster: the rail should not lose

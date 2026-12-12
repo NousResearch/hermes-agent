@@ -58,6 +58,26 @@ def test_no_progress_preflight_fails_closed_only_when_the_request_exceeds_the_wi
     assert _preflight(cooling, 356_113).blocked is True
 
 
+def test_a_committed_pass_is_not_failed_closed_on_the_rough_post_estimate():
+    """#135992: right after a committed pass there is no provider count yet. The re-estimate is the
+    schema-heavy whole-request rough figure, in different units from the usage-anchored pre-pass
+    figure; comparing them must not fail an over-window-looking turn the provider would accept."""
+    agent = _agent(context_length=65_536)
+    agent.context_compressor.awaiting_real_usage_after_compression = True
+    agent._compress_context = lambda _msgs, system, **_kw: ([{"role": "user", "content": "summary"}], system)
+    out = CompactionOutcome(
+        messages=[{"role": "user", "content": "hi"}], active_system_prompt="sys",
+        conversation_history=None, current_turn_user_idx=0,
+    )
+    with patch("agent.turn_context._preflight_request_tokens", return_value=65_606), patch(
+        "agent.turn_context_compaction.automatic_compaction_status_message", return_value=""
+    ):
+        _run_preflight_passes(agent, out, agent.context_compressor, 56_427, "sys", "t")
+
+    assert out.blocked is False
+    assert out.messages == [{"role": "user", "content": "summary"}]
+
+
 def test_over_window_wait_is_bounded_by_one_inactivity_budget():
     msgs = [{"role": "user", "content": "x"}]
 

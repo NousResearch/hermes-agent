@@ -26,7 +26,7 @@ import { useComposerScope } from '../scope'
 
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
-import { delegationPrompt } from './live-voice-prompt'
+import { delegationPrompt, restatedRequestContext } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -671,7 +671,12 @@ export function useVoiceLiveConversation({
 
         const utterance = options?.utterance ?? utteranceIdRef.current
         const heard = delegationPrompt(context)
-        const heardPrompt = options?.request?.trim() || heard.prompt
+        const restated = options?.request?.trim() ?? ''
+        // The chat shows what the user said, never the voice's rewrite of it, once the transport
+        // has all their words; the rewrite still reaches the model, in the voice context.
+        const ownWords = session.userWordsSettled?.() ? heard.said : ''
+        const heardPrompt = ownWords || restated || heard.prompt
+        const restatement = ownWords && restated && restated !== ownWords ? `\n${restatedRequestContext(restated)}` : ''
 
         const ignored =
           options?.action === 'aside'
@@ -721,7 +726,7 @@ export function useVoiceLiveConversation({
         }
 
         const reread = stopOnly ? delegationPrompt(session.contextWindow()) : null
-        const voiceContext = reread?.context ?? heard.context
+        const voiceContext = `${reread?.context ?? heard.context}${restatement}`
         const prompt = reread ? reread.prompt : heardPrompt
 
         if (stopOnly && (!prompt || isVoiceStopCommand(prompt))) {

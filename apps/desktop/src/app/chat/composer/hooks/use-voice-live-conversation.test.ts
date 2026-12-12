@@ -45,6 +45,9 @@ const transport = vi.hoisted(() => ({
   failure: null as unknown,
   geminiHandlers: [] as VoiceLiveHandlers[],
   handlers: [] as VoiceLiveHandlers[],
+  socketHandlers: [] as VoiceLiveHandlers[],
+  /** The Realtime socket transport has every word the user said (`userWordsSettled`). */
+  socketWordsSettled: true,
   sessions: [] as {
     instruct: ReturnType<typeof vi.fn>
     progress: ReturnType<typeof vi.fn>
@@ -114,6 +117,30 @@ vi.mock('@/lib/gemini-live', () => ({
   }
 }))
 
+vi.mock('@/lib/realtime-socket-live', () => ({
+  RealtimeSocketLiveSession: class {
+    activeDelegationId: null | string = null
+    close = vi.fn()
+    connected = true
+    instruct = vi.fn()
+    progress = vi.fn()
+    sessionId: null | string = null
+    setMuted = vi.fn()
+    speak = vi.fn()
+    think = vi.fn()
+    wrapUp = vi.fn()
+    contextWindow = () => transport.context
+    userWordsSettled = () => transport.socketWordsSettled
+
+    constructor(_engine: string, handlers: VoiceLiveHandlers) {
+      transport.socketHandlers.push(handlers)
+      transport.sessions.push(this)
+    }
+
+    async start(): Promise<void> {}
+  }
+}))
+
 const voice = en.notifications.voice
 
 function mountLive(extra: { onReconnect?: () => void } = {}) {
@@ -156,6 +183,7 @@ function resetToasts() {
   transport.failure = null
   transport.handlers.length = 0
   transport.geminiHandlers.length = 0
+  transport.socketHandlers.length = 0
   transport.context = []
 }
 
@@ -421,6 +449,60 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
 
     expect(onInterrupt).toHaveBeenCalledTimes(1)
     expect(hook.result.current.status).toBe('listening')
+  })
+})
+
+describe('Grok Voice delegation → Hermes turn', () => {
+  beforeEach(resetToasts)
+  afterEach(() => {
+    cleanup()
+    transport.socketWordsSettled = true
+  })
+
+  async function openGrok() {
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'grok-live',
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    return { handlers: transport.socketHandlers.at(-1) as VoiceLiveHandlers, onSubmit }
+  }
+
+  it("the chat shows the user's words, not the voice's rewrite; the rewrite reaches the model only", async () => {
+    const { handlers, onSubmit } = await openGrok()
+    const said = "Hey, can you check this weekend's forecast for San Francisco and find me three trails"
+    const rewrite = "Check this weekend's weather forecast for San Francisco, identify which day is better"
+    const context = [{ endMs: 1_000, speaker: 'user' as const, startMs: 0, text: said }]
+
+    act(() => {
+      handlers.onDelegation('call_1', context, { action: 'ask', request: rewrite })
+    })
+
+    expect(onSubmit).toHaveBeenCalledWith(said, expect.stringContaining(`User: ${said}`))
+    expect(onSubmit.mock.calls[0][1]).toContain(rewrite)
+
+    // Words still transcribing are not in the window yet: the voice's request stands in for them,
+    // never an older utterance.
+    transport.socketWordsSettled = false
+    const next = await openGrok()
+
+    act(() => {
+      next.handlers.onDelegation('call_2', context, { action: 'ask', request: 'What time is it in Tokyo?' })
+    })
+
+    expect(next.onSubmit).toHaveBeenCalledWith('What time is it in Tokyo?', `User: ${said}`)
   })
 })
 

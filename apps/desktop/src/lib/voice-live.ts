@@ -172,6 +172,10 @@ export interface VoiceLiveTransport {
   close(): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
+  /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
+   *  user's own words become the turn, and the voice's restated `request` reaches the model only.
+   *  Absent: a delegation's `request`, when it has one, is the turn. */
+  userWordsSettled?(): boolean
 }
 
 export interface VoiceLiveHandlers {

@@ -39,15 +39,22 @@ export class RealtimePlayback {
   private readonly playing = new Set<AudioBufferSourceNode>()
   /** Assistant audio items still scheduled, in play order (several when replies queue back to back). */
   private scheduled: ScheduledItem[] = []
+  /** Items a barge-in cut: the rest of their audio still streaming in is never played. */
+  private readonly cut = new Set<string>()
   private readonly onSpeakingChange: (speaking: boolean) => void
 
   constructor(onSpeakingChange: (speaking: boolean) => void) {
     this.onSpeakingChange = onSpeakingChange
   }
 
+  /** Whether any of the voice's audio is playing (or scheduled to) right now. */
+  get active(): boolean {
+    return this.playing.size > 0
+  }
+
   /** Queue one base64 PCM16 chunk of `itemId` after whatever is already scheduled. */
   play(b64: string, itemId: string, contentIndex: number): void {
-    if (!b64 || typeof AudioContext === 'undefined') {
+    if (!b64 || typeof AudioContext === 'undefined' || this.cut.has(itemId)) {
       return
     }
 
@@ -111,6 +118,8 @@ export class RealtimePlayback {
     const items = this.scheduled
     const context = this.context
     this.scheduled = []
+    // The server streams a reply faster than it plays: chunks of a cut item can still be on the way.
+    items.forEach(item => this.cut.add(item.id))
 
     if (!context || this.playing.size === 0) {
       return []

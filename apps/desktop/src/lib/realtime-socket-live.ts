@@ -1,6 +1,7 @@
 import type { OwnerScope } from '@/api/client'
 
-import { base64FromBytes, float32ToPcm16, resampleLinear } from './live-pcm'
+import { base64FromBytes, float32ToPcm16 } from './live-pcm'
+import { openRealtimeMic, type RealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
 import { CompletedToolCalls, type FunctionCallItem, parseArgs, TOOL_ACTIONS } from './realtime-socket-tool-calls'
 import { ResponseTurns } from './realtime-socket-turns'
@@ -75,8 +76,6 @@ interface RealtimeServerEvent {
   response?: { id?: string; status?: string; output?: FunctionCallItem[] }
 }
 
-/** ~100 ms per append (xAI guidance). */
-const MIC_FRAME_MS = 100
 const PENDING_FRAME_LIMIT = 50
 const CONNECT_TIMEOUT_MS = 15_000
 const WS_OPEN = 1
@@ -108,9 +107,9 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private greeting = ''
   private transcript: LiveTranscriptFragment[] = []
   private pendingFrames: string[] = []
-  private micStream: null | MediaStream = null
-  private micContext: null | AudioContext = null
-  private micNode: null | ScriptProcessorNode = null
+  private mic: null | RealtimeMic = null
+  /** The user spoke and their words have not transcribed yet (a tool call now would precede them). */
+  private userWordsPending = false
   private abortHandshake: (() => void) | null = null
   private keepAliveTimer: number | undefined = undefined
   private lastSentAt = 0
@@ -159,7 +158,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     grant.catch(() => undefined)
 
     try {
-      await this.openMic()
+      this.mic = await openRealtimeMic(
+        this.vendor.inputSampleRate,
+        frame => this.emitFrame(frame),
+        () => this.playback.active
+      )
       const minted = await grant
 
       // Ended while the mic or the mint was pending: dial nothing.
@@ -326,8 +329,14 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private onUserTranscript(event: RealtimeServerEvent): void {
     // Interim results repeat the same utterance; only the final one counts.
     if (event.status !== 'in_progress') {
+      this.userWordsPending = false
       this.pushTranscript('user', event.transcript)
     }
+  }
+
+  /** Whether everything the user said is in `contextWindow()` (xAI transcribes before it answers). */
+  userWordsSettled(): boolean {
+    return !this.userWordsPending
   }
 
   private pushTranscript(speaker: 'assistant' | 'user', text: unknown): void {
@@ -367,6 +376,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   private onUserSpeechStarted(): void {
+    this.userWordsPending = true
     this.turns.userSpeechStarted()
 
     // The server cut its response: keep in the model's context only what the user heard.
@@ -436,47 +446,6 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   // ── Audio ─────────────────────────────────────────────────────────────────
 
-  private async openMic(): Promise<void> {
-    this.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
-    })
-
-    if (typeof AudioContext === 'undefined') {
-      return
-    }
-
-    const inputRate = this.vendor.inputSampleRate
-    const frameSamples = (inputRate * MIC_FRAME_MS) / 1_000
-    const context = new AudioContext({ sampleRate: inputRate })
-    this.micContext = context
-    const source = context.createMediaStreamSource(this.micStream)
-    const node = context.createScriptProcessor(4096, 1, 1)
-    this.micNode = node
-    let carry = new Float32Array(0)
-
-    node.onaudioprocess = event => {
-      const input = resampleLinear(event.inputBuffer.getChannelData(0), context.sampleRate, inputRate)
-      const merged = new Float32Array(carry.length + input.length)
-      merged.set(carry)
-      merged.set(input, carry.length)
-      let offset = 0
-
-      while (merged.length - offset >= frameSamples) {
-        this.emitFrame(merged.subarray(offset, offset + frameSamples))
-        offset += frameSamples
-      }
-
-      carry = merged.slice(offset)
-    }
-
-    // A silent sink keeps the processor running without monitoring the mic.
-    const sink = context.createGain()
-    sink.gain.value = 0
-    source.connect(node)
-    node.connect(sink)
-    sink.connect(context.destination)
-  }
-
   private emitFrame(frame: Float32Array): void {
     if (this.muted) {
       return
@@ -533,10 +502,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   setMuted(muted: boolean): void {
     this.muted = muted
-
-    for (const track of this.micStream?.getAudioTracks() ?? []) {
-      track.enabled = !muted
-    }
+    this.mic?.setMuted(muted)
   }
 
   close(): void {
@@ -548,16 +514,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     window.clearInterval(this.keepAliveTimer)
     this.playback.close()
 
-    if (this.micNode) {
-      this.micNode.onaudioprocess = null
-      this.micNode.disconnect()
-      this.micNode = null
-    }
-
-    void this.micContext?.close().catch(() => undefined)
-    this.micContext = null
-    this.micStream?.getTracks().forEach(track => track.stop())
-    this.micStream = null
+    this.mic?.close()
+    this.mic = null
     this.pendingFrames = []
     const abortHandshake = this.abortHandshake
     this.abortHandshake = null

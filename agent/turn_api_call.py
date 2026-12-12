@@ -69,6 +69,10 @@ def _should_stream(agent: Any) -> bool:
     return True
 
 
+def _toolset_snapshot(toolsets: list[str] | None) -> tuple[str, ...] | None:
+    return tuple(toolsets) if toolsets is not None else None
+
+
 def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
@@ -138,6 +142,8 @@ def perform_api_call(
     try:
         response = run_llm_execution_middleware(
             api_kwargs, _perform_api_call, original_request=_original_api_kwargs,
+            enabled_toolsets=_toolset_snapshot(getattr(agent, "enabled_toolsets", None)),
+            disabled_toolsets=_toolset_snapshot(getattr(agent, "disabled_toolsets", None)),
             task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,

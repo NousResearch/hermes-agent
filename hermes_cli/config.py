@@ -57,7 +57,7 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
-from hermes_cli.config_strict_read import require_readable_strict_config
+from hermes_cli.config_strict_read import require_config_mapping, require_readable_strict_config
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1695,10 +1695,12 @@ def read_user_config_raw(config_path: Optional[Path] = None) -> dict[str, Any]:
     if config_path is None:
         config_path = get_config_path()
     try:
-        data = read_config_doc(config_path) or {}
+        data = read_config_doc(config_path)
     except FileNotFoundError:
         return EmptyConfigRead()
-    return data if isinstance(data, dict) and data else EmptyConfigRead()
+    if data is None:
+        return EmptyConfigRead()
+    return require_config_mapping(config_path, data) or EmptyConfigRead()
 
 
 def read_raw_config_readonly() -> dict[str, Any]:

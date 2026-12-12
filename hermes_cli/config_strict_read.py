@@ -37,6 +37,17 @@ def _strict_read_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optiona
     return None
 
 
+def require_config_mapping(config_path: Path, loaded: Any) -> dict[str, Any]:
+    """Return the parsed settings mapping or report the invalid document root."""
+    if not isinstance(loaded, dict):
+        exc = TypeError(f"top-level YAML must be a mapping, got {type(loaded).__name__}")
+        _warn_config_parse_failure(config_path, exc, fallback="refuse-write")
+        raise _refuse_overwrite(
+            config_path, f"must start with settings names, but its top level is a {type(loaded).__name__}",
+            exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
+    return loaded
+
+
 def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
     """Strict config.yaml read for read-then-write callers: the mapping, or a refusal.
 
@@ -69,11 +80,6 @@ def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
             config_path, "has a formatting error", exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
     if loaded is None:
         return {}
-    if not isinstance(loaded, dict):
-        exc = TypeError(f"top-level YAML must be a mapping, got {type(loaded).__name__}")
-        _warn_config_parse_failure(config_path, exc, fallback="refuse-write")
-        raise _refuse_overwrite(
-            config_path, f"must start with settings names, but its top level is a {type(loaded).__name__}",
-            exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
+    loaded = require_config_mapping(config_path, loaded)
     _STRICT_READ_CACHE[path_key] = (*cache_key, copy.deepcopy(loaded))
     return loaded

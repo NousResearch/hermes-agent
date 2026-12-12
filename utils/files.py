@@ -571,12 +571,18 @@ def atomic_yaml_write(path: str | Path, data: Any, *, default_flow_style: bool =
 
 def _roundtrip_load(path: Path):
     """``(yaml_rt, CommentedMap)``: a ruamel round-trip loader keeping quotes/Unicode with 2-space
-    indents, plus *path* loaded through it (empty map when missing/blank)."""
+    indents, plus the existing mapping or an empty map for a new file."""
     from ruamel.yaml.comments import CommentedMap
 
     yaml_rt = yaml.roundtrip_yaml()
-    data = yaml_rt.load(path.read_text(encoding="utf-8")) if path.exists() else None
-    return yaml_rt, data if isinstance(data, CommentedMap) else CommentedMap(data or {})
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return yaml_rt, CommentedMap()
+    data = yaml_rt.load(text)
+    if not isinstance(data, CommentedMap):
+        raise RuntimeError(f"Cannot update {path}: the existing YAML document must be a mapping.")
+    return yaml_rt, data
 
 
 def _entry_tail(container, key):
@@ -831,7 +837,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
 
     mkdir_under_hermes_home(path.parent)
     require_readable_config_before_write(path)
-    creating = not path.exists() or not path.read_text(encoding="utf-8").strip()
+    creating = not path.exists()
     yaml_rt, existing = _roundtrip_load(path)
     _refuse_empty_read_overwrite(path, new_state, existing, new_state)
 

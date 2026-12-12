@@ -9,7 +9,7 @@ import hashlib
 import os
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
@@ -17,6 +17,10 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import build_status_fields
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+    from gateway.session import SessionSource
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -293,6 +297,9 @@ def _capped_rows(items: list, render) -> list[str]:
 
 class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
+
+    if TYPE_CHECKING:
+        def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -732,14 +739,16 @@ class GatewayStatusCommandsMixin:
 
         # Account usage off the event loop so slow provider APIs don't block the gateway;
         # failures are non-fatal (account_lines stays []).
-        def fetch_limits(provider, **kwargs):
-            with self._profile_scope_for_source(source):
-                return fetch_account_usage(provider, **kwargs)
+        if provider == "google-ai-ultra":
+            def fetch_limits():
+                with self._profile_scope_for_source(source):
+                    return fetch_account_usage(provider, base_url=base_url, api_key=api_key)
 
-        fetch = fetch_limits if provider == "google-ai-ultra" else fetch_account_usage
-        account_snapshot = provider and await _quiet(
-            lambda: asyncio.to_thread(fetch, provider, base_url=base_url, api_key=api_key)
-        )
+            account_snapshot = await _quiet(lambda: asyncio.to_thread(fetch_limits))
+        else:
+            account_snapshot = provider and await _quiet(
+                lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
+            )
         account_lines = (
             render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
         )

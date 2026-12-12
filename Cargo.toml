@@ -1,0 +1,121 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hermes-core",
+    "crates/hermes-storage",
+    "crates/hermes-security",
+    "crates/hermes-providers",
+    "crates/hermes-skills",
+    "crates/hermes-terminal",
+    "crates/hermes-tools",
+    "crates/hermes-agent",
+    "crates/hermes-cron",
+    "crates/hermes-gateway",
+    "crates/hermes-tui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/madronis/mad-hermes"
+authors = ["Madronis <58168744+awops@users.noreply.github.com>"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+doc_markdown = "allow"
+
+[workspace.dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "json"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+crossterm = "0.29"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+pulldown-cmark = "0.13"
+ratatui = "0.30"
+regex = "1.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
+unicode-width = "0.2"
+url = "2.5"
+uuid = { version = "1.29", features = ["v4", "serde"] }
+walkdir = "2.5"
+zeroize = { version = "1.9", features = ["derive"] }
+
+hermes-core = { path = "crates/hermes-core" }
+hermes-storage = { path = "crates/hermes-storage" }
+hermes-security = { path = "crates/hermes-security" }
+hermes-providers = { path = "crates/hermes-providers" }
+hermes-skills = { path = "crates/hermes-skills" }
+hermes-terminal = { path = "crates/hermes-terminal" }
+hermes-tools = { path = "crates/hermes-tools" }
+hermes-agent = { path = "crates/hermes-agent" }
+hermes-cron = { path = "crates/hermes-cron" }
+hermes-gateway = { path = "crates/hermes-gateway" }
+hermes-tui = { path = "crates/hermes-tui" }
+
+[package]
+name = "hermes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Hermes Agent — high-performance Rust AI agent runtime, gateway, and mad-core-ux TUI"
+
+[[bin]]
+name = "hermes"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hermes-core.workspace = true
+hermes-storage.workspace = true
+hermes-security.workspace = true
+hermes-providers.workspace = true
+hermes-skills.workspace = true
+hermes-terminal.workspace = true
+hermes-tools.workspace = true
+hermes-agent.workspace = true
+hermes-cron.workspace = true
+hermes-gateway.workspace = true
+hermes-tui.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

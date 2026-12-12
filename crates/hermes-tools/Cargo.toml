@@ -1,0 +1,34 @@
+[package]
+name = "hermes-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+hermes-core.workspace = true
+hermes-security.workspace = true
+hermes-skills.workspace = true
+hermes-storage.workspace = true
+hermes-terminal.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true

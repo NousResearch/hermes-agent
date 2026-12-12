@@ -1,0 +1,47 @@
+================================================================================
+HERMES PURE-RUST ARCHITECTURE & MIGRATION OVERVIEW
+================================================================================
+WORKSPACE       : hermes (17-crate acyclic Rust workspace + React 19 web/ dashboard)
+RUST_TOOLCHAIN  : 1.100.0 (Edition 2024, #![forbid(unsafe_code)], clippy::pedantic -D warnings)
+WEB_STACK       : React 19 + Vite 8 + Tailwind v4 + mad-core-ux + Biome + Vitest
+
+================================================================================
+PHASE 1 — CORE 12-CRATE PURE-RUST RUNTIME
+================================================================================
+MODULE                 | SCOPE
+-----------------------|--------------------------------------------------------
+hermes-core            | Multi-profile HermesHome, YAML config, Zeroizing SecretScope, SOUL/AGENTS context, i18n
+hermes-security        | 4-mode approvals, fail-closed PathPolicy, IPv4/IPv6 SSRF policy, HMAC pairing, Redactor
+hermes-storage         | SQLite WAL + FTS5 search, transactional compaction, atomic VACUUM INTO backups
+hermes-providers       | OpenAI-compatible + Anthropic prompt caching, SSE streaming, credential pool & router
+hermes-skills          | agentskills.io catalog discovery, YAML frontmatter, learning curator
+hermes-terminal        | Local + hardened Docker, SSH, and Kubernetes execution backends, background registry
+hermes-tools           | 14 core native tools + SHA-256 rug-pull-pinned MCP HTTP/stdio client
+hermes-agent           | Byte-stable system prompt, strict role alternation, compression, depth-capped subagents
+hermes-cron            | Semaphore-bounded persistent scheduler, natural-language & cron expressions
+hermes-gateway         | Axum 0.8 OpenAI /v1/*, JSON-RPC WS (/ws, /api/ws), signed webhooks, hardened SPA, stdio ACP
+hermes-tui             | Ratatui 0.30 mad-core-ux TUI (Dark, Light, HC-Dark, HC-Light, NO_COLOR)
+hermes                 | Unified clap 4.6 binary composition root bridging all workspace crates
+
+================================================================================
+PHASE 2 — FULL-PARITY EXPANSION & HARDENING
+================================================================================
+MODULE                 | SCOPE
+-----------------------|--------------------------------------------------------
+hermes-browser         | Async CDP WebSocket client, SSRF BrowserUrlPolicy, VaultPreviewRedactor, BrowserTool, ComputerUseTool
+hermes-media           | Audio/VAD/WakeWord, OpenAI/ElevenLabs/Command TTS & STT, VoiceModeController, Image/Video Gen tools
+hermes-sandbox         | Ephemeral confined CodeExecutionKernel/Tool; DNS-pinned Modal, Daytona, and Vercel sandboxes
+hermes-ecosystem       | Skills Hub + static security scanner, OAuth PKCE/Device, Plugins, Kanban, Worktrees, Evals, Updater
+hermes-platforms       | WhatsApp Cloud API v21.0 + Microsoft Graph/Teams adapters, DeliveryLedger, MediaSniffer
+web/                   | React 19 mad-core-ux Web Dashboard with strict CSP, first-frame WS auth, and WCAG AA themes
+CLI & Gateway Wiring   | 22 native tools across 15 toolsets, 7 terminal/sandbox backends, interactive WS approvals & steering
+
+================================================================================
+ENGINEERING & SECURITY INVARIANTS
+================================================================================
+1. Zero unsafe code: #![forbid(unsafe_code)] enforced across every workspace crate.
+2. Zero clippy pedantic warnings: cargo clippy --workspace --all-targets -- -D warnings.
+3. Zero cleartext secrets in git, logs, Debug output, trajectories, URLs, or error responses.
+4. Acyclic workspace dependency graph anchored by hermes-core, with hermes-platforms layered above hermes-gateway.
+5. Fail-closed boundaries across filesystem paths, SSRF validation, webhook authentication, CSP headers, and approvals.
+================================================================================

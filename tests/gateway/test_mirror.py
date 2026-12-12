@@ -2,7 +2,8 @@
 
 import importlib
 import json
-from unittest.mock import patch, MagicMock
+import sqlite3
+from unittest.mock import call, patch, MagicMock
 
 import gateway.mirror as mirror_mod
 from gateway.mirror import (
@@ -148,6 +149,69 @@ class TestMirrorToSession:
         assert result is False
         broken_db.messages.append.assert_called_once()
 
+    def test_cross_profile_session_uses_owning_state_db(self, tmp_path):
+        """A stale launch-profile index must not send a secondary session to the launch DB."""
+        sessions_dir, index_file = _setup_sessions(tmp_path, {
+            "dm": {
+                "session_id": "sess_hawk",
+                "origin": {"platform": "discord", "chat_id": "1512314843611402270"},
+                "updated_at": "2026-09-20T17:34:14",
+            },
+        })
+        lookup_store = MagicMock()
+        lookup_store.routing.session_for_origin.return_value = None  # resolve via sessions.json
+        ambient_store = MagicMock()
+        ambient_store.sessions.get.return_value = None  # launch profile does not own it
+        hawk_store = MagicMock()
+        hawk_store.sessions.get.return_value = object()
+        hawk_path = tmp_path / "profiles" / "hawk" / "state.db"
+        opened = [lookup_store, ambient_store, hawk_store]
+        released = []
+
+        def fake_open(scope):
+            return _fake_open_persistence(opened.pop(0), released)(scope)
+
+        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
+             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file), \
+             patch.object(mirror_mod, "_session_owner_db", return_value=hawk_path) as owner, \
+             patch("persistence_assembly.open_persistence", side_effect=fake_open):
+            result = mirror_to_session("discord", "1512314843611402270", "Delivered")
+
+        assert result is True
+        owner.assert_called_once()
+        ambient_store.messages.append.assert_not_called()
+        hawk_store.messages.append.assert_called_once()
+        session_arg, new_message = hawk_store.messages.append.call_args[0]
+        assert session_arg == "sess_hawk"
+        assert new_message.role == "assistant" and new_message.content == "Delivered"
+        assert released == [lookup_store, ambient_store, hawk_store]
+
+    def test_missing_or_ambiguous_session_owner_fails_closed(self, tmp_path):
+        sessions_dir, index_file = _setup_sessions(tmp_path, {
+            "dm": {
+                "session_id": "sess_stale",
+                "origin": {"platform": "discord", "chat_id": "123"},
+                "updated_at": "2026-09-20T17:34:14",
+            },
+        })
+        lookup_store = MagicMock()
+        lookup_store.routing.session_for_origin.return_value = None
+        ambient_store = MagicMock()
+        ambient_store.sessions.get.return_value = None
+        opened = [lookup_store, ambient_store]
+
+        def fake_open(scope):
+            return _fake_open_persistence(opened.pop(0), [])(scope)
+
+        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
+             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file), \
+             patch.object(mirror_mod, "_session_owner_db", return_value=None), \
+             patch("persistence_assembly.open_persistence", side_effect=fake_open):
+            result = mirror_to_session("discord", "123", "Delivered")
+
+        assert result is False
+        ambient_store.messages.append.assert_not_called()
+
 
 class TestAppendToSqlite:
     def test_connection_is_released_after_use(self, tmp_path):
@@ -163,6 +227,29 @@ class TestAppendToSqlite:
         assert released == [mock_db], (
             "the shared handle must be released exactly once after use"
         )
+
+
+class TestSessionOwnerDb:
+    @staticmethod
+    def _state_db(path, session_id):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO sessions (id) VALUES (?)", (session_id,))
+
+    def test_returns_unique_named_profile_owner(self, tmp_path):
+        hawk = tmp_path / "profiles" / "hawk" / "state.db"
+        self._state_db(hawk, "sess_hawk")
+
+        with patch("hermes_constants.get_default_hermes_root", return_value=tmp_path):
+            assert mirror_mod._session_owner_db("sess_hawk") == hawk
+
+    def test_refuses_duplicate_session_ownership(self, tmp_path):
+        self._state_db(tmp_path / "profiles" / "hawk" / "state.db", "sess_duplicate")
+        self._state_db(tmp_path / "profiles" / "mason" / "state.db", "sess_duplicate")
+
+        with patch("hermes_constants.get_default_hermes_root", return_value=tmp_path):
+            assert mirror_mod._session_owner_db("sess_duplicate") is None
 
 
 class TestSessionsIndexProfileScoping:

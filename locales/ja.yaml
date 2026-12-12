@@ -898,6 +898,8 @@ gateway:
     db_fts_corrupt: "⚠️ セッションデータベースが検索インデックス (FTS5) に限定された破損エラーを報告しました。メッセージテーブルは損傷していません。修復されるまでメッセージが永続化されない可能性があります: `hermes {profile_arg}doctor --fix` を実行し、ゲートウェイを再起動してください。`hermes {profile_arg}doctor` が損傷を確認しない限り、復旧ツールの実行やバックアップからの復元は行わないでください。"
     db_then_restart: "{action} その後 `hermes {profile_arg}gateway restart` を実行してください。"
     db_unavailable: "⚠️ セッションデータベースが利用できません — メッセージが保存されず、/resume が空になる可能性があります。原因: {cause}。{action}"
+  anthropic_login:
+    aging: "⚠️ このゲートウェイの Anthropic サインインは {days} 前のものです（{when} にサインイン）。Anthropic はこれらの OAuth 更新許可を約 4 週間で終了し、正確な有効期間を公開していないため、追加の警告なしに `Refresh token expired` で使えなくなることがあります。更新するには、ホストで `hermes auth add anthropic --type oauth` を実行してください。"
   nous_grant:
     expiring: "⚠️ このゲートウェイの Nous Portal サインインは {when} に期限切れになります（あと約 {days} 日）。期限後は、ここで Nous モデルと Tool Gateway のツールが使えなくなります。更新するには、ダイレクトメッセージで /login を送るか、ホストで `hermes auth add nous --type oauth` を実行してください。"
   cron_store:

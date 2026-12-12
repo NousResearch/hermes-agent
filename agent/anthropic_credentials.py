@@ -1009,15 +1009,28 @@ def read_hermes_oauth_credentials() -> Optional[dict[str, Any]]:
     return data if data is not None and data.get("accessToken") else None
 
 
+def _login_obtained_at_from(path: Path) -> Optional[str]:
+    """The sign-in time a Hermes OAuth singleton records, or None for a file written before #146091."""
+    data = _load_json_if_exists(path, "Hermes OAuth credentials")
+    stamp = data.get("loginObtainedAt") if isinstance(data, dict) else None
+    return stamp if isinstance(stamp, str) and stamp.strip() else None
+
+
 def _write_hermes_oauth_credentials(
-    access_token: str, refresh_token: Optional[str], expires_at_ms: Optional[int], *, target: Optional[Path] = None
+    access_token: str, refresh_token: Optional[str], expires_at_ms: Optional[int], *,
+    target: Optional[Path] = None, login_obtained_at: Optional[str] = None,
 ) -> None:
     """Commit refreshed hermes_pkce tokens to ~/.hermes/.anthropic_oauth.json (``CredentialPersistError`` on failure).
     ``target`` lets a named profile commit a grant it BORROWED from the global root back to the ROOT singleton
     instead of forking a copy under its own HERMES_HOME; without this write-through the next ``load_pool()``
-    re-seeds the stale (consumed) pair from the file over the rotated pool entry."""
-    _commit_private_json(
-        target if target is not None else _get_hermes_oauth_file(),
-        {"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms},
-        "Hermes OAuth credentials",
-    )
+    re-seeds the stale (consumed) pair from the file over the rotated pool entry.
+    ``login_obtained_at`` dates the sign-in, not the token pair: a refresh keeps the time the file (or the
+    pool entry that asked for the commit) already records, and a login that predates the field stays
+    unknown rather than gaining a made-up time (#146091)."""
+    path = target if target is not None else _get_hermes_oauth_file()
+    payload: dict[str, Any] = {
+        "accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms}
+    stamp = login_obtained_at or _login_obtained_at_from(path)
+    if stamp:
+        payload["loginObtainedAt"] = stamp
+    _commit_private_json(path, payload, "Hermes OAuth credentials")

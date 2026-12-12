@@ -8,6 +8,7 @@ import math
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Callable
 import uuid
@@ -536,10 +537,15 @@ def _add_credential(args, provider: str, pool, requested_type: str) -> PooledCre
     # Every account gets a distinct, self-contained pool entry instead of routing through a
     # singleton save path (which collapsed every added account into the latest login).
     # ``manual:*`` entries refresh from their own token pair, so they need no singleton shadow.
+    extra_fields = spec.fields(creds, provider)
+    if spec.auth_type == AUTH_TYPE_OAUTH:
+        # When this sign-in happened, kept for the rest of the entry's life: a refresh rotates the
+        # token pair, not the login (#146091). Nous records its own grant approval time instead.
+        extra_fields["login_obtained_at"] = datetime.now(UTC).isoformat()
     entry = PooledCredential(
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=spec.auth_type, priority=0,
         source=spec.source(creds) if callable(spec.source) else spec.source,
-        access_token=token, **spec.fields(creds, provider))
+        access_token=token, **extra_fields)
     existing = pool.entries()
     entry = pool.add_entry(entry)
     # The first Codex/xAI credential becomes the active provider (as the old singleton save path
@@ -607,6 +613,24 @@ def _free_tier_lines() -> tuple[str, str]:
     """The two-line free-tier rendering shared by every auth display surface (R-USR-1)."""
     from hermes_cli.anon_auth import FREE_TIER_LABEL, GUEST_MODEL, UPGRADE_HINT
     return f"{FREE_TIER_LABEL} · {GUEST_MODEL}", UPGRADE_HINT
+
+
+def _print_anthropic_login_age() -> None:
+    """`hermes auth status anthropic`: how old this profile's own OAuth login is (#146091).
+
+    Anthropic does not publish the lifetime of a Claude-subscription refresh grant, so the report
+    gives the recorded age (or says it is unknown for a login that predates the record) instead of
+    a deadline. A login beside an API key prints too: it still dies on its own schedule.
+    """
+    from hermes_cli.anthropic_login_age import login_age_lines
+    from hermes_cli.config import load_config
+
+    lines = login_age_lines(load_config())
+    if not lines:
+        return
+    print(f"  oauth login: {lines[0]}")
+    for line in lines[1:]:
+        print(f"  {line}")
 
 
 def _is_free_tier_entry(entry) -> bool:
@@ -829,6 +853,8 @@ def auth_status_command(args) -> None:
         value = status.get(key)
         if value:
             print(f"  {key}: {value}")
+    if provider == "anthropic":
+        _print_anthropic_login_age()
     if provider == "nous":
         from hermes_cli.guest_handoff import drain, handoff_status, status_lines
         drain()   # a move left retrying gets its next try now

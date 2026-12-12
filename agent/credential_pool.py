@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from agent.credential_pool_admin import CredentialPoolAdminMixin
-from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
+from agent.credential_pool_model_cooldowns import (
+    EXHAUSTED_TTL_401_SECONDS, EXHAUSTED_TTL_429_SECONDS, EXHAUSTED_TTL_DEFAULT_SECONDS,
+    EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS, CredentialPoolModelCooldownMixin, _exhausted_ttl,
+    _exhausted_until, model_cooldown_until)
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
 from agent.credential_pool_selection import CredentialPoolSelectionMixin, _endpoint_scope, _serving, borrowed_pool_root, persisted_row, seen_in_store
@@ -133,13 +136,8 @@ SUPPORTED_POOL_STRATEGIES = {
 # quota wording) and other failures take an hour; a throttle that names no reset backs off
 # briefly (``credential_pool_errors.TRANSIENT_BACKOFF_SECONDS``, #18697).
 # Provider-supplied reset_at timestamps override these defaults.
-EXHAUSTED_TTL_401_SECONDS = 5 * 60
-EXHAUSTED_TTL_429_SECONDS = 60 * 60
-EXHAUSTED_TTL_DEFAULT_SECONDS = 60 * 60
-# When the offending key is the sole non-DEAD entry, an hour-long bench means
-# an hour of hard failures. Throttles (429/403/5xx) reset in seconds, so a sole
-# credential cools down briefly instead.
-EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS = 60
+# The TTL policy and its ``_exhausted_ttl`` / ``_exhausted_until`` readers live in
+# ``agent.credential_pool_model_cooldowns`` (imported above and re-exported here for callers).
 
 # ``FailoverReason.billing`` as a bare string: the pool persists classified
 # failure semantics to JSON and must not import the classifier.
@@ -231,6 +229,10 @@ class PooledCredential:
     expires_at: Optional[str] = None
     expires_at_ms: Optional[int] = None
     last_refresh: Optional[str] = None
+    # ISO-8601 sign-in time of the OAuth login that produced this entry (#146091). Written once when
+    # the credential is added, carried through every refresh untouched, and absent on logins that
+    # predate the field — a missing value means "age unknown", never "just signed in".
+    login_obtained_at: Optional[str] = None
     inference_base_url: Optional[str] = None
     agent_key: Optional[str] = None
     agent_key_expires_at: Optional[str] = None
@@ -369,62 +371,6 @@ def _next_priority(entries: list[PooledCredential]) -> int:
 def _is_manual_source(source: str) -> bool:
     normalized = (source or "").strip().lower()
     return normalized == SOURCE_MANUAL or normalized.startswith(f"{SOURCE_MANUAL}:")
-
-
-def _exhausted_ttl(
-    error_code: Optional[int],
-    *,
-    sole_credential: bool = False,
-    failure_reason: Optional[str] = None,
-    cooldown_kind: Optional[str] = None,
-    transient_strikes: Any = None,
-) -> int:
-    """Return cooldown seconds based on the HTTP status that caused exhaustion.
-
-    *sole_credential*: the pool has nothing to rotate to, so transient
-    throttles (429 and the catch-all default covering 403/5xx/unknown) are
-    capped to a brief cooldown; 401 keeps its own already-short TTL.
-
-    *failure_reason* is the classifier verdict: an OpenRouter ``key limit
-    exceeded`` and an xAI spending block both arrive as 403 but are billing,
-    and a 60s retry on a spent account just re-fails. Billing keeps the full
-    bench regardless of status; 402 is billing by definition.
-    Unverified billing (#82154) gets the short cooldown regardless of pool
-    size (the credential may be healthy), unless the status is a true 402.
-
-    *cooldown_kind* ``transient`` (a throttle that named no reset) backs off by repeat count
-    (*transient_strikes*) instead of the hour, still capped for a sole credential; ``quota`` keeps
-    the hour. A kindless row (written before kinds were recorded) keeps the status table.
-    """
-    if error_code == 401:
-        return EXHAUSTED_TTL_401_SECONDS
-    if cooldown_kind == COOLDOWN_KIND_TRANSIENT:
-        brief = transient_bench_seconds(transient_strikes)
-        return min(brief, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) if sole_credential else brief
-    base = EXHAUSTED_TTL_429_SECONDS if error_code == 429 else EXHAUSTED_TTL_DEFAULT_SECONDS
-    if failure_reason == FAILURE_REASON_BILLING_UNVERIFIED and error_code != 402:
-        return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
-    is_billing = error_code == 402 or failure_reason == FAILURE_REASON_BILLING
-    if sole_credential and not is_billing:
-        return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
-    return base
-
-
-def _exhausted_until(entry: PooledCredential, *, sole_credential: bool = False) -> Optional[float]:
-    if entry.last_status != STATUS_EXHAUSTED:
-        return None
-    reset_at = _parse_absolute_timestamp(entry.last_error_reset_at)
-    if reset_at is not None:
-        return reset_at
-    if entry.last_status_at:
-        return entry.last_status_at + _exhausted_ttl(
-            entry.last_error_code,
-            sole_credential=sole_credential,
-            failure_reason=entry.failure_reason,
-            cooldown_kind=entry.cooldown_kind,
-            transient_strikes=entry.transient_strikes,
-        )
-    return None
 
 
 # --- Custom (OpenAI-compatible) endpoint pool keys ---
@@ -1577,7 +1523,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if entry.source == "claude_code":
                 ac._write_claude_code_credentials(*args, spent_refresh_token=entry.refresh_token or "", **ac.granted_scopes_kwargs(refreshed))
             else:
-                ac._write_hermes_oauth_credentials(*args, target=_singleton_target_for_entry(self, entry))
+                # The sign-in time rides through a refresh: it dates the login, not the token pair.
+                ac._write_hermes_oauth_credentials(
+                    *args, target=_singleton_target_for_entry(self, entry),
+                    login_obtained_at=entry.login_obtained_at)
         except Exception as wexc:
             # Authoritative commit failed: do not mark, persist or return the rotation as successful, and bypass the
             # re-POST recovery path — there is nothing left to retry with.
@@ -2398,6 +2347,9 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
                 "access_token": creds.get("accessToken", ""),
                 "refresh_token": creds.get("refreshToken"),
                 "expires_at_ms": creds.get("expiresAt"),
+                # Only when the singleton recorded one: a legacy file has no sign-in time, and a
+                # made-up one would warn about the wrong day (#146091).
+                "login_obtained_at": creds.get("loginObtainedAt"),
                 "label": label_from_token(creds.get("accessToken", ""), source_name),
             })
 

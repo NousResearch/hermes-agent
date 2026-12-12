@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  VESZÉLYES PARANCS: {description}"
+  protected_instruction_description: "Írás védett ügynöki utasításfájlba: {targets}. Ezek a fájlok az ügynök későbbi viselkedését irányítják; a felhasználó jóváhagyása mindig szükséges (az automatikus jóváhagyás ezt nem kerüli meg)."
+  protected_instruction_preview: "<írás ide: {targets}>"
   choose_long: "      [o]egyszer  |  [s]munkamenet  |  [a]mindig  |  [d]elutasít"
   choose_short: "      [o]egyszer  |  [s]munkamenet  |  [d]elutasít"
   prompt_long: "      Választás [o/s/a/D]: "

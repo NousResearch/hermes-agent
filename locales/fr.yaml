@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  COMMANDE DANGEREUSE : {description}"
+  protected_instruction_description: "Écrire dans le ou les fichiers d’instructions protégés de l’agent : {targets}. Ces fichiers orientent le comportement futur de l’agent ; l’approbation de l’utilisateur est toujours requise (l’approbation automatique ne la contourne pas)."
+  protected_instruction_preview: "<écrire dans {targets}>"
   choose_long: "      [o]ne fois  |  [s]ession  |  [t]oujours  |  [r]efuser"
   choose_short: "      [o]ne fois  |  [s]ession  |  [r]efuser"
   prompt_long: "      Choix [o/s/t/R] : "

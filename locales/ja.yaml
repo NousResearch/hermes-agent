@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  危険なコマンド: {description}"
+  protected_instruction_description: "保護されたエージェント指示ファイルへの書き込み: {targets}。これらのファイルは今後のエージェントの動作を決めるため、自動承認が有効でもユーザーの承認が常に必要です。"
+  protected_instruction_preview: "<{targets} に書き込み>"
   choose_long: "      [o]今回のみ  |  [s]セッション中  |  [a]常に許可  |  [d]拒否"
   choose_short: "      [o]今回のみ  |  [s]セッション中  |  [d]拒否"
   prompt_long: "      選択 [o/s/a/D]: "

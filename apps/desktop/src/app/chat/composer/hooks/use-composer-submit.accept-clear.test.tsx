@@ -1,7 +1,9 @@
+import { useStore } from '@nanostores/react'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { clearSessionDraft, mainComposerScope, takeSessionDraft } from '@/store/composer'
+import { $freshDraftKey, clearSessionDraft, mainComposerScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
+import { readDraftRetry } from '@/store/composer-draft-retry'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
@@ -9,8 +11,7 @@ import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
 import { useComposerDraft } from './use-composer-draft'
 import { useComposerSubmit } from './use-composer-submit'
 
-// Only the assistant-ui adapter is substituted; the draft hook, the submit
-// hook and the shared stash are the real ones.
+// The draft hook, submit hook, shared draft store and outgoing journal are real.
 const runtime = vi.hoisted(() => {
   let text = ''
   const listeners = new Set<() => void>()
@@ -42,9 +43,12 @@ vi.mock('@assistant-ui/react', () => ({
   useComposerRuntime: () => runtime
 }))
 
+vi.mock('@/store/composer-outbox-landed', () => ({ sendLanded: async () => false }))
+
 const SCOPE = 'accept-clear-session'
 const OTHER = 'accept-clear-other'
 const queueEditRef = { current: null as QueueEditState | null }
+let lastSubmissionId: string | undefined
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
 
@@ -60,7 +64,7 @@ function Harness({ scope }: { scope: string }) {
   const submit = useComposerSubmit({
     ...draft,
     activeQueueSessionKey: scope,
-    attachments: [],
+    attachments: useStore(mainComposerScope.$attachments),
     busy: false,
     disabled: false,
     drainNextQueued: async () => false,
@@ -69,7 +73,11 @@ function Harness({ scope }: { scope: string }) {
     onCancel: () => {},
     onSteer: async () => true,
     onSteerHidden: async () => true,
-    onSubmit: () => new Promise<boolean>(resolve => (accept = resolve)),
+    onSubmit: (_text, options) => {
+      lastSubmissionId = options?.submission_id
+
+      return new Promise<boolean>(resolve => (accept = resolve))
+    },
     queueCurrentDraft: () => false,
     queueEdit: null,
     queuedPrompts: [],
@@ -109,6 +117,7 @@ afterEach(() => {
   mainComposerScope.clear()
   clearSessionDraft(SCOPE)
   clearSessionDraft(OTHER)
+  window.localStorage.clear()
 })
 
 it('a send accepted after the next message was typed and saved keeps that message', async () => {
@@ -127,4 +136,117 @@ it('a send accepted after the next message was typed and saved keeps that messag
   rerender(<Harness scope={SCOPE} />)
   expect(takeSessionDraft(SCOPE).text).toBe('next message')
   expect(composerPlainText(editor).trim()).toBe('next message')
+})
+
+it('keeps an independently retyped copy when the original send is accepted after navigation', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  typeAndSave(editor, 'same words')
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => accept(true))
+  rerender(<Harness scope={SCOPE} />)
+  expect(composerPlainText(editor).trim()).toBe('same words')
+  expect(takeSessionDraft(SCOPE).text.trim()).toBe('same words')
+})
+
+it('keeps the newer retry when two identical sends settle in reverse order', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  const finishFirst = accept
+  const firstId = lastSubmissionId
+  typeAndSave(editor, 'same words')
+  act(() => submitDraft())
+  const secondId = lastSubmissionId
+  expect(secondId).toEqual(expect.any(String))
+  expect(secondId).not.toBe(firstId)
+
+  await act(async () => accept(false))
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => finishFirst(true))
+  rerender(<Harness scope={SCOPE} />)
+  expect(composerPlainText(editor).trim()).toBe('same words')
+  act(() => submitDraft())
+  expect(lastSubmissionId).toBe(secondId)
+  await act(async () => accept(true))
+})
+
+it.each([false, true])(
+  'keeps the newer draft and recovers the rejected send (navigate away: %s)',
+  async navigateAway => {
+    const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+    const editor = getByTestId('editor')
+
+    const attachment = { id: 'link', kind: 'url' as const, label: 'first reference' }
+    act(() => mainComposerScope.$attachments.set([attachment]))
+    typeAndSave(editor, 'first message')
+    act(() => submitDraft())
+    const sentId = lastSubmissionId
+    expect(sentId).toEqual(expect.any(String))
+    typeAndSave(editor, 'next message')
+
+    if (navigateAway) {
+      rerender(<Harness scope={OTHER} />)
+    }
+
+    await act(async () => accept(false))
+
+    if (navigateAway) {
+      expect(composerPlainText(editor).trim()).toBe('')
+      rerender(<Harness scope={SCOPE} />)
+    }
+
+    expect(composerPlainText(editor).trim()).toBe('next message')
+    expect(takeSessionDraft(SCOPE).text).toBe('next message')
+    expect(readDraftRetry(SCOPE)).toBeUndefined()
+
+    typeAndSave(editor, '')
+    rerender(<Harness scope={OTHER} />)
+    await act(async () => rerender(<Harness scope={SCOPE} />))
+    expect(composerPlainText(editor).trim()).toBe('first message')
+    expect(mainComposerScope.$attachments.get()).toEqual([attachment])
+    expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
+  }
+)
+
+it('preserves an attachment added to the empty editor before a late rejection', async () => {
+  const { getByTestId } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const next = { id: 'next-file', kind: 'file' as const, label: 'next.txt' }
+  act(() => mainComposerScope.$attachments.set([next]))
+
+  await act(async () => accept(false))
+  expect(composerPlainText(editor).trim()).toBe('')
+  expect(mainComposerScope.$attachments.get()).toEqual([next])
+})
+
+it('restores a rejected first send to its original fresh chat after another New Chat', async () => {
+  const previous = $freshDraftKey.get()
+  const first = rotateFreshDraftKey()
+  const { getByTestId, rerender, unmount } = render(<Harness scope={first} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first question')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  const second = rotateFreshDraftKey()
+
+  try {
+    rerender(<Harness scope={second} />)
+    await act(async () => accept(false))
+    expect(composerPlainText(editor).trim()).toBe('')
+    expect(takeSessionDraft(second).text).toBe('')
+    expect(takeSessionDraft(first).text).toBe('first question')
+    expect(readDraftRetry(first)?.id).toBe(sentId)
+  } finally {
+    unmount()
+    clearSessionDraft(first)
+    clearSessionDraft(second)
+    $freshDraftKey.set(previous)
+  }
 })

@@ -12,6 +12,7 @@ import {
   adoptNewSessionDraft,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
+  draftKey,
   freshDraftScope,
   isFreshDraftScope,
   newSessionDraftAnnouncedFor,
@@ -395,7 +396,7 @@ export function useComposerDraft({
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
   const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    (isFreshDraftScope(a) || !a ? null : a) === (isFreshDraftScope(b) || !b ? null : b)
+    draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {
@@ -813,7 +814,7 @@ export function useComposerDraft({
     }
 
     const interruptedSend: InterruptedSendHandlers = {
-      offer: retry => {
+      offer: (retry, recoveredAttachments) => {
         // Re-read after the owner check: anything typed or attached meanwhile keeps the composer,
         // and the send stays journaled for a later load.
         if (
@@ -824,12 +825,13 @@ export function useComposerDraft({
           return false
         }
 
-        // Re-offered as text: attachment bytes do not outlive the page, so the identity names exactly
-        // what is offered and Enter on it is the explicit retry of that send.
-        stashAt(activeQueueSessionKey, retry.text, [])
-        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: [] })
-        loadIntoComposer(retry.text, [])
-        noteAttachmentsNotRestored(retry)
+        stashAt(activeQueueSessionKey, retry.text, recoveredAttachments)
+        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: retryAttachmentIds(recoveredAttachments) })
+        loadIntoComposer(retry.text, recoveredAttachments)
+
+        if (!recoveredAttachments.length) {
+          noteAttachmentsNotRestored(retry)
+        }
 
         return true
       },

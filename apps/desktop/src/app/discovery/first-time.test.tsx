@@ -217,11 +217,12 @@ describe('the first-time splash in the shell', () => {
     const connections = placeRow('connections')
     // jsdom never reports :focus-visible, so say this focus arrived by keyboard.
     const native = Element.prototype.matches
-    const matches = vi
-      .spyOn(Element.prototype, 'matches')
-      .mockImplementation(function (this: Element, selector: string) {
-        return selector === ':focus-visible' ? this === connections : native.call(this, selector)
-      })
+    const matches = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ':focus-visible' ? this === connections : native.call(this, selector)
+    })
 
     fireEvent.focus(connections)
     expect(spotlight()?.dataset.dim).toBe('true')
@@ -266,18 +267,20 @@ describe('the first-time splash in the shell', () => {
 
     // jsdom has no layout: show the rail and the sidebar as visible, and let the hit test pick a place.
     const nativeComputed = window.getComputedStyle.bind(window)
-    vi.stubGlobal('getComputedStyle', (element: Element) =>
-      new Proxy(nativeComputed(element), {
-        get(target, property) {
-          if (property === 'overflowX' || property === 'overflowY') {
-            return 'visible'
+    vi.stubGlobal(
+      'getComputedStyle',
+      (element: Element) =>
+        new Proxy(nativeComputed(element), {
+          get(target, property) {
+            if (property === 'overflowX' || property === 'overflowY') {
+              return 'visible'
+            }
+
+            const value = Reflect.get(target, property)
+
+            return typeof value === 'function' ? value.bind(target) : value
           }
-
-          const value = Reflect.get(target, property)
-
-          return typeof value === 'function' ? value.bind(target) : value
-        }
-      })
+        })
     )
     const nativeFromPoint = window.document.elementFromPoint
     const restoreFromPoint = () => {
@@ -340,6 +343,16 @@ describe('the first-time splash in the shell', () => {
     ).toEqual(Object.values(copy.splash.theme.colors))
     fireEvent.click(within(colors).getByRole('radio', { name: copy.splash.theme.colors.cyan }))
     expect($portalAccent.get()).toBe('cyan')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom color' }))
+    const hex = screen.getByRole('textbox', { name: 'Hex' })
+    fireEvent.change(hex, { target: { value: '#nope' } })
+    const apply = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement
+    expect(apply.disabled).toBe(true)
+    fireEvent.change(hex, { target: { value: '#CB7862' } })
+    expect($portalAccent.get()).toBe('cyan')
+    fireEvent.click(apply)
+    expect($portalAccent.get()).toBe('#cb7862')
 
     const mode = screen.getByRole('group', { name: en.settings.appearance.colorMode })
     // A new install has never picked: Auto (follow the OS) is the pick on screen.

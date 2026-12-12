@@ -5,6 +5,12 @@ export const esThemePicker: ThemePickerCopy = {
   layout: 'Diseño',
   mode: 'Apariencia',
   customColor: 'Color personalizado',
+  accentControls: {
+    hue: 'Tono',
+    saturation: 'Saturación',
+    lightness: 'Luminosidad',
+    eyedropper: 'Cuentagotas'
+  },
   themeAccent: 'Predeterminado del tema',
   basic: 'Básico',
   basicDetail: 'Para hablar con Hermes.',

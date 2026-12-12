@@ -154,6 +154,13 @@
 
 /* The accent picked in "Make it yours" (store/portal-accent.ts). Blue sets no attribute. A block names
    all four: fill, the ink on it, and the brand ink on light and on dark. */
+:root[data-shell='portal'][data-portal-accent='custom'] {
+  --portal-raw-accent: var(--portal-custom-accent);
+  --portal-raw-accent-on: var(--portal-custom-accent-on);
+  --portal-raw-accent-ink-light: var(--portal-custom-accent-ink-light);
+  --portal-raw-accent-ink-dark: var(--portal-custom-accent-ink-dark);
+}
+
 :root[data-shell='portal'][data-portal-accent='violet'] {
   --portal-raw-accent: var(--portal-raw-violet);
   --portal-raw-accent-on: var(--portal-raw-white);

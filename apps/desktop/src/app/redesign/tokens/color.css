@@ -17,7 +17,7 @@
   /* The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). */
   --portal-loading-subtitle: var(--portal-raw-loading-subtitle-dark);
   /* A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. */
-  --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base));
+  --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--portal-custom-accent-state-pole, var(--ui-base)));
   --portal-text-brand: var(--portal-raw-accent-ink-dark);
   /* Appearance thumbnails (settings/appearance-thumbnails.css, HADESK-644): canvas, the schematic's
      row pills and their stroke, its strong and quiet bars, the unselected frame and the selected one
@@ -330,10 +330,10 @@
   --msg-chip-brand-ink: var(--portal-text-on-brand);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
-  --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
-  --portal-surface-brand-tile-hover: color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-raw-black));
-  --portal-surface-brand-tile-pressed: color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-raw-black));
-  --portal-surface-brand-chip-hover: color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-text-on-brand));
+  --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)));
+  --portal-surface-brand-tile-hover: color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)));
+  --portal-surface-brand-tile-pressed: color-mix(in srgb, var(--portal-surface-brand) 70%, var(--portal-custom-accent-state-pole, var(--portal-raw-black)));
+  --portal-surface-brand-chip-hover: color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-custom-accent-state-pole, var(--portal-text-on-brand)));
   --portal-surface-control-toggled: color-mix(in srgb, var(--portal-surface-brand) 22%, transparent);
   --portal-surface-switch-hover: color-mix(in srgb, var(--ui-base) 20%, transparent);
   --portal-stroke-checkbox-hover: color-mix(in srgb, var(--ui-base) 45%, transparent);

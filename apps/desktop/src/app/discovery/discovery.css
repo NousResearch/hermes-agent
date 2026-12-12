@@ -709,6 +709,36 @@
   outline-offset: 4px;
 }
 
+:root[data-shell='portal'] .discovery-theme-custom {
+  display: inline-grid;
+  inline-size: 2rem;
+  block-size: 2rem;
+  place-items: center;
+  box-shadow: inset 0 0 0 4px var(--portal-choice-rim);
+}
+
+:root[data-shell='portal'] .discovery-theme-custom[data-selected='true'] {
+  box-shadow:
+    inset 0 0 0 4px var(--portal-choice-rim),
+    0 0 0 2px var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .discovery-theme-custom:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: 4px;
+}
+
+:root[data-shell='portal'] .discovery-theme-custom > span {
+  display: grid;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--portal-raw-navy);
+  color: var(--portal-raw-white);
+  line-height: 1;
+}
+
 /* Light / Dark: Figma's segmented (18695:18088), a 36px track of ink 5 with 3px padding, its pick on
    the brand fill. */
 :root[data-shell='portal'] .discovery-theme-modes {

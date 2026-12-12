@@ -5,6 +5,12 @@ export const jaThemePicker: ThemePickerCopy = {
   layout: 'レイアウト',
   mode: '外観',
   customColor: 'カスタムカラー',
+  accentControls: {
+    hue: '色相',
+    saturation: '彩度',
+    lightness: '明度',
+    eyedropper: 'スポイト'
+  },
   themeAccent: 'テーマの既定',
   basic: 'ベーシック',
   basicDetail: 'Hermes と話すために。',

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { $portalAccent, installPortalAccentAttribute } from '@/store/portal-accent'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -24,6 +25,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+  $portalAccent.set('blue')
   $shellChoice.set(initialChoice)
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
@@ -36,7 +39,7 @@ function LocationProbe() {
   return <output data-testid="location">{`${pathname}${search}`}</output>
 }
 
-function renderPage(subpage: string) {
+function renderPage(subpage?: string) {
   return render(
     <MemoryRouter initialEntries={['/settings?tab=appearance']}>
       <LocationProbe />
@@ -48,6 +51,50 @@ function renderPage(subpage: string) {
     </MemoryRouter>
   )
 }
+
+it('previews valid edits in Appearance, reverts on Escape, and saves only on Apply', async () => {
+  const root = document.createElement('div')
+  const stop = installPortalAccentAttribute(root)
+  try {
+    renderPage()
+    const picker = screen.getByRole('button', { name: 'Custom color' })
+    fireEvent.click(picker)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Hex' }), { target: { value: '#17a397' } })
+    expect(root.style.getPropertyValue('--portal-custom-accent')).toBe('#17a397')
+    expect($portalAccent.get()).toBe('blue')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(root.style.getPropertyValue('--portal-custom-accent')).toBe('')
+
+    fireEvent.click(picker)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Hex' }), { target: { value: '#cb7862' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(root.style.getPropertyValue('--portal-custom-accent')).toBe('#cb7862')
+    expect($portalAccent.get()).toBe('#cb7862')
+  } finally {
+    stop()
+  }
+})
+
+it('lets the screen eyedropper stage a custom accent in Settings › Appearance', async () => {
+  vi.stubGlobal(
+    'EyeDropper',
+    class {
+      async open() {
+        return { sRGBHex: '#17a397' }
+      }
+    }
+  )
+  renderPage()
+  fireEvent.click(screen.getByRole('button', { name: 'Custom color' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Eyedropper' }))
+
+  const hex = screen.getByRole('textbox', { name: 'Hex' }) as HTMLInputElement
+  await waitFor(() => expect(hex.value).toBe('#17a397'))
+  expect($portalAccent.get()).toBe('blue')
+  fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+  expect($portalAccent.get()).toBe('#17a397')
+})
 
 describe('Appearance page search', () => {
   it('searches every subpage and labels a hit with the page it lives on', () => {

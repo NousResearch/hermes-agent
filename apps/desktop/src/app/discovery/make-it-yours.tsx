@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
-import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
+import { $portalAccent, normalizePortalAccentHex, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
 
@@ -21,6 +21,7 @@ import {
 } from '../redesign/artwork'
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
+import { CustomAccentPicker } from './custom-accent-picker'
 import { useFirstTimeCopy } from './first-time-copy'
 // Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
 const MODES = ['system', 'light', 'dark'] as const
@@ -100,7 +101,7 @@ export function MakeItYours() {
   )
 }
 
-/** The eight accent swatches, shared by Make it yours and Settings › Appearance › Accent. */
+/** Accent presets and custom picker, shared by Make it yours and Settings › Appearance › Accent. */
 export function AccentSwatches({ legend }: { legend: string }) {
   const copy = useFirstTimeCopy().splash.theme
   const accent = useStore($portalAccent)
@@ -126,6 +127,7 @@ export function AccentSwatches({ legend }: { legend: string }) {
           <span aria-hidden className="discovery-theme-swatch" />
         </label>
       ))}
+      <CustomAccentPicker active={normalizePortalAccentHex(accent)} />
     </fieldset>
   )
 }

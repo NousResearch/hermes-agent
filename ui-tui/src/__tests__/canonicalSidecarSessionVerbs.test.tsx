@@ -72,7 +72,7 @@ async function overlayKey(gw: GatewayClient, key: string, expected = '/agents ki
 
 const SITES: [string, () => Promise<void>][] = [
   [
-    'session.ts::/voice tts (read-aloud runs only in a sidecar turn)',
+    "session.ts::/voice tts (the TUI's own read-aloud)",
     async () => {
       patchUiState({ sid: 'owner' })
       const { gw, request } = owner()
@@ -87,7 +87,7 @@ const SITES: [string, () => Promise<void>][] = [
         voice: { setVoiceEnabled: vi.fn(), setVoiceRecordKey: vi.fn(), setVoiceTts: vi.fn() }
       } as never)('/voice tts')
       await new Promise(resolve => setImmediate(resolve))
-      expect(sys).toHaveBeenCalledWith('/voice tts is not available on the shared gateway yet')
+      expect(sys).toHaveBeenCalledWith('voice: mode is off — enable with /voice on')
       expect(request.mock.calls.some(([method]) => method === 'voice.toggle')).toBe(false)
     }
   ],

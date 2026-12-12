@@ -41,8 +41,9 @@ lock ``cancel`` takes, and fires the auxiliary call hooks (``aux_task="cache_war
 reason is logged at INFO (once per change).
 
 Requests are replayed on the Anthropic Messages wire and on the Chat Completions wire (Nous Portal,
-OpenRouter and other gateways): Claude by its ``cache_control`` markers, every other model as an
-OpenAI-spec automatic cache the clock declares at 30 minutes, renewed by a read. A request whose
+OpenRouter and other gateways): Claude by its ``cache_control`` markers, every other warmable model as
+an OpenAI-spec automatic cache the clock declares at 30 minutes, renewed by a read (native Google Gemini
+implicit caches are recorded as ``assumed`` with no guarantee, so they are never warmed). A request whose
 thinking is budget-based is skipped because the replay's small output cap would change ``budget_tokens``.
 """
 

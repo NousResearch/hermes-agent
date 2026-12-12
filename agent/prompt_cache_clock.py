@@ -9,8 +9,7 @@ today; keep-alive, cold-cache pruning and idle compaction later) reads :func:`ca
 On Hermes' own managed llama-server every reply is recorded, cached tokens or none: its prompt
 stays in the slot that answered until the idle model is unloaded.
 
-The cache spec follows the API spec the request was sent on, not the vendor (two specs, no
-per-vendor lifetime table):
+The cache spec follows the request's caching semantics (three route classes):
 
 - Anthropic spec: the request carries ``cache_control`` markers (Claude on any wire or gateway,
   MiniMax / Kimi / z.ai Anthropic endpoints, Qwen's explicit cache). The 5m or 1h it asked for is
@@ -18,20 +17,28 @@ per-vendor lifetime table):
   ``prompt_cache_max_ttl``); a read restarts the tier, so ``deadline = read + tier``. A provider whose
   own runtime places the markers (Claude Code behind DirectSDK) declares this spec instead
   (``prompt_cache_spec``): Hermes asked for no tier there, so only a reply's split proves one.
-- OpenAI spec: every other request with no marker on a cached route (OpenAI of any generation, DeepSeek,
-  Qwen's implicit cache, GLM, Gemini, xAI, any OpenAI-compatible endpoint) is one automatic prefix
-  cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A proven
-  12h write (Responses ``ttl_12h_tokens``) is fixed at ``write + 12h``: a read only extends the
-  30-minute floor. On non-OpenAI vendors the 30 minutes is an assumption; the warmer stops for the
-  session at its first missed keep-alive.
+- Google implicit: unmarked requests on native Google Gemini routes (AI Studio, Google AI Ultra,
+  and Gemini models on global or regional Vertex AI, unless overridden by ``prompt_cache_spec``) use
+  opportunistic implicit caching with no guaranteed TTL (RAM best-effort up to 24h; Gemini 4 SSD
+  retention is creation-based up to 12h). Recorded as ``assumed`` with no guarantee and no estimated
+  end by default (so neither keep-alives nor 30m cold prunes fire); an explicit ``route_ttl_ceilings``
+  entry (``5m``/``30m``/``1h``/``12h``/``24h``) sets an assumed display estimate refreshed on reads
+  without adding a guarantee or cold-prune authority.
+- OpenAI spec: every other request with no marker on a cached route (OpenAI of any generation,
+  DeepSeek, Qwen's implicit cache, GLM, xAI, non-Gemini Vertex partner models, any OpenAI-compatible
+  endpoint) is one automatic prefix cache treated as 30 minutes (clamped by the route's ceiling),
+  renewed by a read: ``deadline = max(existing, read + min(tier, 30m))``. A proven 12h write
+  (Responses ``ttl_12h_tokens``) is fixed at ``write + 12h`` (unless clamped by a ceiling): a read
+  only extends the 30-minute floor. On non-OpenAI vendors the 30 minutes is an assumption; the
+  warmer stops for the session after repeated missed keep-alives.
 
 Two ends per window, because a documented minimum is not an expiry:
 
 - ``guaranteed_until``: the EARLIEST coverage deadline, so the whole cached prefix is warm before
   it (a response that wrote two tiers is only as warm as its shorter one). ``None`` = no guarantee.
-- ``estimated_until``: after it the entry is treated as gone (cold offload and expiry act on it): the
-  latest coverage deadline on both specs, except where the request or the host says the entry
-  outlives the warming deadline. A request that asks ``prompt_cache_retention: 24h`` keeps 30m as
+- ``estimated_until``: after it the entry is treated as gone (cold offload and expiry act on it when
+  confidence is ``proven`` or ``declared``): the latest coverage deadline, except where the request
+  or the host says the entry outlives the warming deadline. A request that asks ``prompt_cache_retention: 24h`` keeps 30m as
   its guarantee (warming still refreshes at 25 minutes) but is estimated to live ``read + 24h``; a
   local or private-network endpoint (loopback, RFC-1918, ``*.local``: a llama.cpp / vLLM / Ollama
   box) evicts on memory pressure, not on a clock, so it has no estimated end (``None`` with a known
@@ -68,6 +75,8 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from agent.prompt_caching import TTL_SECONDS, declared_cache_spec, route_ttl_ceiling
+from agent.reasoning_effort import bare_gemini_model_id
+from utils.urls import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +85,14 @@ STORAGE_UNAVAILABLE = -1  # a generation read that failed: never equal to a real
 _CONFIDENCE_RANK = {UNKNOWN: 0, ASSUMED: 1, DECLARED: 2, PROVEN: 3}
 _OPENAI_READ_FLOOR = "30m"
 #: ``prompt_cache_retention`` values a request can ask for, as the entry's estimated lifetime.
-_RETENTION_SECONDS = {"24h": 86_400}
+_RETENTION_SECONDS = {"24h": TTL_SECONDS["24h"]}
+#: Native Google Gemini providers whose unmarked hits are opportunistic implicit caches.
+_GOOGLE_IMPLICIT_PROVIDERS = frozenset({
+    "gemini", "google", "google-gemini", "google-ai-studio",
+    "google-ai-ultra", "google-account", "solstice", "solstice-oauth",
+})
+#: Vertex AI hosts both Gemini and partner models; only Gemini model ids use Google implicit caching.
+_VERTEX_PROVIDERS = frozenset({"vertex", "vertex-ai", "google-vertex", "gcp-vertex", "vertexai"})
 #: Route classes saved by earlier builds, read as the API spec they were sent on.
 _LEGACY_CLASSES = {"openai_ttl": "openai_spec", "openai_retention": "openai_spec", "implicit": "openai_spec",
                    "route_ceiling": "anthropic_spec", "anthropic_native": "anthropic_spec",
@@ -189,22 +205,53 @@ def record_attempt_sent(agent: Any, api_kwargs: Any) -> None:
 # ── Route classes and rules ─────────────────────────────────────────────────
 
 
+def _is_vertex_base_url(base_url: str) -> bool:
+    """True for Vertex AI endpoints: global ``aiplatform.googleapis.com``, subdomains, or
+    regional ``<region>-aiplatform.googleapis.com`` hosts."""
+    host = base_url_hostname(base_url)
+    return bool(host) and (
+        host == "aiplatform.googleapis.com"
+        or host.endswith(".aiplatform.googleapis.com")
+        or (host.endswith("-aiplatform.googleapis.com") and not host.startswith("-"))
+    )
+
+
+def _is_google_implicit_route(provider: str, base_url: str, model: str) -> bool:
+    """True when an unmarked cache hit comes from Google's opportunistic implicit cache
+    (AI Studio / Google AI Ultra ``generativelanguage.googleapis.com``, or a Gemini model on
+    Vertex AI ``aiplatform.googleapis.com`` / ``<region>-aiplatform.googleapis.com``).
+    Partner models on Vertex stay on their own spec."""
+    provider_lower = (provider or "").strip().lower()
+    if provider_lower in _GOOGLE_IMPLICIT_PROVIDERS or base_url_host_matches(
+        base_url, "generativelanguage.googleapis.com"
+    ):
+        return True
+    if provider_lower in _VERTEX_PROVIDERS or _is_vertex_base_url(base_url):
+        return bare_gemini_model_id(model).split("/")[-1].lower().startswith("gemini")
+    return False
+
+
 def classify_route(*, provider: str, base_url: str, api_mode: str, model: str,
                    has_markers: bool, retention: Optional[str]) -> str:
-    """Which cache spec governs the request: the API spec it was sent on, not the vendor. A request
-    with ``cache_control`` markers is Anthropic spec on any wire or gateway (Claude anywhere, MiniMax /
-    Kimi / z.ai Anthropic endpoints, Qwen's explicit cache). One without follows the spec its provider
-    declares for the markers its own runtime places (``prompt_cache_spec``: Claude Code behind
-    DirectSDK); every other cached request is OpenAI spec."""
+    """Which cache spec governs the request: ``anthropic_spec`` whenever ``cache_control`` markers
+    are present (Claude anywhere, MiniMax / Kimi / z.ai Anthropic endpoints, Qwen's explicit cache),
+    else the spec its provider profile declares for the markers its own runtime places
+    (``prompt_cache_spec``: Claude Code behind DirectSDK), ``google_implicit`` on unmarked native
+    Google Gemini routes whose implicit cache has no guaranteed TTL, and ``openai_spec`` for every
+    other unmarked cached request."""
     if has_markers:
         return "anthropic_spec"
-    return declared_cache_spec(provider, base_url) or "openai_spec"
+    if spec := declared_cache_spec(provider, base_url):
+        return spec
+    if _is_google_implicit_route(provider, base_url, model):
+        return "google_implicit"
+    return "openai_spec"
 
 
 def _openai_options(attempt: dict, route_class: str) -> tuple[Optional[str], Any]:
     """``(ttl, retention)`` of the request's OpenAI cache options, counted on OpenAI-spec routes (and, as
-    before, on a request carrying markers). A marker-less route declared Anthropic spec runs its runtime's
-    own markers, so OpenAI options there prove no tier and stretch no expiry."""
+    before, on a request carrying markers). A marker-less route declared Anthropic spec or classified as
+    Google implicit ignores OpenAI options so they prove no tier and stretch no expiry."""
     if route_class == "openai_spec" or attempt.get("marker_ttl") is not None:
         return attempt.get("openai_ttl"), attempt.get("retention")
     return None, None
@@ -212,6 +259,17 @@ def _openai_options(attempt: dict, route_class: str) -> tuple[Optional[str], Any
 
 def _written_tiers(tiers: dict[str, int]) -> tuple[str, ...]:
     return tuple(sorted((t for t, n in tiers.items() if n > 0 and t in TTL_SECONDS), key=TTL_SECONDS.__getitem__))
+
+
+def _clamp_tiers(tiers: tuple[str, ...], confidence: str, reason: str, ceiling: Optional[str],
+                 *, annotate_unclamped: bool = False) -> _Verdict:
+    if ceiling is None or all(TTL_SECONDS.get(t, 0) <= TTL_SECONDS[ceiling] for t in tiers):
+        if annotate_unclamped and ceiling is not None and confidence != PROVEN:
+            return _Verdict(tiers, confidence, f"route_ceiling_{ceiling}")
+        return _Verdict(tiers, confidence, reason)
+    clamped = tuple(sorted({min((t, ceiling), key=lambda ttl: TTL_SECONDS.get(ttl, 0)) for t in tiers},
+                           key=TTL_SECONDS.__getitem__))
+    return _Verdict(clamped, DECLARED, f"route_ceiling_{ceiling}")
 
 
 def _rule_anthropic_spec(ctx: _Ctx) -> _Verdict:
@@ -226,25 +284,36 @@ def _rule_anthropic_spec(ctx: _Ctx) -> _Verdict:
         tiers, confidence, reason = (requested,), DECLARED, "anthropic_requested"
     else:
         return _Verdict((), UNKNOWN, "runtime_tier_unreported")
-    if ctx.ceiling is None or all(TTL_SECONDS.get(t, 0) <= TTL_SECONDS[ctx.ceiling] for t in tiers):
-        return _Verdict(tiers, confidence, reason if ctx.ceiling is None or proven else f"route_ceiling_{ctx.ceiling}")
-    clamped = tuple(sorted({min((t, ctx.ceiling), key=lambda ttl: TTL_SECONDS.get(ttl, 0)) for t in tiers},
-                           key=TTL_SECONDS.__getitem__))
-    return _Verdict(clamped, DECLARED, f"route_ceiling_{ctx.ceiling}")
+    return _clamp_tiers(tiers, confidence, reason, ctx.ceiling, annotate_unclamped=True)
 
 
 def _rule_openai_spec(ctx: _Ctx) -> _Verdict:
     """One automatic prefix cache, 30 minutes renewed by a read (OpenAI's documented GPT-5.6 minimum,
-    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route).
-    An assumption on non-OpenAI vendors: the first keep-alive that misses stops warming for the session."""
-    if proven := _written_tiers(ctx.write_tiers):
-        return _Verdict(proven, PROVEN, "openai_write_tier")
-    return _Verdict((_OPENAI_READ_FLOOR,), DECLARED, "openai_spec_30m")
+    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route),
+    clamped by the route's ceiling when one is declared or configured. An assumption on non-OpenAI
+    vendors: the first keep-alive that misses stops warming for the session."""
+    proven = _written_tiers(ctx.write_tiers)
+    tiers, confidence, reason = (proven, PROVEN, "openai_write_tier") if proven else (
+        (_OPENAI_READ_FLOOR,), DECLARED, "openai_spec_30m")
+    return _clamp_tiers(tiers, confidence, reason, ctx.ceiling)
+
+
+def _rule_google_implicit(ctx: _Ctx) -> _Verdict:
+    """Native Google Gemini implicit caching is opportunistic with no guaranteed TTL (RAM best-effort
+    up to 24h; Gemini 4 SSD retention is creation-based up to 12h; keep-alives do not guarantee
+    retention). Recorded as ASSUMED with no guarantee so keep-alives never fire and a 30m idle gap
+    never triggers a cold prune. An explicit ``route_ttl_ceiling`` sets an assumed display estimate
+    (refreshed on reads via ``_REFRESH["google_implicit"]``) with no guarantee and no cold-prune
+    authority."""
+    if ctx.ceiling is not None:
+        return _Verdict((ctx.ceiling,), ASSUMED, f"route_ceiling_{ctx.ceiling}")
+    return _Verdict((), ASSUMED, "google_implicit")
 
 
 _RULES: dict[str, Callable[[_Ctx], _Verdict]] = {
     "anthropic_spec": _rule_anthropic_spec,
     "openai_spec": _rule_openai_spec,
+    "google_implicit": _rule_google_implicit,
 }
 
 
@@ -253,33 +322,53 @@ def _refresh_restart(deadline: float, tier: str, at: float) -> float:
 
 
 def _refresh_openai(deadline: float, tier: str, at: float) -> float:
-    return max(deadline, at + TTL_SECONDS[_OPENAI_READ_FLOOR])
+    return max(deadline, at + min(TTL_SECONDS[tier], TTL_SECONDS[_OPENAI_READ_FLOOR]))
 
 
 # How a read moves a covered tier's deadline; route classes absent here never hold coverage.
 _REFRESH: dict[str, Callable[[float, str, float], float]] = {
-    "anthropic_spec": _refresh_restart, "openai_spec": _refresh_openai,
+    "anthropic_spec": _refresh_restart,
+    "openai_spec": _refresh_openai,
+    "google_implicit": _refresh_restart,
 }
 
 
+def _carry_entry(tier: str, deadline: float, sent_at: float, ceiling: Optional[str]) -> tuple[str, float, bool]:
+    """Clamp a carried ``(tier, deadline)`` recorded at ``sent_at`` against the active ``ceiling``."""
+    if ceiling is None or ceiling not in TTL_SECONDS:
+        return tier, deadline, False
+    ceil_s = TTL_SECONDS[ceiling]
+    eff_tier = min((tier, ceiling), key=TTL_SECONDS.__getitem__)
+    eff_deadline = min(deadline, sent_at + ceil_s)
+    return eff_tier, eff_deadline, (eff_tier != tier or eff_deadline < deadline)
+
+
 def _fold_coverage(previous: Optional[CacheEvent], verdict: _Verdict, route_class: str, at: float,
-                   read: int, write: int) -> tuple[dict[str, float], bool]:
-    """``(coverage after this response, whether any earlier coverage carried over)``. A read refreshes
-    every still-live tier by the route's rule; a write (or a read with nothing carried) adds the
-    tiers it guarantees. A tier present twice keeps the EARLIER deadline."""
+                   read: int, write: int, ceiling: Optional[str] = None) -> tuple[dict[str, float], bool, bool]:
+    """``(coverage after this response, whether any earlier coverage carried over, whether a ceiling
+    clamped carried state)``. A read refreshes every still-live tier (bounded by the active ceiling) by
+    the route's rule; a write (or a read with nothing carried) adds the tiers it guarantees. A tier
+    present twice keeps the EARLIER deadline."""
     refresh = _REFRESH.get(route_class)
-    if refresh is None:
-        return {}, False
+    if refresh is None or (route_class == "google_implicit" and ceiling is None):
+        return {}, False, False
     coverage: dict[str, float] = {}
+    carried_clamped = False
     if read > 0 and previous is not None:
-        coverage = {tier: refresh(deadline, tier, at) for tier, deadline in previous.coverage.items()
-                    if tier in TTL_SECONDS and deadline > at}
+        for tier, deadline in previous.coverage.items():
+            if tier not in TTL_SECONDS:
+                continue
+            eff_tier, eff_deadline, was_clamped = _carry_entry(tier, deadline, previous.sent_at, ceiling)
+            if eff_deadline > at:
+                refreshed = refresh(eff_deadline, eff_tier, at)
+                coverage[eff_tier] = min(coverage.get(eff_tier, refreshed), refreshed)
+                carried_clamped = carried_clamped or was_clamped
     carried = bool(coverage)
     if write > 0 or not carried:
         for tier in verdict.tiers:
             deadline = at + TTL_SECONDS[tier]
             coverage[tier] = min(coverage.get(tier, deadline), deadline)
-    return coverage, carried
+    return coverage, carried, carried_clamped
 
 
 def _ends(coverage: dict[str, float]) -> tuple[Optional[float], Optional[float]]:
@@ -287,26 +376,38 @@ def _ends(coverage: dict[str, float]) -> tuple[Optional[float], Optional[float]]
 
 
 def _estimated_end(coverage: dict[str, float], *, provider: str, base_url: str, retention: Any, at: float,
-                   previous: Optional[CacheEvent], carried: bool, idle_from: float) -> Optional[float]:
-    """When the entry is treated as gone: for a local endpoint, the managed server's unload counted from
-    ``idle_from`` (the response's completion: the model idles from there, not from the send) or None; else
-    the latest coverage deadline, stretched to ``at + retention`` when the request asked for a longer
-    retention (and never shortened below what a carried event already estimated). A route whose provider
+                   previous: Optional[CacheEvent], carried: bool, idle_from: float,
+                   ceiling: Optional[str] = None) -> tuple[Optional[float], bool]:
+    """When the entry is treated as gone (and whether ``ceiling`` clamped a carried estimate): for a local
+    endpoint, the managed server's unload counted from ``idle_from`` (the response's completion: the model
+    idles from there, not from the send) or None; else the latest coverage deadline, stretched to
+    ``at + min(retention, ceiling)`` when the request asked for a longer retention (and never shortened
+    below what a carried event already estimated, bounded by the active ceiling). A route whose provider
     declares its cache spec is on that spec's clock wherever its URL points: an external process's
     ``process://<name>`` reads as a local host, but the cache behind it is the hosted API's. Undeclared, it
     stays local: the OpenAI-spec renewal is only a guess there, and pruning on it broke warm 1h entries."""
     from agent.model_metadata import is_local_endpoint
 
     if not coverage:
-        return None
+        return None, False
     if is_local_endpoint(base_url) and declared_cache_spec(provider, base_url) is None:
-        return _managed_unload_end(base_url, max(at, idle_from))
+        return _managed_unload_end(base_url, max(at, idle_from)), False
     estimated = max(coverage.values())
+    ceil_s = TTL_SECONDS[ceiling] if ceiling and ceiling in TTL_SECONDS else None
     if isinstance(retention, str) and retention in _RETENTION_SECONDS:
-        estimated = max(estimated, at + _RETENTION_SECONDS[retention])
+        retention_s = _RETENTION_SECONDS[retention]
+        if ceil_s is not None:
+            retention_s = min(retention_s, ceil_s)
+        estimated = max(estimated, at + retention_s)
+    est_clamped = False
     if carried and previous is not None and previous.estimated_until is not None:
-        estimated = max(estimated, previous.estimated_until)
-    return estimated
+        prev_est = previous.estimated_until
+        if ceil_s is not None and prev_est > previous.sent_at + ceil_s:
+            prev_est = previous.sent_at + ceil_s
+            est_clamped = True
+        if prev_est > at:
+            estimated = max(estimated, prev_est)
+    return estimated, est_clamped
 
 
 def _managed_unload_end(base_url: str, idle_from: float) -> Optional[float]:
@@ -347,14 +448,20 @@ def request_out_end(agent: Any) -> Optional[float]:
                              float(sent_at))
 
 
-def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int) -> tuple[str, str]:
-    """A pure read keeps the carried proof (the entry it hit was written at that tier); a write on
-    top of carried coverage is only as sure as the weaker of the two."""
+def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int,
+                *, ceiling: Optional[str] = None, carried_clamped: bool = False) -> tuple[str, str]:
+    """A pure read keeps the carried proof (the entry it hit was written at that tier), clamped to
+    ``DECLARED`` when an active route ceiling shortened the carried window; a write on top of carried
+    coverage is only as sure as the weaker of the two."""
     if not carried or previous is None:
         return verdict.confidence, verdict.reason
+    prev_conf, prev_reason = previous.confidence, previous.reason
+    if carried_clamped and ceiling is not None:
+        prev_conf = min(prev_conf, DECLARED, key=_CONFIDENCE_RANK.__getitem__)
+        prev_reason = f"route_ceiling_{ceiling}"
     if write == 0:
-        return previous.confidence, previous.reason
-    return min(verdict.confidence, previous.confidence, key=_CONFIDENCE_RANK.__getitem__), verdict.reason
+        return prev_conf, prev_reason
+    return min(verdict.confidence, prev_conf, key=_CONFIDENCE_RANK.__getitem__), verdict.reason
 
 
 # ── Identity ────────────────────────────────────────────────────────────────
@@ -513,12 +620,18 @@ def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: 
            read: int, write: int, at: float, *, upstream: Optional[str] = None, session_id: str = "") -> None:
     """Feed the cross-session route store (``agent.prompt_cache_routes``) with this response: its gap
     since the same prefix was last touched, against the tier the clock held for it. A reply from another
-    upstream than the one that cached the prefix teaches nothing about how long that cache lives."""
+    upstream than the one that cached the prefix teaches nothing about how long that cache lives, and
+    an ``assumed`` window (e.g. opportunistic ``google_implicit`` or a transcript fallback) has no
+    guaranteed tier to count misses against."""
     from agent.prompt_cache_routes import observe
 
     if previous is not None and upstream_switched(previous.upstream, upstream):
         return
-    tier_s = TTL_SECONDS.get(previous.tier or "") if previous is not None else None
+    tier_s = (
+        TTL_SECONDS.get(previous.tier or "")
+        if previous is not None and previous.confidence in (PROVEN, DECLARED)
+        else None
+    )
     observe(provider=provider, base_url=base_url, model=model, explicit=attempt.get("marker_ttl") is not None,
             read=read, write=write, gap_s=(at - previous.sent_at) if previous is not None else None, tier_s=tier_s,
             replay=bool(attempt.get("replay")), session_id=session_id)
@@ -584,18 +697,24 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     at = float(attempt.get("sent_at") or time.time())
     if touched:  # a reply that reported nothing was weighed above (:func:`_learn_silent_miss`)
         _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
-    coverage, carried = _fold_coverage(previous, verdict, ctx.route_class, at, read, write)
-    guaranteed = _ends(coverage)[0]
-    estimated = _estimated_end(coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
-                               previous=previous, carried=carried, idle_from=time.time())
+    coverage, carried, cov_clamped = _fold_coverage(
+        previous, verdict, ctx.route_class, at, read, write, ceiling=ctx.ceiling
+    )
+    estimated, est_clamped = _estimated_end(
+        coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
+        previous=previous, carried=carried, idle_from=time.time(), ceiling=ctx.ceiling,
+    )
+    confidence, reason = _confidence(
+        verdict, previous, carried, write, ceiling=ctx.ceiling, carried_clamped=cov_clamped or est_clamped
+    )
+    guaranteed = _ends(coverage)[0] if confidence in (PROVEN, DECLARED) else None
     if guaranteed is not None and estimated is not None:
         guaranteed = min(guaranteed, estimated)  # never warm past the moment the entry is certainly gone
-    confidence, reason = _confidence(verdict, previous, carried, write)
     event = CacheEvent(
         route=route, destination=destination, route_class=ctx.route_class,
         requested_ttl=ctx.requested_ttl, sent_at=at, read_tokens=read, write_tokens=write,
         tier=min(coverage, key=coverage.__getitem__) if coverage else None,
-        confidence=confidence if coverage else UNKNOWN, reason=reason, coverage=coverage,
+        confidence=confidence if (coverage or confidence == ASSUMED) else UNKNOWN, reason=reason, coverage=coverage,
         guaranteed_until=guaranteed, estimated_until=estimated, session_id=session_id, generation=generation,
         upstream=upstream,
     )
@@ -669,6 +788,29 @@ def event_to_json(event: CacheEvent) -> str:
     return json.dumps(asdict(event), separators=(",", ":"))
 
 
+def _normalize_legacy_google_event(data: dict[str, Any], route: tuple[str, str, str],
+                                   destination: tuple[str, str, str]) -> dict[str, Any]:
+    """Migrate pre-#168473 native Gemini events saved as 30m ``openai_spec`` so resumed sessions and
+    stored-only viewers do not cold-prune or display a fake 30m expiry before the next reply."""
+    if data.get("route_class") != "openai_spec" or data.get("confidence") == PROVEN:
+        return data
+    dest = destination if any(destination) else route
+    if len(dest) != 3 or declared_cache_spec(dest[0], dest[1]) not in (None, "google_implicit"):
+        return data
+    if not _is_google_implicit_route(dest[0], dest[1], dest[2]):
+        return data
+    return {
+        **data,
+        "route_class": "google_implicit",
+        "tier": None,
+        "confidence": ASSUMED,
+        "reason": "google_implicit",
+        "coverage": {},
+        "guaranteed_until": None,
+        "estimated_until": None,
+    }
+
+
 def event_from_json(raw: Any) -> Optional[CacheEvent]:
     try:
         data: Any = json.loads(raw) if isinstance(raw, str) else None
@@ -676,7 +818,9 @@ def event_from_json(raw: Any) -> Optional[CacheEvent]:
             return None
         # Saved by an earlier build: its per-vendor classes are the API spec they were sent on.
         data["route_class"] = _LEGACY_CLASSES.get(data.get("route_class"), data.get("route_class"))
-        return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])})
+        route, destination = tuple(data["route"]), tuple(data["destination"])
+        data = _normalize_legacy_google_event(data, route, destination)
+        return CacheEvent(**{**data, "route": route, "destination": destination})
     except (TypeError, ValueError, KeyError):  # a column written by a different build: no clock
         return None
 
@@ -698,7 +842,8 @@ def _fallback_event(agent: Any, last_assistant_at: float, generation: Optional[i
     return CacheEvent(
         route=route, destination=route, route_class=route_class, requested_ttl=requested, sent_at=last_assistant_at,
         read_tokens=0, write_tokens=0, tier=verdict.tiers[-1] if verdict.tiers else None,
-        confidence=ASSUMED if seconds else UNKNOWN, reason=f"restored_from_transcript:{verdict.reason}",
+        confidence=ASSUMED if (seconds or verdict.confidence == ASSUMED) else UNKNOWN,
+        reason=f"restored_from_transcript:{verdict.reason}",
         estimated_until=last_assistant_at + seconds if seconds else None,
         session_id=str(getattr(agent, "session_id", "") or ""), generation=generation,
     )
@@ -737,7 +882,11 @@ def _unknown(reason: str, event: Optional[CacheEvent] = None) -> CacheWindow:
 
 def _window(event: CacheEvent) -> CacheWindow:
     # No estimated end with a guarantee: a local endpoint, warm until evicted, never cold on the clock.
-    if event.confidence == UNKNOWN or (event.estimated_until is None and event.guaranteed_until is None):
+    # An ASSUMED event with neither end is an opportunistic implicit cache (native Gemini): never warm
+    # for keep-alives and never cold on a 30m clock, while compaction or a route switch invalidates it.
+    if event.confidence == UNKNOWN or (
+        event.confidence != ASSUMED and event.estimated_until is None and event.guaranteed_until is None
+    ):
         return _unknown(event.reason, event)
     return CacheWindow(event.guaranteed_until, event.estimated_until, event.tier, event.confidence, event.reason,
                        event.sent_at, dict(event.coverage))
@@ -793,9 +942,10 @@ def cache_window_payload(agent: Any) -> Optional[dict[str, Any]]:
     window = cache_window(agent)
     if window is None:
         return None
+    tier_s = TTL_SECONDS.get(window.tier or "") if window.confidence in (PROVEN, DECLARED) else None
     learned = display_rule(rule_for(getattr(agent, "provider", ""), getattr(agent, "base_url", ""),
                                     getattr(agent, "model", ""), bool(getattr(agent, "_use_prompt_caching", False)),
-                                    tier_s=TTL_SECONDS.get(window.tier or "")))
+                                    tier_s=tier_s))
     from agent.prompt_cache_lifecycle.tier import tier_pending
 
     return {**asdict(window), "warming_off": prompt_cache_warming_disabled(agent), "learned": learned,

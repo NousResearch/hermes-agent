@@ -176,7 +176,7 @@
 | F04 | Damaged index or orphan shadows | safe rebuild and healthy source | BLOCKS | Z knows inline and modern detach, stale rebuild and doctor paths. |
 | F05 | Native bigram rebuild | compatible release binary | LOST | 0.23.1 retires C entirely. |
 | F06 | Unfinishable search cursor or trash collision | repairable frontier or free destination | BLOCKS | Explicit optimizer can recognize interrupted work, but malformed progress or collision cannot be assumed recoverable. |
-| O01 | Response body eviction | real retention pressure | STILL-WORKS | Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
+| O01 | Response body eviction | real retention pressure | STILL-WORKS | From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. |
 | O02 | Unsettled response identity | actual terminal proof | STILL-WORKS-IF | Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | actual owner, ACK and clock | STILL-WORKS | After ADD defaults legacy owners remain readable. |
 | O04 | Verification ledger | enabled and permitted host | STILL-WORKS-IF | Keep gated store or absence. |
@@ -218,9 +218,9 @@ Evidence: `v1.0.2:hermes_cli/config.py:1912` · `v1.0.2:hermes_cli/config_backup
 
 ### C02 — Config backup rings
 
-**STILL-WORKS** · `config.md:424` · F+ · gateway / first applicable home or store open. Needs: real save and clock.
+**STILL-WORKS** · `config.md:424` · F+ · gateway / first applicable home or store open. Needs: reached effective file load; explicit backup requests remain live.
 
-A qualifying load/save rotates by reason, skipping empty, equal or same-second collisions. Loose copies move first; 0.22.3 compares bytes and 1.0.1 protects a large good copy. No historical prune needed by config-backups-relocate.
+A qualifying load/save rotates by reason, skipping empty, equal or same-second collisions. Loose copies move first; 0.22.3 compares bytes and 1.0.1 protects a large good copy. From 0.21.3 the tool replays the whole `good` unit at the modeled load, including its actual reason-local prune, not a general archive cleanup.
 
 Evidence: `v1.0.2:hermes_cli/config_backups.py:46` · `v1.0.2:hermes_cli/config_backups.py:96`.
 
@@ -234,7 +234,7 @@ Evidence: `v1.0.2:hermes_cli/backup.py:1133` · `v1.0.2:hermes_cli/backup.py:142
 
 **Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
 
-**O01:** Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. No new notice or input problem.
+**O01:** From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. No new notice or input problem.
 
 ### C04 — xAI retirement
 
@@ -482,7 +482,7 @@ Evidence: `v1.0.2:hermes_cli/doctor_config.py:625` · `v1.0.2:hermes_cli/dashboa
 
 **STILL-WORKS** · `credentials.md:439; R290` · 0.23.2+ safer sharing · explicit action or maintenance. Needs: applicable dashboard edit.
 
-Plaintext remains readable. Actual save without replacement lifts it to owned key_env; references are not plaintext and shared names protected. Pool reads need not wait for editor.
+Plaintext remains readable; no notice is owed. Actual save without replacement lifts it to the owned environment reference; references are not plaintext and shared names are protected. The arm is present at every later tag: `hermes_cli/web_routers/config_env.py` `v0.23.2–v0.23.3:689–693`, `v0.23.4–v0.23.6:690–694`, `v1.0.0–v1.0.2:751–755`. The project owner ruled this a user save, not an offline conversion.
 
 Evidence: `v1.0.2:hermes_cli/web_routers/config_env.py:749`.
 
@@ -1760,7 +1760,7 @@ Evidence: `v1.0.2:persistence/sqlite/admin/_maintenance.py:180` · `v1.0.2:persi
 
 **STILL-WORKS** · `other-stores.md:239` · F+ · gateway / first applicable home or store open. Needs: real retention pressure.
 
-Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores.
+From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live.
 
 Evidence: `v1.0.2:gateway/platforms/api_server_response_store.py:127` · `v1.0.2:gateway/platforms/api_server_response_store.py:201` · `v1.0.2:gateway/platforms/api_server_response_store.py:128` · `v1.0.2:gateway/platforms/api_server_response_store.py:215`.
 
@@ -2085,7 +2085,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | A23 | Google Chat user identity | Retry: identified account. Preserve unowned token at legacy path. |
 | A25 | Webhook subscriptions | Use: Core webhook loads persisted subscriptions on real use. |
 | A26 | Extracted adapter grants | Manual: Verify preserved subscription and account files in the original integration; reauthorize if required. |
-| O01 | Response body eviction | Use: Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
+| O01 | Response body eviction | Use: From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. |
 | O02 | Unsettled response identity | Retry: actual terminal proof. Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | Use: After ADD defaults legacy owners remain readable. |
 | O05 | Discord recovery | Use: Old scan cursors and messages are inputs to real recovery, not an instruction to fetch. |
@@ -2307,7 +2307,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | A23 | Google Chat user identity | Retry: identified account. Preserve unowned token at legacy path. |
 | A25 | Webhook subscriptions | Use: Core webhook loads persisted subscriptions on real use. |
 | A26 | Extracted adapter grants | Manual: Verify preserved subscription and account files in the original integration; reauthorize if required. |
-| O01 | Response body eviction | Use: Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. |
+| O01 | Response body eviction | Use: From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. |
 | O02 | Unsettled response identity | Retry: actual terminal proof. Retain queued identity, admission and tombstone evidence. |
 | O03 | Run idempotency | Use: After ADD defaults legacy owners remain readable. |
 | O05 | Discord recovery | Use: Old scan cursors and messages are inputs to real recovery, not an instruction to fetch. |

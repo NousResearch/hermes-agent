@@ -6,7 +6,7 @@ Normative input: the ten **current** catalogue membership tables (§5), not hist
 
 Read this list together with the linked §3 entries: their variant-specific inputs, outputs, guards, external input policy and completion tests are part of each pass contract. For a single slot retain its original file/row plus that variant’s working state. For a group retain all first-add flags, original stamp and current staged rows until the entire group finishes. Ordinary passes finish when the single tagged traversal/initializer returns and its eligible output predicates hold. No commit for an unchanged image. For families, finish **each eligible member**, not just the first; missing evidence is owed, not successful conversion. Use installation data, the target’s tagged constants and the conversion-time machine facts it actually reads on the installation host. Do not substitute ambient launch settings, another machine’s facts or historical guesses. No network, servers, keychains, peers, notifier/worker claims or model calls. Multiple files participate only if each path and level can be admitted to the same engine transaction: preflight all, stage all, verify all, commit or recover as one migration. Otherwise leave all dependent writes owed. The only external participant here is the explicitly authorized Hermes OS-user marker for `welcome-guest` (§6). Enumerate missing eligible destinations as well as existing files. Complete each required empty initializer, including parents, persistent headers, modes, seed rows and settlement; a touched path is not a completed store. Freeze the original live roster, identity, modes and legacy evidence before staging parents or markers. Apply FRESH.md §6 independently in each admitted home.
 
-**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass), decided 2026-12-12): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards. A gateway or scheduler start must be established by installation data; never assume a default-home boot. (b) LIVE REQUEST — do not reproduce the caller’s action, selection, acknowledgement or claim, or substitute unavailable facts. (c) LAZY → EAGER — convert every eligible stored subject to the exact tagged result when it depends only on stored inputs and release constants, even if early conversion changes what a target reader sees. A request that merely reaches a deterministic conversion is not an input to it. Trace readers at TO and 1.0.2. File mode changes belong only to a modeled START that reaches them, even on complete stores; no request-only store creation. See [EAGER](EAGER.md) for the ruling crosswalk and pending implementation changes, and [other-stores §3](other-stores.md#3-routines) for declaration boundaries.
+**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass), decided 2026-12-12): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards. A gateway or scheduler start must be established by installation data; never assume a default-home boot. (b) LIVE REQUEST — do not reproduce the caller’s action, selection, acknowledgement or claim, or substitute unavailable facts. (c) LAZY → EAGER — convert every eligible stored subject to the exact tagged result when it depends only on stored inputs, release constants and the machine facts the tagged operation actually reads, even if early conversion changes what a target reader sees. A request that merely reaches a deterministic conversion is not an input to it. Trace readers at TO and 1.0.2. File mode changes belong only to a modeled START that reaches them, even on complete stores; no request-only store creation. See [EAGER](EAGER.md) for the ruling crosswalk and pending implementation changes, and [other-stores §3](other-stores.md#3-routines) for declaration boundaries. The migration is the use: `machine.now()` and `machine.new_uuid_hex()` supply tagged timestamps, decision clocks and fresh IDs; reproduce the whole tagged conversion/save/constructor data unit, not selected halves. No save only to refresh a stamp; live actions stay out. See [PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass).
 
 The `Datum:` line identifies a fixed home-relative path, a family enumeration rule or a tree directory. Family and tree bindings enumerate independently level-checked members. For a fixed primary with companion writes, check all participant levels before applying the pass.
 
@@ -51,7 +51,7 @@ Datum: family profiles/<valid-name>/.env; enumerate real direct profile dirs per
 ### Pass `config-backups`
 Datum: family config.yaml legacy backup siblings and backups/config/ as selected by config-backups-relocate; key relative file path.
 **each-home** · file tree · FAMILY config.yaml legacy backup siblings and backups/config/ as selected by config-backups-relocate; key relative file path.  
-**Trigger:** backup encountered on effective load/save. Read nonempty config, ensure the parent, move and secure only tagged families, then compare the same reason before copying. Include good loads from 0.21.3 (FRESH.md §3, Backups).
+**Trigger:** whole tagged `good` backup unit at each reached successful effective config load from 0.21.3, using staged source bytes and the migration clock. Include tagged sweep, sanitation, dedup, copy, security and prune in order. Exact load sequencing is a shared config call-graph contract. No automatic 0.21.2 backup, explicit backup request, failed load fallback or updater snapshot.
 
 **Operations / exact per-variant input, side effects and termination:** [config-backups-relocate](config.md#config-backups-relocate), [config-backups-permissions](config.md#config-backups-permissions).
 
@@ -69,7 +69,7 @@ Datum: fixed config.yaml
 ### Pass `protected-model`
 Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
-**Trigger:** update snapshot restore. Read only attributable pre-update snapshot, after all config passes; never select newest arbitrary backup. Snapshot creation is separate and pending in WRITERS §2.
+**Trigger:** update-tail protected-model restore after config passes, using this home’s `config.yaml` at the start of this release pair as the preimage. Never read or write an updater snapshot for this pass; generic snapshot creation remains pending.
 
 **Operations / exact per-variant input, side effects and termination:** [config-model-snapshot-restore](config.md#config-model-snapshot-restore).
 
@@ -321,7 +321,7 @@ Datum: fixed state.db
 ### Pass `responses-open`
 Datum: fixed response_store.db
 **each-home** · sqlite connection · response_store.db  
-**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no response-store constructor group or API payload sweep; see EAGER for separate existing-store declarations. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement, not on all existing stores.
+**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no START-only response-store effects or API payload sweep; see EAGER and other-stores §3 for the independent whole existing-store data unit. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement; existing admitted stores are covered by the eager unit, without START-only effects.
 
 **Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement).
 
@@ -601,7 +601,7 @@ Datum: fixed cron/jobs.json
 ### Pass `jobs-redact`
 Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** Progressive run-outcome save; not any jobs save.
+**Trigger:** tagged run-outcome save identifies the all-jobs retained-field conversion. Apply to eligible stored rows and save with the tagged clock only if scrubbed content changes; no outcome replay.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-scrub-retained-errors](cron.md#jobs-scrub-retained-errors).
 
@@ -610,7 +610,7 @@ Datum: fixed cron/jobs.json
 ### Pass `suggestions-save`
 Datum: fixed cron/suggestions.json
 **each-home** · json document · cron/suggestions.json  
-**Trigger:** progressive mutation save. 
+**Trigger:** live mutation save; list/load only wraps in memory. Reserve the existing slot; no fabricated suggestion write.
 
 **Operations / exact per-variant input, side effects and termination:** [suggestions-list-envelope](cron.md#suggestions-list-envelope).
 

@@ -24,9 +24,9 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 
 **Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
 
-**O01:** Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores. Fixed declarations in existing stores are a separate eager conversion (EAGER). No new notice or input problem.
+**O01:** From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. No new notice or input problem.
 
-**D1 recount (2026-12-12):** no counted residual is fully eliminated by an unambiguous eager row. Dormant recognized display sessions, extant topic families and partial verification ledgers are new work, not additional kinds of warning or repairs of damaged inputs. Unresolved policy rows keep their existing counts.
+**D1 recount (2026-12-12):** no counted residual is fully eliminated by an unambiguous eager row. Dormant recognized display sessions, extant topic families and partial verification ledgers are new work, not additional kinds of warning or repairs of damaged inputs. Round 12: O01 is widened, but not a counted residual or new notice; `jobs-redact` was already pulled in when masks are known, and its unresolved J13 case is unchanged. Pool allocation/save guards change no counted classification. Counts remain unchanged.
 
 ## Silent no-write slots: long jumps
 

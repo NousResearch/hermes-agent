@@ -210,9 +210,17 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
-    renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
+    renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.
+
+    ``request_id`` is what ``approval.received`` acknowledges; ``prompt_id`` and
+    ``execution_generation`` are the fences ``approval.respond`` requires, so a client that learns of
+    the card only from this replay can still answer it. ``prompt_id`` repeats ``request_id`` on
+    purpose: the two are the same prompt, and neither name may be inferred from the other.
+    """
 
     request_id: str | None = None
+    prompt_id: str | None = None
+    execution_generation: int | None = None
     command: str | None = None
     description: str | None = None
     pattern_key: str | None = None

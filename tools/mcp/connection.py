@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 import psutil
 
 from agent.secret_scope import reset_secret_scope
+from gateway import systemd_scope as _systemd_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
@@ -1247,8 +1248,11 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        spawn_cmd, spawn_args, spawn_env, scope_unit = await asyncio.to_thread(
+            _transport._prepare_stdio_systemd_scope, self.name, command, args, safe_env, config,
+        )
         server_params = StdioServerParameters(
-            command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
+            command=spawn_cmd, args=spawn_args, env=spawn_env, cwd=stdio_cwd, encoding_error_handler="replace",
         )
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
@@ -1260,7 +1264,10 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        self.session = None
         try:
+            if scope_unit is not None:
+                _lifecycle._track_stdio_unit(scope_unit, self.name)
             async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
                 new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
                 if new_pids:
@@ -1268,8 +1275,17 @@ class MCPServerTask:
                 self._stdio_child_pids = set(new_pids)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
-                    return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+                    outcome = await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+            # Parent exited cleanly via stdio_client.__aexit__; now reap any setsid()-escaped
+            # descendants inside the transient systemd scope before returning (#159117).
+            if scope_unit is not None and await asyncio.to_thread(_systemd_scope._stop_systemd_unit, scope_unit):
+                with _store.lock:
+                    _lifecycle._stdio_units.pop(scope_unit, None)
+                scope_unit = None
+            return outcome
         except Exception as exc:
+            if scope_unit is not None and spawn_env and self.session is None:
+                await asyncio.to_thread(_systemd_scope.scoped_spawn_lost_user_bus, spawn_env)
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
             if abi_error is not None:
                 raise abi_error from exc
@@ -1278,6 +1294,10 @@ class MCPServerTask:
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
+            if scope_unit is not None:
+                with _store.lock:
+                    _lifecycle._stdio_units.pop(scope_unit, None)
+                    _lifecycle._orphan_stdio_units[scope_unit] = self.name
 
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():

@@ -99,14 +99,20 @@ def _worker_memory_max_bytes() -> int:
     return min(override_bound, safe_bound) if override_bound else safe_bound
 
 
-def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: bool = True) -> list[str]:
+def _systemd_scope_argv(
+    binary: str, unit_name: str, *argv: str,
+    memory_max: bool = True, memory_max_bytes: Optional[int] = None,
+) -> list[str]:
     """``systemd-run --user --scope`` argv shared by the probe and real spawns.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
     No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
     ``memory_max=False`` keeps the separate cgroup but no worker cap (foreground commands)."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
-    limit = ["--property", f"MemoryMax={_worker_memory_max_bytes()}"] if memory_max else []
+    limit = (
+        ["--property", f"MemoryMax={_worker_memory_max_bytes() if memory_max_bytes is None else memory_max_bytes}"]
+        if memory_max else []
+    )
     return [
         binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
         "--property", "MemoryAccounting=yes", *limit,
@@ -252,9 +258,10 @@ def _is_supervised_gateway_process() -> bool:
 
 
 def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
-                              prefix: str = "hermes-worker", memory_max: bool = True) -> list[str]:
+                              prefix: str = "hermes-worker", memory_max: bool = True,
+                              memory_max_bytes: Optional[int] = None) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own
-    memory accounting, so an OOM in the worker cannot kill the gateway cgroup.
+    memory accounting, so an OOM in the child cannot kill the gateway cgroup.
 
     ``--collect`` makes the transient scope self-clean after exit; ``--unit`` gives it a recognisable name
     for ``systemctl --user status`` / journalctl. See #70716.
@@ -265,7 +272,10 @@ def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
     if binary is None:
         # Caller should have probed availability; never pass None into Popen anyway.
         return shell_argv
-    return _systemd_scope_argv(binary, f"{prefix}-{unit_suffix}", *shell_argv, memory_max=memory_max)
+    return _systemd_scope_argv(
+        binary, f"{prefix}-{unit_suffix}", *shell_argv,
+        memory_max=memory_max, memory_max_bytes=memory_max_bytes,
+    )
 
 
 _scope_degraded_warned = False

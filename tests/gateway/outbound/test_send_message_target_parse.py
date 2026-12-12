@@ -10,8 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from gateway.config import Platform
-from gateway.outbound.send import _send_to_platform, send_message_tool
+from gateway.outbound.send import _resolve_tool_target, _send_to_platform, send_message_tool
 from gateway.outbound.targets import _parse_target_ref
+
+
+_SIGNAL_GROUP_ID = "4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8="
 
 
 def _run_async_immediately(coro):
@@ -359,6 +362,136 @@ def test_send_message_routes_whatsapp_group_jid_without_home_fallback() -> None:
         Platform.WHATSAPP,
         whatsapp_cfg,
         "120363408391911677@g.us",
+        "hello group",
+        thread_id=None,
+        media_files=[],
+        force_document=False,
+    )
+
+
+def test_signal_prefixed_group_id_is_explicit() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref(
+        "signal", f"group:{_SIGNAL_GROUP_ID}"
+    )
+
+    assert chat_id == f"group:{_SIGNAL_GROUP_ID}"
+    assert thread_id is None
+    assert is_explicit is True
+
+
+def test_signal_prefixed_group_id_strips_inner_whitespace() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref(
+        "signal", f"group:  {_SIGNAL_GROUP_ID}  "
+    )
+
+    assert chat_id == f"group:{_SIGNAL_GROUP_ID}"
+    assert thread_id is None
+    assert is_explicit is True
+
+
+def test_signal_group_prefix_accepts_future_id_forms() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref(
+        "signal", "group:abc-def_123"
+    )
+
+    assert chat_id == "group:abc-def_123"
+    assert thread_id is None
+    assert is_explicit is True
+
+
+def test_signal_bare_gv2_group_id_is_explicit() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref("signal", _SIGNAL_GROUP_ID)
+
+    assert chat_id == f"group:{_SIGNAL_GROUP_ID}"
+    assert thread_id is None
+    assert is_explicit is True
+
+
+def test_signal_non_group_shapes_are_not_reclassified() -> None:
+    non_groups = (
+        f"group.{_SIGNAL_GROUP_ID}",
+        "aGVsbG8=",
+        "A" * 42 + "==",
+        "A" * 44,
+        "!" + _SIGNAL_GROUP_ID[1:],
+        "é" * 43 + "=",
+        _SIGNAL_GROUP_ID.replace("+", "-").replace("/", "_"),
+        "0123456789abcdef0123456789abcdef01234567",
+        f"{'A' * 41}=",
+        "123e4567-e89b-12d3-a456-426614174000",
+    )
+
+    for target in non_groups:
+        chat_id, thread_id, is_explicit = _parse_target_ref("signal", target)
+        assert chat_id is None
+        assert thread_id is None
+        assert is_explicit is False
+
+
+def test_signal_group_like_directory_names_remain_addressable() -> None:
+    # Same shape as a 32-byte ID, but the last sextet has nonzero padding bits.
+    alias = _SIGNAL_GROUP_ID[:-2] + "B="
+    directory = {"platforms": {"signal": [
+        {"name": alias, "id": "+15551239999"},
+        {"name": _SIGNAL_GROUP_ID, "id": "+15551238888"},
+        {"name": "Study group", "id": _SIGNAL_GROUP_ID},
+    ]}}
+    group = ("signal", f"group:{_SIGNAL_GROUP_ID}", None, None)
+    with patch("gateway.channel_directory.load_directory", return_value=directory):
+        assert _resolve_tool_target(f"signal:{alias}") == ("signal", "+15551239999", None, None)
+        assert _resolve_tool_target(f"signal:{_SIGNAL_GROUP_ID}") == group
+        assert _resolve_tool_target(f"signal:#{_SIGNAL_GROUP_ID}") == ("signal", "+15551238888", None, None)
+        assert _resolve_tool_target("signal:Study group") == group
+
+
+def test_signal_long_digits_keep_numeric_recipient_behavior() -> None:
+    digits = "1234" * 11
+    chat_id, thread_id, is_explicit = _parse_target_ref("signal", digits)
+
+    assert chat_id == digits
+    assert thread_id is None
+    assert is_explicit is True
+
+
+def test_send_message_routes_bare_signal_group_id_without_directory_lookup() -> None:
+    signal_cfg = SimpleNamespace(
+        enabled=True,
+        token=None,
+        extra={"http_url": "http://signal", "account": "+15551234567"},
+    )
+    config = SimpleNamespace(
+        platforms={Platform.SIGNAL: signal_cfg},
+        get_home_channel=lambda _platform: SimpleNamespace(chat_id="+15551234567"),
+    )
+
+    with (
+        patch("gateway.config.load_gateway_config", return_value=config),
+        patch("tools.context.is_interrupted", return_value=False),
+        patch("gateway.channel_directory.resolve_channel_name", return_value="+15551239999") as lookup,
+        patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately),
+        patch(
+            "gateway.outbound.send._send_to_platform",
+            new=AsyncMock(return_value={"success": True}),
+        ) as send_mock,
+        patch("gateway.mirror.mirror_to_session", return_value=True),
+    ):
+        result = json.loads(
+            send_message_tool(
+                {
+                    "action": "send",
+                    "target": f"signal:{_SIGNAL_GROUP_ID}",
+                    "message": "hello group",
+                }
+            )
+        )
+
+    assert result["success"] is True
+    assert "note" not in result
+    lookup.assert_not_called()
+    send_mock.assert_awaited_once_with(
+        Platform.SIGNAL,
+        signal_cfg,
+        f"group:{_SIGNAL_GROUP_ID}",
         "hello group",
         thread_id=None,
         media_files=[],

@@ -27,10 +27,11 @@ def offer_codex_native_compaction(agent: Any) -> None:
         (get_hermes_home() / ".codex_native_compaction_notice").touch(exist_ok=False)
     except OSError:
         return
+    host = "" if agent.platform == "cli" else " on the gateway host"
     agent._emit_startup_warning(
         "This profile has Codex native compaction turned off. To let OpenAI compact long chats, "
-        "run `hermes config set compression.codex_responses_native auto` for this profile on the "
-        "gateway host. To keep Hermes summaries, leave the setting off."
+        f"run `hermes config set compression.codex_responses_native auto` for this profile{host}. "
+        "To keep Hermes summaries, leave the setting off."
     )
 
 

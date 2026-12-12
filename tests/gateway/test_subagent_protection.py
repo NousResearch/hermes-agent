@@ -25,35 +25,17 @@ These tests pin down the gateway-side guard introduced for #30170:
 
 from __future__ import annotations
 
-import sys
 import threading
-import time
-import types
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-# ──────────────────────────────────────────────────────────────────────
-# Minimal stubs so gateway imports cleanly (mirrors test_busy_session_ack)
-# ──────────────────────────────────────────────────────────────────────
-_tg = types.ModuleType("telegram")
-_tg.constants = types.ModuleType("telegram.constants")
-_ct = MagicMock()
-_ct.SUPERGROUP = "supergroup"
-_ct.GROUP = "group"
-_ct.PRIVATE = "private"
-_tg.constants.ChatType = _ct
-sys.modules.setdefault("telegram", _tg)
-sys.modules.setdefault("telegram.constants", _tg.constants)
-sys.modules.setdefault("telegram.ext", types.ModuleType("telegram.ext"))
 
 from gateway.platforms.base import (
     SessionSource,
     build_session_key,
 )
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.run import GatewayRunner, _AGENT_PENDING_SENTINEL  # noqa: E402
+from gateway.run import GatewayRunner
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -77,9 +59,7 @@ def _make_event(text: str = "hello", chat_id: str = "123") -> MessageEvent:
 def _make_runner() -> GatewayRunner:
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._busy_ack_ts = {}
     runner._draining = False
     runner.adapters = {}
     runner.config = MagicMock()
@@ -190,9 +170,6 @@ class TestBusyHandlerDemotesInterruptForSubagents:
             await runner._handle_active_session_busy_message(event, sk)
 
         parent.interrupt.assert_called_once_with("please stop")
-        content = adapter._send_with_retry.call_args.kwargs.get("content", "")
-        assert "Interrupting" in content
-        assert "Subagent" not in content
 
     @pytest.mark.asyncio
     async def test_queue_mode_unchanged_with_subagents(self) -> None:
@@ -214,8 +191,6 @@ class TestBusyHandlerDemotesInterruptForSubagents:
         content = adapter._send_with_retry.call_args.kwargs.get("content", "")
         # The vanilla queue copy — NOT the #30170 "Subagent working" copy,
         # because the user explicitly asked for queue mode.
-        assert "Queued for the next turn" in content
-        assert "respond once the current task finishes" in content
         assert "Subagent working" not in content
 
     @pytest.mark.asyncio

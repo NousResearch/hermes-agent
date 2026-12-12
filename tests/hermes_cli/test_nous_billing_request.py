@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import io
 import json
-import socket
-from contextlib import contextmanager
 
 import pytest
 
@@ -46,7 +44,10 @@ def _http_error(status: int, body: bytes | dict[str, object] = b"{}", headers=No
 
 
 def _sequence(monkeypatch, *outcomes, resolver=None):
-    """Stub urlopen with ordered outcomes and record each Request."""
+    """Stub the credential-safe opener with ordered outcomes and record each
+    Request. _request() routes through open_credentialed_url (not raw
+    urlopen) so its cross-host redirects strip the bearer token — patch that
+    seam, not urllib.request.urlopen directly, or these fakes are bypassed."""
     seen: list[dict[str, object]] = []
     monkeypatch.setattr(nb, "_token_cache", {}, raising=False)
     monkeypatch.setattr(
@@ -55,7 +56,7 @@ def _sequence(monkeypatch, *outcomes, resolver=None):
         resolver or (lambda **kw: ("tok", "https://portal.example")),
     )
 
-    def _fake_urlopen(req, timeout=None):
+    def _fake_open_credentialed_url(req, *, timeout=None, opener_factory=None):
         seen.append(
             {
                 "method": req.get_method(),
@@ -69,55 +70,8 @@ def _sequence(monkeypatch, *outcomes, resolver=None):
             raise outcome
         return outcome
 
-    monkeypatch.setattr(nb.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(nb, "open_credentialed_url", _fake_open_credentialed_url)
     return seen
-
-
-@contextmanager
-def _stub(monkeypatch, body: bytes, status: int = 200):
-    # Bypass auth/token resolution entirely — we only exercise response parsing.
-    monkeypatch.setattr(nb, "_resolve_token_and_base", lambda **kw: ("tok", "https://portal.example"))
-    monkeypatch.setattr(nb, "_token_cache", {}, raising=False)
-    monkeypatch.setattr(nb.urllib.request, "urlopen", lambda req, timeout=None: _FakeResp(body, status))
-    yield
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Subscription change (V3): the request the client actually puts on the wire.
-# ---------------------------------------------------------------------------
-
-
-@contextmanager
-def _capture(monkeypatch, body: bytes = b"{}", status: int = 200):
-    """Stub urlopen, recording the urllib.request.Request the client built."""
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(
-        nb, "_resolve_token_and_base", lambda **kw: ("tok", "https://portal.example")
-    )
-
-    def _fake_urlopen(req, timeout=None):
-        seen["method"] = req.get_method()
-        seen["url"] = req.full_url
-        seen["data"] = json.loads(req.data.decode()) if req.data else None
-        seen["headers"] = {k.lower(): v for k, v in req.header_items()}
-        return _FakeResp(body, status)
-
-    monkeypatch.setattr(nb.urllib.request, "urlopen", _fake_urlopen)
-    yield seen
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +172,7 @@ def test_billing_token_cache_is_scoped_per_profile_home(monkeypatch, tmp_path):
     """The 30s (token, base) memo must not hand profile A's Portal bearer to profile B under a
     multiplex gateway, where the per-turn HERMES_HOME override selects the auth.json."""
     import hermes_constants
-    import hermes_cli.auth as auth
+    from hermes_cli import auth
 
     monkeypatch.setattr(nb, "_token_cache", {}, raising=False)
     monkeypatch.setattr(auth, "get_provider_auth_state", lambda provider: {})

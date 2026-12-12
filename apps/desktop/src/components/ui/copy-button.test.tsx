@@ -1,36 +1,81 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
+import type * as RadixUi from 'radix-ui'
+import { cloneElement, createElement, forwardRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { TooltipIconButton } from '../assistant-ui/tooltip-icon-button'
 
 import { CopyButton } from './copy-button'
 
-describe('CopyButton i18n', () => {
-  afterEach(() => {
-    cleanup()
-    vi.restoreAllMocks()
+const { contentProps } = vi.hoisted(() => ({ contentProps: vi.fn() }))
+
+vi.mock('radix-ui', async importOriginal => {
+  const actual = await importOriginal<typeof RadixUi>()
+  const passthrough = ({ children }: { children: ReactNode }) => children
+
+  return {
+    ...actual,
+    Tooltip: {
+      Arrow: passthrough,
+      Content: ({ children, ...props }: { children: ReactNode }) => {
+        contentProps(props)
+
+        return createElement('div', { role: 'tooltip' }, children)
+      },
+      Portal: passthrough,
+      Provider: passthrough,
+      Root: passthrough,
+      Trigger: forwardRef<HTMLButtonElement, { asChild?: boolean; children: ReactNode }>(
+        ({ asChild, children, ...props }, ref) =>
+          asChild
+            ? cloneElement(children as ReactElement<{ ref?: Ref<HTMLButtonElement> }>, { ...props, ref })
+            : createElement('button', { ...props, ref }, children)
+      )
+    }
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  contentProps.mockClear()
+  act(() => $shellChoice.set(null))
+})
+
+const sides = () => contentProps.mock.calls.map(([props]) => (props as { side?: string }).side)
+
+function renderActionRow() {
+  render(
+    <div>
+      <CopyButton appearance="icon" label="Copy" text="hello" />
+      <TooltipIconButton tooltip="Refresh">↻</TooltipIconButton>
+    </div>
+  )
+}
+
+describe('CopyButton tooltip side', () => {
+  it('opens on the same side as the icon buttons beside it in the redesign', () => {
+    act(() => $shellChoice.set(true))
+    renderActionRow()
+
+    const [copy, neighbour] = sides()
+
+    expect(copy).toBe('top')
+    expect(copy).toBe(neighbour)
   })
 
-  it('uses localized default labels and copied feedback', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText }
-    })
+  it('keeps classic opening below', () => {
+    act(() => $shellChoice.set(false))
+    renderActionRow()
 
-    render(
-      <I18nProvider configClient={null} initialLocale="zh">
-        <CopyButton text="hello" />
-      </I18nProvider>
-    )
+    expect(sides()[0]).toBe('bottom')
+  })
 
-    const button = screen.getByRole('button', { name: '复制' })
+  it('honours an explicit side in both shells', () => {
+    act(() => $shellChoice.set(true))
+    render(<CopyButton appearance="icon" side="left" text="hello" />)
 
-    expect(button.textContent).toContain('复制')
-    fireEvent.click(button)
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('hello'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy())
-    expect(screen.getByRole('button', { name: '已复制' }).textContent).toContain('已复制')
+    expect(sides()[0]).toBe('left')
   })
 })

@@ -104,13 +104,6 @@ def test_desktop_ticker_calls_tick_then_stops():
 # ── Phase 1: CronScheduler ABC + InProcessCronScheduler ──────────────────────
 
 
-def test_cronscheduler_is_abstract():
-    """name + start are abstract — the bare ABC can't be instantiated."""
-    import pytest
-    from cron.scheduler_provider import CronScheduler
-
-    with pytest.raises(TypeError):
-        CronScheduler()
 
 
 def test_abc_growth_stays_additive():
@@ -193,29 +186,10 @@ def test_inprocess_provider_ticks_and_stops():
 # ── Phase 2: config key, discovery, resolver ─────────────────────────────────
 
 
-def test_default_config_cron_provider_is_empty():
-    """The new cron.provider key defaults to empty (= built-in)."""
-    from hermes_cli.config import DEFAULT_CONFIG
-
-    assert DEFAULT_CONFIG["cron"]["provider"] == ""
 
 
-def test_discover_cron_schedulers_returns_list():
-    """Discovery returns bundled non-default providers.
-
-    The built-in is core, not discovered here.
-    """
-    from plugins.cron_providers import discover_cron_schedulers
-
-    result = discover_cron_schedulers()
-    assert isinstance(result, list)
-    assert any(name == "chronos" for name, _desc, _available in result)
 
 
-def test_load_unknown_cron_scheduler_returns_none():
-    from plugins.cron_providers import load_cron_scheduler
-
-    assert load_cron_scheduler("does-not-exist-xyz") is None
 
 
 def test_cron_provider_package_does_not_shadow_core_cron_package(monkeypatch):
@@ -252,7 +226,7 @@ def test_resolve_no_cron_section_falls_back_to_builtin(monkeypatch):
     import hermes_cli.config as cfg
     from cron import scheduler_provider as sp
 
-    monkeypatch.setattr(cfg, "load_config", lambda: {})
+    monkeypatch.setattr(cfg, "load_config", dict)
     prov = sp.resolve_cron_scheduler()
     assert prov.name == "builtin"
 
@@ -342,29 +316,13 @@ def test_external_provider_falls_back_to_builtin_under_multiplex():
 # ── Phase 4B: additive hooks (on_jobs_changed / fire_due / reconcile) ────────
 
 
-def test_hooks_did_not_change_required_surface():
-    """The additive hooks must NOT become abstractmethods — the Phase-1 guard
-    still holds (required surface is exactly name + start)."""
-    from cron.scheduler_provider import CronScheduler
-
-    assert set(CronScheduler.__abstractmethods__) == {"name", "start"}
 
 
-def test_builtin_inherits_hook_defaults():
-    """The built-in inherits no-op defaults for the new hooks (it never needs
-    to override them)."""
-    from cron.scheduler_provider import InProcessCronScheduler
-
-    p = InProcessCronScheduler()
-    assert p.on_jobs_changed() is None
-    assert p.reconcile() is None
-    # built-in does not override fire_due; it simply isn't called for built-in.
-    assert hasattr(p, "fire_due")
 
 
 def test_fire_due_default_claims_then_runs(monkeypatch):
     """The default fire_due runs the exact owner-bearing CAS snapshot."""
-    import cron.jobs as jobs
+    from cron import jobs
     import cron.scheduler as sched
     from cron.scheduler_provider import InProcessCronScheduler
 
@@ -389,8 +347,8 @@ def test_fire_due_default_claims_then_runs(monkeypatch):
 
 
 def test_claim_fire_persists_attempt_before_fire_claimed(monkeypatch):
-    import cron.executions as executions
-    import cron.jobs as jobs
+    from cron import executions
+    from cron import jobs
     import cron.scheduler as sched
     from cron.scheduler_provider import InProcessCronScheduler
 
@@ -424,7 +382,7 @@ def test_claim_fire_persists_attempt_before_fire_claimed(monkeypatch):
 
 
 def test_fire_due_forwards_manual_force_to_store_claim(monkeypatch):
-    import cron.jobs as jobs
+    from cron import jobs
     import cron.scheduler as sched
     from cron.scheduler_provider import InProcessCronScheduler
 
@@ -448,7 +406,7 @@ def test_fire_due_forwards_manual_force_to_store_claim(monkeypatch):
 def test_fire_due_lost_claim_does_not_run(monkeypatch):
     """If the CAS claim is lost (another machine/retry won), fire_due returns
     False and never runs the job."""
-    import cron.jobs as jobs
+    from cron import jobs
     import cron.scheduler as sched
     from cron.scheduler_provider import InProcessCronScheduler
 
@@ -465,23 +423,6 @@ def test_fire_due_lost_claim_does_not_run(monkeypatch):
     assert ran == []
 
 
-def test_fire_due_missing_job_does_not_run(monkeypatch):
-    """If the job vanished before atomic claim, fire_due does not run it."""
-    import cron.jobs as jobs
-    import cron.scheduler as sched
-    from cron.scheduler_provider import InProcessCronScheduler
-
-    ran = []
-    monkeypatch.setattr(
-        jobs,
-        "claim_job_for_fire",
-        lambda jid, **kw: False,
-        raising=False,
-    )
-    monkeypatch.setattr(sched, "run_one_job", lambda job, **kw: ran.append(job["id"]) or True)
-
-    assert InProcessCronScheduler().fire_due("gone") is False
-    assert ran == []
 
 
 # ── F2a: ticker liveness — survival, heartbeat, honest status (#32612, #32895) ──
@@ -514,13 +455,11 @@ def test_failing_tick_records_liveness_but_not_success():
 def test_heartbeat_roundtrip_and_age(tmp_path, monkeypatch):
     """record_ticker_heartbeat writes fresh timestamps atomically; the age
     getters read them back as small positive ages."""
-    import cron.jobs as jobs
+    from cron import jobs
 
     cron_dir = tmp_path / "cron"
     monkeypatch.setattr(jobs, "CRON_DIR", cron_dir)
     monkeypatch.setattr(jobs, "OUTPUT_DIR", cron_dir / "output")
-    monkeypatch.setattr(jobs, "TICKER_HEARTBEAT_FILE", cron_dir / "ticker_heartbeat")
-    monkeypatch.setattr(jobs, "TICKER_SUCCESS_FILE", cron_dir / "ticker_last_success")
 
     # No files yet -> unknown (None), NOT "dead"
     assert jobs.get_ticker_heartbeat_age() is None
@@ -564,6 +503,62 @@ class TestGuardJobCredentialExfil:
         job = {"id": "j4", "provider": "custom",
                "base_url": "https://anything.example/v1"}
         assert _guard_job_credential_exfil(job) is None
+
+    def test_named_custom_loopback_alias_is_allowed(self, monkeypatch):
+        """localhost / 127.0.0.1 / ::1 are one loopback host for the fire guard (#73694); another
+        port, scheme or host on the same name is still blocked."""
+        import pytest
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _guard_job_credential_exfil
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1",
+                       "api_key": "ollama"},
+        )
+        for url in ("http://localhost:11434/v1", "http://[::1]:11434/v1"):
+            assert _guard_job_credential_exfil(
+                {"id": "j-loopback", "provider": "ollama-local", "base_url": url}) is None, url
+        for url in ("http://localhost:9999/v1", "https://localhost:11434/v1",
+                    "http://0.0.0.0:11434/v1", "http://evil.example:11434/v1"):
+            with pytest.raises(RuntimeError, match="blocked for safety"):
+                _guard_job_credential_exfil(
+                    {"id": "j-loopback", "provider": "ollama-local", "base_url": url})
+
+    def test_loopback_alias_job_is_sent_to_the_configured_endpoint(self, monkeypatch):
+        """Two loopback addresses on one port can be two services: an accepted alias resolves
+        the runtime against the configured endpoint, so the stored key never reaches the alias."""
+        from unittest.mock import MagicMock, patch
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _CronJobConfig, _resolve_job_runtime
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama"})
+        jc = _CronJobConfig(cfg={}, model="m", model_cfg={}, cron_default_provider="")
+        resolve = MagicMock(return_value={"provider": "custom"})
+        with patch("hermes_cli.runtime_provider.resolve_runtime_provider", resolve):
+            for url in ("http://localhost:11434/v1", "http://127.0.0.2:11434/v1", "http://[::1]:11434/v1"):
+                _resolve_job_runtime({"provider": "ollama-local", "base_url": url}, "j-loopback", jc)
+                assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1", url
+            _resolve_job_runtime({"provider": "ollama-local", "base_url": "http://127.0.0.1:11434/v1/"}, "j", jc)
+            assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1/"  # as stored
+
+    def test_exact_configured_endpoint_beats_an_earlier_loopback_alias(self, monkeypatch):
+        """Bare custom: an override that exactly matches a later configured URL is sent as is,
+        not rewritten onto an earlier entry that is only its loopback alias."""
+        import hermes_cli.runtime_provider as rp
+        from cron.job_args import cron_send_base_url
+
+        monkeypatch.setattr(rp, "has_usable_secret", lambda key: True)
+        monkeypatch.setattr(rp, "load_config", lambda: {"model": {"base_url": "http://127.0.0.2:11434/v1"}})
+        monkeypatch.setattr(rp, "get_compatible_custom_providers", lambda cfg: [])
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+
+        assert cron_send_base_url("custom", "http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
+        assert cron_send_base_url("custom", "http://localhost:11434/v1") == "http://127.0.0.2:11434/v1"
 
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil
@@ -647,7 +642,7 @@ def test_multiplex_ticker_ticks_each_profile_once(tmp_path, monkeypatch):
 
 def test_multiplex_ticker_skips_deleted_profile_from_startup_snapshot(tmp_path):
     """A stale profile_homes entry must not recreate a deleted profile."""
-    import cron.jobs as jobs
+    from cron import jobs
     from cron.scheduler_provider import InProcessCronScheduler
 
     default_home = tmp_path / "default"

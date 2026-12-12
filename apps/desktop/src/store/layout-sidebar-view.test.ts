@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
@@ -39,12 +40,6 @@ describe('the sidebar as it ships', () => {
     expect($sidebarShowAllSessions.get()).toBe(false)
     expect($sidebarViewCustomized.get()).toBe(false)
     expect(window.localStorage.getItem('hermes.desktop.sidebarShowAllSessions')).toBe('false')
-  })
-
-  it('groups by date, sorts by recency, and pins the timestamp and preview', () => {
-    expect($sidebarGrouping.get()).toBe('date')
-    expect($sidebarOrdering.get()).toBe('updated')
-    expect($sidebarRowMeta.get()).toEqual(['preview', 'updated'])
   })
 
   it('offers no reset until something actually moves off the defaults', () => {

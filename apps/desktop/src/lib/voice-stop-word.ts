@@ -11,9 +11,16 @@
 // phrase (optionally addressed to Hermes), so a real turn that merely contains
 // the word "stop" — e.g. "stop the docker container" or "how do I stop a
 // running process" — is never swallowed.
+//
+// Config: a customised `voice.stop_phrases` replaces the built-in English list
+// (any language). Absent or left at the backend default, the English list below
+// is used. An explicit empty list disables spoken stop entirely — mirroring
+// `speech.voice.mode.is_voice_stop_phrase` (#117801).
 
-// Canonical stop commands. Kept short and unambiguous; each must be the entire
-// spoken utterance to match.
+import { $voiceStopPhraseConfig, type VoiceStopPhraseConfig } from '@/store/voice-prefs'
+
+// Canonical English stop commands used while `voice.stop_phrases` is unset or
+// still the backend default (see `applyVoiceStopPhraseFromConfig`).
 const STOP_PHRASES: readonly string[] = [
   'stop',
   'stop listening',
@@ -37,13 +44,16 @@ const STOP_PHRASES: readonly string[] = [
 // still count. Stripped before matching the core phrase.
 const ADDRESS_PREFIXES: readonly string[] = ['hey hermes', 'hey hermes,', 'hermes', 'hermes,', 'ok', 'okay', 'hey']
 
-// Normalise: lowercase, strip surrounding punctuation/whitespace, collapse
-// internal runs of spaces. Trailing punctuation (".", "!", "…") is common in
-// STT output and must not defeat the match.
+// Normalise: Unicode-compose (so an NFD "отбой" from STT equals the NFC phrase
+// in config.yaml), lowercase, turn punctuation from ANY script into spaces
+// ("стоп!", "«отбой»", "停止。"), collapse whitespace. Transcripts and
+// configured phrases go through the same function, so the match stays exact —
+// like the backend's `is_voice_stop_phrase` — just punctuation-insensitive.
 function normalize(text: string): string {
   return text
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[.,!?;:…]+/g, ' ')
+    .replace(/\p{P}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -63,13 +73,38 @@ function stripAddress(text: string): string {
   return text
 }
 
+const DEFAULT_PHRASES = STOP_PHRASES.map(normalize)
+
+function phrasesForConfig(config: VoiceStopPhraseConfig): readonly string[] | null {
+  if (config.mode === 'disabled') {
+    return null
+  }
+
+  if (config.mode === 'custom') {
+    return config.phrases.map(normalize).filter(phrase => phrase.length > 0)
+  }
+
+  return DEFAULT_PHRASES
+}
+
 /**
  * True when the entire spoken utterance is a stop command (optionally addressed
  * to Hermes). Returns false for anything that merely contains "stop" as part of
  * a longer, substantive request.
+ *
+ * Pass `config` in tests; production reads `$voiceStopPhraseConfig`.
  */
-export function isVoiceStopCommand(transcript: string): boolean {
+export function isVoiceStopCommand(
+  transcript: string,
+  config: VoiceStopPhraseConfig = $voiceStopPhraseConfig.get()
+): boolean {
   if (!transcript) {
+    return false
+  }
+
+  const phrases = phrasesForConfig(config)
+
+  if (phrases == null || phrases.length === 0) {
     return false
   }
 
@@ -85,12 +120,64 @@ export function isVoiceStopCommand(transcript: string): boolean {
   const candidates = new Set([normalized, stripAddress(normalized)])
 
   for (const candidate of candidates) {
-    if (STOP_PHRASES.includes(candidate)) {
+    if (phrases.includes(candidate)) {
       return true
     }
   }
 
   return false
+}
+
+// Said while a task runs, these stop the TASK (the chat goes on). English only, like the defaults.
+const TASK_CANCEL_PHRASES: readonly string[] = [
+  'cancel that',
+  'cancel it',
+  'cancel the task',
+  'stop that',
+  'stop the task',
+  'never mind',
+  'nevermind',
+  'forget it',
+  'forget that',
+  'scrap that',
+  'abort',
+  'abort that'
+].map(normalize)
+
+/** True when an utterance said mid-task means "stop the task": a stop command or a cancel phrase. */
+export function isVoiceTaskCancel(transcript: string): boolean {
+  const normalized = normalize(transcript)
+
+  return (
+    isVoiceStopCommand(transcript) ||
+    TASK_CANCEL_PHRASES.includes(normalized) ||
+    TASK_CANCEL_PHRASES.includes(stripAddress(normalized))
+  )
+}
+
+// Said while a task runs, these ask how it is going: the voice answers them from the task's state,
+// they never become work. Whole utterance only (after normalize: "how's" is "how s"), English only,
+// like the cancel phrases.
+const STATUS_QUESTIONS: readonly string[] = [
+  'how far(?: along| on| in)? (?:are you|are we|is it|have you got)(?: with (?:it|that|this))?',
+  'how (?:s|is) (?:it|that|this) (?:going|coming|coming along)',
+  '(?:are you|is it) (?:done|finished|ready)',
+  '(?:any|got any) (?:update|updates|news|progress)',
+  'what (?:s|is) the (?:status|update|progress)',
+  'status(?: update| check)?',
+  '(?:are you )?still (?:working|on it|working on it)',
+  'how much longer',
+  'what s taking so long',
+  'where are you (?:at|with (?:it|that))'
+]
+
+const STATUS_QUESTION = new RegExp(
+  `^(?:(?:so|and|um|uh|okay|ok|hey|hermes) )*(?:${STATUS_QUESTIONS.join('|')})(?: (?:yet|now|so far|there))?$`
+)
+
+/** True when the whole utterance asks how the running task is going ("how far along are you?"). */
+export function isVoiceStatusQuestion(transcript: string): boolean {
+  return STATUS_QUESTION.test(normalize(transcript))
 }
 
 /**

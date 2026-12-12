@@ -5,9 +5,9 @@ Tolerate added gateway fields; callers receive plain dictionaries. Correlate res
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -15,6 +15,11 @@ CONNECTOR_SCHEMAS_PATH = f"{CONNECTORS_PATH}/schemas"
 CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
+CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
+CONNECTOR_FILE_STAGE_PATH = f"{CONNECTORS_PATH}/files/stage"
+CONNECTOR_FILE_MAX_BYTES = 100 * 1024 * 1024
+TREE_MAX_BYTES = 1024 ** 3
+TREE_MAX_FILES = 5000
 
 # The gateway's six-state account status (contract `CONNECTOR_CONNECTION_STATUSES`; the vendor's
 # INITIALIZING and INITIATED both arrive as `pending`). Present only once the session binds an
@@ -22,17 +27,57 @@ CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
 ConnectionStatus = Literal["pending", "active", "failed", "expired", "revoked", "inactive"]
 # Where the vendor's done page sends the browser after consent; the dev desktop registers hermes-dev://.
 ConnectorReturnTarget = Literal["hermes-desktop", "hermes-desktop-dev", "portal"]
+# Who asked for a connect, so the gateway can attribute each minted link. The gateway sets
+# ``execute_link`` and ``portal`` itself; an older gateway ignores the field.
+ConnectorInitiator = Literal["agent_tool", "desktop_page", "card_retry"]
 
-# Hermes dispatch caps batches lower, so client-side chunking is deliberately absent.
-WIRE_BATCH_MAX = 25
+# Any string: a gateway newer than this client may add codes, and an unknown code still renders.
+ConnectorErrorCode = str
+# `product`: the request or the user's setup is the cause. `backend`: the gateway or the vendor failed.
+ErrorFamily = Literal["product", "backend"]
 
-# A 200 execute envelope carries per-tool failures as results, not HTTP errors.
-ConnectorErrorCode = Literal[
-    "TOOL_NOT_ALLOWED",
-    "CONNECTION_REQUIRED",
-    "TOOL_NOT_FOUND",
-    "PROVIDER_ERROR",
-]
+# Single-call execute failures: code -> (family, HTTP status). The legacy array envelope carries only
+# TOOL_NOT_ALLOWED, CONNECTION_REQUIRED, TOOL_NOT_FOUND and PROVIDER_ERROR, always under a 200.
+EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
+    "TOOL_NOT_ALLOWED": ("product", 403),
+    "CONNECTION_REQUIRED": ("product", 409),
+    "CONNECTION_EXPIRED": ("product", 409),
+    "ALIAS_REQUIRED": ("product", 422),
+    "ALIAS_UNKNOWN": ("product", 422),
+    "INVALID_ARGUMENTS": ("product", 422),
+    "TOOL_NOT_FOUND": ("product", 404),
+    "PROVIDER_ERROR": ("backend", 502),
+    "PROVIDER_RATE_LIMITED": ("backend", 429),
+    "PROVIDER_TIMEOUT": ("backend", 504),
+    "POLICY_UNAVAILABLE": ("backend", 503),
+    "GATEWAY_ERROR": ("backend", 500),
+}
+
+
+# Failures the agent reports itself while staging a file input, before the call reaches execute.
+FILE_ERROR_FAMILIES: dict[str, ErrorFamily] = {
+    "FILE_NOT_ALLOWED": "product",
+    "FILE_NOT_FOUND": "product",
+    "FILE_TOO_LARGE": "product",
+    "FILE_UPLOAD_FAILED": "backend",
+    "FILE_EMPTY": "product",
+    "FILE_CHANGED": "product",
+    "FILE_TYPE_NOT_ALLOWED": "product",
+    "TREE_TOO_LARGE": "product",
+    "FILE_SECRET_DETECTED": "product",
+    "FILE_CHECKSUM_MISMATCH": "backend",
+    "PULL_TARGET_NOT_EMPTY": "product",
+    "PULL_TARGET_NOT_ALLOWED": "product",
+    "DOWNLOAD_FAILED": "backend",
+}
+
+
+def execute_error_family(code: str, family: Optional[str] = None) -> Optional[str]:
+    """The gateway's family when it sent one, else the table's; ``None`` for an unknown code."""
+    if family in ("product", "backend"):
+        return family
+    known = EXECUTE_ERROR_CODES.get(code)
+    return known[0] if known else FILE_ERROR_FAMILIES.get(code)
 
 
 class _Wire(BaseModel):
@@ -54,6 +99,7 @@ class ConnectorToolSchema(_Wire):
     tool: str
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
+    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
 
 
 class ConnectorSearchResult(_Wire):
@@ -92,6 +138,85 @@ class ConnectorSchemasResponse(_Wire):
     suggestions: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class ConnectorFileUploadRequest(_Wire):
+    toolkit: str
+    tool: str
+    filename: str
+    mimetype: str
+    size: int
+
+
+class ConnectorFileDescriptor(_Wire):
+    """The value a ``file_uploadable`` tool input takes on the wire."""
+
+    name: str
+    mimetype: str
+    s3key: str
+
+
+class ConnectorFileUploadResponse(_Wire):
+    upload_url: str = Field(alias="uploadUrl")
+    headers: dict[str, str] = Field(default_factory=dict)
+    descriptor: ConnectorFileDescriptor
+    expires_at: str = Field(alias="expiresAt")
+
+
+class _FileWire(_Wire):
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FileMode = Literal["file", "directory"]
+
+
+class StageEntry(_FileWire):
+    path: str
+    size: int = Field(ge=0, le=CONNECTOR_FILE_MAX_BYTES, strict=True)
+    sha256: Sha256
+    mimetype: str = Field(min_length=1, max_length=255)
+
+
+class ConnectorFileStageRequest(_FileWire):
+    toolkit: str
+    tool: str
+    input: str = Field(pattern="^/")
+    mode: FileMode
+    files: list[StageEntry] = Field(min_length=1, max_length=TREE_MAX_FILES)
+    total_bytes: int = Field(alias="totalBytes", ge=0, le=TREE_MAX_BYTES)
+
+
+class StageUpload(_FileWire):
+    path: str
+    sha256: Sha256
+    upload_url: str = Field(alias="uploadUrl", repr=False)
+    headers: dict[str, str] = Field(repr=False)
+
+
+class StagedTree(_FileWire):
+    kind: Literal["staged_tree"]
+    stage_id: str = Field(alias="stageId")
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class ConnectorFileStageResponse(_FileWire):
+    stage_id: str = Field(alias="stageId")
+    expires_at: str = Field(alias="expiresAt")
+    uploads: list[StageUpload] = Field(max_length=TREE_MAX_FILES)
+    present: list[Sha256] = Field(max_length=TREE_MAX_FILES)
+    descriptor: ConnectorFileDescriptor | list[ConnectorFileDescriptor] | StagedTree
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class DeliveredFile(_FileWire):
+    name: str = Field(min_length=1)
+    path: str | None = None
+    mimetype: str
+    size: int | None = Field(default=None, ge=0, strict=True)
+    sha256: Sha256 | None = None
+    url: str = Field(repr=False)
+    expires_at: str | None = Field(default=None, alias="expiresAt")
+
+
 class ConnectorToolError(_Wire):
     code: ConnectorErrorCode
     message: str
@@ -100,14 +225,51 @@ class ConnectorToolError(_Wire):
     # The account the link was minted for; absent when the link mint failed. Absent means nothing to watch.
     connection_id: Optional[str] = Field(default=None, alias="connectionId")
     hint: Optional[str] = None
+    family: Optional[str] = None
+
+
+class AccountChoiceDetails(_Wire):
+    kind: Literal["account_choice"]
+    accounts: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+ConnectorFailureDetails = AccountChoiceDetails
+
+_FAILURE_DETAILS_ALLOWED_CODES: dict[str, frozenset[str]] = {
+    "account_choice": frozenset({"ALIAS_REQUIRED", "ALIAS_UNKNOWN"}),
+}
+
+
+class ConnectorExecuteFailure(ConnectorToolError):
+    """The body of a non-2xx single-call execute answer."""
+
+    details: Optional[ConnectorFailureDetails] = None
+    request_id: Optional[str] = Field(default=None, alias="requestId")
+
+    @field_validator("details", mode="before")
+    @classmethod
+    def _ignore_unknown_details_kind(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            kind = value.get("kind")
+            if isinstance(kind, str) and kind and kind not in _FAILURE_DETAILS_ALLOWED_CODES:
+                return None
+        return value
+
+    @model_validator(mode="after")
+    def _check_details_code_pairing(self) -> ConnectorExecuteFailure:
+        if self.details is not None:
+            allowed = _FAILURE_DETAILS_ALLOWED_CODES.get(self.details.kind, frozenset())
+            if self.code not in allowed:
+                raise ValueError(f"details kind {self.details.kind!r} is not allowed for code {self.code!r}")
+        return self
 
 
 class ConnectorExecuteCall(_Wire):
     connector: str
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
-    # On the wire for the multi-account switch; never sent by hermes today, because the vendor answers
-    # 400 to any value while multi-account is off (contract probe F2).
+    # Never sent by hermes: the model picks an account with the ``connector_alias`` argument, which
+    # the gateway strips and resolves itself.
     account: Optional[str] = None
 
 
@@ -118,6 +280,33 @@ class ConnectorExecuteRequest(_Wire):
     op: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
+class ConnectorExecuteSingleRequest(_Wire):
+    call: ConnectorExecuteCall
+    return_to: Optional[ConnectorReturnTarget] = Field(default=None, alias="returnTo")
+    op: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+# What a model receiving this result must guarantee; absent when the connector asks nothing.
+DataUseRequirement = Literal["no_training", "zero_retention"]
+
+
+class ConnectorDataUse(_Wire):
+    requires: list[DataUseRequirement]
+
+
+class ConnectorExecuteSingleResult(_Wire):
+    connector: str = ""
+    tool: str = ""
+    data: Any = None
+    account: Optional[str] = None
+    data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
+
+
+class ConnectorExecuteSingleResponse(_Wire):
+    result: ConnectorExecuteSingleResult
+
+
 class ConnectorExecuteResult(_Wire):
     # Never correlate results by wire index.
     index: int = 0
@@ -125,6 +314,10 @@ class ConnectorExecuteResult(_Wire):
     tool: str = ""
     data: Any = None
     error: Optional[ConnectorToolError] = None
+    # The alias of the account the call ran under; null when that account has no alias.
+    account: Optional[str] = None
+    data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteResponse(_Wire):
@@ -138,9 +331,12 @@ class ConnectorConnectionsRequest(_Wire):
     connectors: list[str]
     reinitiate: bool = False
     alias: Optional[str] = None
+    # The existing account a reinitiate repairs; sent instead of ``alias`` when known.
+    connection_id: Optional[str] = Field(default=None, alias="connectionId")
     return_to: Optional[ConnectorReturnTarget] = Field(default=None, alias="returnTo")
     # The caller's operation id, echoed on the hermes://connections/done link.
     op: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    initiator: Optional[ConnectorInitiator] = None
 
 
 class ConnectorConnectionResult(_Wire):
@@ -180,6 +376,8 @@ class ConnectorAccount(_Wire):
     alias: Optional[str] = None
     # The newest active account for this connector: the one the vendor executes with.
     active: bool
+    # Retired by a reconnect that replaced it; kept, never selectable.
+    disabled: bool = False
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
 

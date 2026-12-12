@@ -5,6 +5,10 @@
  *  case. Compare through these rather than `===` / `startsWith`.
  */
 
+/** Windows drive (`C:\\`, `C:/`) or UNC (`\\\\server\\share`) absolute path.
+ *  Such a path never gets joined onto a cwd. */
+export const isWindowsAbsolutePath = (path: string): boolean => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)
+
 /** POSIX-style spelling: one separator, no trailing slash. */
 export const cleanPath = (path: string): string => path.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/'
 
@@ -13,6 +17,10 @@ export const cleanPath = (path: string): string => path.trim().replace(/\\/g, '/
  *  so fold only the key. Expects an already-`cleanPath`ed value. */
 export const comparisonPath = (path: string): string =>
   /^[A-Za-z]:(?:\/|$)/.test(path) || path.startsWith('//') ? path.toLowerCase() : path
+
+/** True when `a` and `b` name the same folder. */
+export const isSamePath = (a: string, b: string): boolean =>
+  comparisonPath(cleanPath(a)) === comparisonPath(cleanPath(b))
 
 /** True when `child` IS `parent` or lives underneath it. */
 export const isUnderPath = (parent: string, child: string): boolean => {

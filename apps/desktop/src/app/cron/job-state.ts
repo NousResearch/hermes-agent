@@ -1,4 +1,6 @@
-import type { CronJob } from '@/types/hermes'
+import { translateNow } from '@/i18n'
+import { shellCopy } from '@/lib/shell-copy'
+import type { CronJob } from '@/types/cron'
 
 // Status-pip color per cron job state. Single source for the sidebar section and
 // the Cron page so the two never drift. (Animation/size live at the call site.)
@@ -7,7 +9,7 @@ export const STATE_DOT: Record<string, string> = {
   disabled: 'bg-(--ui-text-quaternary)',
   enabled: 'bg-primary',
   error: 'bg-destructive',
-  paused: 'bg-amber-500',
+  paused: 'bg-ds-warning',
   running: 'bg-primary',
   scheduled: 'bg-primary'
 }
@@ -19,13 +21,50 @@ export function jobState(job: CronJob): string {
   return state || (job.enabled === false ? 'disabled' : 'scheduled')
 }
 
+// Grapheme segmentation, the same idiom as profile-short-label.ts: code points alone still
+// cut ZWJ sequences, flags, skin tones, and combining marks mid-cluster. A job name is raw
+// user input, so "🇨🇳 每日简报" is a plausible value to keep intact.
+const truncateGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+export function truncateText(value: string, max: number): string {
+  const graphemes = Array.from(truncateGraphemes.segment(value), ({ segment }) => segment)
+
+  return graphemes.length > max ? `${graphemes.slice(0, max).join('')}…` : value
+}
+
 // Human label for a job: name → first 60 of prompt → first 60 of script → id.
 // One source for the sidebar row and the Cron page so the two never drift.
 export function jobTitle(job: CronJob): string {
   const pick = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
-  const clip = (v: string) => (v.length > 60 ? `${v.slice(0, 60)}…` : v)
 
-  return pick(job.name) || clip(pick(job.prompt)) || clip(pick(job.script)) || job.id || 'Cron job'
+  return (
+    pick(job.name) ||
+    truncateText(pick(job.prompt), 60) ||
+    truncateText(pick(job.script), 60) ||
+    job.id ||
+    shellCopy({ classic: 'Cron job', redesign: translateNow('assistant.tool.titles.cronjob.done') })
+  )
+}
+
+type OutcomeFields = Pick<
+  CronJob,
+  'last_delivery_error' | 'last_error' | 'last_status' | 'latest_execution'
+>
+
+/** The newest attempt failed: the ledger's verdict when it has one, else the legacy last_status. */
+export function jobLastRunFailed(job: OutcomeFields): boolean {
+  const execution = job.latest_execution
+
+  return execution ? execution.status === 'failed' : job.last_status === 'error' || Boolean(job.last_error)
+}
+
+/** The newest attempt ran but its results did not reach their destination. */
+export function jobDeliveryFailed(job: OutcomeFields): boolean {
+  const outcome = job.latest_execution?.delivery_outcome
+
+  return outcome == null
+    ? job.last_status === 'delivery_failed' || Boolean(job.last_delivery_error)
+    : outcome === 'failed'
 }
 
 // Mirrors hermes_cli/cron.py `_OVERDUE_GRACE_SECONDS`: a busy tick can dispatch a few minutes late.

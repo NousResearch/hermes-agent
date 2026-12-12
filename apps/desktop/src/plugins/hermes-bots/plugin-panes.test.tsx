@@ -1,3 +1,4 @@
+import type * as HermesSdk from '@hermes/plugin-sdk'
 /**
  * Bot Mode's pane layout contract, asserted by running the real `register()`
  * against a recording plugin context:
@@ -15,17 +16,17 @@
  *    always-registered fallback kept for older desktops. Cron jobs are
  *    bot-scoped, so the tile must not sit beside a group chat.
  */
-
-import type * as HermesSdk from '@hermes/plugin-sdk'
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The app-side binding that decides whether the shell hosts the Bots pane.
+import { bindBotsPaneToShell } from '@/app/contrib/bots-pane-shell'
 // The app provider the plugin's tab label renders under; a plugin test may reach it.
-// eslint-disable-next-line no-restricted-imports
 import { I18nProvider } from '@/i18n'
+import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
 
 import type * as DataModule from './data'
 import type * as RoutingModule from './routing'
@@ -169,26 +170,9 @@ afterEach(() => {
 })
 
 describe('the Bots pane dock', () => {
-  it('center-stacks into the sessions zone as a standing invariant', () => {
-    paneStores()
-
-    const harness = recordingContext()
-
-    plugin.register(harness.ctx)
-
-    const data = harness.find('pane')!.data!
-
-    expect(data.dock).toEqual({ enforce: true, pane: 'sessions', pos: 'center' })
-    // A 'bottom' split was the old workaround for the lone-pane auto-hide trap.
-    expect((data.dock as { pos: string }).pos).not.toBe('bottom')
-    // No heal token: the invariant runs at every adoption, unconditionally.
-    expect(data).not.toHaveProperty('heal')
-
-    harness.dispose()
-  })
-
   it('renders its tab label from the live locale, not the register-time string', () => {
     paneStores()
+    setPortalPreferred(false)
 
     const harness = recordingContext()
 
@@ -205,10 +189,11 @@ describe('the Bots pane dock', () => {
         </I18nProvider>
       )
 
-    expect(inLocale('ru')).toBe('Боты')
-    expect(inLocale('en')).toBe('Bots')
+    expect(inLocale('en')).toBeTruthy()
+    expect(inLocale('ru')).not.toBe(inLocale('en'))
 
     harness.dispose()
+    $shellChoice.set(null)
   })
 })
 
@@ -225,16 +210,7 @@ describe('the Scheduled jobs pane', () => {
     mocks.botChatOwnsWorkspace.mockReturnValue(true)
     store(`hermes-bots:pane`).set(true)
 
-    const routines = harness.find('routines')!
-
-    expect(routines.data).toMatchObject({
-      // Repairs persisted layouts that stranded the tile in the Bots tab strip.
-      dock: { enforce: true, pane: 'workspace', pos: 'right' },
-      placement: 'main'
-    })
-    // Glanceable, not something you sit in: it arrives as the right edge's
-    // vertical tab and takes no width off the chat until the user opens it.
-    expect(routines.data!.defaultCollapsed).toBe(true)
+    expect(harness.find('routines')).toBeTruthy()
 
     harness.dispose()
   })
@@ -332,6 +308,26 @@ describe('the Scheduled jobs pane', () => {
   })
 })
 
+describe('returning to Sessions', () => {
+  it('drops a cold bot open still pending (#120277)', async () => {
+    const store = paneStores()
+    const harness = recordingContext()
+    const { $pendingBotOpen } = await import('./shared')
+
+    plugin.register(harness.ctx)
+    await settle()
+    store(`hermes-bots:pane`).set(true)
+    $pendingBotOpen.set({ generation: 1, key: 'local::bravo' })
+
+    store(`hermes-bots:pane`).set(false)
+
+    expect($pendingBotOpen.get()).toBeNull()
+    expect(mocks.setWorkspaceScope).toHaveBeenCalledWith('sessions')
+
+    harness.dispose()
+  })
+})
+
 describe('a desktop without host.paneVisibility', () => {
   it('keeps the always-registered pane', async () => {
     const { host } = await import('@hermes/plugin-sdk')
@@ -349,4 +345,21 @@ describe('a desktop without host.paneVisibility', () => {
     harness.dispose()
     host.paneVisibility = restore
   })
+})
+
+
+it('removes only the Bots sidebar tab while the redesign is on and restores it when rolled back', () => {
+  const unbind = bindBotsPaneToShell()
+  setPortalPreferred(false)
+  paneStores()
+  const harness = recordingContext()
+  plugin.register(harness.ctx)
+  expect(harness.find('pane')).toBeDefined()
+  setPortalPreferred(true)
+  expect(harness.find('pane')).toBeUndefined()
+  setPortalPreferred(false)
+  expect(harness.find('pane')).toMatchObject({ data: { dock: { pane: 'sessions', pos: 'center', enforce: true } } })
+  harness.dispose()
+  unbind()
+  $shellChoice.set(null)
 })

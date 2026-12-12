@@ -8,8 +8,10 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from agent.i18n import t
 from hermes_cli.commands import (
-    COMMAND_REGISTRY, _is_gateway_available, _iter_plugin_command_entries, _resolve_config_gates)
+    COMMAND_REGISTRY, RETIRED_COMMANDS, _is_gateway_available, _iter_plugin_command_entries,
+    _resolve_config_gates)
 
 # Logger name parity with the origin module (tests capture "hermes_cli.commands").
 logger = logging.getLogger("hermes_cli.commands")
@@ -90,7 +92,7 @@ def telegram_bot_commands(*, include_plugins: bool = True) -> list[tuple[str, st
     """(command_name, description) pairs for Telegram setMyCommands: sanitized canonical names
     only (no aliases). Built-ins needing arguments are included (their handlers show usage when
     selected bare); plugin commands needing arguments are excluded (may lack a no-arg fallback)."""
-    pairs = [(cmd.name, cmd.description) for cmd in _gateway_available_commands()]
+    pairs = [(cmd.name, cmd.describe()) for cmd in _gateway_available_commands()]
     if include_plugins:
         pairs += [(n, d) for n, d, hint in _iter_plugin_command_entries()
                   if not _requires_argument(hint)]
@@ -110,10 +112,10 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # Built-ins that must survive Telegram's small visible menu cap (everything else stays
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
-    "help", "new", "stop", "status", "egress", "resume", "sessions", "model",
-    "debug", "restart", "update", "verbose", "commands",
+    "help", "new", "stop", "status", "resume", "model",
+    "debug", "restart", "update", "verbose",
     "approve", "deny", "queue", "steer", "bg", "btw",
-    "reasoning", "usage", "platforms", "platform", "profile", "whoami")
+    "reasoning", "usage", "platforms", "profile", "whoami")
 
 
 def _telegram_command_menu_config() -> dict[str, Any]:
@@ -173,8 +175,9 @@ def _prioritize_telegram_menu_candidates(
             "configured": configured_rank.get(raw_name, configured_rank.get(final_name)),
             "default": default_rank.get(final_name) if source == "core" else None}
         for tier, table in enumerate(tiers):
-            if indexes[table] is not None:
-                return (tier, indexes[table], stable_index)
+            idx_val = indexes[table]
+            if idx_val is not None:
+                return (tier, idx_val, stable_index)
         return (len(tiers), 0, stable_index)
 
     return [c for _i, c in sorted(enumerate(candidates), key=lambda item: _rank(*item))]
@@ -185,8 +188,8 @@ def _prioritize_telegram_menu_candidates(
 def _iter_gateway_skills(platform: str):
     """Yield ``(cmd_key, info, rel_parts)`` for skills eligible as gateway slash commands.
 
-    Scan roots: ``SKILLS_DIR`` plus ``skills.external_dirs`` / trusted project skills dirs;
-    anything elsewhere or under ``SKILLS_DIR/.hub`` is skipped, as are skills disabled for
+    Scan roots: the active profile's skills dir plus ``skills.external_dirs`` / trusted project
+    skills dirs; anything elsewhere or under that dir's ``.hub`` is skipped, as are skills disabled for
     *platform*. Paths are resolved on both sides (symlinked roots still match) and matched per
     path component (``/my-skills`` never admits ``/my-skills-extra``). ``rel_parts`` is the skill
     dir relative to its root (``("creative", "ascii-art")``). Alphabetical so first-wins
@@ -197,14 +200,15 @@ def _iter_gateway_skills(platform: str):
     from agent.skill_commands import get_skill_commands
     from agent.skill_utils import (
         get_disabled_skill_names, get_external_skills_dirs, get_project_skills_dirs)
-    from tools.skills_tool import SKILLS_DIR
+    from tools.skills_tool import _skills_dir
 
+    skills_dir = _skills_dir()
     try:
         disabled = get_disabled_skill_names(platform=platform)
     except Exception:
         disabled = set()
-    hub_dir = (SKILLS_DIR / ".hub").resolve()
-    roots = [SKILLS_DIR.resolve()]
+    hub_dir = (skills_dir / ".hub").resolve()
+    roots = [skills_dir.resolve()]
     for getter in (get_external_skills_dirs, get_project_skills_dirs):
         try:
             for d in getter():
@@ -229,9 +233,21 @@ def _iter_gateway_skills(platform: str):
         yield cmd_key, info, sp.parent.relative_to(root).parts
 
 
+def _gateway_bundles() -> list[tuple[str, dict]]:
+    """Sorted ``(cmd_key, info)`` skill bundles for a platform catalog; a bundle directory that cannot
+    be scanned (e.g. a hand-edited non-UTF-8 file) is logged and lists none, so it never hides the
+    menu's other commands."""
+    from agent.skill_bundles import get_skill_bundles
+    try:
+        return sorted(get_skill_bundles().items())
+    except Exception:
+        logger.warning("Skill bundles could not be scanned; omitting them from the command catalog", exc_info=True)
+        return []
+
+
 def _collect_gateway_skill_entries(
     platform: str, max_slots: int | None, reserved_names: set[str], desc_limit: int = 100,
-    sanitize_name: "Callable[[str], str] | None" = None,
+    sanitize_name: Callable[[str], str] | None = None,
 ) -> tuple[list[tuple[str, str, str, str]], int]:
     """Collect plugin + skill entries for a gateway platform.
 
@@ -254,7 +270,7 @@ def _collect_gateway_skill_entries(
                     out.append((name, _truncate_desc(desc, desc_limit), cmd_key, name))
         except Exception:
             pass
-        return _clamp_command_names(out, reserved_names)
+        return [(r[0], r[1], r[2], r[3]) for r in _clamp_command_names(out, reserved_names)]
 
     def _plugin_rows():
         from hermes_cli.plugins import get_plugin_commands
@@ -263,19 +279,30 @@ def _collect_gateway_skill_entries(
             meta = plugin_cmds[cmd_name]
             if platform == "telegram" and _requires_argument(str(meta.get("args_hint") or "")):
                 continue
-            yield cmd_name, meta.get("description", "Plugin command"), ""
+            yield cmd_name, meta.get("description") or t("slash.shared.plugin_command_desc"), ""
 
     plugin_entries = _entries(_plugin_rows())
     reserved_names.update(n for n, *_rest in plugin_entries)
+
+    from agent.skill_commands import resolve_slash_key
+    bundles = dict(_gateway_bundles())
+    # A bundle whose menu name was shortened/renamed (32-char clamp) cannot dispatch: the platform
+    # sends the displayed name and bundle lookup resolves full slugs only. Advertise only names that
+    # resolve back to their own bundle.
+    bundle_entries = [e for e in _entries(
+        (cmd_key.lstrip("/"), info.get("description", ""), cmd_key) for cmd_key, info in bundles.items())
+        if resolve_slash_key(e[0], bundles) == e[2]]
+    reserved_names.update(n for n, *_rest in bundle_entries)
     skill_entries = _entries(
         (cmd_key.lstrip("/"), info.get("description", ""), cmd_key)
         for cmd_key, info, _rel in _iter_gateway_skills(platform))
 
+    dynamic_entries = bundle_entries + skill_entries
     if max_slots is None:
-        return plugin_entries + skill_entries, 0
+        return plugin_entries + dynamic_entries, 0
     remaining = max(0, max_slots - len(plugin_entries))
-    hidden_count = max(0, len(skill_entries) - remaining)
-    return (plugin_entries + skill_entries[:remaining])[:max_slots], hidden_count
+    hidden_count = max(0, len(dynamic_entries) - remaining)
+    return (plugin_entries + dynamic_entries[:remaining])[:max_slots], hidden_count
 
 
 def telegram_menu_commands(max_commands: int = 100) -> tuple[list[tuple[str, str]], int]:
@@ -327,9 +354,11 @@ def discord_skill_commands_by_category(
     # reserved-command collision from two skills colliding on the clamp (the rename-worthy case).
     names_used: dict[str, str] = dict.fromkeys(reserved_names, "<reserved>")
     hidden = 0
+    bundle_items = [(cmd_key, info, ()) for cmd_key, info in _gateway_bundles()]
     try:
-        for cmd_key, info, rel_parts in _iter_gateway_skills("discord"):
-            # First (alphabetical) skill wins; the loser is dropped from the picker — warn loudly.
+        for cmd_key, info, rel_parts in (*bundle_items, *_iter_gateway_skills("discord")):
+            # Bundles are listed first because gateway dispatch gives them precedence over skills
+            # with the same slug. The loser is dropped from the picker — warn loudly.
             discord_name = cmd_key.lstrip("/")[:32]
             prior = names_used.get(discord_name)
             if prior == "<reserved>":
@@ -381,8 +410,12 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "topup", "moa", "debug", "egress", "init", "version", "diff", "update", "heartbeat",
-    "refine", "review", "pause", "whoami", "platform", "insights", "login"})
+    "billing", "moa", "debug", "init", "version", "diff", "update",
+    "refine", "review", "pause", "whoami", "platforms", "insights", "login",
+    # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
+    "discard",
+    # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.
+    "autoprune"})
 
 
 def _sanitize_slack_name(raw: str) -> str:
@@ -396,13 +429,13 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
     standalone slash, deduped and clamped to the 50-command cap; Slack built-ins and
     _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped."""
     available = _gateway_available_commands()
-    wanted = [(cmd.name, cmd.description, cmd.args_hint or "") for cmd in available]
-    wanted += [(alias, f"Alias for /{cmd.name} — {cmd.description}", cmd.args_hint or "")
-               for cmd in available for alias in cmd.aliases]
+    wanted = [(cmd.name, cmd.describe(), cmd.args_hint or "") for cmd in available]
+    wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()),
+                cmd.args_hint or "") for cmd in available for alias in cmd.aliases]
     wanted += [(name, desc, hint or "") for name, desc, hint in _iter_plugin_command_entries()]
 
     entries: list[tuple[str, str, str]] = [
-        ("hermes", "Talk to Hermes or run a subcommand", "[subcommand] [args]")]
+        ("hermes", t("slash.hermes.description"), "[subcommand] [args]")]
     seen = {"hermes"}
     for name, desc, hint in wanted:
         slack_name = _sanitize_slack_name(name)
@@ -422,7 +455,7 @@ def slack_app_manifest(
     users configure in the Slack UI); ``request_url`` is schema-required, ignored in Socket Mode."""
     slashes = []
     for name, desc, usage in slack_native_slashes():
-        entry = {"command": f"/{name}", "description": desc or f"Run /{name}",
+        entry = {"command": f"/{name}", "description": desc or t("slash.shared.plugin_default_desc", name=name),
                  "should_escape": False, "url": request_url}
         if usage:
             entry["usage_hint"] = usage
@@ -431,10 +464,13 @@ def slack_app_manifest(
 
 
 def slack_subcommand_map() -> dict[str, str]:
-    """name/alias -> "/command" for the Slack ``/hermes`` handler, plugin commands included."""
+    """name/alias -> "/command" for the Slack ``/hermes`` handler (input only), plugin commands and
+    retired names included: ``/hermes topup`` reaches the gateway as ``/topup`` and its rename notice."""
     mapping: dict[str, str] = {
         name: f"/{name}"
         for cmd in _gateway_available_commands() for name in (cmd.name, *cmd.aliases)}
     for name, _description, _args_hint in _iter_plugin_command_entries():
+        mapping.setdefault(name, f"/{name}")
+    for name in RETIRED_COMMANDS:
         mapping.setdefault(name, f"/{name}")
     return mapping

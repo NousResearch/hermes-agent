@@ -1,0 +1,78 @@
+"""Resolve schema annotations to concrete argument positions, not schema positions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterator, Literal
+
+from tools.connectors.gateway.wire import FileMode
+from tools.schema_sanitizer import resolve_local_schema_ref
+
+
+@dataclass(frozen=True)
+class FileInput:
+    path: tuple[str | int, ...]
+    kind: Literal["upload", "download"]
+    mode: FileMode
+    value: Any
+    constraints: dict[str, Any]
+
+    @property
+    def pointer(self) -> str:
+        return "".join("/" + str(key).replace("~", "~0").replace("/", "~1") for key in self.path)
+
+
+def _children(node, value):
+    if isinstance(value, dict):
+        properties = node.get("properties") or {}
+        for key, child in value.items():
+            yield key, properties.get(key, node.get("additionalProperties")), child
+    if isinstance(value, list):
+        prefix = node.get("prefixItems") or ()
+        for index, child in enumerate(value):
+            yield index, prefix[index] if index < len(prefix) else node.get("items"), child
+
+
+def walk_file_inputs(schema: dict, arguments: dict) -> list[FileInput]:
+    remaining = 100_000
+
+    def visit(node, value, path, depth) -> Iterator[FileInput]:
+        nonlocal remaining
+        if not isinstance(node, dict) or value is None:
+            return
+        remaining -= 1
+        if depth > 64 or remaining < 0:
+            raise ValueError("File schema exceeds traversal limits")
+        node = resolve_local_schema_ref(node, schema)
+        if "$ref" in node:
+            raise ValueError("Unresolved file schema reference")
+        for key in ("file_uploadable", "file_download_target"):
+            flag = node.get(key)
+            if flag == "directory" or (flag is True and not isinstance(value, list)):
+                yield FileInput(path, "upload" if key == "file_uploadable" else "download",
+                                "directory" if flag == "directory" else "file", value,
+                                node.get("file_constraints") or {})
+                return
+        for branch in ("allOf", "anyOf", "oneOf"):
+            for option in node.get(branch) or ():
+                yield from visit(option, value, path, depth + 1)
+        for segment, child, item in _children(node, value):
+            yield from visit(child, item, (*path, segment), depth + 1)
+
+    entries: dict[str, FileInput] = {}
+    for item in visit(schema, arguments, (), 0):
+        if not item.path or entries.setdefault(item.pointer, item) != item:
+            raise ValueError("Ambiguous file input")
+    return list(entries.values())
+
+
+def model_schema(node: Any) -> Any:
+    if isinstance(node, list):
+        return [model_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    flag = node.get("file_uploadable")
+    if flag is True or flag == "directory":
+        noun = "directory" if flag == "directory" else "file"
+        return {"type": "string", "description": f"{node.get('description') or ''} Pass a local {noun} path.".strip()}
+    return {key: model_schema(value) for key, value in node.items()}

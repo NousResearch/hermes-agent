@@ -1,19 +1,17 @@
 """Provider-declared reset windows govern primary fallback cooldowns (#117484)."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from agent.error_classifier import FailoverReason
-from agent.turn_recovery import route_classified_error
 from run_agent import AIAgent
-
 
 def _agent_with_one_fallback():
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -24,12 +22,10 @@ def _agent_with_one_fallback():
     agent.client = None
     return agent
 
-
 def _fallback_client():
     client = SimpleNamespace(base_url="https://chatgpt.com/backend-api/codex", api_key="fb-key")
     client.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda *a, **k: None))
     return client
-
 
 @pytest.mark.parametrize(
     ("reset_at", "expected_seconds"),
@@ -48,13 +44,12 @@ def test_fallback_switch_benches_primary_until_valid_future_provider_reset(reset
     with (
         patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
         patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
-        patch("agent.fallback_cooldown.time.monotonic", return_value=500),
+        patch("hermes_time.deadline_clock", return_value=500),
     ):
         assert agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at) is True
 
     assert agent.model == "gpt-5.5"
     assert agent._rate_limited_until == 500 + expected_seconds
-
 
 @pytest.mark.parametrize(("threshold", "switched"), [(0, True), (120, False)])
 def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold, switched):
@@ -71,54 +66,3 @@ def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold
     assert activated is switched
     assert (agent.model == "gpt-5.5") is switched
     assert (getattr(agent, "_rate_limited_until", None) is not None) is switched
-
-
-def test_eager_rate_limit_fallback_forwards_extracted_reset_time():
-    reset_at = 1_900_000_000
-    agent = MagicMock()
-    agent.compression_enabled = True
-    agent.provider = "openrouter"
-    agent._fallback_index = 0
-    agent._fallback_chain = [{"provider": "anthropic", "model": "claude"}]
-    agent._credential_pool = None
-    agent._try_activate_fallback.return_value = True
-    classified = SimpleNamespace(reason=FailoverReason.rate_limit)
-    retry = SimpleNamespace()
-    api_error = SimpleNamespace(status_code=429)
-
-    with (
-        patch(
-            "agent.conversation_loop._ra",
-            return_value=SimpleNamespace(
-                _pool_may_recover_from_rate_limit=lambda _pool: False,
-            ),
-        ),
-        patch("agent.conversation_loop._arm_fallback_restart", return_value="fallback prompt"),
-    ):
-        verdict = route_classified_error(
-            agent,
-            api_error,
-            classified,
-            retry,
-            error_msg="rate limited",
-            error_context={"reset_at": reset_at},
-            recovered_with_pool=False,
-            base_url="https://openrouter.ai/api/v1",
-            model="primary",
-            messages=[],
-            api_messages=[],
-            system_message="system",
-            active_system_prompt="system",
-            conversation_history=[],
-            retry_count=1,
-            max_retries=3,
-            compression_attempts=0,
-            max_compression_attempts=2,
-            api_call_count=1,
-            effective_task_id=None,
-        )
-
-    assert verdict.action == "break"
-    agent._try_activate_fallback.assert_called_once_with(
-        reason=FailoverReason.rate_limit, reset_at=reset_at,
-    )

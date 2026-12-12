@@ -1,17 +1,36 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { markRightPanePerf } from '@/debug/right-pane-events'
+import { browserUiScale } from '@/lib/browser-zoom'
+import { lazyView } from '@/lib/lazy-view'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $paneStates } from '@/store/panes'
 
 import { $terminalTakeover } from '../store'
 
 import { ensureTerminal } from './terminals'
-import { TerminalWorkspace } from './workspace'
+
+// lazyView renders the preloaded component in the same commit and drops a
+// failed warm-up, so the open after a download problem fetches again.
+const TerminalWorkspaceView = lazyView(async () => (await import('./workspace')).TerminalWorkspace)
+
+/** Fetch the workspace chunk once the window is idle after boot. It stays out of the startup
+ *  bundle, and a first reveal after this has run mounts xterm in its own commit instead of
+ *  suspending on the chunk. */
+export function scheduleTerminalWorkspacePreload(): void {
+  // A failed warm-up is retried by the open itself.
+  const run = () => void TerminalWorkspaceView.preload().catch(() => {})
+
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 5000 })
+  } else {
+    window.setTimeout(run, 2000)
+  }
+}
 
 /**
  * One xterm Terminal mounted at the layout root and CSS-overlayed onto
@@ -62,6 +81,12 @@ const sameRect = (a: Rect | null, b: Rect) =>
   !!a && a.hidden === b.hidden && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height
 
 export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalProps) {
+  const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+  if (boot?.mounted !== undefined && boot.shell === undefined) {
+    boot.shell = performance.now()
+  }
+
   const slot = useStore($slot)
   const terminalTakeover = useStore($terminalTakeover)
   const [rect, setRect] = useState<Rect | null>(null)
@@ -76,6 +101,12 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
   useEffect(() => {
     if (terminalTakeover && ready) {
+      const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+      if (boot && boot.mounted === undefined) {
+        boot.mounted = performance.now()
+      }
+
       setMounted(true)
       ensureTerminal()
     }
@@ -119,6 +150,15 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
     }
 
     const measure = (reason: string): boolean => {
+      // The overlay is visibility:hidden while the terminal is closed. Reading
+      // the slot's box on a chat-tab switch flushed the transcript layout for
+      // a position nothing on screen was using.
+      if (!$terminalTakeover.get()) {
+        syncHidden()
+
+        return false
+      }
+
       if (rendererPaused()) {
         syncHidden()
 
@@ -127,10 +167,14 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
       markRightPanePerf('terminal-measure', reason)
       const r = slot.getBoundingClientRect()
-      // floor top/left + ceil right/bottom: overlay always covers the slot's
-      // full pixel footprint, so half-pixel rects can't leak page bg through.
-      const top = Math.floor(r.top)
-      const left = Math.floor(r.left)
+      const scale = browserUiScale(slot, r)
+      // floor top/left + ceil right/bottom in layout (CSS) px: overlay always
+      // covers the slot's full pixel footprint without double-scaling under
+      // Webapp CSS zoom. A tiny epsilon absorbs IEEE-754 division jitter
+      // (e.g. 110 / 1.1 = 99.99999999999999) while keeping half-pixel coverage.
+      const eps = 1e-4
+      const top = Math.floor(r.top / scale + eps)
+      const left = Math.floor(r.left / scale + eps)
 
       // Inactive keep-alive panes deliberately retain the same rect as the
       // foreground pane, so visibility must be sampled independently.
@@ -138,8 +182,8 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
         hidden: isElementInHiddenPane(slot),
         top,
         left,
-        width: Math.ceil(r.right) - left,
-        height: Math.ceil(r.bottom) - top
+        width: Math.max(0, Math.ceil(r.right / scale - eps) - left),
+        height: Math.max(0, Math.ceil(r.bottom / scale - eps) - top)
       }
 
       if (!sameRect(prev, next)) {
@@ -148,6 +192,14 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
         if (next.width > 0 && next.height > 0) {
           setReady(true)
+
+          // Same update as the rect. Waiting for the passive effect to set
+          // mounted left the shell out of this commit for several hundred
+          // milliseconds on the first reveal.
+          if ($terminalTakeover.get()) {
+            setMounted(true)
+            ensureTerminal()
+          }
         }
 
         return true
@@ -171,6 +223,11 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       }
 
       if (frame !== 0) {
+        // A zoom that lands behind a queued frame keeps its settle pass below.
+        if (reason === 'zoom') {
+          pendingReason = reason
+        }
+
         return
       }
 
@@ -179,7 +236,10 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
         frame = 0
         const reason = pendingReason
 
-        if (measure(reason)) {
+        // Blink lags `currentCSSZoom` and `getBoundingClientRect()` by one
+        // frame after `documentElement.style.zoom` changes, so a zoom trigger
+        // always takes a settle pass even when the first frame matches `prev`.
+        if (measure(reason) || reason === 'zoom') {
           scheduleMeasure('settle')
         }
       })
@@ -212,6 +272,21 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
     pauseController = createRendererLoopPauseController(handleVisibilityChange, { pauseWhenUnfocused: true })
 
+    const unsubscribeTakeover = $terminalTakeover.listen(open => {
+      if (!open) {
+        cancelFrame()
+        syncHidden()
+
+        return
+      }
+
+      cancelFrame()
+
+      if (measure('takeover')) {
+        scheduleMeasure('settle')
+      }
+    })
+
     if (measure('initial')) {
       scheduleMeasure('settle')
     }
@@ -242,6 +317,7 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
     // and file-tree updates are unrelated and used to wake this tracker).
     const unsubscribeLayout = $layoutTree.listen(() => scheduleMeasure('layout-tree'))
     const unsubscribePanes = $paneStates.listen(() => scheduleMeasure('pane-state'))
+    const unsubscribeZoom = window.hermesDesktop?.zoom?.onChanged?.(() => scheduleMeasure('zoom'))
 
     const handleResize = () => scheduleMeasure('window-resize')
 
@@ -254,13 +330,15 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       positionObserver?.disconnect()
       unsubscribeLayout()
       unsubscribePanes()
+      unsubscribeZoom?.()
+      unsubscribeTakeover()
       window.removeEventListener('resize', handleResize)
       scrollTargets.forEach(target => target.removeEventListener('scroll', handleScroll))
       pauseController?.dispose()
     }
   }, [slot])
 
-  const visible = Boolean(rect && !rect.hidden && rect.width > 0 && rect.height > 0)
+  const visible = Boolean(terminalTakeover && rect && !rect.hidden && rect.width > 0 && rect.height > 0)
 
   const style: CSSProperties = {
     position: 'fixed',
@@ -287,8 +365,12 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
   // booting xterm/node-pty at 0×0 starts the shell at 80×24 and spawns a visible
   // conhost on Windows. After that `mounted` latches: shells persist while hidden.
   return (
-    <div aria-hidden={!visible} data-persistent-terminal="" style={style}>
-      {mounted && <TerminalWorkspace onAddSelectionToChat={onAddSelectionToChat} />}
+    <div aria-hidden={!visible} data-persistent-terminal="" inert={!visible} style={style}>
+      {mounted && (
+        <Suspense fallback={null}>
+          <TerminalWorkspaceView onAddSelectionToChat={onAddSelectionToChat} />
+        </Suspense>
+      )}
     </div>
   )
 }

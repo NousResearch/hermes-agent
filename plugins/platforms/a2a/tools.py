@@ -7,15 +7,15 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Optional
 
-from gateway.platforms._shared import coerce_port as _coerce_int
+from gateway.platforms._shared import coerce_port as _coerce_int, get_scoped_secret as _get_scoped_secret
 
 from . import protocol, security
+from hermes_cli.urllib_security import open_credentialed_url
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ def _auth_header(auth: dict) -> dict:
 
 def _http_json(url: str, headers: dict, timeout: int, method: str, data: Optional[bytes] = None) -> dict:
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (configured peers)
+    with open_credentialed_url(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -103,11 +103,16 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
         card = _fetch_card(base_url, headers, min(timeout, 30))  # best-effort, to learn the rpc URL
     except Exception:
         card = None
+    # A required signature must also block calls when fetching the Agent Card fails:
+    # the configured base URL is not an authenticated fallback.
+    trusted, reason = security.verify_peer_card(card)
+    if not trusted:
+        raise ValueError(f"Peer '{agent_label}' Agent Card rejected: {reason}")
     ctx = context_id or protocol.new_context_id()
     safe_message = security.redact_outbound(message)
     # v1.0: contextId lives inside the Message, not at the params top level.
-    rpc_body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "SendMessage",
-                "params": {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}}
+    rpc_params: dict[str, Any] = {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}
+    rpc_body: dict[str, Any] = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "SendMessage", "params": rpc_params}
     iface = _select_jsonrpc_interface(card)
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
     if tenant:
@@ -155,6 +160,9 @@ def a2a_discover(args: dict, **_: Any) -> str:
         return f"Error: discovery failed — HTTP {e.code} from {url}."
     except Exception as e:
         return f"Error: could not reach {url} — {e}."
+    trusted, reason = security.verify_peer_card(card)
+    if not trusted:
+        return f"Error: refusing the Agent Card at {url} — {reason}. Its endpoints and skills are not shown."
     caps = card.get("capabilities", {}) or {}
     skills = card.get("skills", []) or []
     auth = "yes" if card.get("security") else "no"
@@ -297,8 +305,8 @@ def _str(description: str) -> dict:
 # name -> (handler, description, properties, required)
 _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
     "a2a_discover": (a2a_discover,
-                     "Fetch and summarize another agent's A2A Agent Card from a URL (its name, description, "
-                     "capabilities, and skills). Use this to find out what a remote agent can do before calling it.",
+                     "Fetch a remote agent's A2A Agent Card (name, capabilities, skills) from a URL. "
+                     "Use this to find out what a remote agent can do before calling it.",
                      {"url": _str("Base URL of the remote A2A agent, e.g. http://localhost:9999")}, ["url"]),
     "a2a_call": (a2a_call,
                  "Send a natural-language task to a remote A2A agent and return its reply. The agent is a peer "
@@ -310,8 +318,8 @@ _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
                  ["agent", "message"]),
     "a2a_list": (a2a_list, "List configured A2A peer agents, persisted A2A conversations, and metrics.", {}, []),
     "a2a_history": (a2a_history,
-                    "Recall a persisted A2A conversation transcript by context_id (survives restarts and "
-                    "context compaction). Use a2a_list to see known context ids.",
+                    "Recall a persisted A2A conversation transcript by context_id. It survives restarts and "
+                    "context compaction; use a2a_list to see known context ids.",
                     {"context_id": _str("Context id of the conversation to recall."),
                      "limit": {"type": "integer", "description": "Max messages to return (default 50, max 200)."}},
                     ["context_id"]),
@@ -342,11 +350,12 @@ def _a2a_tools_available() -> bool:
         if cfg.get("a2a_agents"):
             return True
     try:
-        if os.getenv("A2A_PORT"):
+        # Scoped like the platform gate: os.environ is the launch profile's under multiplexing (#122126).
+        if _get_scoped_secret("A2A_PORT"):
             return True
         a2a_cfg = (cfg.get("platforms") or {}).get("a2a") or {}
         return bool(isinstance(a2a_cfg, dict) and a2a_cfg.get("enabled"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -359,11 +368,3 @@ def register_tools(ctx) -> None:
         ctx.register_tool(name=name, toolset="a2a", handler=handler, description=description,
                           schema={"name": name, "description": description, "parameters": parameters},
                           emoji="\U0001f9e9", check_fn=_a2a_tools_available)  # puzzle piece
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-from typing import TypedDict  # noqa: F401,E402
-# ---- END PLUGIN-COMPAT ----

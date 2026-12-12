@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
 _slot: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_slot", default=None)
@@ -51,13 +51,17 @@ class _TerminalSlot:
             # shell state later, after the previous result has been persisted.
             config = tt._get_env_config()
             if isinstance(ref.args.get("command"), str):
-                from tools.approval_context import set_current_observability_context, reset_current_observability_context
+                from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
                     tool_call_id=ref.call_id, session_id=self.batch.agent.session_id or "",
                     turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "",
                 )
                 try:
-                    self.guard_key = (ref.args["command"], config["env_type"], tt._docker_has_host_access(config))
+                    # Key on what will actually run: a foreground `cmd &` executes as `cmd`.
+                    command = ref.args["command"]
+                    if not ref.args.get("background"):
+                        command = tt.trailing_amp_background_command(command) or command
+                    self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
                     self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)
@@ -82,6 +86,7 @@ class _TerminalSlot:
                     batch.agent, **ref.middleware_kwargs(), execute=dispatch.execute,
                     scope_block=pc.scope_block, display_index=self.index + 1,
                     authorization_gate=batch.authorization_gate,
+                    emit_tool_start=dispatch.emit_tool_start,
                 )
         finally:
             self.ready.set()
@@ -91,13 +96,19 @@ class _TerminalSlot:
 class _TerminalBatch:
     def __init__(self, agent, messages, task_id, parsed):
         from agent.tool_executor import _ConcurrentToolAuthorizationGate
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
         self.agent, self.messages, self.task_id = agent, messages, task_id
         self.cancelled = threading.Event()
-        self.pending_approvals = []  # guarded by tools.approval._lock
+        self.pending_approvals = []  # guarded by approval.gate._lock
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.executor = DaemonThreadPoolExecutor(max_workers=len(parsed))
         self.slots = [_TerminalSlot(self, pc, i) for i, pc in enumerate(parsed)]
+        # Set once ANY slot in the batch has published a failed result (or a
+        # denied/blocked one). Informed consent is per the batch state the user
+        # SAW: after a failure, a later slot's pre-collected approval no longer
+        # describes the world its command will run in, so it must not be
+        # consumed — the guard re-runs live instead (#113158).
+        self.failure_seen = False
 
     def start(self):
         from agent.tool_executor import _resolve_sequential_tool_timeout
@@ -117,7 +128,7 @@ class _TerminalBatch:
 
     def close(self):
         from agent.tool_executor import _interrupt_worker_tids
-        from tools import approval
+        from approval import gate as approval
         # Withdraw only this batch's requests, including a worker wedged in
         # notify_cb. Thread interrupts alone leave those requests actionable.
         with approval._lock:
@@ -211,17 +222,48 @@ def consume_prepared_guard(command, env_type, has_host_access):
     if slot is None or slot.preparing:
         return None
     slot.check_cancelled()
-    from tools.approval_context import _approval_tool_call_id
+    # Re-gate after an earlier slot in the same batch failed (#113158): the
+    # user approved a batch where every command was expected to run; once one
+    # failed, that informed consent is stale for the commands after it, so
+    # drop the pre-made decision and let the guard run its live flow
+    # (allowlist, human approval). Nothing is auto-denied: an explicit
+    # human answer still wins; the prepared (often auto/policy) decision is
+    # simply not consumed.
+    if slot.batch.failure_seen and slot.decision is not None:
+        slot.decision = None
+        return None
+    from approval.context import _approval_tool_call_id
     if (_approval_tool_call_id.get() != slot.parsed.ref(slot.batch.task_id).call_id
             or slot.guard_key != (command, env_type, has_host_access)):
         return None
     decision, slot.decision = slot.decision, None  # single-use, even for identical calls
+    # Batching exists to publish the human asks together. An approval nobody answered (/yolo,
+    # approvals.mode off, the allowlist, a clean command) is policy, and the policy in force NOW
+    # governs: switching YOLO or "Approvals: off" off mid-batch must stop the later commands.
+    if decision is not None and decision.get("approved") and not decision.get("user_approved"):
+        from approval.context import _get_approval_mode
+        if not (decision.get("smart_approved") and _get_approval_mode() == "smart"):
+            return None
     return decision
 
 
 def preparing_terminal_approval():
     slot = _slot.get()
     return slot is not None and slot.preparing
+
+
+def mark_batch_outcome(failed: bool) -> None:
+    """Record that the batch's current slot published a failed result.
+
+    Called by the sequential publisher AFTER a result is committed, so the
+    flag lands only for failures the model actually sees (a wedged worker's
+    late result never publishes). Sticky for the batch: one failure re-gates
+    every later prepared slot (#113158); successes leave it alone — a later
+    success must not un-stale an approval after an even earlier failure.
+    """
+    batch = _batch.get()
+    if batch is not None and failed:
+        batch.failure_seen = True
 
 
 def validate_prepared_terminal(args):
@@ -251,7 +293,7 @@ def terminal_approval_runs(agent, calls):
 @contextmanager
 def terminal_approval_batch(agent, calls, messages, task_id):
     from gateway.session_context import get_session_env
-    from tools import approval
+    from approval import gate as approval
     from agent.tool_executor import _parse_tool_call
     if (len(calls) < 2 or get_session_env("HERMES_SESSION_SOURCE") != "desktop"
             or approval._gateway_notify_cb(approval.get_current_session_key()) is None):
@@ -273,7 +315,12 @@ def terminal_approval_batch(agent, calls, messages, task_id):
                 batch.start()
             except (_CancelledPreparation, TimeoutError) as exc:
                 batch.close()
-                agent.interrupt(str(exc))
+                # A cancellation means a stop is already published (or our own
+                # close() ran): re-interrupting would overwrite the user's queued
+                # message/redirect. A timeout is a system stop: tool_reason only, no
+                # message (callers re-queue _interrupt_message as the user's next turn).
+                if isinstance(exc, TimeoutError):
+                    agent.interrupt(tool_reason="terminal batch preparation timeout")
                 # The sequential path must still persist a result for every
                 # assistant tool call, even if preparation never finished.
         yield

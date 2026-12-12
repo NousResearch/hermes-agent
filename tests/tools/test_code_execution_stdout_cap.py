@@ -5,7 +5,7 @@ when unset, behavior must be the historical 50 KB default (MAX_STDOUT_BYTES). Re
 coverage for the local patch documented in ~/hermes-projects/hermes-local-patches/."""
 
 from tools import code_execution_tool as cet
-from tools import tool_output_limits
+from tools import results as tool_output_limits
 
 
 def test_configured_cap_flows_through_truncation(monkeypatch):

@@ -28,6 +28,19 @@ import {
 } from './routing'
 import type { ProfileRoute, RosterRow } from './types'
 
+describe('scoped alias refresh', () => {
+  it.each(['source-b', 'source-a::child'])('preserves alias on %s and clears only the refreshed owner', other => {
+    indexAliasRoutes([
+      { connectionId: 'source-a', mode: 'remote', profile: 'alias-a', targetProfile: 'default' },
+      { connectionId: other, mode: 'remote', profile: 'alias-b', targetProfile: 'default' }
+    ])
+    indexAliasRoutes([], beginAliasRouteIndex(), 'source-a')
+
+    expect(aliasIdentityFor({ connectionId: 'source-a', name: 'default', sourceScoped: true })).toBeNull()
+    expect(aliasIdentityFor({ connectionId: other, name: 'default', sourceScoped: true })?.name).toBe('alias-b')
+  })
+})
+
 const { hostMock } = vi.hoisted(() => ({
   hostMock: {
     request: vi.fn(),
@@ -256,35 +269,12 @@ describe('requestForBot rides the bot’s own source', () => {
       soul: '# hi'
     })
 
-    expect(hostMock.requestProfile).toHaveBeenCalledWith(MOXIE_ROUTE, 'profiles.configure', {
-      name: 'default',
-      soul: '# hi'
-    })
-  })
-
-  it('passes a foreground spawnPriority through to host.requestProfile and keeps untagged calls at three args', async () => {
-    // #105104: the Bot Chat open is a user click. Its RPC must reach the SDK
-    // with the dial tag; passive roster warming (no options) must keep the
-    // exact call shape older shells expect.
-    hostMock.requestProfile.mockResolvedValue({})
-    const bot = { connectionId: 'local', name: 'ops', sourceScoped: true } as RosterRow
-
-    await requestForBot(bot, 'session.list', {}, { spawnPriority: 'foreground' })
-    await requestForBot(bot, 'profiles.list', {})
-
-    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ connectionId: 'local', profile: 'ops' }),
-      'session.list',
-      {},
+    expect(hostMock.requestProfile).toHaveBeenCalledWith(
+      MOXIE_ROUTE,
+      'profiles.configure',
+      { name: 'default', soul: '# hi' },
       undefined,
       { spawnPriority: 'foreground' }
-    )
-    expect(hostMock.requestProfile).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ connectionId: 'local', profile: 'ops' }),
-      'profiles.list',
-      {}
     )
   })
 

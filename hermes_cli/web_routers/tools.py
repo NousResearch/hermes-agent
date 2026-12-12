@@ -6,7 +6,7 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
-import shutil
+import copy
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -19,8 +19,9 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _CONFIG_MUTATION_LOCK, _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_scope, log as _log, scoped_to_thread, spawn_profile_action)
 
 router = APIRouter()
@@ -47,7 +48,7 @@ def _terminal_cfg_value(terminal_cfg: dict, key: str, env_var: str) -> str:
     return _env_value(env_var).strip()
 
 
-def _terminal_backend_rows() -> List[Dict[str, str]]:
+def _terminal_backend_rows() -> list[dict[str, str]]:
     """Built-in picker rows plus plugin-registered backends, computed per request
     so a plugin installed after server start still shows up."""
     from hermes_cli.web_server_profiles import _TERMINAL_BACKENDS
@@ -62,30 +63,34 @@ def _probe_docker_backend(_cfg) -> tuple:
     because Podman has no ServerVersion field and the agent already probes with
     ``version``.
     """
-    from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
-    from tools.environments.remote_common import run_capture
+    from hermes_constants import is_container
+    from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+    from terminal_backends.remote_common import run_capture
 
     docker_exe = find_docker()
-    if not docker_exe:
+    if docker_exe:
+        runtime = docker_runtime_name(docker_exe)
+        try:
+            if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
+                return ("ready", "")
+            if not is_container():
+                return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
+        except subprocess.TimeoutExpired:
+            return ("needs_setup", f"{runtime} not responding (timed out).")
+        except Exception as exc:
+            return ("unavailable", f"{runtime} probe failed: {exc}")
+    elif not is_container():
         return (
             "needs_setup",
             "Docker CLI not found — install Docker Desktop, docker-ce, or Podman.",
         )
-    runtime = docker_runtime_name(docker_exe)
-    try:
-        if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
-            return ("ready", "")
-        return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
-    except subprocess.TimeoutExpired:
-        return ("needs_setup", f"{runtime} not responding (timed out).")
-    except Exception as exc:
-        return ("unavailable", f"{runtime} probe failed: {exc}")
-
-
-def _probe_singularity_backend(_cfg) -> tuple:
-    if shutil.which("singularity") or shutil.which("apptainer"):
-        return ("ready", "")
-    return ("needs_setup", "Neither singularity nor apptainer found on PATH.")
+    # Inside a container (the Docker image, a cloud agent) there is nothing to install or start:
+    # an engine only exists if the host's socket was mounted in when the container was created.
+    return (
+        "unavailable",
+        "Hermes runs inside a container with no Docker engine attached, so it cannot start Docker "
+        "sandboxes. Run the container with the host's Docker socket mounted to use this backend.",
+    )
 
 
 def _probe_ssh_backend(terminal_cfg: dict) -> tuple:
@@ -125,7 +130,6 @@ def _probe_daytona_backend(_cfg) -> tuple:
 _BACKEND_PROBES = {
     "local": lambda _cfg: ("ready", ""),
     "docker": _probe_docker_backend,
-    "singularity": _probe_singularity_backend,
     "ssh": _probe_ssh_backend,
     "modal": _probe_modal_backend,
     "daytona": _probe_daytona_backend,
@@ -203,7 +207,8 @@ def _find_toolset_provider_row(
 
 
 def _require_known_toolset(name: str) -> None:
-    """400 for toolset keys outside the effective configurable set."""
+    """400 for toolset keys outside the effective configurable set. Call it inside the target
+    profile's scope, like ``GET /api/tools/toolsets``: plugin toolsets are registered per profile."""
     from hermes_cli.tools_config import _get_effective_configurable_toolsets
 
     if name not in {ts_key for ts_key, _, _ in _get_effective_configurable_toolsets()}:
@@ -230,11 +235,11 @@ def _no_models(name: str) -> dict:
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_configuration_platform, _toolset_has_keys, get_nous_subscription_features,
-        gui_toolset_label)
+        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _toolset_configuration_platform,
+        _toolset_has_keys, get_nous_subscription_features, gui_toolset_label)
+    from tools.toolsets import _get_platform_tools
     from hermes_cli.platforms import platform_label
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
     from utils import is_truthy_value
 
     def _read():
@@ -282,16 +287,15 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_platform_tools, _save_platform_tools,
-        _toolset_configuration_platform)
+    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from tools.toolsets import _get_platform_tools
 
-    _require_known_toolset(name)
     target_platform = _toolset_configuration_platform(name)
     scope_profile = body.profile or profile
 
     def _run():
         with config_write_scope(scope_profile):
+            _require_known_toolset(name)
             config = load_config()
             if name in _CONFIG_ONLY_TOOLSETS:
                 # Config-only capabilities (stt) toggle their own section's
@@ -351,25 +355,28 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
         web_provider_capabilities)
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
-
-    _require_known_toolset(name)
+    from hermes_cli.tools_config_providers import provider_selection_keys
 
     def _read():
         with _profile_scope(profile):
+            _require_known_toolset(name)
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
+            visible = _visible_providers(cat, config, force_fresh=True) if cat else []
             active_provider = None
             if cat:
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
-                for prov in _visible_providers(cat, config, force_fresh=True):
-                    env_vars = [
-                        {
-                            "key": e["key"], "prompt": e.get("prompt", e["key"]),
-                            "url": e.get("url"), "default": e.get("default"),
-                            "is_set": bool(get_env_value(e["key"]))}
-                        for e in prov.get("env_vars", [])]
+                for prov in visible:
+                    def _env_rows(entries):
+                        return [
+                            {
+                                "key": e["key"], "prompt": e.get("prompt", e["key"]),
+                                "url": e.get("url"), "default": e.get("default"),
+                                "is_set": bool(get_env_value(e["key"]))}
+                            for e in entries]
+                    env_vars = _env_rows(prov.get("env_vars", []))
                     # Same active-provider determination as the CLI picker, so the
                     # GUI highlights the provider actually written to config.
                     is_active = _is_provider_active(prov, config, force_fresh=True)
@@ -382,37 +389,69 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         "env_vars": env_vars,
                         "post_setup": prov.get("post_setup"),
                         "requires_nous_auth": bool(prov.get("requires_nous_auth")),
+                        # Set on the "Nous Subscription" rows: the GUI tells the gateway row apart
+                        # from a BYOK row of the same vendor (both carry web_backend "firecrawl").
+                        "managed_nous_feature": prov.get("managed_nous_feature"),
                         "is_active": is_active,
                         # Server-side readiness: zero-env-var rows are NOT
                         # automatically ready (logged-out Nous rows, never-run
                         # post_setup installs).
                         "status": provider_readiness_status(
                             prov, config, features=features, is_active=is_active)}
+                    if prov.get("alt_env_vars"):
+                        # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
+                        row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
+                    if row["managed_nous_feature"] and row["status"] == "needs_auth":
+                        # Signing in cannot fix a plan that does not include the feature, but only a
+                        # lookup that succeeded proves the plan: a refused token or an outage
+                        # (source "error") keeps the sign-in.
+                        account = features.account_info
+                        plan_known = bool(account and account.logged_in and account.source != "error")
+                        row["auth_detail"] = "not_entitled" if plan_known else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.
                         row["web_backend"] = prov["web_backend"]
                         row["capabilities"] = web_provider_capabilities(prov["web_backend"])
-                    if name == "tts" and prov.get("tts_provider"):
-                        # Key written to tts.provider; doubles as the config section
-                        # (tts.<key>.*) holding the provider's voice/model settings.
-                        row["tts_provider"] = prov["tts_provider"]
+                    voice_marker = {"tts": "tts_provider", "stt": "stt_provider"}.get(name)
+                    if voice_marker and prov.get(voice_marker):
+                        # Key written to <tts|stt>.provider (``nous`` for the managed row); doubles
+                        # as the config section (<tts|stt>.<key>.*) holding its voice/model settings.
+                        row[voice_marker] = prov[voice_marker]
                     providers.append(row)
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}
+            if name == "stt":
+                # The provider an unset stt.provider actually runs (the transcriber's resolver, in
+                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
+                from speech.transcription.transcriber import auto_stt_provider
+                payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
+            if cat is not None:
+                # The keys a pick writes through PUT .../provider: the page never saves them through
+                # the plain config save, so a queued or rolled-back draft cannot write a pick back.
+                payload["selection_keys"] = provider_selection_keys(visible, config)
             if name == "web":
-                # Resolve active backends exactly as the web_search/web_extract
-                # dispatchers do, so badges reflect what a call would hit now.
+                # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
+                # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway
+                # or the user's own key (the managed and BYOK Firecrawl rows share one backend name).
                 try:
-                    from tools.web_tools import _get_extract_backend, _get_search_backend
+                    from plugins.web.firecrawl.provider import is_managed_route
+                    from tools.web_tools import _get_extract_backend, _get_search_backend, _managed_web_search
 
                     search_backend = _get_search_backend()
                     extract_backend = _get_extract_backend()
+                    search_managed = _managed_web_search() or (
+                        search_backend == "firecrawl" and is_managed_route("search"))
+                    extract_managed = extract_backend == "firecrawl" and is_managed_route("extract")
                 except Exception:
                     search_backend = extract_backend = None
+                    search_managed = extract_managed = False
                 payload["active_search_backend"] = search_backend
                 payload["active_extract_backend"] = extract_backend
+                payload["search_via_nous"] = bool(search_managed)
+                payload["extract_via_nous"] = bool(extract_managed)
         return payload
 
     return await asyncio.to_thread(_read)
@@ -503,10 +542,9 @@ async def select_toolset_provider(
     login, so an unentitled selection would write config and never activate.
     """
     from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
-
-    _require_known_toolset(name)
 
     if body.capability is not None:
         if name != "web":
@@ -521,8 +559,10 @@ async def select_toolset_provider(
 
     def _run():
         with _profile_scope(body.profile or profile):
-            with _CONFIG_MUTATION_LOCK:
+            _require_known_toolset(name)
+            with CONFIG_MUTATION_LOCK:
                 config = load_config()
+                before = copy.deepcopy(config)
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -536,14 +576,23 @@ async def select_toolset_provider(
                         raise _bad_request(f"Provider {body.provider!r} has no web backend key")
                     if body.capability not in web_provider_capabilities(backend):
                         raise _bad_request(f"{body.provider} does not support {body.capability}")
-                    _dict_section(config, "web")[f"{body.capability}_backend"] = backend
+                    # The managed row's web_backend names the vendor serving it ("firecrawl"); writing that
+                    # would read as the user's OWN Firecrawl key. Its pin is "nous" (gateway route).
+                    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+
+                    _dict_section(config, "web")[f"{body.capability}_backend"] = (
+                        NOUS_MANAGED_PROVIDER if prov.get("managed_nous_feature") else backend)
                 else:
                     try:
                         apply_provider_selection(name, body.provider, config)
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
                 save_config(config)
-                response: Dict[str, Any] = {"ok": True, "name": name, "provider": body.provider}
+                # Exactly what this pick wrote (dotted key -> value, None when removed): the page
+                # shows these keys from the backend's answer, never from its own draft.
+                response: dict[str, Any] = {
+                    "ok": True, "name": name, "provider": body.provider,
+                    "written": config_changes(before, config)}
                 if body.capability is not None:
                     response["capability"] = body.capability
 
@@ -578,10 +627,9 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
     can't write arbitrary env vars; a blank value means "leave unchanged"."""
     from hermes_cli.config import get_env_value, save_env_value
 
-    _require_known_toolset(name)
-
     def _run():
         with _profile_scope(body.profile or profile):
+            _require_known_toolset(name)
             config = load_config()
             allowed: set[str] = {
                 e["key"]
@@ -593,8 +641,8 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
                 raise _bad_request(
                     f"Unknown env var(s) for toolset {name}: {', '.join(sorted(unknown))}")
 
-            saved: List[str] = []
-            skipped: List[str] = []
+            saved: list[str] = []
+            skipped: list[str] = []
             for key, value in body.env.items():
                 if value and value.strip():
                     try:
@@ -620,12 +668,17 @@ async def run_toolset_post_setup(
     ``profile`` is threaded so hooks see the drawer's HERMES_HOME."""
     from hermes_cli.tools_config import valid_post_setup_keys
 
-    _require_known_toolset(name)
-    if body.key not in valid_post_setup_keys():
-        raise _bad_request(f"Unknown post-setup key: {body.key}")
+    scope_profile = body.profile or profile
 
+    def _validate():
+        # Plugin toolsets and plugin providers' post-setup keys are both per profile.
+        _require_known_toolset(name)
+        if body.key not in valid_post_setup_keys():
+            raise _bad_request(f"Unknown post-setup key: {body.key}")
+
+    await scoped_to_thread(scope_profile, _validate)
     result = spawn_profile_action(
-        body.profile or profile, ["tools", "post-setup", body.key], "tools-post-setup",
+        scope_profile, ["tools", "post-setup", body.key], "tools-post-setup",
         log_msg="Failed to spawn tools post-setup", prefix="Failed to run post-setup")
     result["key"] = body.key
     return result
@@ -662,16 +715,18 @@ async def get_terminal_backends(profile: Optional[str] = None):
 async def select_terminal_backend(
     body: TerminalBackendSelect, profile: Optional[str] = None):
     """Persist ``terminal.backend``.  A backend that still needs setup is
-    allowed — the picker shows guidance instead of blocking, like the CLI."""
+    allowed — the picker shows guidance instead of blocking, like the CLI.
+    Validated inside the target profile's scope, like the GET: plugin backends
+    are registered per profile."""
     backend = (body.backend or "").strip().lower()
-    valid_names = {row["name"] for row in _terminal_backend_rows()}
-    if backend not in valid_names:
-        raise _bad_request(
-            f"Unknown terminal backend: {body.backend!r}. "
-            f"Use one of: {', '.join(sorted(valid_names))}")
 
     def _run():
         with config_write_scope(body.profile or profile):
+            valid_names = {row["name"] for row in _terminal_backend_rows()}
+            if backend not in valid_names:
+                raise _bad_request(
+                    f"Unknown terminal backend: {body.backend!r}. "
+                    f"Use one of: {', '.join(sorted(valid_names))}")
             config = load_config()
             _dict_section(config, "terminal")["backend"] = backend
             save_config(config)
@@ -700,26 +755,3 @@ async def grant_computer_use_permissions(profile: Optional[str] = None):
         profile, ["computer-use", "permissions", "grant"], "computer-use-grant",
         log_msg="Failed to spawn computer-use permissions grant",
         prefix="Failed to request permissions")
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import logging  # noqa: F401,E402
-
-
-_PLUGIN_COMPAT_LAZY = {
-    'LateState': ('hermes_cli.web_deps', 'LateState'),
-}
-
-
-def __getattr__(name):  # PEP 562 — lazy so no import cycles
-    target = _PLUGIN_COMPAT_LAZY.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-    from hermes_cli.plugin_compat import warn_once
-    warn_once(__name__, name, *target)
-    return getattr(importlib.import_module(target[0]), target[1])
-# ---- END PLUGIN-COMPAT ----

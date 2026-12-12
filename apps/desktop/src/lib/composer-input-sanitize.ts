@@ -14,7 +14,8 @@ const DESKTOP_PASTE_ARTIFACT = '~[[e'
 
 /** Strip leaked bracketed-paste wrapper markers from user-visible text. */
 export function stripLeakedBracketedPasteWrappers(text: string): string {
-  if (!text) {
+  // Every bracketed-paste wrapper marker contains `~`; skip 8 regex passes on ordinary prose.
+  if (!text || !text.includes('~')) {
     return text
   }
 
@@ -36,7 +37,7 @@ export function stripLeakedBracketedPasteWrappers(text: string): string {
 
 /** Drop a trailing run of the desktop ~[[e corruption signature (#62557). */
 export function collapseRepeatedInputArtifacts(text: string, minRepeats = 4): string {
-  if (!text) {
+  if (!text || !text.includes('~')) {
     return text
   }
 

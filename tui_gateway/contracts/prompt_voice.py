@@ -10,7 +10,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import OpenModel, PendingApproval, SessionParams
+from .common import OpenModel, PendingApproval, SessionParams, VoiceAside
 from .registry import method
 
 # ── prompt.submit ─────────────────────────────────────────────────────────────────────────────
@@ -35,6 +35,8 @@ class PromptSubmitParams(SessionParams):
     queued: bool | None = None  # client queue drain — the busy path must hold it, never redirect/steer
     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
+    voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
+    voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
     truncate_before_user_ordinal: int | None = None
@@ -42,6 +44,7 @@ class PromptSubmitParams(SessionParams):
     truncate_before_message_id: str | None = None
     confirm_truncate: bool | None = None
     confirm_empty_truncate: bool | None = None
+    confirm_deep_truncate: bool | None = None  # send when the cut archives >1 user turn (enforced next release)
     rebind_survivor_row_ids: list[int] | None = None
     # In-process only: injected by the hosted-room / bot-relay handlers, never accepted from a
     # client (a client dict for ``_turn_author`` answers 4124). Excluded from the rendered wire.
@@ -49,6 +52,7 @@ class PromptSubmitParams(SessionParams):
     turn_author: JsonValue | None = Field(default=None, exclude=True, alias="_turn_author")
     hosted_terminal_callback: JsonValue | None = Field(
         default=None, exclude=True, alias="_hosted_terminal_callback")
+    hosted_images: JsonValue | None = Field(default=None, exclude=True, alias="_hosted_images")
 
 
 class PromptSubmitStatus(WireEnum):
@@ -65,9 +69,16 @@ class PromptSubmitResult(Result):
 
     status: PromptSubmitStatus | None = None
     voice_stopped: bool | None = None
+    # The row written for THIS accepted input, captured before the worker can consume it.
+    # Absent on queued/steered/redirected inputs and whenever persistence is not yet proven.
+    user_row_id: int | None = None
     survivor_user_row_ids: list[int | None] | None = None
     survivor_row_id_map: dict[str, int | None] | None = None
     turn_isolation: bool | None = None
+    # RT-37: the gateway's durable ledger held work for this session, so the prompt was admitted into
+    # the OWNER's FIFO (``status: queued``) and runs there after the current turn; nothing runs here.
+    admission_id: str | None = None
+    forwarded: bool | None = None
 
 
 method("prompt.submit", params=PromptSubmitParams, result=PromptSubmitResult,
@@ -158,6 +169,14 @@ method("pdf.attach", params=PdfAttachParams, result=PdfAttachResult,
        doc="Render a PDF's pages to PNG and queue them as images for the next turn.")
 
 
+class StagedFileUpload(Params):
+    """Source identity returned by the browser upload route, checked against the live profile."""
+
+    install_id: str
+    path: str
+    profile_home: str
+
+
 class FileAttachParams(SessionParams):
     """``path`` when the file is gateway-visible, else ``data_url`` carries the bytes; ``name`` labels
     an uploaded file."""
@@ -165,6 +184,7 @@ class FileAttachParams(SessionParams):
     path: str | None = None
     data_url: str | None = None
     name: str | None = None
+    staged_upload: StagedFileUpload | None = None
 
 
 class FileAttachResult(Result):
@@ -312,11 +332,13 @@ method("approval.received", params=ApprovalReceivedParams, result=ApprovalReceiv
 
 class ApprovalRespondParams(SessionParams):
     """``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``
-    resolves every pending approval, ``request_id`` a specific one, neither the oldest."""
+    resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is
+    why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
     request_id: str | None = None
+    reason: str | None = None
 
 
 class ApprovalRespondResult(Result):
@@ -387,12 +409,14 @@ method("voice.record", params=VoiceRecordParams, result=VoiceRecordResult,
 
 
 class VoiceTtsParams(Params):
-    text: str
+    """``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off)."""
+    text: str = ""
+    stop: bool = False
     profile: str | None = None
 
 
 class VoiceTtsResult(Result):
-    status: str  # "speaking"
+    status: str  # "speaking" | "stopped"
 
 
 method("voice.tts", params=VoiceTtsParams, result=VoiceTtsResult,
@@ -411,10 +435,26 @@ class WakeStartParams(Params):
     client_capture: bool | None = None
     session_id: str | None = None  # session the wake.detected event is addressed to
     profile: str | None = None
+    #: Retry of an enable that could not be saved: the ``persist_if`` its reply carried; the
+    #: start is refused (``disabled_elsewhere``) if config changed since.
+    persist_if: str | None = None
+
+
+class WakeUnheardPhrase(Result):
+    """``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will
+    not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or
+    ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword)."""
+
+    phrase: str
+    profile: str
+    reason: str
+    taken_by: str | None = None
 
 
 class WakeStartResult(Result):
-    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);
+    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
+    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 
     started: bool
@@ -424,9 +464,14 @@ class WakeStartResult(Result):
     provider: str | None = None
     owner_surface: str | None = None
     enabled_persisted: bool | None = None
+    #: The listener started but ``wake_word.enabled: true`` could not be written: why.
+    persist_error: str | None = None
+    #: With ``persist_error``: the saved state to retry the save over (echo as ``persist_if``).
+    persist_if: str | None = None
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.start", params=WakeStartParams, result=WakeStartResult,
@@ -481,7 +526,7 @@ class WakeStatusParams(Params):
 
 
 class WakeInputDevice(OpenModel):
-    """``tools/wake_word.py::_describe_input_device`` — PortAudio diagnostics for the configured mic."""
+    """``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic."""
 
     selector: int | str | None = None
     name: str | None = None
@@ -494,7 +539,7 @@ class WakeInputDevice(OpenModel):
 
 class WakeStatusResult(Result):
     """``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``
-    means armed but deaf (see ``hint``)."""
+    means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure."""
 
     listening: bool
     owned_by_caller: bool
@@ -507,10 +552,12 @@ class WakeStatusResult(Result):
     hint: str
     enabled: bool
     audio_silent: bool
+    engine_error: str = ""
     capture: str
     local_input_available: bool
     sample_rate: int
     frame_length: int
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.status", params=WakeStatusParams, result=WakeStatusResult,

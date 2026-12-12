@@ -14,7 +14,7 @@ from acp.schema import (
 )
 
 from acp_adapter.permissions import make_approval_callback
-from tools.approval import prompt_dangerous_approval
+from approval.gate import prompt_dangerous_approval
 
 
 def _make_response(outcome):
@@ -81,7 +81,6 @@ class TestApprovalBridge:
         assert inspect.iscoroutine(scheduled["coro"])
         assert kwargs["session_id"] == "s1"
         assert tool_call.session_update == "tool_call_update"
-        assert tool_call.tool_call_id.startswith("perm-check-")
         assert tool_call.kind == "execute"
         assert tool_call.status == "pending"
         assert "dangerous command" in tool_call.title
@@ -170,8 +169,8 @@ class TestApprovalBridge:
 # Scheduler-failure regression
 # ---------------------------------------------------------------------------
 
-import gc  # noqa: E402
-import warnings  # noqa: E402
+import gc
+import warnings
 
 
 class TestSchedulerFailure:
@@ -268,7 +267,7 @@ def test_default_permission_timeout_follows_approvals_config(monkeypatch):
     """No explicit timeout → the ACP bridge waits ``approvals.timeout`` like every other
     surface, instead of a hardcoded 60 s the host cannot raise (#73403)."""
     from acp_adapter import permissions
-    from tools import approval_context
+    from approval import context as approval_context
 
     monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"timeout": 900})
     assert permissions.resolve_permission_timeout(None) == 900.0

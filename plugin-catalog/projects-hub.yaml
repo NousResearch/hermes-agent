@@ -1,0 +1,17 @@
+name: projects-hub
+repo: https://github.com/Efendiminati/hermes-projects-hub
+sha: 9ae545d998f07e30bb096cc51e1566a62a51f3f6
+title: Projects Hub
+description: "Claude-style Projects workspace tab for Hermes Desktop: per-project instructions written to .hermes.md, project MEMORY.md, a knowledge base with local RAG search, repo scan-and-import, live git branch/dirty badges, project chats and linked Kanban tasks. Ships a desktop/plugin.js inside the plugin SDK surface plus a dashboard API; no agent tools, hooks, middleware or env vars. Disclosure — writes the project instructions you save to `.hermes.md`/`HERMES.md` in the project folder (Hermes loads that file into every session started there) and keeps project memory, knowledge and links under `<project>/.hermes-project/`; runs `git` (inheriting the Hermes environment) in registered project folders and, when you open repo discovery, in folders under your home directory; the Kanban quick-create button adds real Kanban tasks assigned to the profile you pick."
+maintainer: Efendiminati
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "1.1.1"
+docs_url: https://github.com/Efendiminati/hermes-projects-hub
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

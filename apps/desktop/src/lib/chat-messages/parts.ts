@@ -1,4 +1,5 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
+import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -8,6 +9,108 @@ export function textPart(text: string, timestamp?: number): ChatMessagePart {
 
 export function reasoningPart(text: string, timestamp?: number): ChatMessagePart {
   return { type: 'reasoning', text, ...(timestamp !== undefined ? { timestamp } : {}) }
+}
+
+/** Extract display text from a provider reasoning-details envelope. */
+export function reasoningTextFromDetails(details: unknown): string {
+  let blocks = details
+
+  if (typeof blocks === 'string') {
+    const trimmed = blocks.trim()
+
+    // Some persisted rows contain plain reasoning text rather than a JSON envelope.
+    if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
+      return trimmed
+    }
+
+    try {
+      blocks = JSON.parse(trimmed) as unknown
+    } catch {
+      // A malformed structured envelope is replay metadata, not display text.
+      return ''
+    }
+  }
+
+  const text: string[] = []
+
+  const push = (value: unknown) => {
+    if (typeof value !== 'string') {
+      return
+    }
+
+    const prose = value.trim()
+
+    if (prose && !text.includes(prose)) {
+      text.push(prose)
+    }
+  }
+
+  // Nested carrier internals: only genuinely readable reasoning kinds. A
+  // native `.native_assistant` carrier wraps signed thinking plus the public
+  // answer inside `messages[].content[]`; its `text` blocks are the answer, not
+  // reasoning, and signatures/projections/data are opaque replay fields.
+  const walkNested = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walkNested(item)
+      }
+
+      return
+    }
+
+    if (!node || typeof node !== 'object') {
+      return
+    }
+
+    const record = node as Record<string, unknown>
+    const kind = typeof record.type === 'string' ? record.type : ''
+
+    if (kind === 'reasoning.summary') {
+      push(record.summary)
+    } else if (kind === 'reasoning.text') {
+      push(record.text)
+    } else if (typeof record.thinking === 'string') {
+      push(record.thinking)
+    }
+
+    for (const [key, value] of Object.entries(record)) {
+      if (key === 'signature' || key === 'projection' || key === 'data' || key === 'type') {
+        continue
+      }
+
+      if (value && typeof value === 'object') {
+        walkNested(value)
+      }
+    }
+  }
+
+  for (const block of Array.isArray(blocks) ? blocks : [blocks]) {
+    if (typeof block === 'string') {
+      push(block)
+
+      continue
+    }
+
+    if (!block || typeof block !== 'object') {
+      continue
+    }
+
+    // Top-level blocks are provider reasoning-detail entries; recognized
+    // prose fields (summary, thinking, content, text) are display text.
+    const record = block as Record<string, unknown>
+
+    const value = [record.summary, record.thinking, record.content, record.text].find(
+      candidate => typeof candidate === 'string' && candidate.trim()
+    )
+
+    push(value)
+
+    // A provider-native replay carrier keeps readable reasoning only in
+    // nested blocks, never in its own opaque fields.
+    walkNested(block)
+  }
+
+  return text.join('\n\n').trim()
 }
 
 /**
@@ -89,13 +192,33 @@ const _MEDIA_EXT_ALTERNATION = [...MEDIA_DELIVERY_EXTS].sort((a, b) => b.length 
  */
 const _MEDIA_PATH_ANCHORED = `(?:~/|/|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+\\S+?)*?\\.(?:${_MEDIA_EXT_ALTERNATION})(?=[\\s\`"'*_,;:)\\]}]|MEDIA:|$)`
 
+// Bare-word fallback for paths the anchored branch misses (relative paths,
+// unknown extensions). Stop before backtick and double-quote so an inline-code
+// closer is not swallowed. Apostrophes stay legal inside the path.
+const _MEDIA_PATH_BARE = '[^\\s`"]+'
+
+// Sentence punctuation that can trail a bare capture when the tag sits in
+// prose (`open MEDIA:/tmp/a.pdf.`).
+const _MEDIA_TRAILING_PUNCTUATION = '.,;:!?'
+
+/**
+ * Whether a capture can name a real deliverable: a path separator, or a dot
+ * with file content after it (an extension or a dotfile — `report.md`,
+ * `.env`, `../a.png`). Anything else (`...`, a lone quote, a bare English
+ * word) renders as prose: a dead `#media:` link for a non-path is worse
+ * than no link (#84361).
+ */
+function isPlausibleMediaPath(value: string): boolean {
+  return value.includes('/') || value.includes('\\') || /\.[^.]/.test(value)
+}
+
 const MEDIA_LINE_RE = new RegExp(
-  `(^|\\n)[\\t ]*[\`"']?MEDIA:\\s*(?<line>\`[^\`\\n]+\`|"[^"\\n]+"|'[^'\\n]+'|${_MEDIA_PATH_ANCHORED}|\\S+)[\`"']?[\\t ]*(\\n|$)`,
+  `(^|\\n)[\\t ]*[\`"']?MEDIA:\\s*(?<line>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?[\\t ]*(\\n|$)`,
   'g'
 )
 
 const MEDIA_TAG_RE = new RegExp(
-  `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\\n]+\`|"[^"\\n]+"|'[^'\\n]+'|${_MEDIA_PATH_ANCHORED}|\\S+)[\`"']?`,
+  `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
   'g'
 )
 
@@ -103,38 +226,169 @@ function unquoteMediaPath(value: string): string {
   const trimmed = value.trim()
   const quote = trimmed[0]
 
-  return quote && quote === trimmed.at(-1) && ['"', "'", '`'].includes(quote) ? trimmed.slice(1, -1) : trimmed
+  if (quote && quote === trimmed.at(-1) && ['"', "'", '`'].includes(quote)) {
+    return trimmed.slice(1, -1)
+  }
+
+  // A trailing backtick or double-quote left in the value is formatting residue,
+  // not part of the path. Apostrophes are not residue (`john's.md`).
+  const last = trimmed.at(-1)
+
+  return last === '`' || last === '"' ? trimmed.slice(0, -1) : trimmed
 }
 
-function mediaLink(value: string): string {
-  const path = unquoteMediaPath(value)
+/**
+ * Split a bare (unquoted) capture into its path and the sentence punctuation
+ * that trailed it in prose: `open MEDIA:/tmp/a.pdf.` captures `/tmp/a.pdf.` —
+ * the period belongs to the sentence, not the path. Punctuation is only
+ * prose while what precedes it still names a path, so an ellipsis
+ * (`MEDIA:...`) is never split into a degenerate capture. Quoted captures are
+ * exempt (quotes are the documented escape hatch for odd names:
+ * `MEDIA:'/tmp/stop!.md'` keeps its `!`).
+ */
+function splitTrailingPunctuation(value: string): { path: string; punctuation: string } {
+  let end = value.length
 
-  return `[${mediaDisplayLabel(path)}](${mediaMarkdownHref(path)})`
+  while (end > 0 && _MEDIA_TRAILING_PUNCTUATION.includes(value[end - 1] ?? '')) {
+    if (!isPlausibleMediaPath(value.slice(0, end - 1))) {
+      break
+    }
+
+    end -= 1
+  }
+
+  return { path: value.slice(0, end), punctuation: value.slice(end) }
+}
+
+function mediaLink(value: string): string | null {
+  const raw = value.trim()
+  const quote = raw[0]
+  const quoted = quote && quote === raw.at(-1) && ['"', "'", '`'].includes(quote)
+
+  // Quoted captures are the escape hatch for odd names — punctuation inside
+  // the quotes is part of the path, so only a BARE capture is split.
+  const { path, punctuation } = quoted
+    ? { path: unquoteMediaPath(raw), punctuation: '' }
+    : splitTrailingPunctuation(unquoteMediaPath(raw))
+
+  return isPlausibleMediaPath(path) ? `[${mediaDisplayLabel(path)}](${mediaMarkdownHref(path)})${punctuation}` : null
 }
 
 export function renderMediaTags(text: string): string {
   return text
-    .replace(
-      MEDIA_LINE_RE,
-      (_match, lead: string, value: string, trailer: string) => `${lead}${mediaLink(value)}${trailer}`
-    )
-    .replace(MEDIA_TAG_RE, (_match, value: string) => mediaLink(value))
+    .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
+      const link = mediaLink(value)
+
+      return link ? `${lead}${link}${trailer}` : match
+    })
+    .replace(MEDIA_TAG_RE, (match, value: string) => mediaLink(value) ?? match)
 }
 
-/** Raw `MEDIA:` values in `text`, quotes intact — the one parser Artifacts and chat share. */
+/** Raw `MEDIA:` values in `text`, quotes intact — the one parser Artifacts and chat share.
+ *  Bare captures shed trailing sentence punctuation (same rule as
+ *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)].map(match => match[1] ?? '')
+  return [...text.matchAll(MEDIA_TAG_RE)]
+    .map(match => match[1] ?? '')
+    .flatMap(value => {
+      const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
+
+      if (!isPlausibleMediaPath(path)) {
+        return []
+      }
+
+      // Bare captures shed the prose punctuation (it trails the raw value
+      // too); quoted captures keep every character inside their quotes.
+      return [punctuation ? value.slice(0, -punctuation.length || undefined) : value]
+    })
 }
 
+/** A reply part with its MEDIA tags rendered; the raw text rides along as `mediaSource`,
+ *  as on a streamed part, so a later delta or a live row adopting it re-renders from the source. */
 export function assistantTextPart(text: string, timestamp?: number): ChatMessagePart {
-  return textPart(renderMediaTags(text), timestamp)
+  const rendered = renderMediaTags(text)
+
+  return rendered === text ? textPart(text, timestamp) : { ...textPart(rendered, timestamp), mediaSource: text }
 }
 
-export function chatMessageText(message: ChatMessage): string {
-  return message.parts
+export function partsText(parts: ChatMessagePart[]): string {
+  return parts
     .filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text')
     .map(part => part.text)
     .join('')
+}
+
+/** The bubble's last non-empty text part, trimmed. A hydrated tool-call turn
+ *  folds several messages into one bubble; this is the newest of them. */
+export function lastTextPartText(message: ChatMessage): string {
+  for (let index = message.parts.length - 1; index >= 0; index -= 1) {
+    const part = message.parts[index]
+
+    if (part.type === 'text' && part.text.trim()) {
+      return part.text.trim()
+    }
+  }
+
+  return ''
+}
+
+/**
+ * The durable backend rows a bubble shows: its own row (the first it folds) and the row each text
+ * part came from. A folded assistant bubble spans several rows, and two reads of one transcript can
+ * fold a turn at different rows (a history page cut by its row limit), so a bubble is identified by
+ * any row it shows, never by its first row alone.
+ */
+export function messageRowIds(message: ChatMessage): number[] {
+  const ids = [message.rowId, ...message.parts.map(part => (part.type === 'text' ? part.sourceRowId : undefined))]
+
+  return ids.filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+}
+
+/**
+ * The sessions of the ACTIVE stored rows a bubble shows text from (`''` when a row names none),
+ * or null for a bubble with no stored text row (live, optimistic). Compaction-archived rows are
+ * left out, so a pre-compression turn read with `include_compacted` yields `[]`.
+ */
+export function branchRowSessions(message: ChatMessage): null | string[] {
+  const stored = message.parts.filter(part => part.type === 'text' && part.sourceRowId !== undefined)
+
+  if (!stored.length) {
+    return null
+  }
+
+  return stored.flatMap(part => (part.type === 'text' && !part.sourceRowArchived ? [part.sourceSessionId ?? ''] : []))
+}
+
+/** The physical session of a transcript's newest stored row: a rotated lineage's current segment. */
+export function transcriptTipSession(messages: readonly ChatMessage[]): null | string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const parts = messages[index].parts
+
+    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
+      const part = parts[partIndex]
+
+      if (part.type === 'text' && part.sourceSessionId) {
+        return part.sourceSessionId
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Whether a message-level Branch can cut at a bubble (`branchRowSessions`). The authority branches
+ * only through an active row of the chat's current physical session (`_branch_boundary`), so a
+ * reply made only of compaction-archived rows, or only of an ancestor segment's rows after a
+ * rotating compression (`tip` names the current segment), has nothing it can branch through. A
+ * live bubble, a row of unknown session, or an unknown tip keeps Branch.
+ */
+export function branchableAt(sessions: null | readonly string[], tip: null | string): boolean {
+  return sessions === null || sessions.some(session => !session || !tip || session === tip)
+}
+
+export function chatMessageText(message: ChatMessage): string {
+  return partsText(message.parts)
 }
 
 export interface UnspokenTurnSpeech {
@@ -144,7 +398,20 @@ export interface UnspokenTurnSpeech {
   pending: boolean
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
+  /** The same text per bubble, in order. */
+  bubbles: UnspokenBubble[]
+  /** How many `continuesTurn` rows (spoken corrections and asides) the collected window holds. */
+  corrections: number
 }
+
+export interface UnspokenBubble {
+  id: string
+  text: string
+  /** How many of those rows come before this bubble: a bubble after the last one answers it. */
+  correction: number
+}
+
+const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
 
 /**
  * Collect every unspoken assistant bubble after `lastSpokenId`, in order.
@@ -163,47 +430,65 @@ export interface UnspokenTurnSpeech {
  * turn (assistant bubbles after the last user message) instead. Hidden user
  * rows count: a widget intent (`display_kind: hidden`) is a real turn for the
  * agent even though no bubble renders. A slice with no user row (mid-turn
- * interims only) still collects those assistants.
+ * interims only) still collects those assistants. A user row `continuesTurn` accepts (a voice
+ * aside the gateway ran as its own follow-up turn) is not a boundary, but it supersedes the
+ * unheard answer before it: that turn is told the answer was never heard and answers again, in
+ * full and changed by what the user said ("swap Paris for Rome" gets the Rome answer, "how far
+ * along are you?" the finished one). So the follow-up's reply alone is spoken; until it has
+ * text nothing is, and when it ends with none (`turnRunning` false) the earlier answer is.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
-  lastSpokenId: string | null
+  lastSpokenId: string | null,
+  continuesTurn: (message: ChatMessage) => boolean = () => false,
+  { turnRunning = false }: { turnRunning?: boolean } = {}
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
   if (spokenIndex < 0) {
-    const lastUser = messages.findLastIndex(m => m.role === 'user')
+    const lastUser = messages.findLastIndex(m => m.role === 'user' && !continuesTurn(m))
 
     if (lastUser >= 0) {
       spokenIndex = lastUser
     }
   }
 
-  let id: string | null = null
-  let pending = false
-  const parts: string[] = []
+  let corrections = 0
+  let speech = emptySpeech()
+  let superseded: null | ReturnType<typeof emptySpeech> = null
 
   for (const message of messages.slice(spokenIndex + 1)) {
+    if (message.role === 'user' && continuesTurn(message)) {
+      corrections += 1
+      superseded = speech.bubbles.length ? speech : superseded
+      speech = emptySpeech()
+
+      continue
+    }
+
     if (message.role !== 'assistant' || message.hidden) {
       continue
     }
 
-    pending = Boolean(message.pending)
-    const text = chatMessageText(message).trim()
+    speech.pending = Boolean(message.pending)
+    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
+    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
-    if (!text) {
-      continue
+    if (text) {
+      speech.bubbles.push({ correction: corrections, id: message.id, text })
     }
-
-    id ??= message.id
-    parts.push(text)
   }
 
-  if (!id) {
+  const heard = !speech.bubbles.length && superseded && !turnRunning ? superseded : speech
+  const first = heard.bubbles[0]
+
+  if (!first) {
     return null
   }
 
-  return { id, pending, text: parts.join('\n\n') }
+  const text = heard.bubbles.map(bubble => bubble.text).join('\n\n')
+
+  return { bubbles: heard.bubbles, corrections, id: first.id, pending: heard.pending, text }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -266,8 +551,10 @@ export function dedupeRepeatedTextInParts(parts: ChatMessagePart[]): ChatMessage
 /**
  * Merge the final assistant text into a message's parts.
  *
- * - Removes all existing `text` parts (they were streamed deltas, now superseded
- *   by the authoritative final response).
+ * - Preserves earlier tool-delimited responses: a missed interim frame must
+ *   not make their public text disposable.
+ * - Replaces provisional text only in the latest response with its authoritative
+ *   final text, retaining confirmed text/reasoning boundaries.
  * - Keeps `reasoning` parts, but drops one that the final text fully covers
  *   (reasoning ⊆ final) — the final restates it. A short final ("Done.") must
  *   NOT swallow a longer reasoning block that merely starts with it (#61447).
@@ -287,12 +574,7 @@ export function mergeFinalAssistantText(
 
   const dedupeReference = normalizeWs(finalText)
 
-  const streamedText = normalizeWs(
-    parts
-      .filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text')
-      .map(part => part.text)
-      .join('')
-  )
+  const streamedText = normalizeWs(partsText(parts))
 
   // An authoritative final that is exactly the concatenation of streamed text
   // confirms the content without erasing text↔reasoning activity boundaries.
@@ -300,14 +582,38 @@ export function mergeFinalAssistantText(
     return parts
   }
 
+  // A tool call is an explicit model-response boundary even when no
+  // message.interim frame sealed the earlier text into a separate bubble.
+  // Only the suffix after the last call belongs to this authoritative final.
+  const lastToolIndex = parts.findLastIndex(part => part.type === 'tool-call')
+
+  if (lastToolIndex >= 0) {
+    const earlier = parts.slice(0, lastToolIndex + 1)
+
+    const earlierText = partsText(earlier)
+
+    // Some terminal frames carry cumulative text. Strip only an exact prefix;
+    // fuzzy similarity is not proof that two assistant messages are the same.
+    const responseText =
+      earlierText && finalText.startsWith(earlierText) ? finalText.slice(earlierText.length) : finalText
+
+    const suffix = parts.slice(lastToolIndex + 1)
+
+    // A cumulative final can stop exactly at the pre-tool update. The suffix
+    // draft is still provisional; the ordinary empty-final path keeps drafts.
+    if (earlierText && finalText === earlierText) {
+      return [...earlier, ...suffix.filter(part => part.type !== 'text')]
+    }
+
+    return [...earlier, ...mergeFinalAssistantText(suffix, responseText, fallbackTimestamp)]
+  }
+
   const previousText = parts.findLast(part => part.type === 'text')
 
   const kept = parts.filter(part => {
     if (part.type === 'text') {
-      // Sealed text parts were already finalized into their own bubbles —
-      // this filter only runs on the LAST streaming bubble, so there are no
-      // sealed parts here. All text parts are streamed deltas that get
-      // replaced by the authoritative final text.
+      // The tool-delimited prefix was retained above. This suffix is
+      // provisional text from the response being finalized.
       return false
     }
 
@@ -343,6 +649,35 @@ export function completeOpenTimelineParts(parts: ChatMessagePart[], completedAt:
       ? ({ ...part, completedAt } as ChatMessagePart)
       : part
   )
+}
+
+/** Settle a turn that ended without its terminal message: drop empty
+ *  pending/stream placeholders and un-pend the rest. Shared by Stop, the
+ *  running=false edge, and the store's silent-turn settle. */
+export function finalizeInterruptedMessages(
+  messages: ChatMessage[],
+  streamId?: null | string,
+  occurredAt = Date.now() / 1000
+): ChatMessage[] {
+  return messages
+    .filter(
+      message =>
+        !(
+          (message.pending || message.id === streamId) &&
+          message.parts.length === 0 &&
+          !chatMessageText(message).trim()
+        )
+    )
+    .map(message =>
+      message.pending || message.id === streamId
+        ? {
+            ...message,
+            completedAt: occurredAt,
+            parts: completeOpenTimelineParts(message.parts, occurredAt),
+            pending: false
+          }
+        : message
+    )
 }
 
 // Coalesce only adjacent deltas of the same channel. Switching between text
@@ -387,11 +722,59 @@ export function appendReasoningPart(parts: ChatMessagePart[], delta: string, tim
   return appendStreamPart(parts, 'reasoning', delta, timestamp).parts
 }
 
-export function appendAssistantTextPart(
+/**
+ * `delta` less what the tail part's adopted stored reply already shows, and the
+ * parts after that. A stamped delta is placed by its segment `offset`, so a
+ * chunk past one the reconnect lost is still recognised as covered; an
+ * unstamped one is matched against the covered raw text.
+ */
+function consumeStoredTail(
   parts: ChatMessagePart[],
   delta: string,
-  timestamp?: number
+  offset?: number
+): { delta: string; parts: ChatMessagePart[] } {
+  const tail = parts.at(-1)
+
+  if (tail?.type !== 'text' || !tail.storedTail) {
+    return { delta, parts }
+  }
+
+  const { storedTail: covered, ...plain } = tail
+  const keep = (text: string) => [...parts.slice(0, -1), text ? { ...tail, storedTail: { ...covered, text } } : plain]
+
+  if (offset !== undefined) {
+    const left = covered.end - (offset + delta.length)
+
+    return {
+      delta: delta.slice(Math.max(0, covered.end - offset)),
+      parts: keep(left > 0 ? covered.text.slice(-left) : '')
+    }
+  }
+
+  const rest = covered.text.startsWith(delta) ? covered.text.slice(delta.length) : ''
+
+  // A delta that diverges from the stored reply is new text: it applies whole.
+  const unseen = covered.text.startsWith(delta)
+    ? ''
+    : delta.startsWith(covered.text)
+      ? delta.slice(covered.text.length)
+      : delta
+
+  return { delta: unseen, parts: keep(rest) }
+}
+
+export function appendAssistantTextPart(
+  streamParts: ChatMessagePart[],
+  streamDelta: string,
+  timestamp?: number,
+  offset?: number
 ): ChatMessagePart[] {
+  const { delta, parts } = consumeStoredTail(streamParts, streamDelta, offset)
+
+  if (!delta) {
+    return parts
+  }
+
   const { index, parts: next } = appendStreamPart(parts, 'text', delta, timestamp)
   const part = next[index]
 
@@ -414,12 +797,4 @@ export function appendAssistantTextPart(
   next[index] = rendered === source ? { ...part, text: source } : { ...part, mediaSource: source, text: rendered }
 
   return next
-}
-
-/** True when a visible user message follows `messageId` — the reader has moved
- *  on, so a question card at `messageId` counts as answered. */
-export function answeredAfter(messages: ChatMessage[], messageId: string): boolean {
-  const at = messages.findIndex(message => message.id === messageId)
-
-  return at !== -1 && messages.slice(at + 1).some(message => message.role === 'user' && !message.hidden)
 }

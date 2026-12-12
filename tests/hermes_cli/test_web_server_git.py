@@ -1,4 +1,5 @@
 import asyncio
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -251,6 +252,9 @@ def test_worktree_add_existing_remote_branch_tracks_not_detaches(client, repo_wi
         cwd=tree, check=True, capture_output=True, text=True,
     ).stdout.strip()
     assert upstream == "origin/feature"
+    # Registered for the periodic sweep like every other worktree-creation path.
+    from hermes_cli.worktree_registry import registered_repos
+    assert os.path.realpath(repo_with_remote) in registered_repos()
 
 
 def test_worktree_add_from_origin_base_does_not_track(client, repo_with_remote):
@@ -265,5 +269,301 @@ def test_worktree_add_from_origin_base_does_not_track(client, repo_with_remote):
     probe = subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "fresh@{upstream}"],
         cwd=repo_with_remote, capture_output=True, text=True,
+        check=False,
     )
     assert probe.returncode != 0
+
+
+def _out(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+_IDENT = ("-c", "user.email=t@example.com", "-c", "user.name=Test")
+
+
+def _seed_origin(tmp_path):
+    """A bare origin whose `main` and `feature` sit one commit past tag `v0`, plus the work
+    repo that pushed it."""
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main", "--bare")
+    work = tmp_path / "seed"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, *_IDENT, "commit", "-q", "--allow-empty", "-m", "c1")
+    _git(work, "tag", "v0")
+    _git(work, *_IDENT, "commit", "-q", "--allow-empty", "-m", "c2")
+    _git(work, "branch", "feature")
+    _git(work, "push", "-q", str(origin), "main", "feature", "v0")
+    return origin, work, _out(work, "rev-parse", "HEAD")
+
+
+def _narrow_clone(tmp_path, *, seed_tracking_ref=False):
+    """A tag-pinned narrow clone (--single-branch --branch <tag>) whose remote.origin.fetch
+    maps only the tag, the shape older installers made (#125686)."""
+    origin, _, tip = _seed_origin(tmp_path)
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--single-branch", "--branch", "v0", str(origin), str(clone))
+    if seed_tracking_ref:
+        _git(clone, "fetch", "-q", "origin", "+refs/heads/feature:refs/remotes/origin/feature")
+    return clone, tip
+
+
+def _normal_clone(tmp_path):
+    origin, _, tip = _seed_origin(tmp_path)
+    clone = tmp_path / "normal"
+    _git(tmp_path, "clone", "-q", str(origin), str(clone))
+    return clone, tip
+
+
+def _fetch_config(clone):
+    return _out(clone, "config", "--get-all", "remote.origin.fetch")
+
+
+def test_worktree_add_from_origin_base_on_tag_pinned_clone(tmp_path):
+    """``git fetch origin main`` on a tag-only refspec writes FETCH_HEAD and leaves
+    ``origin/main`` missing, so ``worktree add`` died with invalid reference."""
+    clone, tip = _narrow_clone(tmp_path)
+    from hermes_cli.web_git import worktree_add
+
+    added = worktree_add(str(clone), {"base": "origin/main", "name": "x"})
+
+    assert _out(added["path"], "rev-parse", "HEAD") == tip
+    upstream = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", f"{added['branch']}@{{upstream}}"],
+        cwd=clone, capture_output=True, text=True,
+        check=False,
+    )
+    assert upstream.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "seed_tracking_ref", [False, True], ids=["tracking-ref-missing", "tracking-ref-present"],
+)
+def test_worktree_add_existing_branch_on_tag_pinned_clone_tracks_remote(client, tmp_path, seed_tracking_ref):
+    """Missing ref: "origin/feature" used to be read as a local branch name. Present ref:
+    `--track` still cannot wire upstream through a tag-only fetch refspec."""
+    clone, tip = _narrow_clone(tmp_path, seed_tracking_ref=seed_tracking_ref)
+
+    added = client.post(
+        "/api/git/worktree/add", json={"path": str(clone), "existingBranch": "origin/feature"},
+    ).json()
+
+    assert added["branch"] == "feature"
+    assert _out(added["path"], "rev-parse", "HEAD") == tip  # the remote feature, not tag v0
+    assert _out(added["path"], "rev-parse", "--abbrev-ref", "feature@{upstream}") == "origin/feature"
+
+
+@pytest.mark.parametrize("clone_of", [_narrow_clone, _normal_clone], ids=["narrow", "normal"])
+def test_worktree_add_missing_remote_branch_leaves_fetch_config_alone(client, tmp_path, clone_of):
+    """A configured refspec whose source is missing makes every later plain `git fetch`
+    fail, so a typo'd "origin/<branch>" must never be registered on the remote."""
+    clone, _ = clone_of(tmp_path)
+    before = _fetch_config(clone)
+
+    resp = client.post(
+        "/api/git/worktree/add", json={"path": str(clone), "existingBranch": "origin/typo"},
+    )
+
+    assert resp.status_code != 200
+    assert _fetch_config(clone) == before
+    _git(clone, "fetch", "-q")
+
+
+def test_worktree_add_existing_branch_on_normal_clone_adds_no_fetch_refspec(client, tmp_path):
+    clone, _ = _normal_clone(tmp_path)
+    before = _fetch_config(clone)
+
+    added = client.post(
+        "/api/git/worktree/add", json={"path": str(clone), "existingBranch": "origin/feature"},
+    ).json()
+
+    assert added["branch"] == "feature"
+    assert _fetch_config(clone) == before
+
+
+def test_worktree_add_local_slash_branch_named_like_a_remote_stays_local(client, tmp_path):
+    """A local "origin/feature" branch must be checked out as itself, not swapped for a
+    new `feature` tracking the remote branch of the same name."""
+    clone, tip = _narrow_clone(tmp_path)
+    _git(clone, "branch", "origin/feature")
+    local = _out(clone, "rev-parse", "origin/feature")
+    assert local != tip
+
+    added = client.post(
+        "/api/git/worktree/add", json={"path": str(clone), "existingBranch": "origin/feature"},
+    ).json()
+
+    assert added["branch"] == "origin/feature"
+    assert _out(added["path"], "rev-parse", "HEAD") == local
+    assert _out(clone, "for-each-ref", "refs/remotes") == ""  # never went to the network
+
+
+def test_worktree_add_glob_base_is_not_fetched(tmp_path):
+    """`base` comes from the API; inside a refspec "origin/*" would fetch every branch."""
+    clone, _ = _narrow_clone(tmp_path)
+    from hermes_cli.web_git import worktree_add
+
+    with pytest.raises(RuntimeError):
+        worktree_add(str(clone), {"base": "origin/*", "name": "glob"})
+
+    assert _out(clone, "for-each-ref", "refs/remotes") == ""
+
+
+def test_worktree_add_base_refreshes_valid_branch_names_the_sanitizer_would_rewrite(tmp_path):
+    """"fix+1" is a valid branch the sanitizer rewrites; its base must still be fetched."""
+    origin, seed, _ = _seed_origin(tmp_path)
+    _git(seed, "branch", "fix+1")
+    _git(seed, "push", "-q", str(origin), "fix+1")
+    clone = tmp_path / "normal"
+    _git(tmp_path, "clone", "-q", str(origin), str(clone))
+    _git(seed, *_IDENT, "commit", "-q", "--allow-empty", "-m", "moved after the clone")
+    _git(seed, "push", "-q", str(origin), "HEAD:fix+1")
+    from hermes_cli.web_git import worktree_add
+
+    added = worktree_add(str(clone), {"base": "origin/fix+1", "name": "x"})
+
+    assert _out(added["path"], "rev-parse", "HEAD") == _out(seed, "rev-parse", "HEAD")
+
+
+_DIFF_ROUTES = ["/api/git/review/diff", "/api/git/file-diff"]
+_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-KEY-BODY\n"
+
+
+@pytest.fixture
+def fake_ssh_key(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    key = home / ".ssh" / "id_ed25519"
+    key.write_text(_KEY, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    return key
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_credential_file_outside_repo(client, repo, fake_ssh_key, route):
+    resp = client.get(route, params={"path": str(repo), "file": str(fake_ssh_key)})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_symlink_to_credential_file(client, repo, fake_ssh_key, route):
+    (repo / "link").symlink_to(fake_ssh_key)
+    resp = client.get(route, params={"path": str(repo), "file": "link"})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_serves_ordinary_tracked_modification(client, repo, route):
+    resp = client.get(route, params={"path": str(repo), "file": "a.txt"})
+    assert resp.status_code == 200
+    assert "+three" in resp.json()["diff"]
+
+
+@pytest.fixture
+def outside_file(tmp_path):
+    """An ordinary (non-credential) file beside the repository, not in it."""
+    outside = tmp_path / "notes.txt"
+    outside.write_text("OUTSIDE-REPO-BODY\n", encoding="utf-8")
+    return outside
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+@pytest.mark.parametrize("spelling", ["absolute", "dotdot"])
+def test_diff_route_refuses_file_outside_repo(client, repo, outside_file, route, spelling):
+    file = str(outside_file) if spelling == "absolute" else "../notes.txt"
+    resp = client.get(route, params={"path": str(repo), "file": file})
+    assert resp.status_code == 403
+    assert "OUTSIDE-REPO-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_in_repo_symlink_leaving_repo(client, repo, outside_file, route):
+    (repo / "notes-link").symlink_to(outside_file)
+    resp = client.get(route, params={"path": str(repo), "file": "notes-link"})
+    assert resp.status_code == 403
+    assert "OUTSIDE-REPO-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_sibling_repository_file(client, repo, tmp_path, route):
+    sibling = tmp_path / "repo-sibling"
+    sibling.mkdir()
+    (sibling / "b.py").write_text("SIBLING-BODY\n", encoding="utf-8")
+    resp = client.get(route, params={"path": str(repo), "file": "../repo-sibling/b.py"})
+    assert resp.status_code == 403
+    assert "SIBLING-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_sensitive_file_inside_repo(client, repo, route):
+    (repo / ".env").write_text("TOKEN=IN-REPO-SECRET\n", encoding="utf-8")
+    resp = client.get(route, params={"path": str(repo), "file": ".env"})
+    assert resp.status_code == 403
+    assert "IN-REPO-SECRET" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_serves_repo_files_from_a_subdirectory(client, repo, route):
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "mod.py").write_text("print('in sub')\n", encoding="utf-8")
+    tracked = client.get(route, params={"path": str(sub), "file": "../a.txt"})
+    assert tracked.status_code == 200
+    assert "+three" in tracked.json()["diff"]
+    untracked = client.get(route, params={"path": str(sub), "file": "mod.py"})
+    assert untracked.status_code == 200
+    assert "+print('in sub')" in untracked.json()["diff"]
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_serves_untracked_file_and_in_repo_symlink(client, repo, route):
+    (repo / "a-link").symlink_to(repo / "a.txt")
+    linked = client.get(route, params={"path": str(repo), "file": "a-link"})
+    assert linked.status_code == 200
+    assert "+three" in linked.json()["diff"]
+    untracked = client.get(route, params={"path": str(repo), "file": "new.py"})
+    assert untracked.status_code == 200
+    assert "+print(2)" in untracked.json()["diff"]
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_serves_linked_worktree_file(client, repo, tmp_path, route):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "second")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", str(wt))
+    (wt / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    ok = client.get(route, params={"path": str(wt), "file": "a.txt"})
+    assert ok.status_code == 200
+    assert "+four" in ok.json()["diff"]
+    # The main checkout is outside the linked worktree's root.
+    assert client.get(route, params={"path": str(wt), "file": str(repo / "a.txt")}).status_code == 403
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_off_a_repository_stays_in_the_directory(client, tmp_path, outside_file, route):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    resp = client.get(route, params={"path": str(plain), "file": "../notes.txt"})
+    assert resp.status_code == 403
+    assert "OUTSIDE-REPO-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+@pytest.mark.parametrize("spelling", ["in-repo", "through-store"])
+def test_diff_route_refuses_credential_store_relocated_into_repo(client, repo, tmp_path, monkeypatch, route, spelling):
+    # ~/.ssh is a link to <repo>/keys: the key's resolved path names no credential directory.
+    keys = repo / "keys"
+    keys.mkdir()
+    (keys / "id_ed25519").write_text(_KEY, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".ssh").symlink_to(keys)
+    monkeypatch.setenv("HOME", str(home))
+    file = "keys/id_ed25519" if spelling == "in-repo" else str(home / ".ssh" / "id_ed25519")
+    resp = client.get(route, params={"path": str(repo), "file": file})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text

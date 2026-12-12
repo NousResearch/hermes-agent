@@ -1,9 +1,19 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
-import { isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
-import { isLocalBackendSlotWaitTimeout, requestPoolLimitsSettings } from '@/store/pool-limits'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { errorPageText } from '@/lib/error-page-text'
+import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
+import { isTimeoutError } from '@/lib/with-timeout'
+import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
+
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
@@ -32,6 +42,8 @@ export interface AppNotification {
   onDismiss?: () => void
   createdAt: number
   placement?: NotificationPlacement
+  /** Survives clearNotifications: a standing offer, not feedback on the last turn. */
+  persistent?: boolean
 }
 
 export interface NotificationInput {
@@ -48,6 +60,7 @@ export interface NotificationInput {
   onDismiss?: () => void
   durationMs?: number
   placement?: NotificationPlacement
+  persistent?: boolean
 }
 
 let notificationCounter = 0
@@ -82,6 +95,35 @@ function cleanErrorText(value: string) {
   return value.replace(/^Error:\s*/, '').trim()
 }
 
+interface ObjectDetail {
+  key?: unknown
+  kind?: unknown
+  message?: unknown
+}
+
+// FastAPI routes that raise with a dict detail ({message, kind} for SSH reach) carry the sentence in detail.message.
+function objectDetail(text: string): ObjectDetail | undefined {
+  const start = text.indexOf('{')
+
+  if (start < 0) {
+    return undefined
+  }
+
+  try {
+    const detail = (JSON.parse(text.slice(start)) as { detail?: unknown } | null)?.detail
+
+    return detail && typeof detail === 'object' ? (detail as ObjectDetail) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function objectDetailMessage(text: string): string | undefined {
+  const message = objectDetail(text)?.message
+
+  return typeof message === 'string' && message.trim() ? message.trim() : undefined
+}
+
 /** True when an error string is a disk-full / ENOSPC / SQLITE_FULL failure. */
 export function isDiskFullErrorMessage(message: string): boolean {
   return (
@@ -98,12 +140,17 @@ export function isDiskFullErrorMessage(message: string): boolean {
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
 const GATEWAY_SETTINGS_ROUTE = '/settings?tab=gateway'
 const MAINTENANCE_ROUTE = '/command-center?section=maintenance'
+const COMPRESSION_MODEL_ROUTE = '/settings?tab=config:model&aux=compression'
 
 /** One-click recoveries reused by several rules. */
 export const RECOVERY_ACTIONS = {
   openUpdates: (): NotificationAction => ({
     label: translateNow('notifications.updateHermes'),
     onClick: () => void import('@/store/updates').then(({ openUpdatesWindow }) => openUpdatesWindow())
+  }),
+  reload: (): NotificationAction => ({
+    label: translateNow('commandCenter.reloadWindow'),
+    onClick: () => window.location.reload()
   }),
   restartHermes: (): NotificationAction => ({
     label: translateNow('notifications.actions.restartHermes'),
@@ -120,14 +167,20 @@ export const RECOVERY_ACTIONS = {
   openMaintenance: (): NotificationAction => ({
     label: translateNow('notifications.actions.openMaintenance'),
     onClick: () => requestRoute(MAINTENANCE_ROUTE)
+  }),
+  openCompressionModel: (): NotificationAction => ({
+    label: translateNow('assistant.thread.errorChooseCompressionModel'),
+    onClick: () => requestRoute(COMPRESSION_MODEL_ROUTE)
   })
 }
 
 /** Structured storage failure codes the backend puts in RPC/HTTP error data
- *  (`hermes_state_errors.classify_persistence_error`). */
+ *  (`storage_errors.classify_persistence_error`). */
 const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|disk_full)['"]/i
 
 interface ErrorSummaryRule {
+  /** The toast's error category for friction telemetry (a closed code-defined set, never the text). */
+  category: ErrorToastCategory
   test: (msg: string) => boolean
   summarize: (msg: string) => string
   /** Recovery button attached to the toast when this rule matches. */
@@ -140,6 +193,7 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
     // bubbles "no space left" / SQLITE_FULL through notifyError. Match before
     // generic length truncation so the user gets a clear "free space" toast
     // instead of a silent send or a raw errno dump.
+    category: 'disk_full',
     test: isDiskFullErrorMessage,
     summarize: () => translateNow('notifications.errors.diskFull'),
     action: () => RECOVERY_ACTIONS.openMaintenance()
@@ -147,48 +201,70 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   {
     // Any other classified storage failure (locked, corrupt, read-only …):
     // the Maintenance panel runs the doctor that names the fix.
+    category: 'storage_failure',
     test: msg => STORAGE_CODE_RE.test(msg),
     summarize: () => translateNow('notifications.errors.storageFailure'),
     action: () => RECOVERY_ACTIONS.openMaintenance()
   },
   {
+    category: 'gateway_auth_failed',
     test: msg => /['"]code['"]\s*:\s*['"]gateway_auth_failed['"]/i.test(msg),
     summarize: () => translateNow('notifications.errors.gatewayAuthFailed'),
     action: () => RECOVERY_ACTIONS.openGateways()
   },
   {
+    category: 'api_key_rejected',
     test: msg => /incorrect api key provided/i.test(msg) || /['"]code['"]\s*:\s*['"]invalid_api_key['"]/i.test(msg),
     summarize: () => translateNow('notifications.errors.openaiRejectedApiKey'),
     action: () => RECOVERY_ACTIONS.openKeys('OPENAI_API_KEY')
   },
   {
+    category: 'api_key_missing',
     test: msg => /neither voice_tools_openai_key nor openai_api_key is set/i.test(msg),
     summarize: () => translateNow('notifications.errors.openaiTtsNeedsKey'),
     action: () => RECOVERY_ACTIONS.openKeys('OPENAI_API_KEY')
   },
   {
-    test: msg => /ELEVENLABS_API_KEY not set/i.test(msg) || /ElevenLabs STT API error \(HTTP 401\)/i.test(msg),
-    summarize: msg =>
-      /ELEVENLABS_API_KEY not set/i.test(msg)
-        ? translateNow('notifications.errors.elevenLabsNeedsKey')
-        : translateNow('notifications.errors.elevenLabsRejectedKey'),
+    category: 'api_key_missing',
+    test: msg => /ELEVENLABS_API_KEY not set/i.test(msg),
+    summarize: () => translateNow('notifications.errors.elevenLabsNeedsKey'),
     action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
   },
   {
+    category: 'api_key_rejected',
+    // Both paths name the provider by its label ("ElevenLabs Scribe STT error (HTTP 401): ...");
+    // older backends still say "ElevenLabs STT API error (HTTP 401)".
+    test: msg => /ElevenLabs[\w ]* STT (?:API )?error \(HTTP 401\)/i.test(msg),
+    summarize: () => translateNow('notifications.errors.elevenLabsRejectedKey'),
+    action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
+  },
+  {
+    // The transcriber's autodetect found nothing that can run here; its own text lists every
+    // provider and runs past the toast limit, which collapsed it to a bare "failed".
+    category: 'api_key_missing',
+    test: msg => /No STT provider available\b/.test(msg),
+    summarize: () => translateNow('notifications.errors.noSttProvider')
+  },
+  {
+    category: 'method_not_allowed',
     test: msg => /method not allowed/i.test(msg),
     summarize: () => translateNow('notifications.errors.methodNotAllowed'),
     action: () => RECOVERY_ACTIONS.restartHermes()
   },
   {
+    category: 'microphone_permission',
     test: msg => /microphone permission/i.test(msg),
     summarize: () => translateNow('notifications.errors.microphonePermission')
   },
   {
+    category: 'rpc_out_of_sync',
     test: msg => isOutOfSyncRpcParams(msg),
     summarize: () => translateNow('notifications.errors.rpcOutOfSync'),
-    action: () => RECOVERY_ACTIONS.openUpdates()
+    // A Webapp served by Hermes Cloud has no updater: reloading picks up the agent's new app.
+    action: () => (servedByHermesCloud() ? RECOVERY_ACTIONS.reload() : RECOVERY_ACTIONS.openUpdates())
   },
   {
+    category: 'restart_required',
     test: msg => /Restart required:/i.test(msg),
     summarize: () => translateNow('notifications.errors.codeSkewRestartRequired'),
     action: () => RECOVERY_ACTIONS.restartHermes()
@@ -199,10 +275,86 @@ function summarizeErrorMessage(message: string, fallback: string) {
   const rule = ERROR_SUMMARIES.find(r => r.test(message))
 
   if (rule) {
-    return { action: rule.action?.(message), message: rule.summarize(message) }
+    return { action: rule.action?.(message), category: rule.category, message: rule.summarize(message) }
   }
 
-  return { action: undefined, message: message.length > 180 ? fallback : message || fallback }
+  return {
+    action: undefined,
+    category: 'unclassified' as const,
+    message: message.length > 180 ? fallback : message || fallback
+  }
+}
+
+// The owner's refusal of an edit, restore or regenerate whose target is not a live user turn
+// (_rewind in persistence/sqlite/authority/_mutation.py): invalid_params on target_message_id. Its detail starts with
+// `compacted:` only when compaction summarized the turn; a turn another window already undid, an
+// assistant row or an unknown id is stale for another reason. Every other invalid_params keeps the
+// generic toast.
+function staleRewindRefusal(error: unknown): 'compacted' | 'stale' | null {
+  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
+
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+
+  const { detail, field, reason } = data as { detail?: unknown; field?: unknown; reason?: unknown }
+
+  if (reason !== 'invalid_params' || field !== 'target_message_id') {
+    return null
+  }
+
+  return typeof detail === 'string' && detail.startsWith('compacted:') ? 'compacted' : 'stale'
+}
+
+// The owner refuses every model pick and turn on a chat whose launch API key changed or was removed
+// (gateway/session_policy_credentials.py): `data.reason` on an RPC error, or the bare code a deferred
+// pick's refusal event carries.
+function isLaunchCredentialsRefusal(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? (error as { data?: { reason?: unknown } }).data : undefined
+
+  if (data && typeof data === 'object' && data.reason === 'launch_credentials_unavailable') {
+    return true
+  }
+
+  return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
+}
+
+const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/
+
+// The backend's refusal of a vendor API key (`speech/voice/live_auth.py::KeyRejected`, sent as
+// `{kind: 'api_key_rejected', message, key}`): its sentence already names the vendor and the key
+// the call used, so it is shown whole and its Keys action opens that key, never a summary guessed
+// from the vendor's wording. `key` is a `voice.*` config path when the key lives in config.yaml.
+function apiKeyRejection(text: string) {
+  const detail = objectDetail(text)
+
+  if (detail?.kind !== 'api_key_rejected' || typeof detail.message !== 'string' || !detail.message.trim()) {
+    return undefined
+  }
+
+  const key = typeof detail.key === 'string' && ENV_KEY_RE.test(detail.key) ? detail.key : undefined
+
+  return {
+    action: key ? RECOVERY_ACTIONS.openKeys(key) : undefined,
+    category: 'api_key_rejected' as const,
+    message: detail.message.trim()
+  }
+}
+
+// A FastAPI `{"detail": "..."}` string, unescaped: a sentence that quotes something (`\"`) is read
+// whole instead of ending at its first quote.
+function jsonStringDetail(text: string): string | undefined {
+  const quoted = text.match(/"detail"\s*:\s*("(?:[^"\\]|\\.)+")/)?.[1]
+
+  if (!quoted) {
+    return undefined
+  }
+
+  try {
+    return JSON.parse(quoted) as string
+  } catch {
+    return undefined
+  }
 }
 
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
@@ -210,18 +362,83 @@ function summarizeErrorMessage(message: string, fallback: string) {
 export function readableError(
   error: unknown,
   fallback: string
-): { message: string; detail?: string; action?: NotificationAction } {
+): { message: string; detail?: string; action?: NotificationAction; category: ErrorToastCategory } {
+  const staleRewind = staleRewindRefusal(error)
+
+  if (staleRewind) {
+    const key = staleRewind === 'compacted' ? 'compactedTurnUnavailable' : 'staleTurnUnavailable'
+
+    return { message: translateNow(`promptNotices.${key}`), category: 'other' }
+  }
+
+  if (isLaunchCredentialsRefusal(error)) {
+    // Same sentence and button as the chat's error card: a model pick, retry or option change on
+    // this chat repeats the refusal until the user starts a new one.
+    return {
+      message: translateNow('assistant.thread.errorCodes.launch_credentials_unavailable.body'),
+      action: {
+        label: translateNow('assistant.thread.errorStartNewSession'),
+        onClick: () => void import('@/store/profile').then(({ requestFreshSession }) => requestFreshSession())
+      },
+      category: 'other'
+    }
+  }
+
+  // The page's markup is no detail a person can read; the sentence names its status.
+  const errorPage = errorPageText(error)
+
+  if (errorPage) {
+    return { message: errorPage, category: 'unclassified' }
+  }
+
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+  // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
+  // never summarized, shortened or replaced by a generic SSH sentence.
+  if (sshGatewayAttachErrorKind(error)) {
+    const message =
+      decodeSshGatewayAttachIpcMessage(raw)?.message ??
+      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      raw
+
+    return { message, category: 'other' }
+  }
+
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const detail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
-  const summary = summarizeErrorMessage(detail, fallback)
+  const keyRejection = apiKeyRejection(cleaned)
 
-  return { message: summary.message, detail: detail === summary.message ? undefined : detail, action: summary.action }
+  if (keyRejection) {
+    return keyRejection
+  }
+
+  const rawDetail = jsonStringDetail(cleaned) ?? cleaned
+  const classified = summarizeErrorMessage(rawDetail, fallback)
+  const plain = classified.category === 'unclassified' ? objectDetailMessage(rawDetail) : undefined
+  const detail = plain ?? rawDetail
+  const summary = plain ? summarizeErrorMessage(plain, fallback) : classified
+
+  // A refused RPC's message is only its reason code; the gateway names what blocked it in data.detail.
+  const shownDetail = detail === summary.message ? gatewayRefusalDetail(error) || undefined : detail
+
+  return {
+    message: summary.message,
+    detail: shownDetail,
+    action: summary.action,
+    category: summary.category
+  }
 }
 
 export function notify(input: NotificationInput): string {
+  return showNotification(input, input.kind === 'error' ? 'other' : null)
+}
+
+function showNotification(input: NotificationInput, errorCategory: ErrorToastCategory | null): string {
   const kind = input.kind ?? 'info'
+
+  if (errorCategory) {
+    recordFriction('error_toast', errorCategory)
+  }
+
   const id = input.id ?? `${Date.now()}-${notificationCounter++}`
 
   const notification: AppNotification = {
@@ -237,7 +454,8 @@ export function notify(input: NotificationInput): string {
     secondaryAction: input.secondaryAction,
     onDismiss: input.onDismiss,
     createdAt: Date.now(),
-    placement: input.placement ?? defaultPlacement(kind, input.action)
+    placement: input.placement ?? defaultPlacement(kind, input.action),
+    persistent: input.persistent
   }
 
   window.clearTimeout(timers.get(id))
@@ -257,28 +475,51 @@ export function notify(input: NotificationInput): string {
   return id
 }
 
+// Toast copy can omit the stack or shorten the message. Keep both in desktop.log.
+function logErrorToDesktopLog(error: unknown, fallback: string): void {
+  try {
+    const label: string = new URLSearchParams(window.location.search).get('win') ?? 'main'
+
+    const raw: string =
+      error instanceof Error ? (error.stack ?? error.message) : typeof error === 'string' ? error : fallback
+
+    window.hermesDesktop?.logLine?.(`[renderer error:${label}] ${fallback}: ${raw}`)
+  } catch {
+    // A missing or closed IPC bridge must not prevent the error toast.
+  }
+}
+
 export function notifyError(
   error: unknown,
   fallback: string,
   options: { action?: NotificationAction; id?: string } = {}
 ): string {
-  const readable = readableError(error, fallback)
-  const poolSlotTimeout = isLocalBackendSlotWaitTimeout(error)
+  // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
+  // Webapp's typed): the toast is that prompt, never a second one beside it.
+  const refusal = offerCloudSignInRefusal(error)
 
-  return notify({
-    action: poolSlotTimeout
-      ? {
-          label: translateNow('desktop.poolSlotTimeoutOpenSettings'),
-          onClick: requestPoolLimitsSettings
-        }
-      : (options.action ?? readable.action),
-    // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
-    id: options.id,
-    kind: 'error',
-    title: fallback,
-    message: poolSlotTimeout ? translateNow('desktop.poolSlotTimeoutBody') : readable.message,
-    detail: poolSlotTimeout ? readable.message : readable.detail
-  })
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
+  }
+
+  const readable = readableError(error, fallback)
+  logErrorToDesktopLog(error, fallback)
+
+  const category: ErrorToastCategory =
+    readable.category === 'unclassified' && isTimeoutError(error) ? 'timeout' : readable.category
+
+  return showNotification(
+    {
+      action: options.action ?? readable.action,
+      // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
+      id: options.id,
+      kind: 'error',
+      title: fallback,
+      message: readable.message,
+      detail: readable.detail
+    },
+    category
+  )
 }
 
 export function dismissNotification(id: string) {
@@ -290,15 +531,13 @@ export function dismissNotification(id: string) {
 }
 
 export function clearNotifications() {
-  for (const timer of timers.values()) {
-    window.clearTimeout(timer)
-  }
-
-  timers.clear()
   const all = $notifications.get()
-  $notifications.set([])
+  const cleared = all.filter(item => !item.persistent)
+  $notifications.set(all.filter(item => item.persistent))
 
-  for (const item of all) {
+  for (const item of cleared) {
+    window.clearTimeout(timers.get(item.id))
+    timers.delete(item.id)
     item.onDismiss?.()
   }
 }

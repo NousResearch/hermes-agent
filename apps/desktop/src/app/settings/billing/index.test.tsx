@@ -1,10 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { formatMoney } from './billing-amounts'
+import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
+import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { $shellChoice } from '@/store/shell-variant'
+
 import {
   billingDevFixtures,
   loggedOutBillingState,
@@ -29,7 +32,8 @@ const apiMocks = vi.hoisted(() => ({
   resumeSubscription: vi.fn(),
   scheduleSubscriptionChange: vi.fn(),
   stepUp: vi.fn(),
-  updateAutoReload: vi.fn()
+  updateAutoReload: vi.fn(),
+  updateKeepGoingOnCredits: vi.fn()
 }))
 
 vi.mock('./api', () => ({
@@ -44,7 +48,8 @@ vi.mock('./api', () => ({
     resumeSubscription: apiMocks.resumeSubscription,
     scheduleSubscriptionChange: apiMocks.scheduleSubscriptionChange,
     stepUp: apiMocks.stepUp,
-    updateAutoReload: apiMocks.updateAutoReload
+    updateAutoReload: apiMocks.updateAutoReload,
+    updateKeepGoingOnCredits: apiMocks.updateKeepGoingOnCredits
   })
 }))
 
@@ -63,6 +68,8 @@ function renderBilling(initialEntries: string[] = ['/settings?tab=billing']) {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's Plan & credits card is covered in its own test.
+  $shellChoice.set(false)
   apiMocks.fetchBillingState.mockResolvedValue(okBilling(todayBillingState))
   apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(todaySubscriptionState))
   Object.defineProperty(window, 'hermesDesktop', {
@@ -75,30 +82,47 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
 describe('BillingSettings', () => {
-  it('renders the deployed-today payload with buy controls hidden and usage rows visible', async () => {
-    renderBilling()
+  it('changes billing shell language without calling the charge API', async () => {
+    let language!: I18nContextValue
 
-    expect(await screen.findByText('$996.47')).toBeTruthy()
-    expect(screen.getByText('Ultra · $200/mo')).toBeTruthy()
-    expect(screen.getByText('Visa •••• 3206')).toBeTruthy()
-    expect(
-      screen.getByText(
-        "Remote spending is off for this account — a billing admin can turn it on from the portal's Hermes Agent page."
-      )
-    ).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '$100' })).toBeNull()
-    expect(screen.getByText('Charges $10 automatically when your balance falls below $5.')).toBeTruthy()
-    expect(screen.getByText('$120 of $220 left')).toBeTruthy()
-    expect(screen.getByText('$876.47')).toBeTruthy()
-    expect(screen.getByText('$10 of $100 used').classList.contains('tabular-nums')).toBe(true)
-    expect(screen.getByText('Default ceiling')).toBeTruthy()
+    function Surface() {
+      language = useI18n()
+
+      return <BillingSettings />
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="zh">
+          <QueryClientProvider client={client}>
+            <Surface />
+          </QueryClientProvider>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    await screen.findByText('支付与额度')
+    expect(screen.getByText('余额')).toBeTruthy()
+    const buy = screen.getByRole('button', { name: /Buy credits/ })
+    expect(buy.hasAttribute('disabled')).toBe(false)
+
+    await act(() => language.setLocale('zh-hant'))
+    expect(screen.getByText('支付與額度')).toBeTruthy()
+    expect(screen.getByText('餘額')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Buy credits/ })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Buy credits/ }))
+    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
+    expect(apiMocks.charge).not.toHaveBeenCalled()
+    client.clear()
   })
 
-  it('renders the post-train payload with enabled buy controls and card provenance', async () => {
+  it('renders the post-train payload with card provenance and enabled Portal actions', async () => {
     apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
     apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
 
@@ -106,14 +130,19 @@ describe('BillingSettings', () => {
 
     expect(await screen.findByText('$142.50')).toBeTruthy()
     expect(screen.getByText('Visa •••• 4242 - subscription card')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '$25' }).hasAttribute('disabled')).toBe(false)
-    expect(screen.getByRole('button', { name: '$50' }).hasAttribute('disabled')).toBe(false)
-    expect(screen.getByRole('button', { name: '$100' }).hasAttribute('disabled')).toBe(false)
-    expect(screen.getByRole('spinbutton', { name: 'Custom credit amount' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /^Buy$/ }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByText('Plan limits')).toBeTruthy()
+
+    for (const button of screen.getAllByRole('button', { name: 'Manage' })) {
+      expect(button.hasAttribute('disabled')).toBe(false)
+    }
+
+    const buy = screen.getByRole('button', { name: /Buy credits/ })
+    expect(buy.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(buy)
+    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
   })
 
-  it('disables buy controls when no card is on file', async () => {
+  it('renders no false no-payment-method warning and links every money row to the portal', async () => {
     const fixture = billingDevFixtures['no-card']
 
     apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
@@ -121,60 +150,47 @@ describe('BillingSettings', () => {
 
     renderBilling()
 
-    // No card → the payment row collapses to a single "Add payment method" link.
-    expect(await screen.findByRole('button', { name: /Add payment method/ })).toBeTruthy()
-    expect(screen.queryByText('No card on file')).toBeNull()
-    expect(screen.getByRole('button', { name: '$25' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('button', { name: '$50' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('button', { name: '$100' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('spinbutton', { name: 'Custom credit amount' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('button', { name: /^Buy$/ }).hasAttribute('disabled')).toBe(true)
+    expect(await screen.findByText('Payment & credits')).toBeTruthy()
+    expect(screen.queryByText('No payment method on file')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Manage payment method' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('button', { name: /Buy credits/ }).hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByRole('spinbutton', { name: 'Custom payment amount' })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Buy$/ }))
-
+    fireEvent.click(screen.getByRole('button', { name: 'Manage payment method' }))
+    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
     expect(apiMocks.charge).not.toHaveBeenCalled()
   })
 
-  it('saves enabled auto-refill edits and refreshes billing state', async () => {
+  it('sends auto-refill to the portal instead of editing it in place', async () => {
+    renderBilling()
+
+    const row = (await screen.findByText('Refill when low')).closest('[data-slot="settings-row"]') as HTMLElement
+    const manage = within(row).getByRole('button', { name: 'Manage' })
+    expect(manage.hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+
+    fireEvent.click(manage)
+    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
+    expect(apiMocks.updateAutoReload).not.toHaveBeenCalled()
+  })
+
+  it('shows "Keep going on credits" only on window plans and flips it', async () => {
+    renderBilling()
+    await screen.findByText('Refill when low')
+    expect(screen.queryByRole('switch', { name: 'Keep going on credits' })).toBeNull()
+    cleanup()
+
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling({ ...todayBillingState, keep_going_on_credits: false }))
+    apiMocks.updateKeepGoingOnCredits.mockResolvedValue({ data: { ok: true }, ok: true })
     const client = renderBilling()
     const invalidate = vi.spyOn(client, 'invalidateQueries')
 
-    apiMocks.updateAutoReload.mockResolvedValue({ data: { ok: true }, ok: true })
+    const toggle = await screen.findByRole('switch', { name: 'Keep going on credits' })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Auto-refill threshold' }), {
-      target: { value: '15' }
-    })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Auto-refill reload-to amount' }), {
-      target: { value: '20' }
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-    await waitFor(() =>
-      expect(apiMocks.updateAutoReload).toHaveBeenCalledWith({
-        enabled: true,
-        reload_to_usd: '20',
-        threshold_usd: '15'
-      })
-    )
+    await waitFor(() => expect(apiMocks.updateKeepGoingOnCredits).toHaveBeenCalledWith(true))
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing', 'state'] }))
-    expect(await screen.findByText('Auto-refill updated.')).toBeTruthy()
-  })
-
-  it('rejects auto-refill amounts outside the billing bounds', async () => {
-    renderBilling()
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Auto-refill threshold' }), {
-      target: { value: '7.50' }
-    })
-
-    expect(screen.getByText(`Threshold: minimum is ${formatMoney(10)}.`)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-    expect(apiMocks.updateAutoReload).not.toHaveBeenCalled()
   })
 
   it('renders the enabled auto-refill row without crashing when the card is null', async () => {
@@ -185,44 +201,8 @@ describe('BillingSettings', () => {
     renderBilling()
 
     expect(await screen.findByText('Charges $10 automatically when your balance falls below $5.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Manage' })).toBeTruthy()
-  })
-
-  it('requires inline confirmation before disabling auto-refill', async () => {
-    renderBilling()
-
-    apiMocks.updateAutoReload.mockResolvedValue({ data: { ok: true }, ok: true })
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
-
-    expect(screen.getByText('Turn off auto-refill?')).toBeTruthy()
-    expect(apiMocks.updateAutoReload).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
-
-    // The gateway requires threshold + top_up_amount even to disable, so the current
-    // amounts ride along (todayBillingState: threshold $5, reload-to $10).
-    await waitFor(() =>
-      expect(apiMocks.updateAutoReload).toHaveBeenCalledWith({
-        enabled: false,
-        reload_to_usd: '10',
-        threshold_usd: '5'
-      })
-    )
-  })
-
-  it('opens auto-refill edit without a validation error even when the saved config is below the minimum', async () => {
-    // todayBillingState: threshold $5 with min_usd $10 — invalid, but opening
-    // Manage must stay silent until the user edits or attempts to save (spec §9).
-    renderBilling()
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }))
-
-    expect(screen.getByRole('spinbutton', { name: 'Auto-refill threshold' })).toBeTruthy()
-    expect(screen.queryByText(`Threshold: minimum is ${formatMoney(10)}.`)).toBeNull()
-    // Save is disabled because the prefilled config is invalid — but no error yet.
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true)
+    const row = screen.getByText('Refill when low').closest('[data-slot="settings-row"]') as HTMLElement
+    expect(within(row).getByRole('button', { name: 'Manage' })).toBeTruthy()
   })
 
   it('navigates to the in-app plans grid from the plan card and back', async () => {
@@ -364,8 +344,9 @@ describe('BillingSettings', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing', 'subscription'] }))
   })
 
-  it('undoes a scheduled cancellation from the plan card via resume', async () => {
-    const fixture = billingDevFixtures['pending-cancellation']
+  it('folds the plan into a Plan row in the redesign and still undoes a scheduled downgrade', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['pending-downgrade']
 
     apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
     apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
@@ -373,11 +354,91 @@ describe('BillingSettings', () => {
 
     renderBilling()
 
-    expect(await screen.findByText('Cancels on Aug 15.')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.getByText(/Changes to Free on Aug 15\./)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-
     await waitFor(() => expect(apiMocks.resumeSubscription).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows Back to billing in the redesign when Plans is opened from Overview and returns to Overview', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['free-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+
+    renderBilling()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'View plans' }))
+
+    expect(await screen.findByText('Current plan')).toBeTruthy()
+    const back = screen.getByRole('button', { name: 'Back to billing' })
+    fireEvent.click(back)
+
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'View plans' })).toBeTruthy()
+  })
+
+  it('omits Back to billing in the redesign when Plans is opened directly, while a scheduled downgrade still returns to Overview', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['subscriber-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.previewSubscriptionChange.mockResolvedValue({
+      data: {
+        effect: 'scheduled',
+        effective_at: '2026-08-15T00:00:00Z',
+        monthly_credits_delta: '-88',
+        ok: true,
+        target_tier_name: 'Free'
+      },
+      ok: true
+    })
+    apiMocks.scheduleSubscriptionChange.mockResolvedValue({ data: { ok: true }, ok: true })
+
+    renderBilling(['/settings?tab=billing&bview=plans'])
+
+    expect(await screen.findByText('Current plan')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Back to billing' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Downgrade' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm downgrade' }))
+
+    await waitFor(() => expect(apiMocks.scheduleSubscriptionChange).toHaveBeenCalledWith('cltier000free0000personal'))
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+  })
+
+  it('locks out Back to billing in the redesign while a schedule opened from Overview is in flight', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['subscriber-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.previewSubscriptionChange.mockResolvedValue({
+      data: { effect: 'scheduled', effective_at: '2026-08-15T00:00:00Z', ok: true, target_tier_name: 'Free' },
+      ok: true
+    })
+
+    let settleSchedule: (value: unknown) => void = () => {}
+    apiMocks.scheduleSubscriptionChange.mockReturnValue(
+      new Promise(resolve => {
+        settleSchedule = resolve
+      })
+    )
+
+    renderBilling()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Change plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Downgrade' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm downgrade' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Back to billing' }).hasAttribute('disabled')).toBe(true)
+    )
+
+    settleSchedule({ data: { ok: true }, ok: true })
   })
 
   it('locks out the other downgrade tiles and Back while a schedule is in flight', async () => {
@@ -502,48 +563,7 @@ describe('BillingSettings', () => {
     expect(panel).toBe(panel.ownerDocument.activeElement)
   })
 
-  it('keeps the auto-refill edit form mounted so the row height is reserved before editing', async () => {
-    renderBilling()
-
-    await screen.findByRole('button', { name: 'Manage' })
-
-    // Not editing: the inputs are already in the DOM (height reserved) but aria-hidden,
-    // so the accessible query finds nothing while the hidden-inclusive query does.
-    expect(screen.queryByRole('spinbutton', { name: 'Auto-refill threshold' })).toBeNull()
-    expect(screen.getByRole('spinbutton', { name: 'Auto-refill threshold', hidden: true })).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
-
-    // Editing reveals the same reserved input.
-    expect(screen.getByRole('spinbutton', { name: 'Auto-refill threshold' })).toBeTruthy()
-  })
-
-  it('renders auto-refill mutation refusals and step-up affordance', async () => {
-    renderBilling()
-
-    apiMocks.updateAutoReload.mockResolvedValue({
-      ok: false,
-      refusal: {
-        kind: 'insufficient_scope',
-        message: 'billing:manage required'
-      }
-    })
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Manage' }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Auto-refill threshold' }), {
-      target: { value: '15' }
-    })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Auto-refill reload-to amount' }), {
-      target: { value: '20' }
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-    expect(await screen.findByText('Remote Spending needs approval:')).toBeTruthy()
-    expect(screen.getByText('This needs Remote Spending allowed. Start a top-up to allow it, then retry.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Verify to continue' })).toBeTruthy()
-  })
-
-  it('keeps disabled auto-refill portal-only with no enable control', async () => {
+  it('keeps disabled auto-refill portal-only with an enabled Manage link', async () => {
     apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
     apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
 
@@ -552,143 +572,49 @@ describe('BillingSettings', () => {
     expect((await screen.findAllByText('Off')).length).toBeGreaterThan(0)
     expect(screen.getByText('Turn on auto-refill from the portal')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /enable/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Manage' })).toBeNull()
+
+    const row = screen.getByText('Refill when low').closest('[data-slot="settings-row"]') as HTMLElement
+    const manage = within(row).getByRole('button', { name: 'Manage' })
+    expect(manage.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(manage)
+    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
   })
 
-  it('disables buy controls while polling and renders the settled outcome', async () => {
-    let settleStatus: (value: unknown) => void = () => {}
-
-    const statusPromise = new Promise(resolve => {
-      settleStatus = resolve
-    })
-
-    apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
-    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
-    apiMocks.charge.mockResolvedValue({
-      data: {
-        charge_id: 'ch_123',
-        ok: true
-      },
-      idempotencyKey: 'key-1',
-      ok: true
-    })
-    apiMocks.chargeStatus.mockReturnValue(statusPromise)
+  it('shows the Link payment method and Portal actions in the redesign Account & Plan view', async () => {
+    $shellChoice.set(true)
+    apiMocks.fetchBillingState.mockResolvedValue(
+      okBilling({
+        ...todayBillingState,
+        card: null,
+        payment_method: { email: 'ada@example.com', kind: 'link', resolved_via: null }
+      })
+    )
 
     renderBilling()
 
-    fireEvent.click(await screen.findByRole('button', { name: /^Buy$/ }))
-
-    expect(await screen.findByText('Processing… checking settlement')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '$25' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('button', { name: '$50' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('spinbutton', { name: 'Custom credit amount' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.getByRole('button', { name: /^Buy$/ }).hasAttribute('disabled')).toBe(true)
-
-    settleStatus({
-      data: {
-        amount_usd: '25',
-        ok: true,
-        status: 'settled'
-      },
-      ok: true
-    })
-
-    await waitFor(() => expect(screen.getByText(`${formatMoney(25)} added. Balance is refreshing.`)).toBeTruthy())
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.queryByText('No payment method on file')).toBeNull()
+    expect(screen.getByText('Link · ada@example.com')).toBeTruthy()
+    const manageButtons = screen.getAllByRole('button', { name: 'Manage' })
+    expect(manageButtons.length).toBeGreaterThan(0)
+    expect(manageButtons.every(button => !button.hasAttribute('disabled'))).toBe(true)
+    expect(screen.getByRole('button', { name: /Buy credits/ }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByText('Plan limits')).toBeTruthy()
   })
 
-  it('renders logged-out as a connect card without normal account rows', async () => {
+  it('renders logged-out as a connect card whose sign-in opens the shared dialog', async () => {
     apiMocks.fetchBillingState.mockResolvedValue(okBilling(loggedOutBillingState))
     apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(loggedOutSubscriptionState))
+    $freeTierSignIn.set({ status: 'closed' })
 
     renderBilling()
 
     expect(await screen.findByText('Connect your Nous account')).toBeTruthy()
-    expect(screen.getByText('Run /portal in the TUI or open the Nous portal to connect your account.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect($freeTierSignIn.get()).toEqual({ status: 'requested' })
+    expect(apiMocks.openExternal).not.toHaveBeenCalled()
+    $freeTierSignIn.set({ status: 'closed' })
     expect(screen.queryByText('Payment method')).toBeNull()
-    expect(screen.queryByText('Usage')).toBeNull()
-  })
-
-  it('renders danger value text for overdrawn subscription credits', async () => {
-    const fixture = billingDevFixtures['empty-overdrawn']
-
-    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
-    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
-
-    renderBilling()
-
-    expect((await screen.findByText('$0 of $220 left · $0.79 over')).classList.contains('text-destructive')).toBe(true)
-    const subscriptionTrack = screen.getByRole('progressbar', { name: 'Subscription credits remaining' })
-
-    // Plain shared primitive track (no bespoke dither/tinted chrome); the
-    // over-limit signal rides the destructive fill instead.
-    expect(subscriptionTrack.classList.contains('dither')).toBe(false)
-    expect(subscriptionTrack.classList.contains('bg-muted')).toBe(true)
-    expect(subscriptionTrack.querySelector('.bg-destructive')).toBeTruthy()
-  })
-
-  it('renders an empty neutral usage track when a row has no bar data', async () => {
-    const fixture = billingDevFixtures['no-subscription']
-
-    apiMocks.fetchBillingState.mockResolvedValue(
-      okBilling({
-        ...todayBillingState,
-        monthly_cap: {
-          ...todayBillingState.monthly_cap,
-          spent_display: '$0',
-          spent_this_month_usd: '0'
-        }
-      })
-    )
-    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
-
-    renderBilling()
-
-    await screen.findByText('Subscription credits')
-    const subscriptionTrack = screen.getByRole('progressbar', { name: 'Subscription credits usage' })
-
-    expect(subscriptionTrack.getAttribute('aria-valuenow')).toBe('0')
-    expect(subscriptionTrack.classList.contains('text-destructive')).toBe(false)
-    // Empty tracks are the plain shared primitive now — no hatched placeholder.
-    expect(subscriptionTrack.classList.contains('dither')).toBe(false)
-    expect(subscriptionTrack.classList.contains('bg-muted')).toBe(true)
-
-    const monthlyCapTrack = screen.getByRole('progressbar', { name: 'Monthly spend cap used' })
-
-    expect(monthlyCapTrack.getAttribute('aria-valuenow')).toBe('0')
-    expect(monthlyCapTrack.classList.contains('dither')).toBe(false)
-    expect(monthlyCapTrack.classList.contains('bg-muted')).toBe(true)
-  })
-
-  it('shows a warn notice that names the no-card blocker with a portal link', async () => {
-    const fixture = billingDevFixtures['no-card']
-
-    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
-    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
-
-    renderBilling()
-
-    expect(await screen.findByText('No payment method on file')).toBeTruthy()
-    expect(
-      screen.getByText(
-        'Buying top-up credits and auto-refill stay disabled until a card is on file. Add one on the portal.'
-      )
-    ).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add card/ })).toBeTruthy()
-  })
-
-  it('does not show the no-card notice when a card is on file', async () => {
-    renderBilling()
-
-    await screen.findByText('$996.47')
-    expect(screen.queryByText('No payment method on file')).toBeNull()
-  })
-
-  it('polls billing on an interval without a manual refresh control', async () => {
-    renderBilling()
-
-    await screen.findByText('$120 of $220 left')
-    // The manual refresh affordance is gone — the queries poll on their own.
-    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
-    expect(screen.queryByText(/Updated/)).toBeNull()
+    expect(screen.queryByText('Plan limits')).toBeNull()
   })
 })

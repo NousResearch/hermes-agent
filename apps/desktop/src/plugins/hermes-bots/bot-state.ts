@@ -52,6 +52,7 @@ export const $botsPaneVisible = atom(false)
  *  canonical chat was resolved). This transient view observation is never an
  *  identity preference. */
 export const $openBotChat = atom<{ key: string; openedRegistryId: string; openedSessionId?: string } | null>(null)
+export { $pendingBotOpen } from './shared'
 /** A session owns the main workspace. The roster highlight and the Cronjobs
  *  lifecycle both key off this rather than reading host.state conditionally
  *  from render. */
@@ -113,14 +114,14 @@ const $focusedBotProfile = host.state.focusedSessionProfile || host.state.profil
 
 /** Profile that owns the chat currently on screen. Bot Mode opens another
  *  profile's session without moving the gateway socket, so mention filtering
- *  and sender identity must follow focus rather than host.state.profile. */
+ *  and sender identity must follow focus rather than host.state.gatewayProfile. */
 export function focusedMentionProfile() {
   return String($focusedBotProfile.get?.() || '').trim() || 'default'
 }
 
 function fallbackFocusedBotOwner(profile: string = $focusedBotProfile.get?.()) {
   const focusedProfile = String(profile || 'default').trim() || 'default'
-  const activeProfile = String(host.state.profile?.get?.() || 'default').trim() || 'default'
+  const activeProfile = String(host.state.gatewayProfile?.get?.() || 'default').trim() || 'default'
 
   // focusedSessionProfile without focusedSessionOwner is a legacy half-shape:
   // it carries no source identity. Only reuse the active connection when the

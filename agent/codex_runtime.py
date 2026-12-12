@@ -794,6 +794,40 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
             "pre_transform_response": public_pre_transform(agent, pre_transform)}
 
 
+_CODEX_EMPTY_TOOL_TURN_CONTINUATION = (
+    "Provide a concise final answer to the user summarizing the completed tool results."
+)
+
+
+def _merge_codex_continuation_turn(first: Any, continuation: Any) -> Any:
+    """Combine a tool-only Codex turn with its bounded summary continuation."""
+    from agent.transports.codex_app_server_session import TurnResult
+
+    cont_messages = list(getattr(continuation, "projected_messages", None) or [])
+    submitted = getattr(continuation, "submitted_user_text", None)
+    if cont_messages:
+        head = cont_messages[0]
+        if isinstance(head, dict) and head.get("role") == "user" and (
+            (submitted is not None and head.get("content") == submitted)
+            or head.get("content") == _CODEX_EMPTY_TOOL_TURN_CONTINUATION
+        ):
+            cont_messages = cont_messages[1:]
+    return TurnResult(
+        final_text=getattr(continuation, "final_text", "") or getattr(first, "final_text", ""),
+        projected_messages=list(getattr(first, "projected_messages", None) or []) + cont_messages,
+        tool_iterations=int(getattr(first, "tool_iterations", 0) or 0) + int(getattr(continuation, "tool_iterations", 0) or 0),
+        interrupted=bool(getattr(continuation, "interrupted", False)),
+        error=getattr(continuation, "error", None),
+        turn_id=getattr(continuation, "turn_id", None) or getattr(first, "turn_id", None),
+        thread_id=getattr(continuation, "thread_id", None) or getattr(first, "thread_id", None),
+        submitted_user_text=getattr(first, "submitted_user_text", None),
+        token_usage_last=getattr(continuation, "token_usage_last", None) or getattr(first, "token_usage_last", None),
+        model_context_window=getattr(continuation, "model_context_window", None) or getattr(first, "model_context_window", None),
+        compacted=bool(getattr(first, "compacted", False) or getattr(continuation, "compacted", False)),
+        should_retire=bool(getattr(first, "should_retire", False) or getattr(continuation, "should_retire", False)),
+    )
+
+
 def run_codex_app_server_turn(agent, *, user_message: str, original_user_message: Any, messages: list[dict[str, Any]],
                               effective_task_id: str, should_review_memory: bool = False,
                               turn_id: Any = None) -> dict[str, Any]:
@@ -806,13 +840,16 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)
+    api_calls = 1
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        effort = _codex_turn_effort(agent, wire_model)
+        service_tier = _codex_turn_service_tier(agent)
         turn = agent._codex_session.run_turn(
             user_input=user_message,
-            model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
-            service_tier=_codex_turn_service_tier(agent))
+            model=wire_model, reasoning_effort=effort,
+            service_tier=service_tier)
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
@@ -820,6 +857,26 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
+    if (
+        not turn.interrupted
+        and turn.error is None
+        and not getattr(turn, "should_retire", False)
+        and int(getattr(turn, "tool_iterations", 0) or 0) > 0
+        and not (getattr(turn, "final_text", "") or "").strip()
+        and not getattr(agent, "_interrupt_requested", False)
+    ):
+        logger.info("codex app-server tool turn finished without agentMessage; requesting bounded summary continuation")
+        try:
+            api_calls += 1
+            continuation = agent._codex_session.run_turn(
+                user_input=_CODEX_EMPTY_TOOL_TURN_CONTINUATION,
+                model=wire_model, reasoning_effort=effort,
+                service_tier=service_tier)
+            turn = _merge_codex_continuation_turn(turn, continuation)
+        except Exception:
+            logger.warning("codex app-server continuation turn failed; preserving initial tool work", exc_info=True)
+            _close_codex_session(agent)
+            turn.should_retire = True
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
     # silence alone no longer retires — it only logs a warning (#112928).
@@ -836,7 +893,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         final_response=reply["final_response"],
     )
     return _turn_result(
-        interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
+        interrupt, messages, api_calls=api_calls, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
     )

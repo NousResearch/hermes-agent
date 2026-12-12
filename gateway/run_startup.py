@@ -35,6 +35,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
 # Log-record parity with the origin module.
@@ -94,7 +95,7 @@ class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
     if TYPE_CHECKING:
-        session_store: Any
+        session_store: Optional[SessionStore]
 
     @staticmethod
     def _log_agent_budget() -> None:

@@ -82,7 +82,7 @@ class SessionLifecycleMixin:
 
     if TYPE_CHECKING:
         _lock: Any
-        _entries: dict[str, Any]
+        _entries: dict[str, SessionEntry]
         _rows_pending: set[str]
         def _lazy(self, name: str, factory: Any) -> Any: ...
         def _ensure_loaded(self) -> None: ...

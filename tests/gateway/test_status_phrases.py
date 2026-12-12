@@ -49,3 +49,13 @@ def test_choose_status_phrase_uses_custom_catalog_without_leaking_args():
 
     assert msg == "custom safe status text"
     assert "SECRET" not in msg
+
+
+def test_telegram_status_phrases_use_profile_language_before_user_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    catalog = resolve_status_phrase_catalog({}, "telegram")
+    assert all(any("А" <= ch <= "я" for ch in phrase) for phrases in catalog.values() for phrase in phrases)
+    assert choose_status_phrase("heartbeat") in catalog["status"]
+    custom = {"display": {"platforms": {"telegram": {"status_phrases": {"mode": "replace", "status": ["Проверяю заказ"]}}}}}
+    assert choose_status_phrase("status", catalog=resolve_status_phrase_catalog(custom, "telegram")) == "Проверяю заказ"

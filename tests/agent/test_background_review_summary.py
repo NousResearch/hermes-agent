@@ -6,6 +6,10 @@ history before the review started (e.g. an earlier "Cron job '...' created.").
 """
 
 import json
+import threading
+from types import SimpleNamespace
+
+import pytest
 
 from run_agent import AIAgent
 
@@ -81,3 +85,74 @@ def test_handles_non_json_tool_content_gracefully():
 def test_empty_inputs():
     assert _summarize([], []) == []
     assert _summarize(None, None) == []
+
+
+def _review_turn(tool, arguments, payload):
+    call = {"id": "c1", "function": {"name": tool, "arguments": json.dumps(arguments)}}
+    return [{"role": "assistant", "tool_calls": [call]}, _tool_msg("c1", payload)]
+
+
+@pytest.mark.parametrize(("action", "expected"), [
+    ("create", "создан"), ("patch", "исправлен"), ("edit", "переписан"),
+    ("write_file", "записан файл scripts/demo.py"), ("remove_file", "удалён файл scripts/demo.py"),
+    ("delete", "удалён"),
+])
+@pytest.mark.parametrize("mode", ["on", "verbose"])
+def test_skill_confirmation_uses_display_language(monkeypatch, action, expected, mode):
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    args = {"name": "hermes-agent", "action": action}
+    if action.endswith("_file"):
+        args["file_path"] = "scripts/demo.py"
+    messages = _review_turn("skill_manage", args, {"success": True, "message": "Internal English tool receipt"})
+    [line] = _summarize(messages, [], notification_mode=mode)
+    assert "Навык «hermes-agent»" in line and expected in line
+    assert "receipt" not in line
+
+
+def test_batch_review_uses_parent_profile_language_in_worker(monkeypatch):
+    from agent.background_review import _classify_review_result, _publish_review_summary
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from tools.thread_context import propagate_context_to_thread
+
+    monkeypatch.setenv("HERMES_LANGUAGE", "en")
+    result = {"name": "hermes-agent", "action": "patch", "success": True}
+    messages = _review_turn("skill_manage", {"operations": [result]},
+                            {"success": True, "operations_applied": 1, "results": [result]})
+    published = []
+    agent = SimpleNamespace(_safe_print=lambda _: None, background_review_callback=published.append)
+    def review():
+        actions = _summarize(messages, [])
+        published.append(_classify_review_result(actions))
+        _publish_review_summary(agent, actions)
+
+    token = set_secret_scope({"HERMES_LANGUAGE": "ru"})
+    try:
+        worker = threading.Thread(target=propagate_context_to_thread(review))
+        worker.start()
+        worker.join(5)
+    finally:
+        reset_secret_scope(token)
+    assert published == ["skill", "💾 Проверка улучшений: Навык «hermes-agent» исправлен"]
+    assert _summarize(messages, []) == ["Skill 'hermes-agent' patched"]
+
+
+def test_memory_changes_and_approval_in_russian(monkeypatch):
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    args = {"action": "patch", "target": "user"}
+    applied = _review_turn("memory", args, {"success": True, "message": "Entry patched."})
+    assert _summarize(applied, []) == ["Профиль пользователя обновлён"]
+    staged = _review_turn("memory", args, {"success": True, "staged": True, "proposal_staged": True})
+    assert _summarize(staged, []) == [
+        "Изменения в памяти ждут вашего подтверждения. Откройте /memory pending, чтобы принять или отклонить их."]
+    duplicate = _review_turn("memory", {"action": "add"},
+                             {"success": True, "message": "Entry already exists (no duplicate added)."})
+    assert _summarize(duplicate, []) == []
+
+
+def test_batch_delete_uses_confirmed_archive_outcome(monkeypatch):
+    monkeypatch.setenv("HERMES_LANGUAGE", "ru")
+    args = {"operations": [{"action": "delete", "name": "demo"}]}
+    archived = _review_turn("skill_manage", args, {"success": True, "_archived": True})
+    assert _summarize(archived, []) == ["Навык «demo» перенесён в архив"]
+    staged = _review_turn("skill_manage", args, {"success": True, "staged": True})
+    assert _summarize(staged, []) == []

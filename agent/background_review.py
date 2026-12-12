@@ -18,7 +18,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from agent.i18n import t
+from agent.i18n import get_language, t
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
 
@@ -673,9 +673,26 @@ def _memory_op_line(label: str, action: str, fields: dict[str, str]) -> Optional
     return t("display.review.memory_op_line", label=label, glyph=glyph, preview=_preview(text, limit)) if text else None
 
 
-def _verbose_skill_line(data: dict, detail: dict, message: str) -> str:
-    action = detail.get("action", "")
-    skill_name = detail.get("name", "")
+_SKILL_VERBS = {
+    "create": "created", "patch": "patched", "edit": "rewritten",
+    "write_file": "written", "remove_file": "removed", "delete": "deleted",
+}
+
+
+def _skill_line(detail: dict, data: dict, verbose: bool) -> str:
+    """Describe a confirmed skill write from its structured fields, in the display language."""
+    name = detail.get("name")
+    action = detail.get("action")
+    verb_key = "archived" if data.get("_archived") else _SKILL_VERBS.get(action)
+    if not name or not verb_key:
+        return ""
+    verb = t(f"display.review.skill_verb.{verb_key}")
+    if action in ("write_file", "remove_file") and detail.get("file_path"):
+        return t(f"display.review.{action}", name=name, path=detail["file_path"])
+    path = f" ({detail['file_path']})" if detail.get("file_path") else ""
+    summary = t("display.review.skill_result", name=name, verb=verb, path=path)
+    if not verbose:
+        return summary
     # ``_change`` is free-form (wrapper MCP backends return lists/scalars).
     change_raw = data.get("_change")
     change: dict = change_raw if isinstance(change_raw, dict) else {}
@@ -683,27 +700,26 @@ def _verbose_skill_line(data: dict, detail: dict, message: str) -> str:
     new_string = change.get("new", "") or detail.get("new_string", "")
     if action == "patch" and (old_string or new_string):
         old_preview, new_preview = (_preview(text, 80).replace("\n", " ") for text in (old_string, new_string))
-        return t("display.review.skill_patched_verbose", name=skill_name, old=old_preview, new=new_preview)
-    verb_key = {"create": "created", "edit": "rewritten"}.get(action)
-    if verb_key and change.get("description"):
-        return t("display.review.skill_changed_verbose", name=skill_name, verb=t(f"display.review.skill_verb.{verb_key}"),
+        return t("display.review.skill_patched_verbose", name=name, old=old_preview, new=new_preview)
+    if action in ("create", "edit") and change.get("description"):
+        return t("display.review.skill_changed_verbose", name=name, verb=verb,
                  description=change["description"])
-    return t("display.review.skill_message_verbose", message=message) if message else t("display.review.skill_action", action=action)
+    return t("display.review.skill_message_verbose", message=summary)
 
 
-def _verbose_memory_lines(label: str, detail: dict) -> list[str]:
+def _verbose_memory_lines(label: str, detail: dict, updated: str) -> list[str]:
     # ``operations`` may be any JSON value; only a list of dicts is usable.
     ops_raw = detail.get("operations")
     if isinstance(ops_raw, list) and ops_raw:
         lines = [_memory_op_line(label, op.get("action", ""), op) for op in ops_raw if isinstance(op, dict)]
         return [line for line in lines if line]
-    return [_memory_op_line(label, detail.get("action", ""), detail) or t("display.review.label_updated", label=label)]
+    return [_memory_op_line(label, detail.get("action", ""), detail) or updated]
 
 
 # Tool-call argument fields surfaced in action summaries, with their defaults.
 _CALL_DETAIL_DEFAULTS = (
     ("action", "?"), ("target", "memory"), ("content", ""), ("old_text", ""), ("name", ""),
-    ("old_string", ""), ("new_string", ""),
+    ("old_string", ""), ("new_string", ""), ("file_path", ""),
 )
 
 
@@ -731,6 +747,8 @@ def _collect_review_call_details(review_messages: list[dict]) -> tuple[set, dict
                 args = json.loads(fn.get("arguments", "{}"))
             except (json.JSONDecodeError, TypeError):
                 args = {}
+            if not isinstance(args, dict):
+                args = {}
             call_details[tcid] = {
                 "tool": fn_name, "operations": args.get("operations") or [],
                 **{k: args.get(k, default) for k, default in _CALL_DETAIL_DEFAULTS},
@@ -755,15 +773,13 @@ def _action_lines(data: dict, detail: dict, verbose: bool) -> list[str]:
     if data.get("staged"):
         # The fork's own review summary is never published back, so an unattended-review
         # consolidation proposal must surface here or it is silently lost (#105921).
-        return [data["message"]] if data.get("proposal_staged") and data.get("message") else []
+        return [t("display.review.consolidation_pending")] if data.get("proposal_staged") else []
     message = data.get("message", "")
     target = data.get("target", "") or detail.get("target", "")
     is_skill = detail.get("tool") == "skill_manage"
     if is_skill and "results" in data:
         # The requested operations are not evidence of applied writes (approval
         # and atomic rollback can leave all of them unapplied).
-        verbs = {"create": "created", "patch": "patched", "edit": "rewritten",
-                 "write_file": "written", "remove_file": "removed", "delete": "deleted"}
         results = data.get("results")
         if not data.get("operations_applied") or not isinstance(results, list):
             return []
@@ -771,24 +787,41 @@ def _action_lines(data: dict, detail: dict, verbose: bool) -> list[str]:
         for result in results:
             if not isinstance(result, dict) or result.get("success") is not True:
                 continue
-            verb_key = verbs.get(result.get("action"))
-            if verb_key and result.get("name"):
-                path = f" ({result['file_path']})" if result.get("file_path") else ""
-                lines.append(t("display.review.skill_result", name=result["name"],
-                               verb=t(f"display.review.skill_verb.{verb_key}"), path=path))
+            if line := _skill_line(result, result, verbose=False):
+                lines.append(line)
         return lines
+    if is_skill:
+        # A batch containing a single delete returns the flat archive/delete receipt.
+        operations = detail.get("operations")
+        if isinstance(operations, list) and len(operations) == 1:
+            op = operations[0]
+            if isinstance(op, dict) and op.get("action") == "delete":
+                detail = {**op, "name": op.get("name") or detail.get("name")}
+        line = _skill_line(detail, data, verbose)
+        return [line] if line else []
     lower = message.lower()
-    if not verbose and ("created" in lower or "updated" in lower or
-                        (is_skill and any(word in lower for word in ("patched", "deleted", "written")))):
-        return [message]
-    if not is_skill and not target:
+    if not target:
+        # Old tool-only transcripts can lack the call arguments and target.
+        if verbose or not any(word in lower for word in ("created", "updated", "patched")):
+            return []
+        if get_language() == "en":
+            return [message]
+        if lower.startswith("skill ") or " in skill '" in lower:
+            return [t("display.review.skill_updated")]
+        if lower.startswith("memory "):
+            return [t("display.review.memory_updated")]
         return []
-    label_key = "skill" if is_skill else {"memory": "memory", "user": "user"}.get(target)
-    label = t(f"display.review.label.{label_key}") if label_key else target
+    if lower.startswith("entry already exists"):
+        return []
+    key = {"memory": "memory", "user": "user"}.get(target)
+    if not key:
+        return []
+    label = t(f"display.review.label.{key}")
+    updated = t(f"display.review.{key}_updated")
     if verbose:
-        return [_verbose_skill_line(data, detail, message)] if is_skill else _verbose_memory_lines(label, detail)
-    hit = any(k in lower for k in ("added", "replaced", "removed", "applied")) or (target and "add" in lower)
-    return [t("display.review.label_updated", label=label)] if hit else []
+        return _verbose_memory_lines(label, detail, updated)
+    hit = any(k in lower for k in ("added", "replaced", "removed", "applied", "created", "updated", "patched"))
+    return [updated] if hit else []
 
 
 def summarize_background_review_actions(

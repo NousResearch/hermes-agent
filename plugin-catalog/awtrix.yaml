@@ -1,18 +1,18 @@
 name: awtrix
 repo: https://github.com/DaBlitzStein/hermes-awtrix
-sha: 84a1998a14445aaa054ee5a6a9b6214f1647c8a0
-description: "Full control of an AWTRIX NG LED clock (Ulanzi TC001/TC002) over HTTP or MQTT: notifications that stay or expire, pushed apps, effects, palettes, charts, progress bars, draw commands, sound, indicators, mood light, brightness and generated icons, plus a menu choosing which Hermes events reach the panel. Disclosure — every tool connects only to the address or broker the user configures (AWTRIX_HOST or the AWTRIX_MQTT_* variables); it reads device state, settings and capabilities, writes notifications and apps, uploads icon and audio files to the clock's storage, and can switch the display off, change brightness, change the active app, put the clock to sleep or reboot it. The event bridge subscribes to fourteen lifecycle hooks and sends a short line to the clock for the categories the user enables; only approvals are enabled by default, and it never blocks the agent. Credentials are resolved through Hermes's secret scope and never stored in the plugin; no cloud, no telemetry, no shell, no writes outside the device."
+sha: a585d5b2a8a76c71c209cdb7f23051c97017c917
+description: "Full control of an AWTRIX NG LED clock (Ulanzi TC001/TC002) over HTTP or MQTT: notifications that stay or expire, named moods with editable templates, pushed apps, effects, palettes, charts, progress bars, draw commands, sound, indicators, mood light, brightness and generated icons, plus a menu choosing which Hermes events reach the panel. Disclosure — every tool connects only to the address or broker the user configures (AWTRIX_HOST or the AWTRIX_MQTT_* variables); it reads device state, settings and capabilities, writes notifications and apps, uploads icon and audio files to the clock's storage, and can switch the display off, change brightness, change the active app, put the clock to sleep or reboot it. The event bridge subscribes to fourteen lifecycle hooks and sends a short line for the categories the user enables; only approvals are enabled by default. An optional webhook listens on a port the user chooses (off unless AWTRIX_WEBHOOK_PORT is set), binds to loopback by default and requires a Bearer token; without a token it does not start. Credentials are resolved through Hermes's secret scope and never stored in the plugin; no cloud, no telemetry, no shell, no writes outside the device."
 maintainer: DaBlitzStein
 tier: community
 category: automation
 requires_hermes: ">=1.0.0"
 docs_url: "https://github.com/DaBlitzStein/hermes-awtrix#readme"
-version: "0.3.0"
+version: "0.4.0"
 title: "AWTRIX NG"
 readme: true
 platforms: [linux, macos, windows]
 capabilities:
-  provides_tools: [awtrix_notify, awtrix_app, awtrix_control, awtrix_info, awtrix_icons, awtrix_sound]
+  provides_tools: [awtrix_notify, awtrix_app, awtrix_control, awtrix_info, awtrix_icons, awtrix_sound, awtrix_mood]
   provides_hooks:
     - pre_approval_request
     - on_human_input_request

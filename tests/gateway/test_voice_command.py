@@ -1334,7 +1334,7 @@ class TestVoiceReception:
     def test_on_packet_dave_unencrypted_error_passthrough(self):
         """DAVE decrypt 'Unencrypted' error → use data as-is, don't drop."""
         dave = MagicMock()
-        dave.decrypt.side_effect = Exception(
+        dave.decrypt.side_effect = ValueError(
             "Failed to decrypt: DecryptionFailed(UnencryptedWhenPassthroughDisabled)"
         )
         receiver = self._make_receiver_with_nacl(
@@ -1348,6 +1348,26 @@ class TestVoiceReception:
 
         assert 100 in receiver._buffers
         assert len(receiver._buffers[100]) > 0
+
+    @pytest.mark.parametrize("error", [
+        RuntimeError("session lock poisoned"),
+        ValueError("Failed to decrypt: DecryptionFailed(NoValidCryptorFound)"),
+    ])
+    def test_on_packet_dave_unexpected_error_drops_frame(self, error):
+        """Only davey's missing-decryptor / plaintext errors mean plain Opus; anything else is dropped."""
+        dave = MagicMock()
+        dave.decrypt.side_effect = error
+        receiver = self._make_receiver_with_nacl(
+            dave_session=dave, mapped_ssrcs={100: 42}
+        )
+        decoder = self._inject_mock_decoder(receiver, 100)
+
+        with patch("nacl.secret.Aead") as mock_aead:
+            mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+            receiver._on_packet(self._build_rtp_packet(ssrc=100))
+
+        decoder.decode.assert_not_called()
+        assert len(receiver._buffers.get(100, b"")) == 0
 
 
 class TestVoiceTTSPlayback:

@@ -41,6 +41,8 @@ export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
 export interface LiveEngineStatus {
   available: boolean
   reason: null | string
+  /** Which credential the engine runs on (e.g. `ChatGPT subscription`); null without one. */
+  source: null | string
   model: string
   voice: string
 }
@@ -153,6 +155,7 @@ function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
     available: Boolean(record.available),
     model: typeof record.model === 'string' ? record.model : '',
     reason: typeof record.reason === 'string' ? record.reason : null,
+    source: typeof record.source === 'string' ? record.source : null,
     voice: typeof record.voice === 'string' ? record.voice : ''
   }
 }
@@ -177,7 +180,7 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
     }
   }
 
-  const top = parseEngineStatus(response) ?? { available: false, model: '', reason: null, voice: '' }
+  const top = parseEngineStatus(response) ?? { available: false, model: '', reason: null, source: null, voice: '' }
 
   if (!response.engines) {
     engines['gpt-live'] = top

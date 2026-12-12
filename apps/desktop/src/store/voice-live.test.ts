@@ -133,9 +133,9 @@ describe('engine selection helpers', () => {
     fetches[0].resolve(
       status('grok-live', {
         engines: {
-          'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Aoede' },
-          'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
-          'grok-live': { available: true, model: 'grok-voice-latest', reason: null, voice: 'eve' }
+          'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Aoede' },
+          'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+          'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
         },
         selected: 'auto'
       })

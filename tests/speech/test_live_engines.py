@@ -41,7 +41,8 @@ def keys(monkeypatch):
     def key_for(mode):
         return _KEYS[mode] if mode in state.available else ""
 
-    monkeypatch.setattr(live, "_resolve_credentials", lambda _s: (key_for("gpt-live"), "https://openai.test/v1"))
+    monkeypatch.setattr(live, "_resolve_credentials", lambda _s, **_kw: live.LiveCredential(
+        key_for("gpt-live"), "https://openai.test/v1", live.SOURCE_API_KEY if key_for("gpt-live") else None))
     monkeypatch.setattr(grok_live, "_credentials", lambda _s: (key_for("grok-live"), "https://xai.test/v1"))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
@@ -267,3 +268,85 @@ def test_missing_credential_refuses_before_any_network(keys, monkeypatch):
 def test_unknown_engine_is_a_bad_request():
     with pytest.raises(ValueError):
         create_live_session(LiveSessionRequest(engine="carrier-pigeon"))
+
+
+def _jwt(claims):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{body}.sig"
+
+
+_SIGN_IN = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-live-test"}})
+_CODEX_BASE = "https://chatgpt.com/backend-api/codex"
+
+
+@pytest.fixture
+def openai_creds(monkeypatch):
+    """Which GPT-Live credentials the profile holds: an OpenAI API key and/or the ChatGPT sign-in."""
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+    from tools import tool_backend_helpers
+
+    state = type("Creds", (), {"api_key": "", "signed_in": False})()
+
+    def codex(**_kw):
+        if not state.signed_in:
+            raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
+        return {"api_key": _SIGN_IN, "base_url": _CODEX_BASE, "provider": "openai-codex"}
+
+    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key", lambda: state.api_key)
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
+    return state
+
+
+@pytest.mark.parametrize("inline, api_key, signed_in, source", [
+    ("sk-inline", "sk-env", True, "voice.gpt_live.api_key"),
+    ("", "sk-env", True, "OpenAI API key"),
+    ("", "", True, "ChatGPT subscription"),
+    ("", "", False, None),
+])
+def test_gpt_live_credential_order_and_reported_source(openai_creds, inline, api_key, signed_in, source):
+    """An explicit key, then the OpenAI API key, then the ChatGPT sign-in; status names which one
+    the next conversation uses and never carries the secret."""
+    openai_creds.api_key, openai_creds.signed_in = api_key, signed_in
+    status = live.gpt_live_status({"gpt_live": {"api_key": inline} if inline else {}})
+    assert (status["available"], status["source"]) == (source is not None, source)
+    assert not any(secret in json.dumps(status) for secret in ("sk-inline", "sk-env", _SIGN_IN))
+    if source is None:
+        assert "Sign in with ChatGPT" in status["reason"]
+
+
+def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypatch):
+    """With only the ChatGPT sign-in, the renderer's offer goes to the subscription call endpoint
+    on the sign-in (never the metered API) and its SDP answer comes back in the API's shape."""
+    openai_creds.signed_in = True
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "cedar"}})
+    seen = {}
+
+    class _Answer(_Resp):
+        headers = {"Location": "/v1/live/rtc_sub123"}
+
+        def __init__(self):
+            self._raw = b"v=0\r\nanswer"
+
+    def chatgpt(req, timeout=0):
+        seen.update(url=req.full_url, headers={k.lower(): v for k, v in req.header_items()},
+                    body=json.loads(req.data))
+        return _Answer()
+
+    monkeypatch.setattr(live, "open_credentialed_url", chatgpt)
+    history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer", history=history))
+
+    assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
+    assert result["session"] == {"id": "rtc_sub123"}
+    assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
+    assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
+    assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"
+    body = seen["body"]
+    assert body["sdp"] == "v=0 offer"
+    assert body["session"]["model"] == live.CHATGPT_LIVE_MODEL
+    assert body["session"]["delegation"] == {"type": "client"}
+    assert body["session"]["initial_items"] == history
+    # An API-only voice is not sent to the subscription endpoint; its own default speaks.
+    assert "audio" not in body["session"]

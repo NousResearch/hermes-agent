@@ -2688,7 +2688,7 @@ class ContextCompressor(
         model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
-        custom_providers: list | None = None,
+        extra_instructions: str = "", custom_providers: list | None = None,
     ):
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
@@ -2721,6 +2721,7 @@ class ContextCompressor(
         # distinct reason + rearm snapshot instead of every iteration.
         self._last_reclaim_block_warn: tuple[str, int] | None = None
         self.min_tail_user_messages = min_tail_user_messages
+        self.extra_instructions = extra_instructions
         self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
         self.quiet_mode = quiet_mode
         # Usable input = context_length - max_tokens; only a positive int counts as a reservation.
@@ -3679,6 +3680,8 @@ Use this exact structure:
             source_material = f"""TURNS TO SUMMARIZE:
 {content_to_summarize}{_memory_section}"""
 
+        if getattr(self, "extra_instructions", ""):
+            instructions += f"\n\nADDITIONAL INSTRUCTIONS:\n{self.extra_instructions}"
         # Focus guidance goes last so it takes precedence.
         if focus_topic:
             instructions += f"""

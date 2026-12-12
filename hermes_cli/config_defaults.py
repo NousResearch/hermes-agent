@@ -585,6 +585,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # (~3x fewer retained tokens; a few extra summarizer calls at the boundary). "legacy" =
         # 0.20×threshold verbatim tail (100-240K tokens on big windows).
         "tail_mode": "lean",
+        # extra_instructions: optional text appended to the summariser (compression) system prompt.
+        "extra_instructions": "",
         # protect_last_n: minimum recent messages kept uncompressed, honoured up to a small count
         # floor; the verbatim tail is otherwise token-bounded and never above 20% of the window.
         "protect_last_n": 20,

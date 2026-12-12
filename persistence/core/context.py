@@ -23,7 +23,10 @@ _resolve_cache: dict[str, tuple[float, Path]] = {}
 
 def _canonical_dir(path: Path) -> Path:
     expanded = Path(path).expanduser()
-    key = os.fspath(expanded)
+    # Absolute, so a relative home is not cached against whatever the cwd was at the time;
+    # normcase so two spellings of one folder on Windows share an entry instead of resolving
+    # twice. Neither changes the value: ``resolve`` owns the answer.
+    key = os.path.normcase(os.path.abspath(expanded))
     now = time.monotonic()
     hit = _resolve_cache.get(key)
     if hit is not None and hit[0] > now:

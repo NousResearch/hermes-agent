@@ -17,9 +17,7 @@ from tools.skills_hub_github import GitHubAuth, GitHubSource
 from tools.skills_hub_install import (
     bundle_content_hash, check_for_skill_updates, install_from_quarantine, quarantine_bundle, uninstall_skill,
 )
-from tools.skills_hub_models import (
-    SkillBundle, SkillMeta, SkillSource, _parse_frontmatter, _referenced_support_paths,
-)
+from tools.skills_hub_models import SkillBundle, SkillMeta, SkillSource, _parse_frontmatter, _referenced_support_paths
 from tools.skills_hub_official import OptionalSkillSource
 from tools.skills_hub_paths import _normalize_bundle_path
 from tools.skills_hub_search import (

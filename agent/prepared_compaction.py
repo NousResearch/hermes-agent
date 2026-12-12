@@ -14,7 +14,10 @@ message vouched for by its durable ``message_uid``. The text of a persisted
 message is not compared: plugins rewrite text in place, and a summary written
 before such a rewrite still summarises the same messages. Only a message that
 has no uid on one side (caller-supplied history that is never persisted) is
-compared by text, since nothing else can tell it from a different message. On a hit the summary replaces
+compared by text, since nothing else can tell it from a different message. A summary no smaller than the
+messages it would replace never splices either (the window it was planned on was smaller than the one
+compaction now sees): the commit would refuse the grown transcript and strike the anti-thrash breaker,
+so the compaction summarises its fresh window inline instead. On a hit the summary replaces
 ``messages[start:candidate_end]`` and every message after the candidate
 boundary, however many arrived since the pass started, stays verbatim in the
 tail. Where the fresh plan would cut does not matter, earlier or later: the
@@ -49,6 +52,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
+from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
 
 logger = logging.getLogger(__name__)
@@ -201,6 +205,16 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
     return None
 
 
+def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: int) -> Optional[_Miss]:
+    """Why *entry* must not splice although its messages match: its summary is no smaller than the window it
+    replaces, so the commit would refuse the compaction as growing the transcript and strike the anti-thrash
+    breaker. The window was planned when it was smaller; the fresh window is summarised inline instead."""
+    summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
+    if summary < estimate_messages_tokens_rough(messages[start:entry.compress_end]):
+        return None
+    return _Miss("would_grow", "prepared summary is not smaller than the messages it replaces")
+
+
 def _worker_copy(compressor: Any) -> Any:
     """A compressor copy whose writes stay off the live one: no durable row, private attempt
     telemetry, no host cancel consult (those belong to a foreground attempt), and the per-call
@@ -308,6 +322,8 @@ class PreparedCompaction:
                     reason = _Miss(
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
+            if reason is None and entry is not None:
+                reason = _no_shrink(entry, messages, start)
         finally:
             with self._lock:
                 if self._pending is pending:

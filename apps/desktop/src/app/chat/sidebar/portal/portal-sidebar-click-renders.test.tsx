@@ -18,6 +18,7 @@ import {
   $sessions,
   setSelectedStoredSessionId
 } from '@/store/session'
+import { recordSessionEventScope } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as RowIndicator from './portal-row-indicator'
@@ -167,6 +168,11 @@ describe('PortalSidebar session click', () => {
     renders.cards = 0
     act(() => {
       fireEvent.click(rowOf(container, to)!)
+    })
+    // The resume then binds the target agent's runtime, which moves the focused chat's owner.
+    act(() => {
+      recordSessionEventScope({ connectionId: 'm1', profile: 'ops', session_id: 'runtime-to' })
+      $activeSessionId.set('runtime-to')
     })
 
     // The selection moved: the old row let go of it, the new one holds it.

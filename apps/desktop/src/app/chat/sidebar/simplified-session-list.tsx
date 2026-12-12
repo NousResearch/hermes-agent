@@ -975,12 +975,21 @@ const encodeOwnerPart = (value: null | string | undefined) =>
   value === undefined ? UNSET : value === null ? NULL : value
 const decodeOwnerPart = (part: string) => (part === UNSET ? undefined : part === NULL ? null : part)
 
+/** Stands for "a chat outside this list is focused": no row's id, and not the draft's null. */
+export const FOCUSED_ELSEWHERE = '\u0000focused-elsewhere'
+
 function useFocusedOwner(activeSessionId: string | null) {
   // Read as one key: these stores move on every chat switch, but a list re-renders only when the
   // owner its rows are matched against does.
   const ownerKey = useStoresSelector(
     [$apiRequestScope, $activeGatewayProfile, $focusedSessionIsTile, $sessionTiles, $activeSessionId],
     () => {
+      // No row here can be the focused chat, so its owner is irrelevant: keep the key still, or a
+      // resume binding another agent's runtime would re-render every list in the sidebar.
+      if (activeSessionId === null || activeSessionId === FOCUSED_ELSEWHERE) {
+        return ''
+      }
+
       const { connection, profile, scopeConnection } = focusedOwner(activeSessionId)
 
       return [profile, connection, scopeConnection].map(encodeOwnerPart).join('\u0000')

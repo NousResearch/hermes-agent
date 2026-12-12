@@ -1,11 +1,12 @@
 """Combine independent preflight checks in deterministic reporting order."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from hermes_upgrade.engine.api import Migration
+from hermes_upgrade.engine.external import ExternalLocation
 from hermes_upgrade.engine.home import Installation
-from hermes_upgrade.preflight import capabilities, liveness, space
+from hermes_upgrade.preflight import capabilities, externals, liveness, space
 from hermes_upgrade.preflight.problem import Problem
 
 
@@ -16,7 +17,7 @@ def required_capabilities(migrations: Sequence[Migration]) -> frozenset[str]:
 
 def check_all(
     installation: Installation, *, required_capabilities: frozenset[str], assume_stopped: bool,
-    probe_dir: Path | None = None,
+    probe_dir: Path | None = None, external_files: Iterable[ExternalLocation] = (),
 ) -> list[Problem]:
     """Check liveness, SQLite and disk space in order; an operator override skips only liveness."""
     problems = [] if assume_stopped else liveness.check(installation, probe_dir=probe_dir)
@@ -30,4 +31,5 @@ def check_all(
         )
     else:
         problems.extend(space.check(installation, size))
+    problems.extend(externals.check(installation, external_files))
     return problems

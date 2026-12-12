@@ -4,12 +4,13 @@ import os
 import stat
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path, UnsupportedOperation
 from tempfile import TemporaryDirectory
 
 import pytest
 
-from hermes_upgrade.engine.api import Migration, Step
+from hermes_upgrade.engine.api import External, Migration, Step
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.lock import LockHeldError, installation_lock
 from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, rollback, run
@@ -90,10 +91,23 @@ ONE = Migration('a', 'b', (Step('one', 'one', 'root', lambda c: c.home.exists('b
                                  verify_first),))
 TWO = Migration('b', 'c', (Step('two', 'two', 'each-home', lambda c: c.home.read_text('note') != 'two\n',
                                  lambda c: c.home.write_text('note', 'two\n')),))
+SIMPLE = Migration('a', 'b', (
+    Step('replace', 'replace', 'root', lambda c: True, lambda c: c.home.write_bytes('note', b'new')),
+    Step('create', 'create', 'root', lambda c: True, lambda c: c.home.write_bytes('new', b'new')),
+))
+
+
+def with_externals(migration, *, externals=()):
+    def apply(ctx):
+        for declaration in externals:
+            ctx.external(declaration.id).write_bytes(ctx.target.encode())
+
+    return replace(migration, steps=(*migration.steps, Step('external', 'external', 'root',
+                                                           lambda c: True, apply)), externals=externals)
 
 
 def main():
-    cmd, path = sys.argv[1:]
+    cmd, path, *external_paths = sys.argv[1:]
     installation = discover(Path(path))
     reporter = Reporter()
     if cmd == 'lock':
@@ -107,7 +121,11 @@ def main():
     elif cmd == 'rollback':
         rollback(installation, reporter=reporter)
     else:
-        chain = {'run': (ONE, TWO), 'one': (ONE,), 'two': (TWO,)}[cmd]
+        chain = {'run': (ONE, TWO), 'one': (ONE,), 'two': (TWO,), 'simple': (SIMPLE,)}[cmd]
+        if external_paths:
+            locations = tuple(map(Path, external_paths))
+            declaration = External('machine', 'Machine marker', lambda: locations)
+            chain = tuple(with_externals(m, externals=(declaration,)) for m in chain)
         run(installation, chain, reporter=reporter, evidence=None)
     return 0
 

@@ -16,6 +16,7 @@ from hermes_upgrade.engine.api import (
     Step,
     UpgradeError,
 )
+from hermes_upgrade.engine.external import ExternalLocation, declarations
 from hermes_upgrade.engine.home import Installation, readonly_views
 from hermes_upgrade.engine.journal import InstallationJournal, Journal
 from hermes_upgrade.engine.lock import installation_lock
@@ -55,6 +56,7 @@ class RecoveryOutcome:
     target: str
     outcome: Literal['rolled-back', 'completed']
     owed: tuple[Owed, ...] | None
+    skipped_externals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,7 @@ class Status:
     committed: tuple[tuple[str, str], ...]
     baseline_size: int
     backup_locations: tuple[Path, ...] = ()
+    external_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +85,7 @@ class MigrationPlan:
     target: str
     units: tuple[UnitPlan, ...]
     held: frozenset[str]
+    externals: tuple[ExternalLocation, ...] = ()
 
 
 def _status(journal: Journal) -> Status:
@@ -98,14 +102,15 @@ def _status(journal: Journal) -> Status:
             continue
         backups.append(p)
     return Status(h.undo[0] if h.undo else h.pending,
-                  tuple((h.begin[t]['source'], h.begin[t]['target']) for t in h.active), size, tuple(backups))
+                  tuple((h.begin[t]['source'], h.begin[t]['target']) for t in h.active), size, tuple(backups),
+                  tuple(sorted({op['path'] for op in h.baseline_ops() if op['kind'] == 'EXTERNAL'})))
 
 
 def _summary(journal: Journal) -> None:
     """Keep absolute backup paths out of portable state; status derives them on demand."""
     work = journal.path.parent
     state = asdict(_status(journal))
-    del state['backup_locations']
+    del state['backup_locations'], state['external_files']
     payload = json.dumps(dict(seq=len(journal.records), **state), sort_keys=True) + '\n'
     p = work / 'state.json'
     if not p.exists() or p.read_bytes() != payload.encode():
@@ -156,6 +161,13 @@ class Session:
         self.probe_dir = probe_dir
         self._create = create
         self._closed = False
+        self._external: dict[int, tuple[Migration, tuple[ExternalLocation, ...]]] = {}
+
+    def externals(self, migration: Migration) -> tuple[ExternalLocation, ...]:
+        # Plan, preflight and execution share one answer from each lazy declaration.
+        if id(migration) not in self._external:
+            self._external[id(migration)] = migration, declarations(migration)
+        return self._external[id(migration)][1]
 
     def _journal(self, *, write: bool = False) -> InstallationJournal:
         if self._closed:
@@ -185,9 +197,9 @@ class Session:
                 units = []
                 for step, n in _units(m, len(views)):
                     ctx = Context(views[n], views, m.source, m.target, evidence,
-                                  lambda d, t: None, None, held)
+                                  lambda d, t: None, None, held, self.externals(m))
                     units.append(UnitPlan(step.id, views[n].id, decision(step, ctx)))
-                plans.append(MigrationPlan(m.source, m.target, tuple(units), held))
+                plans.append(MigrationPlan(m.source, m.target, tuple(units), held, self.externals(m)))
         return tuple(plans)
 
     def evaluate_notices(self, migrations: Sequence[Migration], *, evidence: Evidence) -> tuple[Owed, ...]:
@@ -199,7 +211,8 @@ class Session:
             with readonly_views(self.installation, probe_dir=self.probe_dir) as views:
                 check_holds(m, views, holds)
                 owed.extend(holds.values())
-                owed.extend(notice_entries(m, views, evidence, lambda d, t: None, frozenset(holds)))
+                owed.extend(notice_entries(m, views, evidence, lambda d, t: None, frozenset(holds),
+                                           self.externals(m) if m.notices else ()))
         return tuple(dict.fromkeys(owed))
 
     def _recover(self, journal: Journal, rollback: bool, reporter: Reporter | None) -> RecoveryOutcome | None:
@@ -245,7 +258,8 @@ class Session:
                 start = len(journal.records)
                 try:
                     owed.extend(execute(self.installation, migration, units, reporter, evidence,
-                                        journal, History(journal), holds, last=i == total))
+                                        journal, History(journal), holds, self.externals(migration),
+                                        last=i == total))
                 except Exception as exc:
                     reporter.migration_failed(i, total, str(exc))
                     self._raise_pending(exc)
@@ -264,18 +278,24 @@ class Session:
             reporter.run_finished(completed, total, tuple(owed))
         return RunResult(completed, total, tuple(owed), recovered)
 
-    def rollback(self, *, force: bool = False, reporter: Reporter) -> None:
+    def rollback(self, *, force: bool = False, reporter: Reporter) -> tuple[str, ...]:
         journal = self._journal(write=True)
-        self._recover(journal, False, reporter)
+        was_undo = History(journal).undo
+        recovered = self._recover(journal, False, reporter)
         if not History(journal).active:
+            if recovered and was_undo and not was_undo[1]['partial'] and any(
+                op['kind'] == 'EXTERNAL' for op in was_undo[1]['operations']
+            ):
+                return recovered.skipped_externals
             raise NoBaselineError('no retained baseline')
         try:
-            rollback_locked(journal, force)
+            skipped = rollback_locked(journal, force)
         except Exception as exc:
             self._raise_pending(exc)
             raise
         maintain(self.installation, journal)
         _summary(journal)
+        return skipped
 
     def finalize(self) -> None:
         journal = self._journal(write=True)
@@ -319,14 +339,15 @@ def recover(installation: Installation, *, rollback: bool = False,
         return s.recover(rollback=rollback, reporter=reporter)
 
 
-def rollback(installation: Installation, *, force: bool = False, reporter: Reporter) -> None:
+def rollback(installation: Installation, *, force: bool = False, reporter: Reporter) -> tuple[str, ...]:
     with session(installation, create=True) as s:
         try:
-            s.rollback(force=force, reporter=reporter)
+            return s.rollback(force=force, reporter=reporter)
         except NoBaselineError:
             # The legacy one-shot API promises an idempotent no-op after finalize.
             if not any(r['type'] == 'FINALIZED' for r in s._journal().records):
                 raise
+            return ()
 
 
 def finalize(installation: Installation) -> None:

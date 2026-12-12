@@ -15,12 +15,15 @@ from harness import stage
 from toy_cli import TOY, chain
 
 from hermes_upgrade import cli, migrations
+from hermes_upgrade.engine.api import External
+from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.engine.lock import installation_lock
 from hermes_upgrade.preflight import capabilities, space
 
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_GATEWAY_LOCK_DIR', str(tmp_path / 'locks'))
     monkeypatch.setattr(migrations, 'MIGRATIONS', chain())
     path = tmp_path / 'root'
     for home in [path, path / 'profiles/work']:
@@ -101,6 +104,60 @@ def test_json_and_finalize(invoke, root):
     assert not list((root / '.upgrade').glob('txn-*/backup'))
     assert not invoke('status', '--json')['committed']
     assert 'No retained baseline' in invoke('rollback', code=3)
+
+
+@pytest.mark.parametrize('machine', [False, True])
+def test_external_plan_status_and_rollback(invoke, root, tmp_path, monkeypatch, machine):
+    marker = tmp_path / 'outside' / 'marker'
+    alternate = tmp_path / 'prior'
+    declaration = External('machine', 'Machine marker', lambda: (marker, alternate))
+    monkeypatch.setattr(migrations, 'MIGRATIONS', chain(externals=(declaration,)))
+    before = tree(tmp_path)
+    opts = ('--json',) if machine else ()
+    plan = invoke('plan', *opts)
+    if machine:
+        assert [m['externals'] for m in plan['migrations']] == [[{
+            'id': 'machine', 'description': 'Machine marker', 'locations': [str(marker), str(alternate)],
+        }]] * 2
+    else:
+        assert plan.count('External machine: Machine marker') == 2
+        assert str(marker) in plan and str(alternate) in plan
+    assert tree(tmp_path) == before
+    marker.mkdir(parents=True)
+    assert 'external-not-writable' in invoke('run', code=3)
+    assert not list(marker.iterdir()) and (root / 'counter').read_bytes() == b'0'
+    marker.rmdir()
+    marker.parent.rmdir()
+    invoke('run', '--assume-stopped')
+    assert marker.read_bytes() == b'0.20.2'
+    before = tree(tmp_path)
+    info = invoke('status', *opts)
+    assert (info['external_files'] == [str(marker)]) if machine else (str(marker) in info)
+    assert tree(tmp_path) == before
+    marker.write_bytes(b'foreign')
+    result = invoke('rollback', *opts)
+    if machine:
+        assert result['skipped_externals'] == [str(marker)]
+    else:
+        assert f'External left unchanged: {marker}' in result
+    assert marker.read_bytes() == b'foreign' and (root / 'counter').read_bytes() == b'0'
+
+
+def test_recover_reports_skipped_external(invoke, root, tmp_path, monkeypatch):
+    marker = tmp_path / 'marker'
+    declaration = External('machine', 'Marker', lambda: (marker,))
+    monkeypatch.setattr(migrations, 'MIGRATIONS', chain(externals=(declaration,)))
+    invoke('run')
+    marker.unlink()
+    seq = len(Journal(root / '.upgrade' / 'journal.jsonl').records)
+    result = subprocess.run(
+        [sys.executable, '-m', 'hermes_upgrade', 'rollback', '--home', str(root)],
+        env=os.environ | {'HERMES_UPGRADE_CRASH_AFTER': str(seq + 2)}, capture_output=True, check=False,
+    )
+    assert result.returncode == 70, result.stderr
+    recovered = invoke('recover', '--json')
+    assert recovered['outcome'] == 'rolled-back' and recovered['skipped_externals'] == [str(marker)]
+    assert not marker.exists() and (root / 'counter').read_bytes() == b'0'
 
 
 def test_force_rollback(invoke, root):

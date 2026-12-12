@@ -16,6 +16,7 @@ from hermes_upgrade import RELEASES, __version__, migrations, preflight
 from hermes_upgrade.detect import Detection, detect
 from hermes_upgrade.engine import probes, runner, versions
 from hermes_upgrade.engine.api import Migration, Owed, UpgradeError
+from hermes_upgrade.engine.external import ExternalLocation
 from hermes_upgrade.engine.home import Installation, discover
 from hermes_upgrade.engine.journal import JournalCorruptError
 from hermes_upgrade.engine.lock import LockHeldError
@@ -214,6 +215,7 @@ class Planned:
     needed: tuple[tuple[str, str], ...]
     counts: dict[str, int]
     held: list[str]
+    externals: tuple[ExternalLocation, ...]
 
 
 def _plan(
@@ -242,6 +244,7 @@ def _plan(
                 needed,
                 dict(counts),
                 sorted(plan.held),
+                plan.externals,
             )
         )
     # A hold must be replayed even if the first needed step is later, or a later step could
@@ -315,6 +318,10 @@ def _show_plan(
             _print(f'    HELD: {home} will not be upgraded.')
         for home, step in m.needed:
             _print(f'    {home}: {step}')
+        for entry in m.externals:
+            _print(f'    External {entry.id}: {entry.description}')
+            for i, location in enumerate(entry.locations):
+                _print(f'      {"write" if i == 0 else "read only"}: {location}')
     for p in problems:
         _print(_problem(p))
     if not problems:
@@ -349,6 +356,7 @@ def _upgrade(
         required_capabilities=preflight.required_capabilities(chain),
         assume_stopped=args.assume_stopped,
         probe_dir=session.probe_dir,
+        external_files=(entry for migration in chain for entry in session.externals(migration)),
     )
     problems.extend(findings)
     if args.command == 'run' and problems:
@@ -499,8 +507,15 @@ def _status(status: runner.Status, machine: bool) -> None:
         _print(f'  {source} → {target}')
     for path in status.backup_locations:
         _print(f'  Backup: {path}')
+    for path in status.external_files:
+        _print(f'  External: {path}')
     if status.pending:
         _print(f'Unfinished transaction {status.pending}; run recover.')
+
+
+def _show_skipped_externals(paths: tuple[str, ...]) -> None:
+    for path in paths:
+        _print(f'External left unchanged: {path} (changed or removed since upgrade)')
 
 
 def _maintenance(
@@ -508,6 +523,7 @@ def _maintenance(
     args: argparse.Namespace,
     status: runner.Status,
     recovered: runner.RecoveryOutcome | None,
+    *, resumed_external_rollback: bool,
 ) -> Exit:
     if args.command == 'recover':
         if recovered is None:
@@ -531,8 +547,12 @@ def _maintenance(
         _print(f'{action} retained backups ({status.baseline_size} bytes):')
         for path in paths:
             _print(f'  {path}')
+    skipped: tuple[str, ...] = ()
     if restore:
-        session.rollback(force=args.force, reporter=NullReporter())
+        if not resumed_external_rollback:
+            skipped = session.rollback(force=args.force, reporter=NullReporter())
+        if recovered:
+            skipped = tuple(sorted(set(skipped) | set(recovered.skipped_externals)))
         outcome, message = 'rolled-back', 'Baseline restored.'
     else:
         session.finalize()
@@ -545,10 +565,15 @@ def _maintenance(
                     'recovery': asdict(recovered) if recovered else None,
                     'backup_locations': paths,
                     'baseline_size': status.baseline_size,
+                    **({'skipped_externals': skipped} if restore else {}),
                 }
             )
         )
     else:
+        if not recovered:
+            _show_skipped_externals(skipped)
+        else:
+            _show_skipped_externals(tuple(p for p in skipped if p not in recovered.skipped_externals))
         _print(message)
     return Exit.OK
 
@@ -587,18 +612,22 @@ def _locked(
         _status(status, args.json)
         return Exit.OK
     recovered = None
+    resumed_external_rollback = False
     if status.pending:
         if not writable:
             raise runner.RecoveryRequiredError('Unfinished transaction')
         _check_write(inst)
+        had_external_baseline = bool(status.external_files)
         recovered = session.recover(rollback=getattr(args, 'rollback', False), reporter=NullReporter())
         inst = session.installation = discover(inst.root)
         directory = _outside(inst, directory)
         status = session.status()
+        resumed_external_rollback = had_external_baseline and not status.committed
         if recovered and args.json and args.command == 'run':
             print(json.dumps({'event': 'recovered', **asdict(recovered)}))
         elif recovered and not args.json:
             PlainReporter(sys.stdout).recovered(recovered.source, recovered.target, recovered.outcome)
+            _show_skipped_externals(recovered.skipped_externals)
             if recovered.owed is None:
                 _print('Older journal: owed work unknown.')
             elif args.command != 'run':
@@ -619,7 +648,7 @@ def _locked(
         return Exit.OK
     if not writable:
         raise Failure(Exit.REFUSED, 'Installation changed during inspection; retry the command.')
-    return _maintenance(session, args, status, recovered)
+    return _maintenance(session, args, status, recovered, resumed_external_rollback=resumed_external_rollback)
 
 
 def _dispatch(args: argparse.Namespace, coverage: CoverageSource) -> Exit:

@@ -72,15 +72,19 @@ class Journal:
 def translate(data: dict, path: Callable[[str], str]) -> dict:
     """Map only path-bearing fields; step ids, version strings and hashes are opaque."""
     result = data.copy()
-    for key in ('path', 'dst', 'base', 'stage', 'backup'):
+    for key in ('path', 'dst', 'base', 'stage', 'backup', 'temporary', 'skipped_external'):
         if key in data:
             result[key] = path(data[key])
-    if 'parents' in data:
-        result['parents'] = [path(p) for p in data['parents']]
+    for key in ('parents', 'skipped_externals'):
+        if key in data:
+            result[key] = [path(p) for p in data[key]]
     if 'operations' in data:
         result['operations'] = [translate(op, path) for op in data['operations']]
-    if 'written' in data:
-        result['written'] = {path(p): image for p, image in data['written'].items()}
+    if 'directory_ids' in data:
+        result['directory_ids'] = {path(p): identity for p, identity in data['directory_ids'].items()}
+    for key in ('written', 'external_written'):
+        if key in data:
+            result[key] = {path(p): image for p, image in data[key].items()}
     return result
 
 

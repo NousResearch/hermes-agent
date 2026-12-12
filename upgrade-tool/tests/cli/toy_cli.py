@@ -35,11 +35,21 @@ TOY = Registry(
 )
 
 
-def chain():
+def chain(*, externals=()):
     notice = Notice('notify', 'each-home', 'network', 'sync', applies=lambda home: True)
     hold = Hold('config.yaml', lambda h: 'invalid YAML' if h.read_text('config.yaml') == '[' else None)
+    def steps(target):
+        step, = TOY.steps(target)
+
+        def apply(ctx):
+            step.apply(ctx)
+            for external in externals:
+                ctx.external(external.id).write_bytes(ctx.target.encode())
+
+        return (replace(step, apply=apply),) if externals else (step,)
+
     return tuple(
-        replace(m, steps=TOY.steps(m.target), notices=(notice,), holds=(hold,))
+        replace(m, steps=steps(m.target), notices=(notice,), holds=(hold,), externals=externals)
         if m.target in TOY.plans
         else m
         for m in migrations.MIGRATIONS

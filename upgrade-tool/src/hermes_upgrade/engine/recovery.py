@@ -3,10 +3,11 @@
 import errno
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from uuid import uuid4
 
 from hermes_upgrade.engine.api import Owed, UpgradeError
+from hermes_upgrade.engine.external import inverse_external, remove_external_parents, still_written
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.engine.staging import Image, ModeChange, Operation, destination, origin
@@ -14,6 +15,7 @@ from hermes_upgrade.engine.txn import check_mode, cleanup_stage, complete, match
 from hermes_upgrade.lib.fsx import chmod_durable, fsync_dir, private_directory, remove_tree, replace
 
 type Outcome = Literal['rolled-back', 'completed']
+type Recovered = tuple[str, str, Outcome, tuple[Owed, ...] | None, tuple[str, ...]]
 
 
 class Begin(TypedDict):
@@ -28,6 +30,7 @@ class Undo(TypedDict):
     partial: str | None
     source: str
     target: str
+    skipped_externals: NotRequired[list[str]]
 
 
 class ChangedPathError(UpgradeError):
@@ -42,6 +45,7 @@ class History:
         self.intents: dict[str, list[Operation]] = {}
         self.owed: dict[str, tuple[Owed, ...] | None] = {}
         self.done: dict[str, set[int]] = {}
+        self.skipped: dict[str, list[str]] = {}
         self.active: list[str] = []
         self.written: dict[str, Image | None] = {}
         self.pending: str | None = None
@@ -58,12 +62,21 @@ class History:
                     self.owed[t] = tuple(Owed(**o) for o in d['owed']) if 'owed' in d else None
                 case 'OP_DONE':
                     self.done.setdefault(t, set()).add(d['index'])
+                    if 'skipped_external' in d:
+                        self.skipped.setdefault(t, []).append(d['skipped_external'])
+                    if 'directory_ids' in d:
+                        op = self.intents[t][d['index']].copy()
+                        op['directory_ids'] = d['directory_ids']
+                        self.intents[t][d['index']] = op
                     if 'ino' in d:
                         op = self.intents[t][d['index']].copy()
                         if 'change' in op:
                             op['change'] = dict(op['change'], dev=d['dev'], ino=d['ino'])
                             self.intents[t][d['index']] = op
                 case 'TXN_COMMITTED':
+                    for op in self.intents.get(t, ()):
+                        if op['kind'] == 'EXTERNAL':
+                            op['image'] = d['external_written'][op['path']]
                     self.active.append(t)
                     self.pending = None
                     self.written.update(d['written'])
@@ -109,12 +122,17 @@ def maintain(installation: Installation, journal: Journal) -> None:
     """Replay post-commit housekeeping: retain only first pre-images, then discard disposable stages."""
     h = History(journal)
     previous: list[Operation] = []
+    external_paths = set()
     for op in h.baseline_ops():
-        if op['kind'] in ('DELETE', 'REPLACE') and origin(Path(op['path']), previous) is None:
+        if ((op['kind'] in ('DELETE', 'REPLACE') and origin(Path(op['path']), previous) is None)
+                or (op['kind'] == 'EXTERNAL' and op['path'] in external_paths and op['before'] is not None)):
             if op['backup'] not in h.pruned:
                 journal.append('baseline', 'BACKUP_PRUNED', {'backup': op['backup']})
             remove_tree(Path(op['backup']))
-        previous.append(op)
+        if op['kind'] == 'EXTERNAL':
+            external_paths.add(op['path'])
+        else:
+            previous.append(op)
     work = installation.root / '.upgrade'
     for t in h.begin:
         cleanup_stage(work, journal, t)
@@ -180,43 +198,79 @@ def inverse(op: Operation) -> None:
                 fsync_dir(directory.parent)
 
 
-def finish_undo(journal: Journal, h: History) -> None:
+def finish_undo(journal: Journal, h: History) -> tuple[str, ...]:
     """Resume the recorded undo, acknowledging individual operations before sealing it."""
     if h.undo is None:
         raise UpgradeError('missing undo intent')
     uid, plan = h.undo
+    skipped = [*plan.get('skipped_externals', ()), *h.skipped.get(uid, ())]
     for i, op in enumerate(plan['operations']):
-        if i not in h.done.get(uid, ()):
+        if i in h.done.get(uid, ()):
+            continue
+        done: dict = {'index': i}
+        if op['kind'] == 'EXTERNAL':
+            if not op.get('skip_external') and not inverse_external(op, baseline=plan['partial'] is None):
+                skipped.append(op['path'])
+                done['skipped_external'] = op['path']
+        else:
             inverse(op)
-            journal.append(uid, 'OP_DONE', {'index': i})
+        journal.append(uid, 'OP_DONE', done)
+    remove_external_parents(plan['operations'])
     if plan['partial'] and h.pending:
         journal.append(plan['partial'], 'TXN_ROLLED_BACK', {})
     journal.append(uid, 'UNDO_DONE', {'partial': plan['partial']})
+    return tuple(sorted(skipped))
 
 
 def start_undo(journal: Journal, ops: Sequence[Operation], partial: str | None, source: str,
-               target: str, *, force: bool = False) -> None:
+               target: str, *, force: bool = False) -> tuple[str, ...]:
     """Write the entire reverse plan before the first destructive action."""
     h = History(journal)
     plan: list[Operation] = []
+    first: dict[str, Operation] = {}
+    last: dict[str, Operation] = {}
+    parents: dict[str, set[str]] = {}
+    directories: dict[str, dict[str, list[int]]] = {}
+    if partial is None:
+        for op in ops:
+            if op['kind'] == 'EXTERNAL':
+                path = op['path']
+                first.setdefault(path, op)
+                last[path] = op
+                parents.setdefault(path, set()).update(op['parents'])
+                directories.setdefault(path, {}).update(op.get('directory_ids', {}))
+    skipped = []
     for op in reversed(ops):
+        if partial is None and op['kind'] == 'EXTERNAL':
+            path = op['path']
+            if op is not last[path]:
+                continue
+            if not still_written(op):
+                skipped.append(path)
+                # Preserve directory cleanup even if the shared file was removed.
+                op = dict(op, skip_external=True)
+            else:
+                op = dict(first[path], image=op['image'])
+            op.update(parents=sorted(parents[path]), directory_ids=directories[path])
         undo = op.copy()
         undo.update(pruned=op['backup'] in h.pruned, force=force)
         plan.append(undo)
-    journal.append(uuid4().hex, 'UNDO_INTENT', dict(operations=plan, partial=partial,
-                                                   source=source, target=target))
-    finish_undo(journal, History(journal))
+    data = dict(operations=plan, partial=partial, source=source, target=target)
+    if skipped:
+        data['skipped_externals'] = sorted(skipped)
+    journal.append(uuid4().hex, 'UNDO_INTENT', data)
+    return finish_undo(journal, History(journal))
 
 
 def recover_locked(installation: Installation, journal: Journal,
-                   rollback: bool) -> tuple[str, str, Outcome, tuple[Owed, ...] | None] | None:
+                   rollback: bool) -> Recovered | None:
     """Restore the appropriate side of the commit point under the installation lock."""
     h = History(journal)
     result = None
     if h.undo:
         _, plan = h.undo
-        finish_undo(journal, h)
-        result = plan['source'], plan['target'], 'rolled-back', ()
+        skipped = finish_undo(journal, h)
+        result = plan['source'], plan['target'], 'rolled-back', (), skipped
     elif h.pending:
         txn = h.pending
         source, target = h.begin[txn]['source'], h.begin[txn]['target']
@@ -231,16 +285,16 @@ def recover_locked(installation: Installation, journal: Journal,
         else:
             complete(journal, txn, h.intents[txn], h.done.get(txn, ()), h.written)
             outcome = 'completed'
-        result = source, target, outcome, h.owed[txn] if outcome == 'completed' else ()
+        result = source, target, outcome, h.owed[txn] if outcome == 'completed' else (), ()
     maintain(installation, journal)
     return result
 
 
-def rollback_locked(journal: Journal, force: bool) -> None:
+def rollback_locked(journal: Journal, force: bool) -> tuple[str, ...]:
     """Validate the committed tree before starting a single baseline-wide undo."""
     h = History(journal)
     if not h.active:
-        return
+        return ()
     if not force:
         for path, change in mode_targets(h.baseline_ops()).items():
             if not check_mode(path, change):
@@ -248,5 +302,5 @@ def rollback_locked(journal: Journal, force: bool) -> None:
         for p, expected in h.written.items():
             if not matches(Path(p), expected):
                 raise ChangedPathError(f'path changed since upgrade: {p}')
-    start_undo(journal, h.baseline_ops(), None, h.begin[h.active[0]]['source'],
+    return start_undo(journal, h.baseline_ops(), None, h.begin[h.active[0]]['source'],
                h.begin[h.active[-1]]['target'], force=force)

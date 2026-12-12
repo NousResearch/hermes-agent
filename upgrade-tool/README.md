@@ -45,7 +45,9 @@ installation under the writer lock and actively test writability before changing
    output from earlier migrations, so later needed counts are lower bounds. `needed` means a step
    would run; `not-needed` means its predicate found no work; `level` means newer data rules it
    out; `held` means the home is withheld. Missing passes have no predicates and are counted
-   separately. A completed plan can report blockers and still exit 0.
+   separately. The plan lists declared external files for each migration in the selected chain:
+   the first location is writable; subsequent locations are read-only fallbacks. A completed plan can
+   report blockers and still exit 0.
 2. `run` checks liveness, SQLite support, disk space, access and data evidence. `--assume-stopped`
    skips only liveness checks. `--force-older-data` risks proceeding on recognized shapes below
    0.20.0; those paths are reported again as not upgraded. Neither flag allows newer data or a
@@ -59,16 +61,20 @@ installation under the writer lock and actively test writability before changing
    Damaged or held data means the run completed but the installation is **not fully upgraded**
    (exit 8). Do not finalize until you have checked what was left behind.
 3. `status` reads the journal without changing it: pending transaction, committed pairs since the
-   baseline, retained bytes and backup locations. `rollback` and `finalize` list their backups
+   baseline, retained bytes, backup locations, and external files covered by the baseline. `rollback` and `finalize` list their backups
    before acting, without prompting. If interrupted, `plan` asks for `recover` instead of inspecting a
    half-written tree. Mutating commands recover first. Before commit intent the stage is discarded;
    after intent the commit finishes unless you choose `recover --rollback` to undo that pending
    migration. Interrupted undos resume. A failed step rolls back only its own migration; earlier
    commits remain. Fix the problem and rerun.
 4. `rollback` restores the first pre-upgrade image of each changed path since the last `finalize`,
-   not just the last migration. It refuses subsequent edits unless you discard them with `--force`.
-   Backups live under `<root>/.upgrade/txn-*/backup/` or beside external or cross-filesystem files
-   in `.hermes-upgrade-*/backup/`. `finalize` permanently removes them. After that `rollback`
+   not just the last migration. It refuses subsequent edits to installation data unless you discard
+   them with `--force`. Shared declared external files are different: rollback leaves those that
+   were changed or removed alone, reports their paths, and still rolls back the installation.
+   `--force` does not override this protection. Directories created for an external file are removed
+   when empty. Declared external files use the installation's `.upgrade/txn-*/backup/`; ordinary
+   home paths that resolve outside the installation or cross filesystems may instead use a sibling
+   `.hermes-upgrade-*/backup/`. `finalize` permanently removes the backups. After that `rollback`
    refuses with “No retained baseline; rollback is unavailable after finalize.”
 
 ### Machine output
@@ -81,7 +87,8 @@ Errors use `event: "error"`, `exit_code`, `error` and `problems`. Human errors g
   `too_new`, `unknown`, `conflicts` (each a list of `[home, path]`), `no_evidence`, `allowed`,
   `estimate` (planning caveat), `migrations` and `problems`. Each migration has `source`, `target`,
   `steps` (unit count), `missing_passes` (pass count), `needed_count`, `needed` (known `[home, step]`
-  pairs), `counts` (`needed`, `not-needed`, `level`, `held`) and `held` (home IDs). Problems have `code`,
+  pairs), `counts` (`needed`, `not-needed`, `level`, `held`), `held` (home IDs) and `externals`
+  (rows with `id`, `description` and ordered `locations`). Problems have `code`,
   `message`, `paths` and `overridable_by` (null when not overridable). Check `allowed`, not just
   the exit code.
 - `run`: `event` identifies progress, including `migration_started` (`migrations_done`,
@@ -90,9 +97,11 @@ Errors use `event: "error"`, `exit_code`, `error` and `problems`. Human errors g
   `notices`, `damaged`, `held`, `complete`, `exit_code`). Each report entry has `migration`, `home`,
   `kind` and `message`; held entries also have `action`. `complete: false` and `exit_code: 8` mean
   damaged or held data. Recovered work appears in `recovered`.
-- `status`: `pending`, `committed`, `baseline_size` (bytes), `backup_locations` (path strings).
-  `rollback` and `finalize` include the pre-action `backup_locations` and `baseline_size` alongside
-  `outcome`. `recover` returns `outcome`, report sections and the affected pair and `owed` if known.
+- `status`: `pending`, `committed`, `baseline_size` (bytes), `backup_locations` and `external_files`
+  (path strings). `rollback` and `finalize` include the pre-action `backup_locations` and
+  `baseline_size` alongside `outcome`. `rollback` also lists `skipped_externals` (paths left
+  unchanged). `recover` returns `outcome`, report sections and the affected pair and `owed` if known;
+  if it resumes an undo, it also reports any `skipped_externals`.
 
 ### Exit codes
 

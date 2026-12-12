@@ -55,8 +55,8 @@ def digest(root):
     return files, dirs
 
 
-def invoke(root, cmd='run', **hooks):
-    result = subprocess.run([sys.executable, Path(__file__).with_name('driver.py'), cmd, root],
+def invoke(root, cmd='run', *, externals=(), **hooks):
+    result = subprocess.run([sys.executable, Path(__file__).with_name('driver.py'), cmd, root, *externals],
                             capture_output=True, text=True, timeout=15,
                             env=os.environ | {'HERMES_UPGRADE_' + k: str(v) for k, v in hooks.items()})
     assert result.returncode == (70 if hooks else 0), (cmd, hooks, result.stderr)
@@ -107,6 +107,68 @@ def test_crash_matrix(original, tmp_path):
         assert digest(root) == (pre, mid, post)[migration - 1 + intended], hook
         invoke(root)
         assert digest(root) == post, hook
+
+
+@pytest.mark.parametrize('undo', [False, True])
+@pytest.mark.parametrize('existing', [False, True])
+def test_external_crash_matrix(tmp_path, undo, existing):
+    def seed(name):
+        trial = tmp_path / name
+        home = trial / 'home'
+        home.mkdir(parents=True)
+        (home / 'note').write_bytes(b'old')
+        marker = trial / 'outside' / 'nested' / 'marker'
+        if existing:
+            marker.parent.mkdir(parents=True)
+            marker.write_bytes(b'old')
+        return home, marker
+
+    def outside(marker):
+        base = marker.parent.parent
+        return digest(base) if base.exists() else None
+
+    gold, marker = seed('gold')
+    before = digest(gold), outside(marker)
+    invoke(gold, 'simple', externals=(marker,))
+    after = digest(gold), outside(marker)
+    log = records(gold)
+    count = len(next(r['data']['operations'] for r in log if r['type'] == 'COMMIT_INTENT'))
+    started = False
+    committed = False
+    cuts = [(True, False, {'CRASH_IN_OP': i}) for i in range(count)]
+    for r in log:
+        started |= r['type'] == 'COMMIT_INTENT'
+        committed |= r['type'] == 'TXN_COMMITTED'
+        cuts.append((started, committed, {'CRASH_AFTER': r['seq']}))
+    # External op: before opening the sibling, during its write, and after the atomic rename.
+    cuts += [(True, False, {'CRASH_EXTERNAL': point}) for point in ('before-temp', 'during-temp', 'renamed')]
+    for i, (intended, sealed, cut) in enumerate(cuts):
+        home, marker = seed(f'trial-{i}')
+        invoke(home, 'simple', externals=(marker,), **cut)
+        invoke(home, 'abandon' if undo else 'recover')
+        expected = after if sealed or (intended and not undo) else before
+        assert (digest(home), outside(marker)) == expected, cut
+        if status(discover(home)).committed:
+            invoke(home, 'rollback')
+            assert (digest(home), outside(marker)) == before, cut
+
+
+@pytest.mark.parametrize('point', ['before-temp', 'during-temp', 'renamed', 'acknowledged'])
+def test_interrupted_external_baseline_rollback(tmp_path, point):
+    original = tmp_path / 'home'
+    original.mkdir()
+    (original / 'note').write_bytes(b'old')
+    marker = tmp_path / 'marker'
+    marker.write_bytes(b'old')
+    before = digest(original)
+    invoke(original, 'simple', externals=(marker,))
+    assert marker.read_bytes() == b'b'
+    hook = ({'CRASH_AFTER': len(records(original)) + 2} if point == 'acknowledged'
+            else {'CRASH_EXTERNAL': point})
+    invoke(original, 'rollback', **hook)
+    invoke(original, 'recover')
+    assert marker.read_bytes() == b'old' and digest(original) == before
+    assert not list(tmp_path.glob('.hermes-upgrade-*.tmp'))
 
 
 def test_chain_rollback_after_relocation(original: Path, tmp_path: Path) -> None:

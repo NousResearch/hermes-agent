@@ -20,7 +20,7 @@ from hermes_upgrade.lib.fsx import (
     sha256_file,
 )
 
-type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE', 'CHMOD']
+type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE', 'CHMOD', 'EXTERNAL']
 
 
 class Image(TypedDict):
@@ -57,6 +57,11 @@ class Operation(TypedDict):
     pruned: NotRequired[bool]
     force: NotRequired[bool]
     change: NotRequired[ModeChange]
+    before: NotRequired[Image | None]
+    file_mode: NotRequired[int | None]
+    temporary: NotRequired[str]
+    skip_external: NotRequired[bool]
+    directory_ids: NotRequired[dict[str, list[int]]]
 
 
 def destination(op: Operation) -> Path:

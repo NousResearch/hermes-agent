@@ -26,6 +26,13 @@ from hermes_upgrade.engine.api import (
     UpgradeError,
     VerificationError,
 )
+from hermes_upgrade.engine.external import (
+    DeclaredView,
+    ExternalLocation,
+    ExternalStage,
+    forward_external,
+    still_written,
+)
 from hermes_upgrade.engine.home import Installation, View, reader
 from hermes_upgrade.engine.journal import Journal, canonical
 from hermes_upgrade.engine.staging import Image, ModeChange, Operation, Overlay, destination, origin
@@ -117,6 +124,9 @@ def forward(op: Operation, index: int, *, replay: bool = True) -> None:
     """Idempotently complete a commit rename, including a REPLACE interrupted after its backup."""
     kind = op['kind']
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
+    if kind == 'EXTERNAL':
+        forward_external(op, lambda: crash_op(index))
+        return
     if kind == 'CHMOD':
         if 'change' not in op:
             raise UpgradeError(f'missing chmod metadata: {path}')
@@ -163,8 +173,24 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
              watched: Collection[str] = (), *, replay: bool = True) -> None:
     """Apply unacknowledged operations, then seal the commit with post-state fingerprints."""
     images: dict[Path, Image] = {}
+    external_images: dict[str, Image] = {}
     for i, op in enumerate(ops):
         path = Path(op['path'])
+        if op['kind'] == 'EXTERNAL':
+            if i not in done:
+                forward(op, i, replay=replay)
+                data: dict = {'index': i}
+                if op['parents']:
+                    identities = {}
+                    for parent in op['parents']:
+                        info = Path(parent).lstat()
+                        identities[parent] = [info.st_dev, info.st_ino]
+                    data['directory_ids'] = identities
+                journal.append(txn, 'OP_DONE', data)
+            if replay and not still_written(op):
+                raise UpgradeError(f'installed external image changed: {path}')
+            external_images[op['path']] = op['image']
+            continue
         if op['kind'] == 'MOVE':
             dst = destination(op)
             images = {dst / p.relative_to(path) if p.is_relative_to(path) else p: image
@@ -195,18 +221,21 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
                 raise UpgradeError(f'installed commit image changed: {path}')
             if os.name == 'nt' or 'mode' in image:
                 known[path] = image
-    paths = {op['path'] for op in ops if op['kind'] != 'CHMOD'}
+    paths = {op['path'] for op in ops if op['kind'] not in ('CHMOD', 'EXTERNAL')}
     paths.update(op['dst'] for op in ops if 'dst' in op)
     for op in ops:
         if op['kind'] == 'CHMOD' and ('change' not in op or not check_mode(Path(op['path']), op['change'])):
             raise UpgradeError(f'installed mode changed: {op["path"]}')
-    paths.update(p for op in ops for p in op['parents'])
+    paths.update(p for op in ops if op['kind'] != 'EXTERNAL' for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
     # Refresh content stamps for previously written entries and their ancestors only.
     paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and Path(op['path']).is_relative_to(p)
                                           for op in ops))
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
-    journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p), known) for p in sorted(paths)}})
+    data = {'written': {p: stamp(Path(p), known) for p in sorted(paths)}}
+    if external_images:
+        data['external_written'] = external_images
+    journal.append(txn, 'TXN_COMMITTED', data)
 
 
 class PreexistingStoreDamage(UpgradeError):
@@ -393,6 +422,15 @@ class Context:
     report_progress: Callable[[int, int], None]
     owed: list[Owed] | None
     held: frozenset[str] = frozenset()
+    externals: tuple[ExternalLocation, ...] = ()
+    external_stage: ExternalStage | None = None
+
+    def external(self, external_id: str) -> DeclaredView:
+        readonly = self.owed is None or self.home.id in self.held
+        for entry in self.externals:
+            if entry.id == external_id:
+                return DeclaredView(entry, self.external_stage, readonly)
+        raise KeyError(external_id)
 
     def progress(self, done: int, total: int) -> None:
         """Forward substep progress without journaling it."""
@@ -411,7 +449,8 @@ class Context:
 
 
 def notice_entries(migration: Migration, readers: Sequence[HomeView], evidence: Evidence,
-                   progress: Callable[[int, int], None], held: frozenset[str]) -> list[Owed]:
+                   progress: Callable[[int, int], None], held: frozenset[str],
+                   externals: tuple[ExternalLocation, ...], stage: ExternalStage | None = None) -> list[Owed]:
     """Use the same read-only notice context with or without a transaction."""
     owed = []
     for notice in migration.notices:
@@ -420,7 +459,7 @@ def notice_entries(migration: Migration, readers: Sequence[HomeView], evidence: 
                 continue
             if notice.entries is not None:
                 ctx = Context(view, readers, migration.source, migration.target, evidence,
-                              progress, None, held)
+                              progress, None, held, externals, stage)
                 entries = notice.entries(ctx)
             else:
                 assert notice.applies is not None
@@ -483,10 +522,11 @@ def decision(step: Step, ctx: Context) -> Literal['needed', 'not-needed', 'level
 
 def execute(installation: Installation, migration: Migration, units: Sequence[tuple[Step, int]],
             reporter: Reporter, evidence: Evidence, journal: Journal, watched: History,
-            holds: dict[str, Owed], *, last: bool) -> list[Owed]:
+            holds: dict[str, Owed], externals: tuple[ExternalLocation, ...], *, last: bool) -> list[Owed]:
     """Apply and verify in isolation; abandon before intent, roll forward after intent."""
     txn = uuid4().hex
     overlay = Overlay(installation, journal, txn)
+    external_stage = ExternalStage(installation, overlay)
     views, readers = (tuple(View(h, overlay.work, overlay, readonly=ro) for h in installation.homes)
                       for ro in (False, True))
     journal.append(txn, 'TXN_BEGIN', dict(source=migration.source, target=migration.target,
@@ -497,7 +537,8 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
 
     def context(homes: Sequence[HomeView], n: int) -> Context:
         return Context(homes[n], homes, migration.source, migration.target, evidence,
-                       reporter.step_progress, None if homes is readers else owed, held)
+                       reporter.step_progress, None if homes is readers else owed, held,
+                       externals, external_stage)
 
     def record(entry: Owed) -> None:
         journal.append(txn, 'HELD', {'owed': asdict(entry)})
@@ -520,7 +561,8 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                     checks.append((step.verify, ctx))
             journal.append(txn, 'STEP_DONE', dict(step=step.id, home=views[n].id, skipped=not needed))
             reporter.step_finished(i, total, skipped=not needed)
-        owed.extend(notice_entries(migration, readers, evidence, reporter.step_progress, held))
+        owed.extend(notice_entries(migration, readers, evidence, reporter.step_progress, held,
+                                   externals, external_stage))
         for view in (*readers, *views):
             view.close()
         overlay.close(checkpoint=True)
@@ -531,6 +573,15 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
         overlay.close(checkpoint=True)
         verify(overlay)
         overlay.seal_modes()
+        prior = watched.baseline_ops()
+        external_stage.seal(prior)
+        external_paths = [Path(op['path']) for op in prior if op['kind'] == 'EXTERNAL']
+        for op in overlay.ops:
+            if op['kind'] == 'EXTERNAL':
+                continue
+            endpoints = (Path(op['path']), Path(op.get('dst', op['path'])))
+            if any(p.is_relative_to(q) or q.is_relative_to(p) for p in external_paths for q in endpoints):
+                raise UpgradeError(f'home operation overlaps a retained external: {op["rel"]}')
         bases = {overlay.work, *(Path(op['base']) for op in (*watched.baseline_ops(), *overlay.ops))}
         for op in overlay.ops:
             if op['kind'] in ('DELETE', 'MOVE') and any(b.is_relative_to(op['path']) for b in bases):
@@ -550,13 +601,16 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                     _check_original_integrity(overlay, stage)
         finally:
             cleanup_stage(overlay.work, journal, txn)
+            if externals:
+                remove_tree(external_stage.base)
             journal.append(txn, 'TXN_ROLLED_BACK', {})
         raise
     previous = watched.baseline_ops()
     for op in overlay.ops:
         if op['kind'] == 'MOVE':
             op['keep_move'] = origin(Path(op['path']), previous) is not None
-        previous.append(op)
+        if op['kind'] != 'EXTERNAL':
+            previous.append(op)
     owed = list(dict.fromkeys(owed))
     journal.append(txn, 'COMMIT_INTENT', {'operations': overlay.ops, 'owed': [asdict(o) for o in owed]})
     complete(journal, txn, overlay.ops, set(), watched.written, replay=False)

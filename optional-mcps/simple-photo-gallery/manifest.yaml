@@ -1,0 +1,19 @@
+manifest_version: 1
+name: simple-photo-gallery
+connector_slug: simple-photo-gallery
+description: Organize photos and videos into galleries, choose a cover, and share with the audience you select.
+source: https://simple.photo/connect-ai/
+transport:
+  type: http
+  url: https://app.simple.photo/api/mcp
+auth:
+  type: oauth
+suggest:
+  keywords:
+    - simple photo gallery
+  hosts:
+    - simple.photo
+    - app.simple.photo
+post_install: |
+  On first connection, authorize Hermes in your Simple Photo Gallery account.
+  Restart the session to load the tools.

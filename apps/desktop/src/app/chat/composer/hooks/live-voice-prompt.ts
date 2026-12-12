@@ -2,38 +2,6 @@ import type { LiveTranscriptFragment } from '@/lib/voice-live'
 
 /** The Hermes turn a live voice delegation becomes, read off the call's transcript. */
 
-const BACKCHANNEL_MAX_WORDS = 3
-/** Words a backchannel is made of: "Nine PM." is as short, but it answers the user. */
-const BACKCHANNEL_WORDS = new Set([
-  'ah',
-  'alright',
-  'all',
-  'got',
-  'gotcha',
-  'hmm',
-  'i',
-  'it',
-  'mhm',
-  'mm',
-  'mm-hmm',
-  'ok',
-  'okay',
-  'right',
-  'see',
-  'sure',
-  'uh-huh',
-  'yeah',
-  'yep',
-  'yes'
-])
-
-/** A short acknowledgement the voice model makes while the user is still talking. */
-function isBackchannel(text: string): boolean {
-  const words = text.toLowerCase().match(/[a-z'-]+/g) ?? []
-
-  return words.length <= BACKCHANNEL_MAX_WORDS && words.every(word => BACKCHANNEL_WORDS.has(word))
-}
-
 type Turn = { speaker: 'assistant' | 'user'; text: string }
 
 function mergeTurns(fragments: LiveTranscriptFragment[]): Turn[] {
@@ -53,12 +21,18 @@ function mergeTurns(fragments: LiveTranscriptFragment[]): Turn[] {
 }
 
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user
- *  last said (the persisted user row), `context` the recent spoken exchange
- *  that rides the model input only (see speech/voice/live.py). `said` is the
- *  user's words alone ('' when there are none: `prompt` then falls back to
- *  the transcript's tail). `delegatedThrough` is the last user fragment an
- *  earlier delegation took: its words and everything before belong to that
- *  request, never this one; `through` is the one this delegation takes. */
+ *  said for this request (the persisted user row), `context` the recent spoken
+ *  exchange that rides the model input only (see speech/voice/live.py). `said`
+ *  is the user's words alone ('' when there are none: `prompt` then falls back
+ *  to the transcript's tail). `delegatedThrough` is the last user fragment an
+ *  earlier delegation took; `through` is the one this delegation takes.
+ *
+ *  The request is every user word after `delegatedThrough`: only Hermes taking
+ *  the user's words bounds a request, never a line the voice spoke. A realtime
+ *  socket answers each pause in the user's speech with a full response, so
+ *  "Go on." mid-request and "Nine PM." after a question the voice answered
+ *  arrive as the same events, and no reading of the voice's words can tell
+ *  them apart. Each user word therefore lands in exactly one Hermes turn. */
 export function delegationPrompt(
   context: LiveTranscriptFragment[],
   delegatedThrough: LiveTranscriptFragment | null = null
@@ -66,23 +40,10 @@ export function delegationPrompt(
   const turns = mergeTurns(context)
   const fresh = delegatedThrough ? mergeTurns(context.slice(context.lastIndexOf(delegatedThrough) + 1)) : turns
 
-  // The request is every user turn since the assistant last said something substantive: a long
-  // spoken list is split by backchannels ("Mm-hmm.", "Okay.") and taking only the final user turn
-  // dropped its beginning.
-  const requestParts: string[] = []
-
-  for (let i = fresh.length - 1; i >= 0; i--) {
-    const turn = fresh[i]
-    const text = turn.text.replace(/\s+/g, ' ').trim()
-
-    if (turn.speaker === 'user') {
-      if (text) {
-        requestParts.unshift(text)
-      }
-    } else if (requestParts.length && !isBackchannel(text)) {
-      break
-    }
-  }
+  const requestParts = fresh
+    .filter(turn => turn.speaker === 'user')
+    .map(turn => turn.text.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
 
   const prompt = requestParts.join(' ')
 

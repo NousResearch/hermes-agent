@@ -773,14 +773,56 @@ function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
   )
 }
 
+/** A refresh can bring durable rows that the window has never drawn. Place
+ *  dated fallback and review notices before that newer suffix, but never
+ *  cross a row the window already held or guess at an ambiguous timestamp. */
+function insertTrailingSystemNotices(
+  merged: ChatMessage[],
+  trailing: ChatMessage[],
+  currentMessages: ChatMessage[]
+): void {
+  const localIds = new Set(currentMessages.map(message => message.id))
+  const localRowIds = new Set(currentMessages.map(message => message.rowId))
+  let floor = 0
+
+  for (const notice of trailing) {
+    let at = merged.length
+
+    if (
+      validTimelineBoundary(notice.timestamp) &&
+      (notice.id.startsWith('fallback-switch-') || notice.id.startsWith('review-summary-'))
+    ) {
+      while (at > floor) {
+        const row = merged[at - 1]
+
+        if (
+          row.rowId === undefined ||
+          localIds.has(row.id) ||
+          localRowIds.has(row.rowId) ||
+          !validTimelineBoundary(row.timestamp) ||
+          row.timestamp <= notice.timestamp
+        ) {
+          break
+        }
+
+        at -= 1
+      }
+    }
+
+    merged.splice(at, 0, notice)
+    floor = at + 1
+  }
+}
+
 /**
  * Re-graft client-local `system` notices (see `isLocalSystemNotice`):
  * refreshes rebuild from stored rows, which never carry them, so the notice
  * vanished on the next refresh (#126422). A notice keeps its place in front of
  * the next row the refreshed transcript still holds, so a /btw answer that
  * landed mid-turn survives the steer that puts later rows below it. Trailing
- * notices go at the end; one whose later rows the refresh no longer holds at
- * all (compaction, rewind) goes with them. Idempotent by id and text.
+ * notices go at the end unless their times place them before new durable rows.
+ * A notice whose later rows were all dropped (compaction, rewind) goes with
+ * them. Idempotent by id and text.
  */
 export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
   const nextIds = new Set(nextMessages.map(message => message.id))
@@ -817,9 +859,12 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
   }
 
   const trailing = pending.slice(orphaned)
-  const preserved = trailing.length ? [...merged, ...trailing] : merged
 
-  return preserved.length === nextMessages.length ? nextMessages : preserved
+  if (trailing.length) {
+    insertTrailingSystemNotices(merged, trailing, currentMessages)
+  }
+
+  return merged.length === nextMessages.length ? nextMessages : merged
 }
 
 export function branchGroupForUser(userMessage: ChatMessage): string {

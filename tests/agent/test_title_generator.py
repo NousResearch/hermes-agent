@@ -1020,3 +1020,20 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+
+def test_system_instructions_wrapper_yields_the_trailing_user_text():
+    message = ("<system_instructions>Long agent-client scaffolding that the titler must not read."
+               "</system_instructions>\nFill in the project description.")
+    assert build_title_input(message, None) == "Fill in the project description."
+
+
+def test_system_instructions_strips_nested_control_wrappers():
+    message = ("<system_instructions>Client scaffolding with a <system-reminder>reminder body</system-reminder> inside."
+               "</system_instructions>\nWhat version is installed?")
+    assert build_title_input(message, None) == "What version is installed?"
+
+
+def test_system_instructions_without_trailing_prose_keeps_the_wrapper_body():
+    message = "<system_instructions>Only scaffolding, no user prose follows.</system_instructions>"
+    assert build_title_input(message, None) == "Only scaffolding, no user prose follows."

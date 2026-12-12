@@ -152,7 +152,8 @@ _TITLE_RESPONSE_FORMAT = {
 _CONTROL_WRAPPERS = tuple(
     (f"<{tag}>", f"</{tag}>")
     for tag in ("command-message", "command-name", "command-args", "local-command-caveat", "local-command-stderr",
-                "local-command-stdout", "task-notification", "system-reminder", "ide_opened_file", "ide_selection")
+                "local-command-stdout", "task-notification", "system-reminder", "system_instructions",
+                "ide_opened_file", "ide_selection")
 )
 
 # Hermes' own machine-authored openers: a compaction handoff or resumed session must not be titled after them.

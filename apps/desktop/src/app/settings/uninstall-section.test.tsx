@@ -118,6 +118,27 @@ it.each(['gui', 'lite', 'full'] as const)(
   }
 )
 
+it('renders structured native steps in the selected locale without parsing English or losing the path', async () => {
+  vi.stubGlobal('hermesDesktop', {
+    uninstall: {
+      summary: async () => ({
+        ...summary(false),
+        native_removal: { kind: 'mac', bundle: 'Hermes Canary.app', folder: '/Users/Test Apps' }
+      })
+    }
+  })
+  render(
+    <I18nProvider configClient={null} initialLocale="ru">
+      <Surface />
+    </I18nProvider>
+  )
+  expect(
+    await screen.findByText('Закройте приложение и переместите Hermes Canary.app из папки /Users/Test Apps в корзину.')
+  ).toBeTruthy()
+  await act(() => i18n.setLocale('de'))
+  expect(screen.getByText(/Beende die App und ziehe Hermes Canary.app aus \/Users\/Test Apps/)).toBeTruthy()
+})
+
 it('shows native removal steps, data location, and Apps settings on a managed Windows install', async (): Promise<void> => {
   const run: ReturnType<typeof vi.fn> = vi.fn()
   const openAppsSettings: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(undefined)

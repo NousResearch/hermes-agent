@@ -9,6 +9,7 @@ import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
 import { frCronControl } from './fr_cron_control'
+import { frDesktopHalf } from './fr_desktop_half'
 import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
@@ -482,6 +483,7 @@ export const frOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'STT ElevenLabs nécessite ELEVENLABS_API_KEY.',
+      noSttProvider: 'Aucun fournisseur de reconnaissance vocale n’est prêt pour cet agent. Choisissez-en un dans Réglages → Voix.',
       elevenLabsRejectedKey: 'ElevenLabs a rejeté la clé API (401).',
       diskFull: "Le disque est plein. Libérez de l'espace disque, puis réessayez.",
       storageFailure:
@@ -522,6 +524,24 @@ export const frOverrides = {
       noMicrophone: "Aucun microphone n'a été trouvé.",
       noSpeechDetected: 'Aucune parole détectée',
       playbackFailed: 'Échec de la lecture vocale',
+      ackCode: 'Je m\'en occupe.',
+      ackDefault: 'Un instant.',
+      ackSteer: "C'est noté, je l'ajoute.",
+      ackWeb: 'Je vérifie tout de suite.',
+      promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
+      promptChoices: list => `Vos options : ${list}.`,
+      fullAnswerInChat: 'La réponse complète est dans le chat.',
+      progressCode: 'Je suis toujours dessus, je regarde les détails.',
+      progressCodeLater: 'Je continue, je rassemble le tout.',
+      progressDefault: 'Je suis toujours dessus.',
+      progressDefaultLater: 'Je suis toujours dessus, ça prend un peu de temps.',
+      progressRead: 'Je continue mes recherches, je lis les détails.',
+      progressReadLater: "Je lis encore, je garde l'essentiel.",
+      progressSearch: 'Je continue mes recherches, je parcours les sources.',
+      progressSearchLater: "Je continue mes recherches, je compare ce que j'ai trouvé.",
+      speechFailed: p => `Impossible de lire les réponses : ${p} a échoué. Les réponses restent dans le chat ; vérifiez Réglages > Voix.`,
+      speechKeyRejected: p => `Impossible de lire les réponses : ${p} a refusé la clé. Corrigez-la dans Réglages > Voix.`,
+      speechProviderUnknown: 'le fournisseur vocal',
       recordingFailed: "Échec de l'enregistrement vocal",
       sayStopToEnd: phrase => `Dites « ${phrase} » pour terminer la conversation vocale.`,
       transcriptionFailed: 'Échec de la transcription vocale',
@@ -534,7 +554,7 @@ export const frOverrides = {
       liveError: 'Voix en direct',
       liveDelegationFailed: 'Impossible de transmettre la demande à Hermes',
       liveUnavailable: reason =>
-        `Le chat vocal GPT-Live n'est pas disponible : ${reason}. Utilisation de la reconnaissance vocale à la place.`
+        `Le chat vocal en direct n'est pas disponible : ${reason}. Utilisation de la reconnaissance vocale à la place.`
     },
     native: {
       approvalTitle: 'Approbation requise',
@@ -1295,15 +1315,31 @@ export const frOverrides = {
         maxSnapshots: 'Limite de points de contrôle'
       },
       voice: {
+        instructions: 'Instructions vocales',
+        conciseResponses: 'Réponses parlées courtes',
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
         voiceChatMode: 'Mode de conversation vocale',
         gptLive: {
           voice: 'Voix GPT-Live',
           instructions: 'Personnalité GPT-Live'
+        },
+        greeting: 'Saluer à la connexion',
+        grokLive: {
+          model: 'Modèle Grok Voice',
+          voice: 'Voix Grok Voice',
+          instructions: 'Persona Grok Voice'
+        },
+        geminiLive: {
+          model: 'Modèle Gemini Live',
+          voice: 'Voix Gemini Live',
+          instructions: 'Personnalité Gemini Live',
+          googleSearch: 'Recherche Google Gemini Live',
+          turnDetection: 'Détection des tours Gemini Live'
         }
       },
       stt: {
+        language: 'Langue parlée',
         enabled: 'Reconnaissance vocale',
         echoTranscripts: 'Réémettre les transcriptions',
         provider: 'Fournisseur de reconnaissance vocale',
@@ -1475,6 +1511,8 @@ export const frOverrides = {
         }
       },
       voice: {
+        instructions: 'Comment Hermes doit vous parler dans chaque conversation vocale, avec vos propres mots (langue, niveau de détail, prononciation). Envoyées avec chaque tour parlé et ajoutées à la personnalité GPT-Live ; les messages tapés ne les voient jamais.',
+        conciseResponses: 'Demande quelques phrases courtes et faciles à dire (sans tableaux ni blocs de code) quand la réponse sera lue à voix haute. Désactivez pour traiter la dictée comme une saisie au clavier.',
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
           'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
@@ -1482,6 +1520,20 @@ export const frOverrides = {
           voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
           instructions:
             'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). Hermes conserve son propre prompt système.'
+        },
+        greeting: 'La voix en direct dit un bref bonjour (« Salut, que puis-je faire ? ») dès qu’un appel est connecté.',
+        grokLive: {
+          model: 'Modèle vocal temps réel de xAI utilisé pour le chat vocal en duplex intégral.',
+          voice: 'Voix pour le mode Grok Voice.',
+          instructions: 'Phrases supplémentaires pour la persona Grok Voice (ton, rythme, langue). Hermes conserve son propre prompt système.'
+        },
+        geminiLive: {
+          model: 'Modèle audio natif Gemini Live utilisé pour la conversation vocale en duplex intégral.',
+          voice: 'Voix du mode Gemini Live.',
+          instructions:
+            'Phrases supplémentaires pour la personnalité vocale Gemini Live (ton, rythme, langue). Hermes conserve son propre prompt système.',
+          googleSearch: 'Autorise Gemini Live à appuyer ses réponses rapides sur la recherche Google.',
+          turnDetection: 'Sensibilité de la détection d’activité vocale pour les tours Gemini Live.'
         }
       },
       tts: {
@@ -1501,6 +1553,7 @@ export const frOverrides = {
         }
       },
       stt: {
+        language: 'La langue que vous parlez, transmise à chaque fournisseur de transcription comme indice (en, es, …). Laissez vide pour la détection automatique.',
         enabled: 'Activer la transcription vocale locale ou via fournisseur.',
         echoTranscripts: 'Publier la transcription brute 🎙️ des messages vocaux dans la conversation.',
         elevenlabs: {
@@ -1609,6 +1662,7 @@ export const frOverrides = {
         'La zone de notification est indisponible. Les fenêtres seront réduites et fermées normalement. Désactivez puis réactivez cette option pour réessayer.',
       none: 'Aucun',
       noneParen: '(aucun)',
+      builtinEngine: 'Intégré',
       builtinOnly: 'Intégré uniquement',
       notSet: 'Non défini',
       commaSeparated: 'valeurs séparées par des virgules',
@@ -2414,6 +2468,9 @@ export const frOverrides = {
       nousAuthFailed: "La connexion au portail Nous n'a pas été terminée",
       nousAuthFailedMessage: 'Réessayez.',
       nousAuthTryAgain: 'Réessayer',
+      oauthAuthDoneTitle: provider => `${provider} connecté`,
+      oauthAuthDoneMessage: 'Connexion terminée. Ce backend est prêt à être utilisé.',
+      oauthAuthFailed: provider => `La connexion à ${provider} n’a pas abouti`,
       noApiKeyRequired: 'Aucune clé API requise.',
       postSetupHint: step =>
         `Ce backend nécessite une installation unique (${step}). S'exécute sur cette machine — peut prendre quelques minutes.`,
@@ -2646,6 +2703,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',
       uninstallTip: (name: string, profile: string) => `Désinstaller ${name} de ${profile}`,
@@ -2993,15 +3051,24 @@ export const frOverrides = {
       backupDesc: 'Archiver en zip la configuration, les mémoires, les skills et les sessions',
       debugShare: 'Partage de débogage',
       debugShareDesc:
-        'Téléverser un résumé (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal), obtenir un lien partageable (auto-suppression après 6h)',
-      debugShareConfirm: 'Téléverser le rapport de débogage vers un paste public ?',
+        'Envoyer un paquet de débogage avec les journaux complets en privé à l’équipe Nous (pas de paste public ; suppression automatique après 14 jours)',
+      debugShareConfirm: 'Envoyer le rapport de débogage en privé à l’équipe Nous ?',
       debugShareConfirmDesc:
-        'Téléverse un résumé vers un service de paste public : versions de Hermes, de Python et du système, noms des plateformes connectées et des toolsets, clés de configuration (sans valeurs) et compteurs d’avertissements/erreurs. Il ne contient aucune ligne de journal ni texte de message. Les pastes sont supprimés automatiquement après 6 heures ; si paste.rs est injoignable, le service de secours dpaste.com les garde publics 1 jour et ils ne peuvent pas être supprimés plus tôt.',
-      debugShareRunning: 'Téléversement du rapport de débogage...',
-      debugShareLinks: 'Liens de partage',
+        'Téléverse un paquet de débogage vers le stockage interne de Nous, pas vers un paste public. Il contient des informations système (OS, versions de Python et de Hermes, fournisseur, clés d’API configurées, jamais les clés elles-mêmes) et les journaux complets de l’agent, du service Hermes et du Desktop (jusqu’à 512 Ko chacun, plus les journaux de mise à jour s’ils existent), qui contiennent probablement du contenu de conversation, des sorties d’outils et des chemins de fichiers. Les secrets sont masqués avant l’envoi. Seuls le personnel de Nous et les modérateurs Discord autorisés peuvent le consulter, et il est supprimé automatiquement après 14 jours.',
+      debugShareSend: 'Envoyer à Nous',
+      debugShareRunning: 'Envoi à Nous...',
+      debugShareSent: 'Envoyé en privé à l’équipe Nous',
+      debugShareSentDesc:
+        'Seul le personnel de Nous peut ouvrir ce lien. Partagez-le, ou l’identifiant de référence, dans votre fil d’assistance. Le paquet est supprimé automatiquement après 14 jours.',
+      debugShareViewLink: 'Lien réservé à l’équipe',
+      debugShareReference: 'Identifiant de référence',
       debugShareFailed: 'Échec du partage de débogage',
+      debugShareBackendTooOld:
+        'Non envoyé : le Hermes auquel cette app est connectée est trop ancien pour le partage de débogage privé. Mettez Hermes à jour sur cette machine, puis réessayez.',
       copyLink: 'Copier le lien',
       linkCopied: 'Lien copié',
+      copyId: 'Copier l’identifiant',
+      idCopied: 'Identifiant de référence copié',
       curator: 'Curateur de skills',
       curatorDesc: 'Revue en arrière-plan qui archive les skills agent obsolètes',
       curatorPaused: 'En pause',
@@ -3560,6 +3627,7 @@ export const frOverrides = {
     failedDelete: 'Échec de la suppression du profil',
     failedCopy: 'Échec de la copie de la commande de configuration',
     failedLoadSoul: 'Échec du chargement de SOUL.md',
+    unfinishedDelete: 'Suppression inachevée',
     failedSaveSoul: "Échec de l'enregistrement de SOUL.md",
     failedCreate: 'Échec de la création du profil',
     failedRename: 'Échec du renommage du profil'
@@ -4004,9 +4072,17 @@ export const frOverrides = {
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à Hermes)',
     voiceEngineLiveNeedsKey: 'Nécessite une clé API OpenAI',
+    voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Nécessite une clé API Gemini',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
     voiceEngineChainedShort: 'reconnaissance vocale',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automatique (meilleure voix en direct avec une clé)',
+    voiceEngineAutoPicked: name => `Automatique — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Nécessite une clé API xAI',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: 'Dictée vocale',
     speakReplies: 'Lire les réponses à haute voix',
     stopSpeakingReplies: 'Arrêter la lecture des réponses à haute voix',
@@ -4812,7 +4888,9 @@ export const frOverrides = {
       smart: 'Intelligent',
       smartDescription: 'Évaluer automatiquement les actions et demander quand nécessaire',
       off: 'Désactivé',
-      offDescription: "Exécuter sans invites d'approbation"
+      offDescription: "Exécuter sans invites d'approbation",
+      unread: 'Inconnu',
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
     },
     statusbar: {
       unknown: 'inconnu',
@@ -4866,6 +4944,7 @@ export const frOverrides = {
       toggleVersion: 'Version et mises à jour',
       toggleFreeTier: 'Offre gratuite',
       toggleWorkspace: 'Espace de travail',
+      moreProjects: 'Autres projets',
       cacheHitRateTitle:
         'Taux de cache des prompts pour cette session — les tokens en cache coûtent moins cher, un taux élevé est donc plus économique',
       tokensPerSecondTitle: 'Tokens de sortie par seconde, moyenne calculée sur les 10 derniers appels au modèle',
@@ -4981,6 +5060,8 @@ export const frOverrides = {
       'La passerelle sur laquelle ce terminal tournait a été supprimée ; il ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     addToChat: 'Ajouter à la conversation'
@@ -5151,6 +5232,14 @@ export const frOverrides = {
       loadingResponse: 'Hermes charge une réponse',
       loadingLocalModel: model => `Chargement de ${model} en mémoire`,
       processingPrompt: "Traitement de l'invite",
+      waitingForModel: model => `En attente de ${model}`,
+      waitingForResponse: 'En attente de réponse',
+      waitingFirstToken: model => `En attente de ${model} · premier jeton`,
+      waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
+      waitingSlowResponse: 'Plus long que d’habitude',
+      stillThinking: 'Toujours en réflexion',
+      reviewingToolOutput: 'Analyse de la sortie de l’outil',
+      continuingWithModel: model => `Reprise avec ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5452,6 +5541,16 @@ export const frOverrides = {
       toolCount: count => (count === 1 ? '1 outil' : `${count} outils`),
       launchCommand: target => `Exécute : ${target}`,
       launchRemote: target => `Se connecte à : ${target}`,
+      updateTitle: 'Mettre à jour des serveurs MCP',
+      updated: server => `${server} mis à jour`,
+      disableTitle: 'Désactiver des serveurs MCP',
+      removeTitle: 'Supprimer des serveurs MCP',
+      updateAction: 'Mettre à jour',
+      disableAction: 'Désactiver',
+      removeAction: 'Supprimer',
+      disabled: server => `${server} désactivé`,
+      removed: server => `${server} supprimé`,
+      launchPrevious: target => `Précédent : ${target}`,
       launchEnv: keys => `Environnement : ${keys}`,
       launchCwd: dir => `Dossier de travail : ${dir}`,
       envRequired: "Renseignez d'abord les identifiants requis",

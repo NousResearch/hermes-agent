@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PluginSettingsEntry } from '@/contrib/settings-pages'
 import type { HermesConnection } from '@/global'
+import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { DOCS_URL } from '@/lib/docs'
 import type * as ExternalLinkModule from '@/lib/external-link'
@@ -14,12 +16,23 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import type * as PluginSettingsModule from './plugin-settings'
 import { redesignSettingsLabels } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
-import { $settingsHomeBannerDismissed } from './settings-home'
+import { $settingsHomeBannerDismissed, SettingsHome } from './settings-home'
 import { settingsHomeCopy } from './settings-home-copy'
 
 import { SettingsView } from './index'
+
+const pluginEntries = vi.hoisted(() => ({ current: [] as PluginSettingsEntry[] }))
+const servedByCloud = vi.hoisted(() => vi.fn(() => false))
+
+vi.mock('@/lib/hermes-cloud-host', () => ({ servedByHermesCloud: servedByCloud }))
+
+vi.mock('./plugin-settings', async importOriginal => ({
+  ...(await importOriginal<typeof PluginSettingsModule>()),
+  usePluginSettingsEntries: () => pluginEntries.current
+}))
 
 vi.mock('@/lib/external-link', async importOriginal => ({
   ...(await importOriginal<typeof ExternalLinkModule>()),
@@ -69,6 +82,9 @@ beforeEach(() => {
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
   $commandPaletteSeed.set(null)
+  pluginEntries.current = []
+  servedByCloud.mockClear()
+  servedByCloud.mockReturnValue(false)
   vi.mocked(openExternalLink).mockClear()
   window.hermesDesktop = {
     ...originalDesktop,
@@ -87,6 +103,8 @@ afterEach(() => {
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
   $commandPaletteSeed.set(null)
+  pluginEntries.current = []
+  servedByCloud.mockReset()
 })
 
 describe('the full-page Settings home (HADESK-440)', () => {
@@ -101,6 +119,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
       `${labels.billing}${copy.rows.billing}`,
       `${labels.usage}${copy.rows.usage}`,
       `${labels.sessions}${copy.rows.sessions}`,
+      `${en.settings.nav.backup}${copy.rows.backup}`,
       `${copy.modelsRowLabel}${copy.rows.models}`,
       `Providers & Keys${copy.rows.providers}`,
       `${labels['config:appearance']}${copy.rows.appearance}`,
@@ -148,6 +167,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
     ['Account & Plan', 'billing'],
     ['Usage', 'usage'],
     ['Chats & History', 'sessions'],
+    ['Backup & Transfer', 'backup'],
     ['Models & fallbacks', 'config:model'],
     ['Appearance', 'config:appearance'],
     ['Notifications', 'notifications'],
@@ -177,6 +197,51 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('agentProfile')).toBe('research')
     expect(params.get('connection')).toBe('studio-mac')
     expect(params.get('panel')).toBe('settings')
+  })
+
+  it('names Backup & Transfer as Backup on a Hermes Cloud-served Webapp, and opens its tab', () => {
+    servedByCloud.mockReturnValue(true)
+    renderSettings('/settings')
+
+    expect(within(home()).queryByRole('button', { name: /^Backup & Transfer/ })).toBeNull()
+    fireEvent.click(within(home()).getByRole('button', { name: /^Backup/ }))
+
+    const { pathname, params } = location()
+    expect(pathname).toBe('/settings')
+    expect(params.get('tab')).toBe('backup')
+  })
+
+  it('shows Plugin settings only when plugin settings pages exist, and opens the Plugins tab', () => {
+    const firstRender = renderSettings('/settings')
+    expect(within(home()).queryByRole('button', { name: /^Plugins/ })).toBeNull()
+    firstRender.unmount()
+
+    pluginEntries.current = [
+      {
+        children: [],
+        id: 'weather',
+        key: 'weather',
+        kind: 'desktop',
+        order: 0,
+        pluginId: 'weather',
+        render: () => null,
+        title: 'Weather',
+        uid: 'desktop:weather'
+      }
+    ]
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <SettingsHome />
+          <LocationProbe />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    fireEvent.click(within(home()).getByRole('button', { name: /^Plugins/ }))
+
+    const { pathname, params } = location()
+    expect(pathname).toBe('/settings')
+    expect(params.get('tab')).toBe('plugins')
   })
 
   it('opens Documentation externally', () => {

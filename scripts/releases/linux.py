@@ -17,13 +17,16 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
+import traceback
 from typing import Any, Literal
 
 import hermes_yaml as yaml
 
 from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
-from scripts.releases import handoff, r2
+from scripts.releases import downloads_page, handoff, r2
+from scripts.releases.channels import R2ChannelStore
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
 ARCHES: tuple[Literal["x64", "arm64"], ...] = ("x64", "arm64")
@@ -422,6 +425,101 @@ def _put_and_verify_feed(
         raise ValueError(f"Linux {plan['arch']} feed readback differs after PUT to {plan['key']}")
 
 
+def _try_refresh_canary_downloads_page(
+    *,
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    tag: str,
+    linux_keys: list[str],
+    public_base_url: str | None = None,
+) -> str:
+    page_key = r2.channel_page_key_for("canary")
+    base_url = r2.public_base_url(public_base_url)
+    store = R2ChannelStore(creds, base, bucket)
+    for attempt in range(2):
+        current = store.get(page_key)
+        if current is None:
+            print(f"::warning::{page_key} is absent; leaving canary downloads page untouched", file=sys.stderr)
+            return "skipped:missing"
+        existing_bytes, etag = current
+        existing_html = existing_bytes.decode("utf-8")
+        existing_tag = downloads_page.recorded_build(existing_html)
+        if existing_tag != tag:
+            print(
+                f"::warning::{page_key} describes {existing_tag!r} rather than {tag!r}; "
+                "leaving canary downloads page untouched",
+                file=sys.stderr,
+            )
+            return "skipped:mismatched_build"
+        updated_html = downloads_page.insert_linux_rows_into_channel_page(
+            existing_html,
+            tag=tag,
+            linux_keys=linux_keys,
+            base_url=base_url,
+        )
+        if updated_html is None:
+            print(
+                f"::warning::unable to insert Linux AppImage rows into {page_key} for {tag}; leaving page untouched",
+                file=sys.stderr,
+            )
+            return "skipped:unparseable"
+        if updated_html == existing_html:
+            return "unchanged"
+        try:
+            r2.put_object(
+                creds,
+                base,
+                bucket,
+                page_key,
+                updated_html.encode("utf-8"),
+                r2.amz_timestamp(),
+                "text/html; charset=utf-8",
+                {"If-Match": etag},
+            )
+        except r2.R2RequestError as err:
+            if err.status == 412:
+                if attempt == 0:
+                    continue
+                print(
+                    f"::warning::{page_key} changed concurrently during retry for {tag}; leaving page untouched",
+                    file=sys.stderr,
+                )
+                return "skipped:conflict"
+            raise
+        return "updated"
+    return "skipped:conflict"
+
+
+def _refresh_canary_downloads_page(
+    *,
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    tag: str,
+    linux_keys: list[str],
+    public_base_url: str | None = None,
+) -> str:
+    # Downstream of feed publication: a page-refresh error must never undo or fail live Linux feeds.
+    try:
+        return _try_refresh_canary_downloads_page(
+            creds=creds,
+            base=base,
+            bucket=bucket,
+            tag=tag,
+            linux_keys=linux_keys,
+            public_base_url=public_base_url,
+        )
+    except Exception as err:  # health: allow BLE001 -- downstream canary page refresh must never fail already-published Linux feeds
+        print(
+            f"::warning::failed to refresh {r2.channel_page_key_for('canary')} for {tag} "
+            f"after Linux feed publication: {err}",
+            file=sys.stderr,
+        )
+        traceback.print_exc(file=sys.stderr)
+        return "failed"
+
+
 def publish_admitted(
     *,
     tag: str,
@@ -430,6 +528,7 @@ def publish_admitted(
     arch_evidence: Mapping[str, ArchEvidence],
     authority: ChannelAuthority,
     archive: str | None = None,
+    public_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Publish both Linux updater feeds only when admission and preflight pass for both arches.
 
@@ -446,6 +545,7 @@ def publish_admitted(
             "written": [],
             "skipped": [],
             "reasons": list(admission.reasons),
+            "canary_page": None,
         }
 
     plans = plan_linux_feeds(feeds_by_arch, tag, archive=archive)
@@ -466,11 +566,23 @@ def publish_admitted(
         _put_and_verify_feed(creds, base, bucket, plan, live_etag, now)
         written.append(plan["key"])
 
+    canary_page: str | None = None
+    if authority.channel == "canary":
+        canary_page = _refresh_canary_downloads_page(
+            creds=creds,
+            base=base,
+            bucket=bucket,
+            tag=tag,
+            linux_keys=[plans[arch]["artifact_key"] for arch in ARCHES],
+            public_base_url=public_base_url,
+        )
+
     return {
         "published": True,
         "written": written,
         "skipped": skipped,
         "reasons": [],
+        "canary_page": canary_page,
     }
 
 
@@ -757,9 +869,11 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "written": [],
             "skipped": [],
             "reasons": list(admission.reasons),
+            "canary_page": None,
         }
     with tempfile.TemporaryDirectory() as directory:
         feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
+    public_base = (source.get("CLOUDFLARE_R2_PUBLIC_URL") or "").strip() or None
     return publish_admitted(
         tag=tag,
         commit=commit,
@@ -767,6 +881,7 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
         feeds_by_arch=feeds,
         arch_evidence=evidence,
         authority=authority,
+        public_base_url=public_base,
     )
 
 

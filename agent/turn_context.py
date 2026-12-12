@@ -30,7 +30,7 @@ from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
-    data_use_requirement,
+    data_use_requirement, stamp_message_uid,
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
@@ -579,6 +579,7 @@ class TurnContext:
     plugin_block_message: str = ""  # ``pre_llm_call`` veto: the turn ends with this, no inference
     ext_prefetch_cache: str = ""  # external-memory prefetch, reused across iterations
     preflight_compression_blocked: bool = False  # immediate retry proved ineffective
+    spoken_reply_note: str = ""  # this turn's spoken-reply note (also merged into plugin_user_context)
 
 
 def _persist_under_lock(agent: Any, fn, failure_msg: str, pending_cli_message: Any) -> None:
@@ -691,6 +692,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_iteration_budget_warning_injected", False),
     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
     ("_pre_verify_nudges", 0), ("_lsp_turn_end_notes", 0),
+    ("_finite_completion_rounds", 0), ("_finite_completion_timed_out", False), ("_finite_completion_deadline", None),
 )
 
 
@@ -770,6 +772,9 @@ def _stage_turn_user_message(
         user_msg = {"role": "user", "content": user_message}
         if isinstance(pending_cli_message, dict):
             agent._pending_cli_user_message = None
+    # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
+    # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
+    stamp_message_uid(user_msg)
     # CLI input is stamped when staged; gateway input may carry the platform event
     # time. Preserve either value and cover any legacy unstamped handoff.
     stamp_message_timestamp(user_msg, timestamp=persist_user_timestamp)
@@ -993,15 +998,15 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
-    ephemeral system prompt stays byte-stable: the gateway's staged notes, plugin go-live notices no
+    ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
     tool result carried, then the surface-switch correction. Multimodal (list) content can't take the
     string sidecar — append a durable text part instead."""
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
-        part for part in (consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
+        part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
                           consume_skills_index_note(agent)) if part
     )
@@ -1401,8 +1406,10 @@ def build_turn_context(
     # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
     # prompt in memory for the whole conversation and would never re-check its skills index.
     stage_skills_index_note(agent, active_system_prompt, messages)
+    from agent.voice_turn_route import voice_turn_note
+    spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context
+        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note
     )
 
     _bind_interrupt_scope(agent, ra)
@@ -1441,6 +1448,7 @@ def build_turn_context(
         current_turn_user_idx=current_turn_user_idx, should_review_memory=should_review_memory,
         plugin_user_context=plugin_user_context, plugin_block_message=plugin_block_message,
         ext_prefetch_cache=ext_prefetch_cache, preflight_compression_blocked=compaction.blocked,
+        spoken_reply_note=spoken_reply_note,
     )
 
 
@@ -1461,6 +1469,53 @@ def _sanitize_model_for(agent: Any, moa_config: Any) -> Any:
             if _agg_slot and _agg_slot.get("model"):
                 _sanitize_model = _agg_slot["model"]
     return _sanitize_model
+
+
+def _backfill_committed_api_content(
+    agent: Any, msg: dict[str, Any], composed: str, *, moa_config: Any,
+) -> bool:
+    """Persist ``composed`` onto an already-committed user row before sending it.
+
+    Mid-turn compaction commits its summary / restatement row to ``state.db`` with
+    ``api_content = NULL`` and ``_db_persisted = True``, so later flushes skip it.
+    Mirroring ``_stamp_api_content_sidecar``, write the exact bytes via the row-addressed
+    CAS before sending; return ``False`` (caller sends the committed bare content that
+    the next turn will replay) if the store refuses or cannot address the row.
+    """
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    if not msg.get(_DB_PERSISTED_MARKER) or moa_config or getattr(agent, "api_mode", None) == "codex_app_server":
+        return True
+    from agent.session_persistence import _persist_lock
+
+    with _persist_lock(agent):
+        _db = getattr(agent, "_session_db", None)
+        if _db is None:
+            msg["api_content"] = composed
+            return True
+        if getattr(agent, "_persist_disabled", False):
+            return False
+        row_id = msg.get("_row_id")
+        if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
+            return False
+        from agent.agent_init_session import agent_interface
+
+        store = agent_interface(agent)
+        target = store.messages if store is not None else _db
+        setter = getattr(target, "set_message_api_content", None)
+        if not callable(setter):
+            return False
+        try:
+            updated = bool(setter(agent.session_id, row_id, msg.get("content"), composed))
+        except Exception:
+            logger.warning(
+                "mid-turn api_content backfill failed for session=%s row_id=%s",
+                getattr(agent, "session_id", None) or "none", row_id, exc_info=True,
+            )
+            return False
+        if updated:
+            msg["api_content"] = composed
+        return updated
 
 
 def build_api_messages(
@@ -1526,7 +1581,9 @@ def build_api_messages(
                 _composed = compose_user_api_content(
                     api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
                 )
-                if _composed is not None:
+                if _composed is not None and _backfill_committed_api_content(
+                    agent, msg, _composed, moa_config=moa_config
+                ):
                     api_msg["content"] = _composed
         elif (
             isinstance(_api_content, str) and _api_content

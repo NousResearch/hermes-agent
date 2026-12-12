@@ -64,21 +64,30 @@ test('the default-language alternate follows the English page without inventing 
   assert.equal(localeOnly.alternates.languages['x-default'], localeOnly.alternates.canonical);
 });
 
-test('page-level OpenGraph keeps the site banner and name the root layout set', () => {
+test('page-level OpenGraph keeps the site card and name the root layout set', () => {
   // Next merges metadata shallowly per segment (mergeMetadata in
   // metadata-resolution-primitives.js), so this page-level object fully
   // replaces the root's openGraph instead of extending it: it must carry the
   // site identity itself or the page loses og:image and og:site_name.
   const root = siteMetadata('en');
-  const metadata = pageMetadata({ url: '/guide', data: { title: 'Guide' } });
+  const metadata = pageMetadata({ url: '/zh-Hans/guide', data: { title: '指南' } });
   assert.equal(metadata.openGraph.siteName, root.openGraph.siteName);
   assert.deepEqual(metadata.openGraph.images, root.openGraph.images);
-  assert.deepEqual(metadata.openGraph.images, [publicHref('/img/hermes-agent-banner.png')]);
-  assert.equal(metadata.openGraph.title, 'Guide');
-  assert.equal(metadata.openGraph.url, 'https://hermesagent.com/docs/guide');
+  assert.deepEqual(metadata.openGraph.images, [{ url: publicHref('/img/og/docs.png'), width: 1200, height: 630 }]);
+  assert.deepEqual(metadata.openGraph.videos, root.openGraph.videos);
+  assert.equal(metadata.openGraph.title, '指南');
+  assert.equal(metadata.openGraph.url, 'https://hermesagent.com/docs/zh-Hans/guide');
 });
 
-test('the site root declares the large Twitter card and banner the pages inherit', () => {
+test('an English page points og:image at its own card; the docs home keeps the site card', () => {
+  const guide = pageMetadata({ url: '/user-guide/desktop', data: { title: 'Hermes Desktop' } });
+  assert.deepEqual(guide.openGraph.images, [{ url: '/docs/og/user-guide/desktop/image.png', width: 1200, height: 630 }]);
+  assert.equal(guide.openGraph.siteName, 'Hermes Agent');
+  const home = pageMetadata({ url: '/', data: { title: 'Hermes Agent Documentation' } });
+  assert.deepEqual(home.openGraph.images, siteMetadata('en').openGraph.images);
+});
+
+test('the site root declares the large Twitter card and share card the pages inherit', () => {
   // Next emits no twitter tags unless some segment sets `twitter`
   // (resolveTwitter returns null), and Twitter falls back to og:image when
   // twitter:image is absent — so the root card setting keeps the large-card
@@ -86,7 +95,9 @@ test('the site root declares the large Twitter card and banner the pages inherit
   const root = siteMetadata('en');
   assert.equal(root.twitter.card, 'summary_large_image');
   assert.equal(root.openGraph.siteName, 'Hermes Agent');
-  assert.deepEqual(root.openGraph.images, [publicHref('/img/hermes-agent-banner.png')]);
+  assert.deepEqual(root.openGraph.images, [{ url: publicHref('/img/og/docs.png'), width: 1200, height: 630 }]);
+  // Next prints og:video as given (no metadataBase), and crawlers need an absolute URL.
+  assert.equal(root.openGraph.videos[0].url, 'https://hermesagent.com/docs/img/og/docs.mp4');
   assert.equal(root.other['docsearch:language'], 'en');
 });
 

@@ -21,7 +21,7 @@ from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     IS_WINDOWS,
     harden_git_argv,
-    noninteractive_repo_git_env,
+    workspace_git,
     windows_hide_flags,
 )
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
@@ -546,14 +546,15 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
     # their commands are emptied, and git is not spawned when they cannot be discovered.
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
+    git, env = guarded
     try:
         if own_home is not None:
-            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
+            _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -687,12 +688,12 @@ def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
         raise ValueError("path belongs to another Hermes profile and cannot be attached")
 
 
-def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+def _ensure_git_repo_outside_other_profiles(cwd: Path, git: str, env: dict, own_home: Path) -> None:
     """Refuse git output from a repository that holds another profile's home (a dotfiles repo
     tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
     would carry that profile's files. A bare repository or git dir has no work tree to judge."""
     def rev_parse(flag: str) -> Path | None:
-        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        result = _run_quiet([git, *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
         return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
     common = rev_parse("--git-common-dir")
     if common is None:

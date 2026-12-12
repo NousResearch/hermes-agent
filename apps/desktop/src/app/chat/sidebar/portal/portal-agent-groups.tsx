@@ -48,6 +48,7 @@ import {
   agentPortalProjectsFor,
   clearPendingPortalProjectNewChat
 } from '@/store/portal-projects'
+import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -177,6 +178,16 @@ function cardBody(children: AgentCardProps['children']): ReactNode {
 
 /** The dragged element's dimmed state, so the source card/group reads as lifted. */
 const DRAGGING = 'opacity-60'
+/** Slim and rows (store/portal-sidebar-style.ts) show an agent's bare chat count ('' for none);
+ *  cards keep the sentence, so this is undefined there. */
+function useCondensedChatCount(chats: AgentChatCount): string | undefined {
+  if (!isCondensedSidebarStyle(useStore($portalSidebarStyle))) {
+    return undefined
+  }
+
+  return chats.more ? `${chats.value}+` : chats.value ? String(chats.value) : ''
+}
+
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
 function AgentCard({
@@ -225,9 +236,26 @@ function AgentCard({
         : t.simplifiedAgents.noChats
   const summary =
     projectCount > 0 ? `${projectCount === 1 ? '1 project' : `${projectCount} projects`} · ${chatSummary}` : chatSummary
+  const bareCount = useCondensedChatCount(chats)
   const headerItems = useContributions(SIDEBAR_PROFILE_GROUP_HEADER_AREA)
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
   const foldable = listed || headerItems.length > 0
+
+  const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
+    clearPendingPortalProjectNewChat()
+    recordAction('session.new', 'click')
+    recordIaAction('ia.new_session.agent_row')
+
+    // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
+    // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
+    if (newChatOpensNewTab(event) && onNewSessionSplit) {
+      onNewSessionSplit('center', newSessionSplitTarget(agent))
+
+      return
+    }
+
+    startSimplifiedAgentSession(agent)
+  }
 
   return (
     <div
@@ -242,6 +270,7 @@ function AgentCard({
         moveDownDisabled={order.moveDownDisabled}
         moveUpDisabled={order.moveUpDisabled}
         onMove={order.onMove}
+        onNewChat={() => startNewChat()}
         onOpen={() => onOpenAgent(agent)}
         pending={pending !== null}
       >
@@ -266,6 +295,7 @@ function AgentCard({
           <SimplifiedBotChatRow
             agent={agent}
             ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+            count={bareCount}
             fallbackSummary={summary}
             summary={collapsedRollup}
           />
@@ -275,6 +305,7 @@ function AgentCard({
             moveDownDisabled={order.moveDownDisabled}
             moveUpDisabled={order.moveUpDisabled}
             onMove={order.onMove}
+            onNewChat={() => startNewChat()}
             onOpen={() => onOpenAgent(agent)}
             pending={pending !== null}
           />
@@ -282,21 +313,7 @@ function AgentCard({
             <Button
               aria-label={`${c.newChat}: ${agent.label}`}
               className="portal-agent-new"
-              onClick={event => {
-                clearPendingPortalProjectNewChat()
-                recordAction('session.new', 'click')
-                recordIaAction('ia.new_session.agent_row')
-
-                // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
-                // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
-                if (newChatOpensNewTab(event) && onNewSessionSplit) {
-                  onNewSessionSplit('center', newSessionSplitTarget(agent))
-
-                  return
-                }
-
-                startSimplifiedAgentSession(agent)
-              }}
+              onClick={startNewChat}
               size="icon-xs"
               variant="ghost"
             >

@@ -2,18 +2,20 @@ import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Codicon } from '@/components/ui/codicon'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import type { BackupTransferTranslations } from '@/i18n/types_backup_transfer'
 import type { TransferPhase } from '@/lib/agent-transfer'
-import { Check, Cloud, Loader2, Plus } from '@/lib/icons'
+import { Check, Cloud, ExternalLink, Loader2, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { Pill } from './primitives'
+import { EmptyState, Pill } from './primitives'
 
 type Copy = BackupTransferTranslations
 
-const ROW = 'flex items-center gap-3 rounded-lg border border-(--ui-stroke-tertiary) px-4 py-3 text-start text-sm'
-
+const ROW =
+  'flex items-center gap-3 rounded-lg border border-(--ui-stroke-tertiary) px-4 py-3 text-start text-sm focus-visible:outline-2 focus-visible:outline-(--ui-accent) focus-visible:outline-offset-2'
 export const agentReady = (agent: DesktopCloudAgent) =>
   Boolean(agent.dashboardUrl) && agent.dashboardGatewayState !== 'down'
 
@@ -25,6 +27,29 @@ interface AgentRowProps {
 }
 
 function AgentRow({ agent, copy, onPick, preselected }: AgentRowProps) {
+  const redesign = usePortalShell()
+  const ready = agentReady(agent)
+
+  if (redesign) {
+    return (
+      <button
+        aria-pressed={preselected}
+        className="global-settings-link-row portal-row-bleed-hover settings-home-row"
+        disabled={!ready}
+        onClick={onPick}
+        type="button"
+      >
+        <Cloud aria-hidden className="settings-home-row-icon" />
+        <span className="global-settings-link-row-text">
+          <span className="global-settings-link-row-title">{agent.name}</span>
+        </span>
+        {!agent.dashboardUrl && <Pill>{copy.provisioning}</Pill>}
+        {agent.dashboardUrl && agent.dashboardGatewayState === 'down' && <Pill tone="warn">{copy.down}</Pill>}
+        {ready && <Codicon aria-hidden name="chevron-right" />}
+      </button>
+    )
+  }
+
   return (
     <button
       aria-pressed={preselected}
@@ -33,7 +58,7 @@ function AgentRow({ agent, copy, onPick, preselected }: AgentRowProps) {
         'transition-colors hover:bg-(--chrome-action-hover) disabled:cursor-not-allowed disabled:opacity-50',
         preselected && 'border-(--ui-accent)'
       )}
-      disabled={!agentReady(agent)}
+      disabled={!ready}
       onClick={onPick}
       type="button"
     >
@@ -48,6 +73,25 @@ function AgentRow({ agent, copy, onPick, preselected }: AgentRowProps) {
 /** Creating a cloud agent from here waits on NousResearch/hermes-portal#2160; until then the row
  *  opens the portal, where one click does it. */
 function NewAgentRow({ copy, onOpenPortal }: { copy: Copy; onOpenPortal: () => void }) {
+  const redesign = usePortalShell()
+
+  if (redesign) {
+    return (
+      <button
+        className="global-settings-link-row portal-row-bleed-hover settings-home-row"
+        onClick={onOpenPortal}
+        type="button"
+      >
+        <Plus aria-hidden className="settings-home-row-icon" />
+        <span className="global-settings-link-row-text">
+          <span className="global-settings-link-row-title">{copy.newAgentTitle}</span>
+          <span className="global-settings-link-row-description">{copy.newAgentHelp}</span>
+        </span>
+        <ExternalLink aria-hidden className="settings-home-row-trailing" />
+      </button>
+    )
+  }
+
   return (
     <button
       className={cn(ROW, 'border-dashed transition-colors hover:bg-(--chrome-action-hover)')}
@@ -72,11 +116,31 @@ export interface AgentListProps {
 }
 
 export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentListProps) {
+  const redesign = usePortalShell()
+
   if (agents === null) {
-    return <Loader2 className="my-4 size-4 animate-spin text-muted-foreground" />
+    return (
+      <div className={cn(redesign && 'flex items-center py-3')}>
+        <Loader2 className="my-2 size-4 animate-spin text-muted-foreground" />
+      </div>
+    )
   }
 
   if (agents.length === 0) {
+    if (redesign) {
+      return (
+        <EmptyState
+          action={
+            <Button onClick={onOpenPortal} variant="secondary">
+              {copy.openPortal}
+            </Button>
+          }
+          description={copy.noAgentsHelp}
+          title={copy.noAgentsTitle}
+        />
+      )
+    }
+
     return (
       <div className="flex flex-col items-start gap-2 py-2">
         <p className="text-sm font-medium">{copy.noAgentsTitle}</p>
@@ -85,6 +149,23 @@ export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentLis
           {copy.openPortal}
         </Button>
       </div>
+    )
+  }
+
+  if (redesign) {
+    return (
+      <>
+        {agents.map(agent => (
+          <AgentRow
+            agent={agent}
+            copy={copy}
+            key={agent.id}
+            onPick={() => onPick(agent)}
+            preselected={Boolean(hint) && agent.name === hint}
+          />
+        ))}
+        <NewAgentRow copy={copy} onOpenPortal={onOpenPortal} />
+      </>
     )
   }
 
@@ -114,9 +195,13 @@ export function OrgPicker({
   onPick: (org: string) => void
   orgs: DesktopCloudOrg[]
 }) {
+  const redesign = usePortalShell()
+
   return (
-    <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">{copy.pickOrg}</p>
+    <div className={cn('grid gap-3', redesign && 'global-settings-card-body py-2')}>
+      <p className={cn(redesign ? 'text-sm text-(--ui-text-secondary)' : 'text-xs text-muted-foreground')}>
+        {copy.pickOrg}
+      </p>
       <div className="flex flex-wrap gap-2">
         {orgs.map(org => (
           <Button key={org.id} onClick={() => onPick(org.slug ?? org.id)} variant="secondary">
@@ -149,10 +234,16 @@ export interface ConfirmPanelProps {
 }
 
 export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelProps) {
+  const redesign = usePortalShell()
   const [understood, setUnderstood] = useState(false)
 
   return (
-    <div className="flex flex-col gap-4 rounded-lg border border-(--ui-stroke-tertiary) p-4">
+    <div
+      className={cn(
+        'flex flex-col gap-4',
+        redesign ? 'global-settings-card-body py-2' : 'rounded-lg border border-(--ui-stroke-tertiary) p-4'
+      )}
+    >
       <h3 className="text-sm font-medium">{copy.confirmTitle(agent)}</h3>
       <div className="grid gap-4 sm:grid-cols-2">
         <PlainList items={copy.replaces} title={copy.replacesTitle} />
@@ -160,7 +251,7 @@ export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelP
       </div>
       <p className="text-xs text-muted-foreground">{copy.botNote(agent)}</p>
       <p className="text-xs text-muted-foreground">{copy.undoNote(agent)}</p>
-      <label className="flex items-center gap-2 text-sm font-medium">
+      <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
         <Checkbox checked={understood} onCheckedChange={value => setUnderstood(value === true)} />
         {copy.acknowledge(agent)}
       </label>
@@ -188,6 +279,7 @@ export interface ProgressStepsProps {
 }
 
 export function ProgressSteps({ agent, copy, fraction, line, onCancel, phase }: ProgressStepsProps) {
+  const redesign = usePortalShell()
   const current = STEP_ORDER.indexOf(phase)
 
   const labels: Record<string, string> = {
@@ -197,7 +289,13 @@ export function ProgressSteps({ agent, copy, fraction, line, onCancel, phase }: 
   }
 
   return (
-    <div aria-live="polite" className="flex flex-col gap-3 rounded-lg border border-(--ui-stroke-tertiary) p-4">
+    <div
+      aria-live="polite"
+      className={cn(
+        'flex flex-col gap-3',
+        redesign ? 'global-settings-card-body py-2' : 'rounded-lg border border-(--ui-stroke-tertiary) p-4'
+      )}
+    >
       <ol className="grid gap-2 text-sm">
         {STEP_ORDER.map((step, index) => (
           <li className={cn('flex items-center gap-2', index > current && 'text-muted-foreground')} key={step}>
@@ -236,8 +334,15 @@ export interface OutcomeProps {
 
 /** Done, Undone and error screens: a title, one line and their buttons. */
 export function Outcome({ actions, body, title, tone }: OutcomeProps) {
+  const redesign = usePortalShell()
+
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-(--ui-stroke-tertiary) p-4">
+    <div
+      className={cn(
+        'flex flex-col gap-3',
+        redesign ? 'global-settings-card-body py-2' : 'rounded-lg border border-(--ui-stroke-tertiary) p-4'
+      )}
+    >
       <h3 className="text-sm font-medium">{title}</h3>
       <p className={cn('text-sm whitespace-pre-wrap', tone === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
         {body}

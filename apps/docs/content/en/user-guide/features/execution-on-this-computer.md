@@ -14,29 +14,44 @@ from: run commands, read, write, edit and search files, all in the same chat.
 The agent keeps its own machine as the default. It acts on your computer only when you ask about
 or want something done there, or when the task needs your local machine.
 
-## Turning it on
+## Turning it on or off
 
-In the Desktop app open **Settings → Your computer** and set **Execution on this computer**:
+Each agent has its own setting. In the Desktop app open the agent (**Agents**, then the agent), go to
+**Settings → Safety → Your computer** and set **Execution on this computer**:
 
 | Setting | What happens |
 |---|---|
-| **Off** (default) | The agent cannot touch this computer. |
-| **Ask every time** | Each action shows a card in the chat (*Run on your computer?*) with the full command or file change: **Allow once**, **Allow for this chat** or **Deny**. |
+| **Off** | This agent cannot touch this computer. |
+| **Ask every time** (default) | Each action shows a card in the chat (*Run on your computer?*) with the full command or file change: **Allow once**, **Allow for this chat** or **Deny**. |
 | **Always allow** | Actions run without a card. Hermes's own [command approvals](../security.md) still apply to dangerous commands. |
 
-The setting is for this computer and applies to every remote connection the app has open. It only
-appears in the Desktop app (never in the web dashboard) and only matters for a connection to another
-machine: an agent running on this same computer already acts here.
+An agent you have not set is on, with **Ask every time**: nothing runs on your computer until you allow
+it on a card. To keep an agent off your computer entirely (a shared code-review agent on Hermes Cloud,
+say), set that agent to **Off**; your other agents keep their own setting.
+
+The setting is stored by the Desktop app on this computer, never on the agent's machine, so an agent
+cannot change it. It only appears in the Desktop app (never in the web dashboard) and only for an
+agent on another machine: an agent running on this same computer already acts here. In the classic
+interface, which has no agent pages, the row for the agent you are talking to is under
+**Settings → Gateways → Primary gateway**.
 
 Changing the setting takes effect at the agent's next turn. Turning it on, or chatting from a
 different computer, changes the agent's tools and system prompt, so that turn starts a fresh prompt
 cache for the chat.
 
-Turning it **Off** in a chat that already used your computer keeps the agent's tools and prompt as
-they were (no fresh cache): a `device="user"` call is refused at once, nothing reaches your computer,
-and the agent is told you turned the setting off and where to turn it back on. Turning it on again
-restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
-setting is Off never gets the `device` parameter.
+Turning an agent **Off** in a chat that already used your computer keeps the agent's tools and prompt
+as they were (no fresh cache): a `device="user"` call is refused at once, nothing reaches your
+computer, and the agent is told you turned the setting off and where to turn it back on. Turning it on
+again restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
+agent is Off never gets the `device` parameter.
+
+A backend older than per-agent settings (or a standalone dashboard) does not say which agent a request
+comes from. The Desktop app then never guesses from the agent on screen: such a request is refused when
+any agent on that machine is **Off**, and otherwise always asks, even for an agent set to **Always allow**.
+
+Deleting an agent from the Desktop app removes its setting, so a new agent created later under the same
+name starts on **Ask every time**; renaming it keeps the setting. Removing a connection, or pointing it at
+another machine, removes the settings of every agent on it.
 
 ## What the agent sees
 
@@ -54,7 +69,7 @@ for it.
 Background commands work too: `terminal(background=true, device="user")` starts the process on your
 computer, and `process_manage` polls, reads and stops it there.
 
-Turning the setting **Off** stops new access and any command still running in the foreground. It is
+Turning an agent **Off** stops its new access and any of its commands still running in the foreground. It is
 not a kill switch: a background command you already approved keeps running on your computer, the way
 a server started with `nohup` would, and the agent can no longer poll or stop it. Stop it yourself
 (or ask the agent to before turning the setting off) if it should not outlive your approval.
@@ -75,7 +90,7 @@ process tree on a timeout or when the agent's turn is interrupted.
 ## Security
 
 - The Desktop app is the authority. Every action carries a grant the app itself issued for this chat
-  and this setting; the app refuses anything else, and turning the setting **Off** revokes them at once.
+  and this agent; the app refuses anything else, and turning the agent **Off** revokes its grants at once.
   **Allow once** covers one tool call and lapses after 2 minutes at most; **Allow for this chat**
   lasts the working day. The agent you connected is the one you are trusting: the grant protects the
   Off setting, other connections and other chats, not one command from the next within a call.
@@ -105,8 +120,9 @@ your setting (one card with **Ask every time**).
 
 ## For developers
 
-The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`), answered with
-`device_bridge: true`, and the server→client requests `device.authorize`, `device.exec`,
+The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`, whose `off_profiles`
+names the agents on that backend set to Off; sent only when the answer says `device_bridge_profiles`),
+answered with `device_bridge: true`, and the server→client requests `device.authorize`, `device.exec`,
 `device.cancel` and `device.release` (`tui_gateway/contracts/`). The gateway keeps one sticky device per
 session (`gateway/user_device_bridge.py`); the tool side is `tools/user_device/` and the `device`
 terminal backend (`terminal_backends/device.py`), which runs each command as one `device.exec`.

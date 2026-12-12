@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "バックグラウンドプロセス"
     last_output: "直前: {detail}"
     starting: "開始中"
+    running: "実行中"
     exit_code: "終了コード {code}"
     verdict_killed: "強制終了"
     verdict_lost: "消失"
@@ -2329,6 +2330,17 @@ cli:
     secret_set: "設定済み"
     set_up: "{name} をセットアップ"
     button_connect: "接続"
+    button_install: "インストール"
+    button_update: "更新"
+    button_enable: "有効化"
+    button_disable: "無効化"
+    button_remove: "削除"
+    button_authorize: "認証"
+    launch_runs: "実行: {target}"
+    launch_connects_to: "接続先: {target}"
+    launch_previously: "変更前: {target}"
+    launch_working_dir: "作業ディレクトリ: {cwd}"
+    launch_env: "環境変数: {vars}"
     button_cancel: "キャンセル"
     button_continue: "続行"
     press_enter_open: "Enter を押してブラウザーで開く"
@@ -3946,6 +3958,13 @@ tips:
     p11: "/ でコマンドを参照、Ctrl+P でパレットを開けます"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% 使用済み（残り {remaining}%）"
+    reset: "{time} にリセット"
+    shares: "モデル別の使用割合:"
+    unavailable: "使用量は一時的に利用できません"
+
 plan_usage:
   level_free: "無料"
   basis_line: "1× = {model} の料金"

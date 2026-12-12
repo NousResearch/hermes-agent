@@ -2321,6 +2321,7 @@ cli:
     process_goal_label: "háttérfolyamat"
     last_output: "utolsó: {detail}"
     starting: "indul"
+    running: "fut"
     exit_code: "kilépés {code}"
     verdict_killed: "leállítva"
     verdict_lost: "elveszett"
@@ -2346,6 +2347,17 @@ cli:
     secret_set: "Beállítva"
     set_up: "{name} beállítása"
     button_connect: "Csatlakozás"
+    button_install: "Telepítés"
+    button_update: "Frissítés"
+    button_enable: "Engedélyezés"
+    button_disable: "Letiltás"
+    button_remove: "Eltávolítás"
+    button_authorize: "Engedélyezés"
+    launch_runs: "Futtatja: {target}"
+    launch_connects_to: "Csatlakozik: {target}"
+    launch_previously: "Korábban: {target}"
+    launch_working_dir: "Munkakönyvtár: {cwd}"
+    launch_env: "Környezet: {vars}"
     button_cancel: "Mégse"
     button_continue: "Folytatás"
     press_enter_open: "Nyomj Entert a böngészőben való megnyitáshoz"
@@ -3963,6 +3975,13 @@ tips:
     p11: "Írj / jelet a parancsokhoz, vagy nyomj Ctrl+P-t a palettához"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% felhasználva ({remaining}% maradt)"
+    reset: "Visszaáll: {time}"
+    shares: "Használat megoszlása modellenként:"
+    unavailable: "A használat átmenetileg nem elérhető"
+
 plan_usage:
   level_free: "Ingyenes"
   basis_line: "1× = {model} ára"

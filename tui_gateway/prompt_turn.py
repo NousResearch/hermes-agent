@@ -25,7 +25,12 @@ def _rebuild_for_user_device(sid: str, session: dict) -> None:
     # override, so the rebuild alone would fall back to the pinned or configured model.
     old = session.get("agent")
     running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
-    tokens = _set_session_context(sid, cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]
+    # Turn preparation already owns this scope when the session key is bound: clear_session_vars() is not
+    # nestable, so opening and clearing another scope would empty the rest of the turn's route.
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- bind_module rebinds this body onto server.py's globals, which do not carry it
+    owned = get_session_env("HERMES_SESSION_KEY", "") == session["session_key"]
+    tokens = [] if owned else _set_session_context(  # ty: ignore[unresolved-reference]
+        session["session_key"], cwd=_session_cwd(session), ui_session_id=sid)  # ty: ignore[unresolved-reference]
     try:
         new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
             sid, session, session_id=session["session_key"],
@@ -771,7 +776,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    agent._voice_turn_pending = bool(session.pop("voice_turn", False))  # auxiliary.voice_chat route
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 

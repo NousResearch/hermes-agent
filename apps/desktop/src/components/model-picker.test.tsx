@@ -1,7 +1,7 @@
-import type { ModelOptionsResult } from '@hermes/shared'
+import type { ModelOptionProvider, ModelOptionsResult, ProviderUsage } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -106,6 +106,118 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+describe('persistent pooled usage in the dialog', () => {
+  const row = (usage: ProviderUsage): ModelOptionProvider => ({
+    models: ['acme-model-a'],
+    name: 'Acme Pooled',
+    slug: 'acme-pooled',
+    usage: { display_mode: 'persistent', ...usage }
+  })
+
+  const portal = () =>
+    screen.queryByLabelText('Close', { selector: '[data-model-picker-portal="true"] button' })?.closest<HTMLElement>(
+      '[data-model-picker-portal="true"]'
+    ) ?? null
+
+  it('keeps the Codex chip, tooltip, rounding and a single request', async () => {
+    const windows = [
+      { label: 'Session', used_percent: 90.6 },
+      { label: 'Weekly', used_percent: 38 }
+    ]
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ models: ['gpt-test'], name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows } }]
+    })
+    renderPicker()
+    const chip = await screen.findByText('9% left')
+    fireEvent.pointerMove(chip, { pointerType: 'mouse' })
+    const tip = await screen.findByRole('tooltip')
+    expect(tip.textContent).toContain('Session: 9% left')
+    expect(tip.textContent).toContain('Weekly: 62% left')
+    expect(requestModelOptions).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/% remaining/)).toBeNull()
+  })
+
+  it('fetches on-demand usage once, merges it by slug and never selects from the popover', async () => {
+    const onSelect = vi.fn()
+
+    vi.mocked(requestModelOptions).mockImplementation(async opts =>
+      opts.pickerUsage
+        ? {
+            providers: [
+              row({
+                model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
+                on_demand: true,
+                windows: [{ label: 'Pooled', resets_at: '2099-01-01T08:00:00Z', used_percent: 99.9 }]
+              })
+            ]
+          }
+        : { providers: [row({ on_demand: true }), OPTIONS.providers[0]] }
+    )
+    renderPicker({ onSelect })
+    const button = await screen.findByRole('button', { name: '0.1% remaining' })
+    fireEvent.pointerEnter(button, { pointerType: 'mouse' })
+    expect(await screen.findByText('99.9% used')).toBeTruthy()
+    const popover = portal()!
+    expect(popover.className).toContain('pointer-events-auto')
+    fireEvent.click(popover)
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'Enter' })
+    fireEvent.click(within(popover).getByLabelText('Close'))
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(vi.mocked(requestModelOptions).mock.calls.filter(([opts]) => opts.pickerUsage)).toHaveLength(1)
+  })
+
+  it.each([
+    [0, 1, '100.0% remaining', 'text-ds-success'],
+    [69.9, 1, '30.1% remaining', 'text-ds-success'],
+    [70, 1, '30.0% remaining', 'text-ds-warning'],
+    [89.9, 0, '10% remaining', 'text-ds-warning'],
+    [90, 0, '10% remaining', 'text-ds-danger'],
+    [100, 1, '0.0% remaining', 'text-ds-danger']
+  ] as const)('uses the declared thresholds and precision at %s%% used', async (used_percent, precision, label, tone) => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        row({
+          danger_used_percent: 90,
+          model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
+          precision,
+          warn_used_percent: 70,
+          windows: [{ label: 'Pooled', used_percent }]
+        })
+      ]
+    })
+    renderPicker()
+    const chip = await screen.findByText(label)
+    expect(chip.classList.contains(tone)).toBe(true)
+    fireEvent.click(chip)
+    await waitFor(() => expect(portal()).toBeTruthy())
+    // Zero used: no share breakdown (there is nothing to divide).
+    expect(Boolean(within(portal()!).queryByText('Share of usage by model'))).toBe(used_percent > 0)
+  })
+
+  it('hides an unavailable allowance when the policy says so, shows it otherwise', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [row({ show_unavailable: false, unavailable: true })] })
+    const { unmount } = renderPicker()
+    expect(await screen.findByText('acme-pooled · 1')).toBeTruthy()
+    expect(screen.queryByText('Usage temporarily unavailable')).toBeNull()
+    unmount()
+    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [row({ unavailable: true })] })
+    renderPicker()
+    expect(await screen.findByText('Usage temporarily unavailable')).toBeTruthy()
+    expect(screen.queryByText(/% remaining/)).toBeNull()
+  })
+
+  it('never sends picker_usage when no row asks for on-demand usage', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [row({ windows: [{ label: 'Pooled', used_percent: 10 }] })]
+    })
+    renderPicker()
+    expect(await screen.findByText('90.0% remaining')).toBeTruthy()
+    expect(requestModelOptions).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ModelPickerDialog download rows', () => {

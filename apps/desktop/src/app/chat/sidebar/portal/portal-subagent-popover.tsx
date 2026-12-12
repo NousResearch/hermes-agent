@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
@@ -14,8 +15,6 @@ import { $findInPage } from '@/store/find-in-page'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById, EMPTY_SUBAGENT_SUMMARY } from '@/store/session-subagent-summary'
-
-import { PortalStatusGlyph } from './portal-live-mark'
 
 const HOVER_OPEN_DELAY_MS = 280
 const HIDE_GRACE_MS = 160

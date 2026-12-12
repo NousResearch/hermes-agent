@@ -873,6 +873,8 @@ Security tradeoff:
 
 Use the opt-in only when you intentionally want the container to work on live host files.
 
+The mount is writable, so Hermes refuses to bind your home directory, a Hermes home (the active profile's, the one Hermes was launched with, and the root holding all profiles), any directory that contains one of them, or profile state inside a Hermes home such as `sessions/`, the kanban board databases or another profile under `profiles/`. Symlinks are resolved first. A few work trees Hermes starts sessions in stay mountable: kanban task workspaces, a profile's `workspace/` and a Docker sandbox's `workspace`. These are trusted by location, so a file you put there is mounted with them. The `hermes-agent` install checkout inside a Hermes home (the default install location) is refused too: the container could otherwise rewrite code the host runs; mount it through `docker_volumes` if you work on Hermes itself in the sandbox. Launching from `~` with this flag on logs a warning and the container keeps its own `/workspace`; start the session in a project directory instead. Directories inside your home, such as `~/projects/my-app`, are mounted as before. Before an existing container is reused, its mounts are checked: one that binds a refused directory, or whose mounts cannot be read, is not reused and is left in place (it may belong to another session sharing the container key), and Hermes tries the next candidate (running ones first, at most five) or starts a fresh container. Only binds this profile requests as a separate `-v <source>:<destination>` pair (from `docker_volumes`, or `-v` in `docker_extra_args`) count as its own request; the same bind written another way in `docker_extra_args` (`--volume`, `--volume=…`, `--mount`) is judged like any other, so use `docker_volumes` for a bind you want reuse to accept. Before removing a skipped container by hand (`docker rm -f <container>`), check which profile or session created it and that nothing is running in it.
+
 A host path in `terminal.cwd` (for example `C:\Users\me\project` on Windows, or a desktop/TUI session's workspace) never becomes the container's working directory: when it is the directory mounted at `/workspace`, file tools and terminal commands use `/workspace`; otherwise the container keeps its own working directory. If a file tool still cannot enter its working directory, the error names the invalid `terminal.cwd` for the active backend rather than the shell's raw `cd:` line.
 
 ### Persistent Shell
@@ -1686,6 +1688,10 @@ The **Delegation** entry is special: it routes the model used by `delegate_task`
 
 The **Voice chat** entry picks the model that answers spoken voice-mode turns (tools included); typed turns stay on the main model. See [Voice chat model](features/voice-mode.md#voice-chat-model).
 
+With `provider: auto` (or `main`) and an empty model, voice turns run on the **live session's model**, including session-scoped `/model` choices. Their thinking defaults to **off** for speed (`auxiliary.voice_chat.reasoning_effort: none`; a model that cannot switch reasoning off gets its lowest accepted level), and the session's effort comes back on the next typed turn. Live-voice delegations, where GPT-Live, Grok Voice or Gemini Live hands a task to Hermes, take the same effort on the session's own model; they never use the voice chat model.
+
+The tradeoff: on native Anthropic, different thinking settings put voice and typed turns in different message-cache namespaces, so switching between them rewrites the conversation prefix. To keep one namespace at the cost of slower spoken replies, set `reasoning_effort: ""`: voice turns and delegations then inherit the live session's thinking, also when a separate voice model is selected.
+
 If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through
 `/title` and `hermes sessions rename`.
@@ -2420,7 +2426,7 @@ tts:
     model_id: "eleven_multilingual_v2"
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
+    voice: ""                   # unset: marin on gpt-*-tts (OpenAI/Nous), alloy on tts-1 / custom servers
     speed: 1.0                  # Speed multiplier (clamped to 0.25–4.0 by the API)
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate; overridden by the endpoint's X-Audio-Sample-Rate header
@@ -2842,13 +2848,18 @@ voice:
   max_recording_seconds: 120    # Hard stop for long recordings
   auto_tts: false               # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"          # "all" (legacy default) | "voice_only"
+  concise_responses: true       # Brief, speakable replies on turns whose reply is heard
+  instructions: ""              # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true            # Play record start/stop beeps in CLI voice mode
   beep_volume: 0.3              # Beep amplitude (0.0-1.0); raise it on quiet systems / headphones
   silence_threshold: 200        # RMS threshold for speech detection
   silence_duration: 3.0         # Seconds of silence before auto-stop
+  streaming_stt: "auto"         # Desktop Voice Chat live STT: auto | on (also dictation) | off
+  endpoint_ms: 600              # Desktop Voice Chat end-of-turn hold for a finished-sounding turn
+  endpoint_max_ms: 1400         # ...and for one that trails off
 ```
 
-Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. See [Voice Mode](./features/voice-mode.md) for end-to-end setup and platform-specific behavior.
+Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. Set `concise_responses: false` when dictation should behave like typed input, without the short spoken-reply guidance Hermes adds on turns whose reply is heard (CLI/TUI/Desktop voice, messaging chats in `/voice` mode). `voice.instructions` holds your own words for every voice conversation (spoken turns and the GPT-Live persona). This does not change transcription language, TTS, tools, or persisted conversation history. See [Voice Mode](./features/voice-mode.md) for end-to-end setup and platform-specific behavior.
 
 For gateway chats with no explicit per-chat `/voice` mode, `voice.auto_tts_mode`
 controls which replies receive audio when `voice.auto_tts` is enabled. The
@@ -3497,6 +3508,17 @@ webapp:
 - `public_url` — the external `http://` or `https://` address a reverse proxy or tunnel serves (forwarding to `host:port`). Setting it engages the Webapp sign-in gate even on a loopback `host`, adds that hostname to the allowed `Host`/`Origin` list, and sets the OAuth callback base URL (`<public_url>/auth/callback`). Credentials, query strings, and fragments are rejected. `dashboard.public_url` applies only to the deprecated `hermes dashboard` and is ignored here, while `dashboard.trusted_proxies` *does* apply so the Webapp trusts `X-Forwarded-*` headers from proxies outside loopback ([Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy)).
 
 Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `hermes webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
+
+### Native clients' listener port
+
+With the Webapp off (or when its listener cannot start), the gateway serves the CLI, TUI and Desktop on a private listener on `127.0.0.1` with an ephemeral port. To reach it through an SSH `PermitOpen` rule or an OS sandbox that allows only known loopback ports (macOS `sandbox-exec`, a network namespace with a port allowlist), pin that port:
+
+```yaml
+gateway:
+  api_port: 8098     # absent, null, 0, "0" or "" = ephemeral (default); 1-65535 pins the private listener
+```
+
+The pinned port has to be free: a port another process holds fails the start, like any other bind. Use a port other than `webapp.port`, which is unaffected. A value that is not a port (non-numeric text, an unexpanded `${VAR}`, `false`, a fraction, a number outside 1-65535) stops the gateway's start with an error naming `gateway.api_port` (exit status 78, which the generated service units do not restart). The value is checked before `--replace` stops a running gateway. Restart the gateway after changing it.
 
 These settings are always read from the config of the gateway serving the agent: the default agent's `config.yaml` for multiplexed agents, or a standalone agent's own `config.yaml`.
 

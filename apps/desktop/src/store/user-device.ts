@@ -1,17 +1,20 @@
 /**
- * "Execution on this computer" in the renderer: the setting as Electron main
- * reports it, the declaration each remote connection sends, and the consent
- * cards `device.authorize` parks in Ask mode.
+ * "Execution on this computer" in the renderer: each agent's setting as Electron
+ * main reports it (an agent nobody set is on, Ask every time), the declaration
+ * each remote connection sends, and the consent cards `device.authorize` parks
+ * in Ask mode.
  *
- * Main is the authority (electron/user-device/): it persists the mode, mints
+ * Main is the authority (electron/user-device/): it persists the modes, mints
  * every grant and refuses `device.exec` without one. The renderer only relays
  * the four `device.*` requests and asks main for a grant after the user
  * allows a card. The Webapp has no bridge, so it never declares.
  */
 
 import {
+  agentUserDeviceMode,
   type DeviceAuthorizeResult,
   type DeviceGrantScope,
+  type UserDeviceAgent,
   type UserDeviceDeclaration,
   userDeviceDeclaration,
   type UserDeviceMode,
@@ -55,12 +58,9 @@ function adopt(state: UserDeviceState) {
 
   $userDevice.set(state)
 
-  if (previous && previous.mode !== state.mode) {
+  if (previous && JSON.stringify(previous.agents) !== JSON.stringify(state.agents)) {
     redeclareAll()
-
-    if (state.mode === 'off') {
-      denyAllConsents('off')
-    }
+    denyConsents(request => agentUserDeviceMode(state, request.agent) === 'off', 'off')
   }
 }
 
@@ -89,25 +89,37 @@ export function loadUserDevice(): Promise<null | UserDeviceState> {
   return loading.then(() => $userDevice.get())
 }
 
-export async function setUserDeviceMode(mode: UserDeviceMode): Promise<void> {
+/**
+ * The agent was deleted (a later one under its name starts on the default) or renamed to *renamedTo*
+ * (its setting follows it). Its grants and running commands end either way.
+ */
+export async function forgetUserDeviceAgent(agent: UserDeviceAgent, renamedTo?: string): Promise<void> {
+  const bridge = userDeviceBridge()
+
+  if (bridge) {
+    adopt(await bridge.forgetAgent(agent, renamedTo))
+  }
+}
+
+/** One agent's setting; every other agent keeps its own. */
+export async function setUserDeviceMode(agent: UserDeviceAgent, mode: UserDeviceMode): Promise<void> {
   const bridge = userDeviceBridge()
 
   if (bridge) {
     await loadUserDevice()
-    adopt(await bridge.setMode(mode))
+    adopt(await bridge.setMode(agent, mode))
   }
 }
 
 /**
- * What a connection to another machine declares: the descriptor while the setting is on; while Off
- * only the install id and `off`, so a backend that (re)connects reports "turned off" rather than "not
- * connected" and learns nothing about the computer. Main still refuses every request while Off. Null
- * only when there is no bridge to declare.
+ * What a connection to another machine (*connectionId*) declares: the computer, naming the agents
+ * there whose setting is Off so the backend offers them nothing. Main still refuses every request
+ * from an agent that is Off. Null only when there is no bridge to declare.
  */
-export async function deviceDeclaration(): Promise<null | UserDeviceDeclaration> {
+export async function deviceDeclaration(connectionId: null | string): Promise<null | UserDeviceDeclaration> {
   const state = await loadUserDevice()
 
-  return state ? userDeviceDeclaration(state) : null
+  return state ? userDeviceDeclaration(state, connectionId) : null
 }
 
 /** A connection that declares; a setting change re-declares on every live one. */
@@ -124,6 +136,8 @@ export function isThisDevice(deviceId: unknown): boolean {
 // Consent cards (Ask every time).
 
 export interface DeviceConsentRequest {
+  /** The agent asking: its setting decides, and main mints the grant for it alone. */
+  agent: UserDeviceAgent
   requestId: string
   sessionId: string
   tool: string
@@ -149,12 +163,17 @@ export function clearDeviceConsent(requestId: string): boolean {
   return next.length !== current.length
 }
 
-function denyAllConsents(reason: string) {
-  for (const request of $deviceConsents.get()) {
+/** Answer and drop the open cards *match* picks (an agent whose setting went Off). */
+function denyConsents(match: (request: DeviceConsentRequest) => boolean, reason: string) {
+  const denied = $deviceConsents.get().filter(match)
+
+  for (const request of denied) {
     respondToServerRequest(request.requestId, { denied: true, reason })
   }
 
-  $deviceConsents.set([])
+  if (denied.length) {
+    $deviceConsents.set($deviceConsents.get().filter(request => !match(request)))
+  }
 }
 
 /** Answer a card: Deny, or ask main to mint a grant and hand it to the agent. False when nothing was sent. */
@@ -166,7 +185,7 @@ export async function answerDeviceConsent(
   let result: DeviceAuthorizeResult = { denied: true, reason: 'user' }
 
   if (choice !== 'deny' && bridge) {
-    const answer = await bridge.grant(request.sessionId, choice)
+    const answer = await bridge.grant(request.agent, request.sessionId, choice)
 
     result = answer.ok ? answer.result : { denied: true, reason: answer.message }
   }

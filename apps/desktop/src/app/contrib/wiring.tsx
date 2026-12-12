@@ -32,12 +32,9 @@ import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
-import { activateWakeIndicator } from '@/lib/wake-indicator'
-import { playWakeSound } from '@/lib/wake-sound'
 import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
 import { $billingSettingsRequest } from '@/store/billing-block'
 import { $desktopBoot } from '@/store/boot'
-import { requestVoiceConversationStart } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
@@ -52,8 +49,6 @@ import {
   $sessionListProfileScope,
   type AgentProfileRoute,
   ALL_PROFILES,
-  ensureGatewayProfile,
-  newSessionInProfile,
   normalizeProfileKey
 } from '@/store/profile'
 import { $startWorkSessionRequest, followActiveSessionCwd } from '@/store/projects'
@@ -85,7 +80,6 @@ import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
-import { armWakeWord, stopClientCapture } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -130,7 +124,6 @@ import { PortalStatusBar } from '../redesign/portal-status-bar'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
-import { PersistentTerminal } from '../right-sidebar/terminal/persistent'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
@@ -202,10 +195,12 @@ import { useTitlebarToolContributions } from './panes'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
+import { TerminalHostSurface } from './terminal-host'
 import type { WiringActions, WiringApi } from './types'
+import { routeWakeEvent, useWakeWordAutoArm } from './wake-routing'
 import {
   useCreditsNoticeDemo,
-  useFreshSessionRequest,
+  useFreshSessionSync,
   useGatewayScopeRefresh,
   useOpenKeybindsListener,
   usePublishRestartPreviewServer
@@ -704,7 +699,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  useFreshSessionRequest(startFreshSessionDraft)
+  useFreshSessionSync(startFreshSessionDraft, navigate, location.pathname, selectedStoredSessionId, activeSessionId)
   useGatewayScopeRefresh(activeConnectionId, activeGatewayProfile, refreshCurrentModel, refreshHermesConfig)
 
   // New session anchored to a workspace. Seeds cwd + branch from the clicked
@@ -789,6 +784,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   )
 
   useFirstRunOnboarding(requestGateway, adoptSessionRoute, gatewayState === 'open')
+  useWakeWordAutoArm(gatewayState)
 
   useNewProjectSessionRequest(openNewSessionTile)
 
@@ -938,40 +934,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     (event: Parameters<typeof handleDesktopGatewayEvent>[0]) => {
       emitGatewayEvent(event)
 
-      if (event.type === 'wake.detected') {
-        const payload = event.payload as { profile?: null | string; start_new_session?: boolean } | undefined
-
-        // Free the Mac mic so voice conversation can open getUserMedia.
-        // Server already pauses the detector lease; this stops client PCM feed.
-        stopClientCapture()
-
-        // Audible confirmation that the wake registered, before voice capture
-        // starts. Gated by the shared sound-mute toggle.
-        playWakeSound()
-        activateWakeIndicator()
-
-        // Multi-profile routing: a wake phrase enrolled by another profile
-        // re-homes the gateway to that profile first (live swap — same path
-        // as clicking it in the profile rail), then opens the fresh session
-        // and starts voice there.
-        const targetProfile = payload?.profile?.trim()
-        const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
-
-        if (targetProfile && normalizeProfileKey(targetProfile) !== activeProfile) {
-          if (payload?.start_new_session !== false) {
-            newSessionInProfile(targetProfile)
-          } else {
-            void ensureGatewayProfile(normalizeProfileKey(targetProfile)).catch((error: unknown) => {
-              // #81094: the voice-path switch must surface its failure too.
-              notifyError(error, `Failed to switch to profile "${normalizeProfileKey(targetProfile)}"`)
-            })
-          }
-        } else if (payload?.start_new_session !== false) {
-          startFreshSessionDraft()
-        }
-
-        requestVoiceConversationStart()
-
+      if (routeWakeEvent(event, startFreshSessionDraft)) {
         return
       }
 
@@ -999,14 +962,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     refreshHermesConfig,
     refreshSessions
   })
-
-  useEffect(() => {
-    if (gatewayState === 'open') {
-      // Status-then-arm, syncing $wakeWord so the composer toggle reflects the
-      // same listener this auto-arm claims.
-      void armWakeWord(requestGateway)
-    }
-  }, [gatewayState, requestGateway])
 
   useEffect(() => {
     if (gatewayState !== 'open' || isAuxiliaryWindow()) {
@@ -1276,9 +1231,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       chatRoutes: chatRoutesNode,
       sidebar: sidebarNode,
       statusbar: statusbarNode,
-      terminal: terminalNode
+      terminal: terminalNode,
+      terminalHost: <TerminalHostSurface onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
     }),
-    [globalNavNode, chatRoutesNode, sidebarNode, statusbarNode, terminalNode]
+    [composer.addTerminalSelectionAttachment, globalNavNode, chatRoutesNode, sidebarNode, statusbarNode, terminalNode]
   )
 
   // The REAL titlebar tool clusters (sidebar/flip toggles, haptics, keybinds,
@@ -1496,12 +1452,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           to point at, and nothing at all once they're off or all retired. The
           HUD and browser windows have none of the surfaces a tip talks about. */}
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
-
-        {/* Single persistent xterm host chasing the terminal pane's slot rect.
-          The HUD has no terminal pane, so it has nothing to chase. */}
-        {!isHudWindow() && !isBrowserWindow() && (
-          <PersistentTerminal onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
-        )}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
   )

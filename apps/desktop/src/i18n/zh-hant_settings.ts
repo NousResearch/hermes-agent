@@ -547,15 +547,31 @@ export const zhHantSettings = {
         maxSnapshots: '檢查點上限'
       },
       voice: {
+        instructions: '語音指令',
+        conciseResponses: '簡短口語回覆',
         maxRecordingSeconds: '最長錄音時間',
         autoTts: '朗讀回覆',
         voiceChatMode: '語音聊天模式',
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
+        },
+        greeting: '連線時問候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 角色設定'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人設',
+          googleSearch: 'Gemini Live Google 搜尋',
+          turnDetection: 'Gemini Live 回合偵測'
         }
       },
       stt: {
+        language: '口述語言',
         enabled: '語音轉文字',
         provider: '語音轉文字提供方',
         echoTranscripts: '回傳轉寫文字',
@@ -725,15 +741,31 @@ export const zhHantSettings = {
           '本機瀏覽會使用你的真實登入狀態。Hermes 會將預設瀏覽器的設定（Cookie、登入資訊與偏好）複製成受管理的快照，再以內建的 Chromium 驅動它——不會直接開啟你正在使用的設定檔，且每次執行都會從目前的設定檔重新整理副本。設定雲端瀏覽器後端時，也允許代理視需要開啟本機真實設定檔工作階段。僅支援 Chromium 系瀏覽器（Chrome、Edge、Brave、Brave Origin、Chromium）；若預設瀏覽器並非 Chromium 系，會顯示明確錯誤。預設關閉。'
       },
       voice: {
+        instructions: '用你自己的話說明 Hermes 在每次語音對話中應如何與你交談（語言、詳略、讀音）。隨每個語音輪次傳送，並附加到 GPT-Live 人設中；輸入的訊息不會帶上。',
+        conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
           'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
+        },
+        greeting: '通話一接通，即時語音就會簡短問候（「嗨，需要我做什麼？」）。',
+        grokLive: {
+          model: '用於全雙工語音聊天的 xAI 即時語音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 角色設定的附加說明（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        geminiLive: {
+          model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加至 Gemini Live 語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。',
+          googleSearch: '允許 Gemini Live 使用 Google 搜尋輔助快速語音回覆。',
+          turnDetection: 'Gemini Live 語音活動與回合偵測靈敏度。'
         }
       },
       stt: {
+        language: '你說話所用的語言，會作為提示傳送給每個轉錄供應商（en、es……）。留空則由供應商自動偵測。',
         enabled: '啟用本機或提供方支援的語音轉寫。',
         echoTranscripts: '將語音訊息的原始 🎙️ 轉寫文字傳回聊天。',
         elevenlabs: {
@@ -848,6 +880,7 @@ export const zhHantSettings = {
       minimizeToTrayUnavailable: '系統匣無法使用。視窗將正常最小化和關閉。關閉此選項後重新開啟即可重試。',
       none: '無',
       noneParen: '(無)',
+      builtinEngine: '內建',
       builtinOnly: '僅內建',
       notSet: '未設定',
       commaSeparated: '逗號分隔的值',
@@ -1101,7 +1134,7 @@ export const zhHantSettings = {
         section: '你的電腦',
         title: '在此電腦上執行',
         description:
-          '允許你其他機器上和 Hermes Cloud 中的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。Hermes 的命令核准仍然適用。',
+          '允許這個在另一台機器上執行的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。每個代理都有各自的設定。Hermes 的命令核准仍然適用。',
         modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
@@ -1708,6 +1741,9 @@ export const zhHantSettings = {
       nousAuthDoneTitle: '已連接 Nous Portal',
       nousAuthDoneMessage: '訂閱後端現已啟用。',
       nousAuthFailed: 'Nous Portal 登入未完成',
+      oauthAuthDoneTitle: provider => `已連接 ${provider}`,
+      oauthAuthDoneMessage: '登入已完成，此後端現已可用。',
+      oauthAuthFailed: provider => `${provider} 登入未完成`,
       noApiKeyRequired: '不需要 API 金鑰。',
       postSetupHint: step => `此後端需要一次性安裝 (${step})。將在此機器上執行，可能需要幾分鐘。`,
       postSetupInstalledHint: '已安裝。僅在出現問題時才需要重新執行安裝。',

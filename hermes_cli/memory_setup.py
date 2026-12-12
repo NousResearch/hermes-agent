@@ -86,14 +86,19 @@ def prepare_memory_provider_dependencies(provider_name: str) -> tuple[dict, str 
     if not inputs:
         return meta, None
     pm.sync_venv(explicit=True, **inputs)
+    from hermes_cli.plugins_loader import adopt_published_dependencies
     from pm.environments import running_from_selected_environment
     from pm.paths import repo_root
+
+    # The sync may publish a new generation; move onto it now when nothing already imported changes,
+    # so the provider's SDK imports in this process (setup wizard, Desktop backend) without a restart.
+    adopt_published_dependencies()
 
     return meta, "installed" if running_from_selected_environment(repo_root()) else "restart_required"
 
 
-def _install_dependencies(provider_name: str) -> None:
-    """Render CLI preparation and external-sidecar guidance."""
+def _install_dependencies(provider_name: str) -> str | None:
+    """Render CLI preparation and external-sidecar guidance; return PM preparation status."""
     import subprocess
 
     meta, status = prepare_memory_provider_dependencies(provider_name)
@@ -113,6 +118,7 @@ def _install_dependencies(provider_name: str) -> None:
                 if install_cmd:
                     print(f"\n  ⚠ '{dep.get('name', '')}' not found. Install with:")
                     print(f"    {install_cmd}")
+    return status
 
 
 def _schema_of(provider) -> list:
@@ -174,6 +180,16 @@ def _post_setup_hook(provider, config: dict) -> bool:
     return False
 
 
+def _finish_post_setup(name: str, provider, config: dict, dep_status: str | None) -> bool:
+    """Run ``post_setup`` when the provider defines one. True when the caller must stop: the wizard
+    ran, or its dependencies landed in a generation this process could not adopt, where the wizard
+    would only find its SDK missing (the next process boots into that generation)."""
+    if dep_status == "restart_required" and hasattr(provider, "post_setup"):
+        print(f"  Re-run `hermes memory setup {name}` to finish configuring {name}.\n")
+        return True
+    return _post_setup_hook(provider, config)
+
+
 def cmd_setup_provider(provider_name: str) -> None:
     """Run memory setup for a specific provider, skipping the picker."""
     from hermes_cli.config import load_config, save_config
@@ -190,9 +206,9 @@ def cmd_setup_provider(provider_name: str) -> None:
     name, _, provider = match
 
     _clear_interactive_transition()
-    _install_dependencies(name)
+    dep_status = _install_dependencies(name)
     config = load_config()
-    if _post_setup_hook(provider, config):
+    if _finish_post_setup(name, provider, config, dep_status):
         return
     # Fallback: generic schema-based setup (same as cmd_setup)
     config["memory"]["provider"] = name
@@ -301,9 +317,9 @@ def cmd_setup(args) -> None:
 
     name, _, provider = providers[selected]
     _clear_interactive_transition()
-    _install_dependencies(name)
+    dep_status = _install_dependencies(name)
     config = load_config()
-    if _post_setup_hook(provider, config):
+    if _finish_post_setup(name, provider, config, dep_status):
         return
 
     provider_config = config["memory"].get(name, {})

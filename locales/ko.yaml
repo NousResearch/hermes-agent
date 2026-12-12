@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "백그라운드 프로세스"
     last_output: "최근: {detail}"
     starting: "시작 중"
+    running: "실행 중"
     exit_code: "종료 코드 {code}"
     verdict_killed: "강제 종료됨"
     verdict_lost: "유실됨"
@@ -2329,6 +2330,17 @@ cli:
     secret_set: "설정됨"
     set_up: "{name} 설정"
     button_connect: "연결"
+    button_install: "설치"
+    button_update: "업데이트"
+    button_enable: "활성화"
+    button_disable: "비활성화"
+    button_remove: "제거"
+    button_authorize: "인증"
+    launch_runs: "실행: {target}"
+    launch_connects_to: "연결 대상: {target}"
+    launch_previously: "이전: {target}"
+    launch_working_dir: "작업 디렉터리: {cwd}"
+    launch_env: "환경 변수: {vars}"
     button_cancel: "취소"
     button_continue: "계속"
     press_enter_open: "Enter를 누르면 브라우저에서 열려요"
@@ -3946,6 +3958,13 @@ tips:
     p11: "/ 를 입력해 명령을 둘러보거나 Ctrl+P로 팔레트를 여세요"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% 사용 ({remaining}% 남음)"
+    reset: "{time} 초기화"
+    shares: "모델별 사용 비율:"
+    unavailable: "사용량을 일시적으로 확인할 수 없습니다"
+
 plan_usage:
   level_free: "무료"
   basis_line: "1× = {model} 가격"

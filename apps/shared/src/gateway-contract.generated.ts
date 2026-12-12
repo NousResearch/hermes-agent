@@ -819,6 +819,7 @@ export interface SharedMetricsDesktopLongFramesParams {
   day: string
   frames?: SharedMetricsDesktopLongFrameCount[]
   visible_ms?: number
+  desktop_os?: 'linux' | 'macos' | 'windows' | null
 }
 /** Long animation frames counted in one duration bucket while the window was visible. */
 export interface SharedMetricsDesktopLongFrameCount {
@@ -856,6 +857,7 @@ export interface SharedMetricsDesktopConnectionSwitch {
 }
 export interface ModelOptionsParams {
   profile?: string | null
+  picker_usage?: boolean
   session_id?: string | null
   explicit_only?: boolean
   include_unconfigured?: boolean
@@ -928,6 +930,15 @@ export interface ProviderLimit {
 export interface ProviderUsage {
   windows?: ProviderUsageWindow[]
   accounts?: ProviderUsageAccount[] | null
+  on_demand?: boolean | null
+  unavailable?: boolean | null
+  model_shares?: ProviderUsageShare[] | null
+  display_mode?: 'low_only' | 'persistent' | null
+  precision?: number | null
+  warn_used_percent?: number | null
+  danger_used_percent?: number | null
+  show_unavailable?: boolean | null
+  summary_label?: string | null
 }
 /** One subscription usage window (``agent/account_usage.py::AccountUsageWindow``): e.g. the 5-hour session or the weekly cap, with how much of it is spent and when it rolls over (ISO). ``scope``: ``account`` — exhausting the window exhausts the whole login (Codex session/weekly, so a limited account's resets_at must wait for it); ``model`` — the window caps only one model family (Anthropic Opus/Sonnet weekly) and can never imply the account itself is out of quota. */
 export interface ProviderUsageWindow {
@@ -943,6 +954,11 @@ export interface ProviderUsageAccount {
   windows?: ProviderUsageWindow[]
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
+}
+/** One model's share of the usage so far: a proportion of one allowance, not a per-model cap. */
+export interface ProviderUsageShare {
+  model_id: string
+  percent: number
 }
 export interface ImageGenerateParams {
   prompt?: string | null
@@ -1156,6 +1172,12 @@ export interface ConnectionOperationTarget {
   required_env?: ConnectionTargetEnvField[] | null
   launch?: ConnectionTargetLaunch | null
   tools?: string[] | null
+  tool_count?: number | null
+  tools_listing?: string | null
+  server_instructions?: string | null
+  update?: boolean | null
+  disabled?: boolean | null
+  removed?: boolean | null
   hint?: string | null
   display?: string | null
   description?: string | null
@@ -1179,7 +1201,7 @@ export interface ConnectionOperationTarget {
   upstream_repo?: string | null
 }
 export type ConnectionTargetKind = 'connector' | 'mcp' | 'plugin' | 'skill'
-export type ConnectionTargetAction = 'authorize' | 'connect' | 'enable' | 'install' | 'reconnect'
+export type ConnectionTargetAction = 'authorize' | 'connect' | 'disable' | 'enable' | 'install' | 'reconnect' | 'remove'
 /** ``tools/connectors/contract.py::TargetState``. */
 export type ConnectionTargetState = 'pending' | 'initiated' | 'connected' | 'skipped' | 'failed' | 'expired' | 'not_connected'
 /** One credential an MCP install still needs; the card renders a field per entry and sends the values back with the approval. */
@@ -1196,6 +1218,7 @@ export interface ConnectionTargetLaunch {
   target: string
   env?: string[] | null
   cwd?: string | null
+  previous_target?: string | null
 }
 export type ConnectionTargetLaunchKind = 'remote' | 'stdio'
 export type CatalogTier = 'official' | 'verified' | 'community'
@@ -2118,6 +2141,8 @@ export interface UserDeviceDescriptor {
   temp_dir: string
   computer_use?: boolean
   app_version?: string
+  off_profiles?: string[]
+  connection_id?: string
 }
 /** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
 export interface UserDeviceOff {
@@ -2132,6 +2157,8 @@ export interface ClientCapabilitiesResult {
   client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
+  device_bridge_profiles?: boolean
+  device_bridge_connections?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -3282,8 +3309,9 @@ export interface WakeStartParams {
   client_capture?: boolean | null
   session_id?: string | null
   profile?: string | null
+  persist_if?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -3292,9 +3320,19 @@ export interface WakeStartResult {
   provider?: string | null
   owner_surface?: string | null
   enabled_persisted?: boolean | null
+  persist_error?: string | null
+  persist_if?: string | null
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null
+  unheard?: WakeUnheardPhrase[] | null
+}
+/** ``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword). */
+export interface WakeUnheardPhrase {
+  phrase: string
+  profile: string
+  reason: string
+  taken_by?: string | null
 }
 export interface WakeStopParams {
   persist?: boolean | null
@@ -3321,7 +3359,7 @@ export interface WakeStatusParams {
   client_capture?: boolean | null
   profile?: string | null
 }
-/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``). */
+/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure. */
 export interface WakeStatusResult {
   listening: boolean
   owned_by_caller: boolean
@@ -3334,10 +3372,12 @@ export interface WakeStatusResult {
   hint: string
   enabled: boolean
   audio_silent: boolean
+  engine_error?: string
   capture: string
   local_input_available: boolean
   sample_rate: number
   frame_length: number
+  unheard?: WakeUnheardPhrase[] | null
 }
 /** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {
@@ -4737,11 +4777,16 @@ export interface PluginsManageParams {
   force?: boolean | null
   ref?: string | null
   inspected_sha?: string | null
+  capability_consent?: PluginCapabilityConsent | null
   accept_capabilities?: boolean | null
   values?: Record<string, unknown> | null
   names?: string[] | null
 }
 export type PluginsAction = 'list' | 'toggle' | 'install' | 'inspect' | 'install_desktop' | 'remove_desktop' | 'update' | 'remove' | 'settings' | 'onboarding' | 'presence' | 'update_all' | 'auto_update' | 'check'
+export interface PluginCapabilityConsent {
+  sha: string
+  hash: string
+}
 /** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
 export interface PluginsManageResult {
   plugins?: AgentPluginRow[] | null
@@ -4759,6 +4804,7 @@ export interface PluginsManageResult {
   warnings?: string[] | null
   missing_env?: string[] | null
   python_dependencies?: string[] | null
+  capabilities?: PluginCapabilityDisclosure | null
   known_issues?: string[] | null
   after_install_path?: string | null
   enabled?: boolean | null
@@ -4859,6 +4905,11 @@ export interface PluginLiveSkill {
   description?: string
 }
 export type PluginRestartTarget = 'gateway' | 'backend'
+export interface PluginCapabilityDisclosure {
+  declared: string[]
+  hash: string
+  descriptions: Record<string, string>
+}
 /** One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked. */
 export interface PluginScanFinding {
   pattern_id: string
@@ -5252,6 +5303,7 @@ export interface SkinPayload {
   banner_hero?: string
   tool_prefix?: string
   help_header?: string
+  profile?: string | null
   [key: string]: unknown
 }
 export interface ClarifyRespondParams {
@@ -5522,6 +5574,7 @@ export interface CanonicalSnapshotInfo {
   profile_id?: string | null
   profile_name?: string | null
   cwd?: string | null
+  terminal_backend?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
   client?: CanonicalClientLabel | null
@@ -6121,10 +6174,24 @@ export interface ThemeValues {
   mode?: ThemeMode | null
   layout?: string | null
 }
+/** ``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask its own half); ``payload`` is the plugin's own JSON. */
+export interface PluginRequestParams {
+  session_id: string
+  plugin: string
+  name: string
+  payload?: unknown
+}
+/** ``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered, or the handler threw). */
+export interface PluginRequestResult {
+  ok: boolean
+  value?: unknown
+  error?: string | null
+}
 /** Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a ``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny). */
 export interface DeviceAuthorizeRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   tool: string
   summary: string
   detail?: string | null
@@ -6142,6 +6209,7 @@ export interface DeviceAuthorizeResult {
 export interface DeviceExecRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
   grant: string
   command: string
@@ -6158,6 +6226,7 @@ export interface DeviceExecResult {
 export interface DeviceCancelRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   exec_id: string
 }
 export interface DeviceCancelResult {
@@ -6166,6 +6235,7 @@ export interface DeviceCancelResult {
 export interface DeviceReleaseRequestParams {
   session_id: string
   device_id: string
+  profile?: string | null
   grant: string
 }
 export interface DeviceReleaseResult {
@@ -6239,6 +6309,8 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   skin_etag?: string
+  skin_profile?: string | null
+  profile_skins?: Record<string, SkinPayload> | null
   resumed_handshake?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
@@ -7724,6 +7796,8 @@ export interface ServerRequestMap {
   'device.release': { params: DeviceReleaseRequestParams; result: DeviceReleaseResult }
   /** Masked sudo password for the Bot Screen package install; app-level (empty session). */
   'display.install.sudo': { params: DisplayInstallSudoParams; result: ValueResult }
+  /** A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest). */
+  'plugin.request': { params: PluginRequestParams; result: PluginRequestResult }
   /** Click / type / scroll / annotate inside the in-app browser preview. */
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
@@ -7760,6 +7834,7 @@ export const SERVER_REQUEST_METHODS = [
   'device.exec',
   'device.release',
   'display.install.sudo',
+  'plugin.request',
   'preview.act',
   'preview.read',
   'secret',

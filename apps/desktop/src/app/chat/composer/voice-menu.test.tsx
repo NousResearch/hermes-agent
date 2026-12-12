@@ -14,10 +14,12 @@ import { VoiceMenu } from './voice-menu'
 const BASE_WAKE = {
   available: true,
   enabled: false,
+  engineFailing: false,
   listening: false,
   notice: '',
   pending: false,
-  phrase: 'hey hermes'
+  phrase: 'hey hermes',
+  unheard: [], unsaved: '', unsavedIf: ''
 }
 
 beforeEach(() => {
@@ -75,7 +77,16 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
   it('offers an enabled menu item opening Voice settings when live voice is unavailable', () => {
-    $voiceLiveStatus.set({ available: false, mode: 'chained', model: 'gpt-realtime', reason: 'Add OPENAI_API_KEY in settings', voice: 'alloy' })
+    $voiceLiveStatus.set({
+      available: false,
+      engines: { 'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' } },
+      greeting: true,
+      mode: 'chained',
+      model: '',
+      reason: null,
+      selected: 'chained',
+      voice: ''
+    })
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <DropdownMenu open>
@@ -86,12 +97,47 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       </I18nProvider>
     )
 
-    const reason = screen.getByText('Add OPENAI_API_KEY in settings')
+    const reason = screen.getByText('Needs an OpenAI API key')
     const actionItem = reason.closest('[role="menuitem"]')
     expect(actionItem).not.toBeNull()
     expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')
 
     fireEvent.click(actionItem!)
     expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
+  })
+})
+
+describe('VoiceEngineRows engine family', () => {
+  it('names the engine Auto picked and enables only the engines with a key', () => {
+    $voiceLiveStatus.set({
+      available: true,
+      engines: {
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Laomedeia' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
+        'grok-live': { available: true, model: 'grok-voice-latest', reason: null, voice: 'eve' }
+      },
+      greeting: true,
+      mode: 'grok-live',
+      model: 'grok-voice-latest',
+      reason: null,
+      selected: 'auto',
+      voice: 'eve'
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <VoiceEngineRows disabled={false} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </I18nProvider>
+    )
+
+    const auto = screen.getByRole('menuitemradio', { name: 'Auto — Grok Voice' })
+    expect(auto.getAttribute('aria-checked')).toBe('true')
+    const disabled = (name: RegExp) => screen.getByRole('menuitemradio', { name }).hasAttribute('data-disabled')
+    expect(disabled(/^GPT-Live/)).toBe(true)
+    expect(disabled(/^Grok Voice \(/)).toBe(false)
+    expect(disabled(/^Gemini Live/)).toBe(false)
   })
 })

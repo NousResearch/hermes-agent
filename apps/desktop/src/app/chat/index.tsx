@@ -72,7 +72,7 @@ import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
-import { isRouteSessionMismatch } from './route-session-state'
+import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
@@ -85,6 +85,7 @@ import {
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
 import { useChatAgentScope } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
+import { chatOwnerRoute } from './use-chat-owner'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -130,6 +131,8 @@ interface ChatRuntimeBoundaryProps {
   onEdit: (message: AppendMessage) => Promise<void>
   onReload: (parentId: string | null) => Promise<void>
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
+  /** The owner the primary route names for the chat it mounts (absent: unknown). */
+  routeOwner?: null | { connectionId: string; profile: string }
   /** Route points at an unloaded session — render empty until resume swaps in
    *  the new transcript, so the previous session's messages don't linger. */
   suppressMessages: boolean
@@ -203,6 +206,7 @@ export function ChatRuntimeBoundary({
   onEdit,
   onReload,
   onThreadMessagesChange,
+  routeOwner,
   suppressMessages
 }: ChatRuntimeBoundaryProps) {
   const view = useSessionView()
@@ -212,12 +216,16 @@ export function ChatRuntimeBoundary({
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
 
-  const ownerRoute = storedId
+  const hintedOwner = storedId
     ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
     : undefined
 
-  const ownerConnection = ownerRoute?.connectionId
-  const ownerProfile = ownerRoute?.targetProfile || ownerRoute?.profile
+  // The route is the user's own navigation: when it names the session this
+  // surface is mounting, its owner outranks list rows and hints. A chat opened
+  // from another profile keeps the active gateway profile, and its row may not
+  // be in the loaded page yet (or at all, for a hidden chat), so without this
+  // the composer would keep naming the previously selected profile.
+  const { connectionId: ownerConnection, profile: ownerProfile } = chatOwnerRoute(routeOwner, hintedOwner)
 
   const tailProfile = useMemo(
     () => (ownerProfile ? { connectionId: ownerConnection, profile: ownerProfile } : undefined),
@@ -310,50 +318,55 @@ export function ChatRuntimeBoundary({
         return history.revealOlder(beforePrepend)
       }
 
-      // Network latency is not scroll intent. Capture at arrival, immediately
-      // before the store prepend, and only grow a window that has a page to show.
-      if (
-        !windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed &&
-        runtimeId &&
-        storedId &&
-        transcriptBackfillAvailable(storedId, tailProfile)
-      ) {
-        let grew = false
-        await backfillOlderTranscriptPage({
-          storedSessionId: storedId,
-          profile: tailProfile,
-          // Stale-response guard: a session switch remounts/re-keys this view;
-          // checking the live atoms (not captured props) discards a page that
-          // resolves after the user moved on — same pattern as isCurrentResume.
-          isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
-          heldMessages: () => view.$messages.get(),
-          applyOlderPage: olderPage => {
-            const current = view.$messages.get()
+      // The materialized window hides older store rows: reveal them, no I/O.
+      if (windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+        beforePrepend?.()
+        setWindowPages(pages => pages + 1)
 
-            if (mergeOlderTranscriptPage(current, olderPage) === current) {
-              return false
-            }
-
-            beforePrepend?.()
-            setWindowPages(pages => pages + 1)
-            sessionTileDelegate()?.updateSession(runtimeId, state => {
-              const merged = mergeOlderTranscriptPage(state.messages, olderPage)
-              grew = merged !== state.messages
-
-              return grew ? { ...state, messages: merged } : state
-            })
-          }
-        })
-
-        // Exhaustion and overlapping-only pages have no structural publication.
-        // Do not leave the list waiting for a commit that will never arrive.
-        return grew
+        return true
       }
 
-      beforePrepend?.()
-      setWindowPages(pages => pages + 1)
+      // Older rows exist only on the server. The REST tail arms Show earlier
+      // as soon as the first page lands, before session.resume binds the
+      // runtime that receives older pages. Growing the window then publishes
+      // nothing, and the list would wait for that commit forever, ignoring
+      // every later click. Report no growth; the next click retries.
+      if (!runtimeId || !storedId || !transcriptBackfillAvailable(storedId, tailProfile)) {
+        return false
+      }
 
-      return true
+      // Network latency is not scroll intent. Capture at arrival, immediately
+      // before the store prepend, and only grow a window that has a page to show.
+      let grew = false
+      await backfillOlderTranscriptPage({
+        storedSessionId: storedId,
+        profile: tailProfile,
+        // Stale-response guard: a session switch remounts/re-keys this view;
+        // checking the live atoms (not captured props) discards a page that
+        // resolves after the user moved on — same pattern as isCurrentResume.
+        isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
+        heldMessages: () => view.$messages.get(),
+        applyOlderPage: olderPage => {
+          const current = view.$messages.get()
+
+          if (mergeOlderTranscriptPage(current, olderPage) === current) {
+            return false
+          }
+
+          beforePrepend?.()
+          setWindowPages(pages => pages + 1)
+          sessionTileDelegate()?.updateSession(runtimeId, state => {
+            const merged = mergeOlderTranscriptPage(state.messages, olderPage)
+            grew = merged !== state.messages
+
+            return grew ? { ...state, messages: merged } : state
+          })
+        }
+      })
+
+      // Exhaustion and overlapping-only pages have no structural publication.
+      // Do not leave the list waiting for a commit that will never arrive.
+      return grew
     },
     [runtimeId, storedId, tailProfile, view, history.page, history.revealOlder]
   )
@@ -498,7 +511,7 @@ const ChatViewContent = memo(function ChatViewContent({
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
 
-  const storedId = useStore(view.$storedId)
+  const selectedSessionId = useStore(view.$storedId)
   const setupChat = useSetupChatView()
   // Multi-pane dimming: only the focused surface paints at full strength, so
   // two sessions side by side read as "this one, and that one over there".
@@ -506,12 +519,12 @@ const ChatViewContent = memo(function ChatViewContent({
   // boolean bails every other surface out of the re-render. Sole surface ⇒
   // always focused (the atom falls back to the primary's selection), so a
   // single-pane workspace never dims.
-  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === storedId)
+  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === selectedSessionId)
   const groupId = usePaneGroup()
   const surfaceHovered = useStoreSelector($hoveredTreeGroup, hovered => hovered === groupId)
   // Dock anchor for a session drop onto this surface: the workspace pane for the
   // primary, this tile's pane id for a tile. Read by the session-drop bridge.
-  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${storedId ?? ''}`
+  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${selectedSessionId ?? ''}`
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
@@ -540,7 +553,6 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
-  const selectedSessionId = useStore(view.$storedId)
   const sessions = useStore($sessions)
   const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
 
@@ -639,12 +651,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
-  const showChatBar = useShowChatBar({
-    loadingSession,
-    resumeExhausted,
-    routedSessionId,
-    routedSessionView: isRoutedSessionView
-  })
+  const showChatBar = useShowChatBar({ resumeExhausted })
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -729,6 +736,7 @@ const ChatViewContent = memo(function ChatViewContent({
         onEdit={onEdit}
         onReload={onReload}
         onThreadMessagesChange={onThreadMessagesChange}
+        routeOwner={routeOwnerForPrimarySession(isPrimary, selectedSessionId, location)}
         suppressMessages={routeSessionMismatch}
       >
         <div
@@ -796,6 +804,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 profile={modelOptionsProfile || activeGatewayProfile}
                 queueSessionKey={queueSessionKey}
                 sessionId={activeSessionId}
+                sessionLoading={loadingSession}
                 state={chatBarState}
               />
             </Suspense>

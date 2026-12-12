@@ -763,11 +763,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
             agent.provider = normalize_provider(effective_provider)
         return _client_kwargs_from_routed(_routed_client, _provider_timeout)
     # No credentials: try the fallback chain BEFORE failing (an exhausted single-entry pool
-    # must not die with a misleading "No LLM provider configured"); only explicitly named
+    # must not die with a misleading "No LLM provider configured", #17929); only explicitly named
     # providers keep the missing-key diagnostic.
-    # An exhausted single-entry pool (typically ``openrouter`` under free-tier daily quotas) must still
-    # reach the chain instead of dying at init with a misleading "No LLM provider configured" error. See
-    # #17929.
     _explicit = (agent.provider or "").strip().lower()
     _pick = walk_init_fallback_chain(agent, fallback_model)
     if _pick.bound:
@@ -942,6 +939,7 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
     ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
     ("chatgpt.com", _lazy_headers("agent.codex_headers", "codex_cloudflare_headers", pass_key=True)),
+    ("cli-chat-proxy.grok.com", _lazy_headers("hermes_cli.auth_xai", "xai_grok_proxy_headers_for", pass_base=True)),
     ("x.ai", _lazy_headers("agent.client_lifecycle", "xai_default_headers")),
 ]
 
@@ -1716,16 +1714,14 @@ def _select_context_engine(_agent_cfg):
 
     if safe_worker_enabled():
         return None
-    _engine_name = "compressor"
-    with suppress(Exception):
-        _ctx_cfg = _agent_cfg.get("context", {}) if isinstance(_agent_cfg, dict) else {}
-        _engine_name = _ctx_cfg.get("engine", "compressor") or "compressor"
-    if _engine_name == "compressor":
-        return None  # built-in; don't auto-activate plugins
+    from plugins.context_engine import BUILTIN_ENGINE, configured_engine, load_context_engine
+
+    _engine_name = configured_engine(_agent_cfg)
+    if _engine_name == BUILTIN_ENGINE:
+        return None  # built-in (also unset / legacy "default"); don't auto-activate plugins
     _selected_engine = None
     _copy_failed = False
     try:
-        from plugins.context_engine import load_context_engine
         _selected_engine = load_context_engine(_engine_name)
     except Exception as _ce_load_err:
         _ra().logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)

@@ -417,11 +417,14 @@ class GatewayVoiceMixin:
         # resume-pending marker (issue #23778).
         # The /voice join copy never carries the per-event role grant (to_dict drops it), so a
         # role-only speaker was always refused here. Recompute it for THIS speaker against the
-        # guild's current member, with the flag's message-path meaning, never the joiner's.
+        # guild's current member, with the flag's message-path meaning, never the joiner's. The gate
+        # is refreshed first: config may have changed while the clip was being transcribed.
+        if callable(refresh := getattr(adapter, "_refresh_live_gates", None)):
+            refresh()
         if isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client else None
-            source.role_authorized = guild is not None and adapter._is_allowed_user(
+            source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
         if not self._is_user_authorized_for_source(source):
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
@@ -458,29 +461,26 @@ class GatewayVoiceMixin:
             channel_prompt=channel_prompt, auto_skill=auto_skill)
         await adapter.handle_message(event)
 
-    def _should_send_voice_reply(
-        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
-    ) -> bool:
-        """False when voice_mode is off for this chat, the response is empty/an error, the agent
-        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
-        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
-        if not response or response.startswith("Error:"):
-            return False
+    def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
+        """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
+        also read at turn start so the model is told its reply will be heard)."""
         # A2A is agent-to-agent text. The adapter has no native send_voice, so
         # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
         # an MP3 and then fail delivery with "Couldn't deliver the audio
         # attachment." — the peer sees the failure instead of the text reply the
         # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(event.source.platform, "value", None) == "a2a":
+        if getattr(source.platform, "value", None) == "a2a":
             return False
         # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
         # so an owner-side synthesis would be a paid provider call nobody hears.
-        if event.source.platform == Platform.LOCAL:
+        if source.platform == Platform.LOCAL:
             return False
-        chat_id = event.source.chat_id
-        voice_mode = self._voice_mode.get(self._voice_key_for_source(event.source))
-        is_voice_input = event.message_type == MessageType.VOICE
-        adapter = self._delivery_adapter_for(event.source)
+        chat_id = source.chat_id
+        # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
+        voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
+        is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
+        # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False
@@ -493,8 +493,21 @@ class GatewayVoiceMixin:
                     and (adapter_auto_tts_mode == "all" or is_voice_input))):
             logger.debug(
                 "Auto voice reply skipped: mode=%s adapter_auto_tts=%s chat=%s platform=%s",
-                voice_mode, adapter_auto_tts, chat_id, event.source.platform.value)
+                voice_mode, adapter_auto_tts, chat_id, source.platform.value)
             return False
+        return True
+
+    def _should_send_voice_reply(
+        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
+    ) -> bool:
+        """False when voice_mode is off for this chat, the response is empty/an error, the agent
+        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
+        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
+        if not response or response.startswith("Error:"):
+            return False
+        if not self._reply_will_be_spoken(event.source, event.message_type):
+            return False
+        is_voice_input = event.message_type == MessageType.VOICE
         # Dedup: agent already called the TTS tool in THIS turn (from the last user message on).
         start = next((i for i, m in reversed(list(enumerate(agent_messages)))
                       if m.get("role") == "user"), 0)

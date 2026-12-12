@@ -19,14 +19,39 @@ import { hermesApi } from '@/hermes'
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live'
+/** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
+export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as const
 
-export interface VoiceLiveStatus {
-  mode: VoiceChatMode
+export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
+
+/** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
+export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
+
+export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
+  return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
+}
+
+export interface LiveEngineStatus {
   available: boolean
   reason: null | string
   model: string
   voice: string
+}
+
+export interface VoiceLiveStatus {
+  /** What config says (`auto` stays `auto`). */
+  selected: VoiceChatMode
+  /** What the next conversation mounts: `auto` resolved, never `auto`. */
+  mode: Exclude<VoiceChatMode, 'auto'>
+  /** Readiness of `mode`'s engine. */
+  available: boolean
+  reason: null | string
+  model: string
+  voice: string
+  /** `voice.greeting`: the voice greets on connect. */
+  greeting: boolean
+  /** Every engine the backend knows, under the talked-to profile's keys. */
+  engines: Partial<Record<LiveEngineMode, LiveEngineStatus>>
 }
 
 export interface LiveHistoryMessage {
@@ -56,10 +81,34 @@ export interface LiveTranscriptFragment {
   endMs: number
 }
 
+export interface VoiceLiveDelegationOptions {
+  request?: string
+  action?: 'ask' | 'steer' | 'cancel'
+}
+
+export interface VoiceLiveTransport {
+  readonly connected: boolean
+  sessionId: null | string
+  activeDelegationId: null | string
+  start(history: LiveHistoryMessage[]): Promise<void>
+  think(delegationId: null | string, content: string): void
+  speak(delegationId: null | string, content: string): void
+  /** Say one short "still working" line now, from the latest status note (null: none yet). */
+  progress(delegationId: null | string, note: null | string): void
+  /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
+  wrapUp(delegationId: null | string, fullAnswer: string, remainingItems: number): void
+  instruct(content: string): void
+  setMuted(muted: boolean): void
+  close(): void
+  /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
+  contextWindow(): LiveTranscriptFragment[]
+}
+
 export interface VoiceLiveHandlers {
-  /** GPT-Live asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — the delegation itself carries no text. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[]) => void
+  /** Live voice model asked the backend (Hermes) for help. `context` is the recent
+   *  transcript window, newest last — GPT-Live delegations carry no text, while
+   *  Gemini Live passes the explicit request/action via `options`. */
+  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
@@ -68,38 +117,150 @@ export interface VoiceLiveHandlers {
   onTranscript?: (fragment: LiveTranscriptFragment) => void
   /** Assistant audio output level hint: the remote track is speaking. */
   onSpeakingChange?: (speaking: boolean) => void
+  /** The engine's VAD heard the user start / stop talking. GPT-Live has no such event: its input
+   *  transcript deltas (`onTranscript`) stand in. */
+  onUserSpeaking?: (speaking: boolean) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
-const ICE_GATHER_TIMEOUT_MS = 10_000
+// Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
+// answers with what it got, so never hold the call for a full gather.
+export const ICE_GATHER_TIMEOUT_MS = 400
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
 // How much conversation the backend receives per delegation.
 const CONTEXT_WINDOW_MS = 5 * 60_000
-const CONTEXT_MAX_FRAGMENTS = 80
+// Bound by characters, not fragments: transcript deltas are a few words each, so a fragment cap
+// silently dropped everything but the last ~30-60s of a long spoken request. Matches the gateway's
+// voice_context limit (which keeps the newest tail).
+const CONTEXT_MAX_CHARS = 6_000
+
+function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const record = raw as Record<string, unknown>
+
+  return {
+    available: Boolean(record.available),
+    model: typeof record.model === 'string' ? record.model : '',
+    reason: typeof record.reason === 'string' ? record.reason : null,
+    voice: typeof record.voice === 'string' ? record.voice : ''
+  }
+}
+
+function parseMode(raw: unknown): VoiceChatMode {
+  return raw === 'auto' || isLiveEngineMode(raw) ? raw : 'chained'
+}
+
+/** The status route's answer, parsed where it enters. An older backend sends only
+ *  `mode`/`available` for GPT-Live: that row is synthesized so the menu still offers it. */
+export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLiveStatus {
+  const resolved = parseMode(response.mode)
+  const mode = resolved === 'auto' ? 'chained' : resolved
+  const rawEngines = response.engines && typeof response.engines === 'object' ? response.engines : {}
+  const engines: VoiceLiveStatus['engines'] = {}
+
+  for (const engine of LIVE_ENGINE_MODES) {
+    const parsed = parseEngineStatus((rawEngines as Record<string, unknown>)[engine])
+
+    if (parsed) {
+      engines[engine] = parsed
+    }
+  }
+
+  const top = parseEngineStatus(response) ?? { available: false, model: '', reason: null, voice: '' }
+
+  if (!response.engines) {
+    engines['gpt-live'] = top
+  }
+
+  return {
+    ...top,
+    engines,
+    greeting: response.greeting === true,
+    mode,
+    selected: response.selected === undefined ? mode : parseMode(response.selected)
+  }
+}
 
 export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
+    const response = await hermesApi<{ ok: boolean } & Record<string, unknown>>({
       ...profileScoped(),
       path: '/api/audio/voice-live/status'
     })
 
-    if (!response?.ok) {
-      return null
-    }
-
-    return {
-      available: Boolean(response.available),
-      mode: response.mode === 'gpt-live' ? 'gpt-live' : 'chained',
-      model: response.model,
-      reason: response.reason ?? null,
-      voice: response.voice
-    }
+    return response?.ok ? parseVoiceLiveStatus(response) : null
   } catch {
     // Older backend without the endpoint → chained.
     return null
   }
+}
+
+/** The recent conversation a delegation carries, oldest first, bounded by time and total
+ *  characters (newest kept). Shared by every engine's transcript. */
+export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
+  const last = transcript.at(-1)
+
+  if (!last) {
+    return []
+  }
+
+  const floor = last.endMs - CONTEXT_WINDOW_MS
+  const kept: LiveTranscriptFragment[] = []
+  let chars = 0
+
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const fragment = transcript[i]
+
+    if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+      break
+    }
+
+    chars += fragment.text.length
+    kept.push(fragment)
+  }
+
+  return kept.reverse()
+}
+
+/** What a model-voiced engine is told when the call connects (`voice.greeting`'s line as the model). */
+export function greetingInstruction(greeting: string): string {
+  return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
+}
+
+/** Tell a model-voiced engine to say one progress line while the task runs. */
+export function progressInstruction(note: null | string): string {
+  return (
+    `The user's task is still running; it is not finished. Latest status: ${note ?? 'none yet'} ` +
+    'Tell the user in one short first-person sentence what you are doing now, from that status only ' +
+    '(such as "Still on it, checking prices on the last two now."). Never say any part is done, added ' +
+    'or ready, do not guess the result and do not call a tool.'
+  )
+}
+
+/** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
+export function wrapUpLine(remainingItems: number): string {
+  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
+
+  return `${more}; the full answer is in the chat.`
+}
+
+/** What a model-voiced engine is told to close a long answer whose start it already said. */
+export function wrapUpInstruction(fullAnswer: string, remainingItems: number): string {
+  return (
+    "You have just said the start of Hermes' answer; the whole answer is shown in the chat. In at most " +
+    'two short sentences, without repeating what was said, tell the user what else it covers' +
+    (remainingItems > 0 ? ` (${remainingItems} more items)` : '') +
+    ' and that the full answer is in the chat. Keep every number exact. Do not call a tool. ' +
+    `Full answer: ${fullAnswer.slice(0, APPEND_CHAR_LIMIT)}`
+  )
+}
+
+function appendText(content: string): string {
+  return content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -187,7 +348,6 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   await new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       connection.removeEventListener('icegatheringstatechange', onState)
-      // Trickle is fine: the vendor answers with the candidates it has.
       resolve()
     }, ICE_GATHER_TIMEOUT_MS)
 
@@ -211,7 +371,7 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   })
 }
 
-export class VoiceLiveSession {
+export class VoiceLiveSession implements VoiceLiveTransport {
   readonly audio: HTMLAudioElement
   /** Whose (connection, profile) this session dials; null → the active scope.
    *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the
@@ -224,12 +384,16 @@ export class VoiceLiveSession {
   private closeTimer: null | number = null
   private finalized = false
   private started = false
+  /** `voice.greeting` from the session response; said once on the first `session.started`. */
+  private greeting = ''
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
   private analyser: null | AnalyserNode = null
   private audioContext: null | AudioContext = null
   private lastSpeaking = false
+  /** The newest task note, held until the user next speaks (see `think`). */
+  private heldNote: null | { delegationId: null | string; text: string } = null
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -262,17 +426,9 @@ export class VoiceLiveSession {
     return true
   }
 
-  /** Recent conversation, oldest first, bounded by time and count. */
+  /** Recent conversation, oldest first (see `transcriptWindow`). */
   contextWindow(): LiveTranscriptFragment[] {
-    const last = this.transcript.at(-1)
-
-    if (!last) {
-      return []
-    }
-
-    const floor = last.endMs - CONTEXT_WINDOW_MS
-
-    return this.transcript.filter(fragment => fragment.endMs >= floor).slice(-CONTEXT_MAX_FRAGMENTS)
+    return transcriptWindow(this.transcript)
   }
 
   async start(history: LiveHistoryMessage[]): Promise<void> {
@@ -302,9 +458,18 @@ export class VoiceLiveSession {
       }
     })
 
-    this.microphone = await navigator.mediaDevices.getUserMedia({
+    const microphone = await navigator.mediaDevices.getUserMedia({
       audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
     })
+
+    // A hangup during any await below already ran finish(): stop what arrived late, go no further.
+    if (this.finalized) {
+      microphone.getTracks().forEach(track => track.stop())
+
+      return
+    }
+
+    this.microphone = microphone
 
     for (const track of this.microphone.getAudioTracks()) {
       connection.addTrack(track, this.microphone)
@@ -324,6 +489,10 @@ export class VoiceLiveSession {
     await connection.setLocalDescription(offer)
     await waitForIceGathering(connection)
 
+    if (this.finalized) {
+      return
+    }
+
     const sdp = connection.localDescription?.sdp
 
     if (!sdp) {
@@ -331,23 +500,39 @@ export class VoiceLiveSession {
     }
 
     const response = await hermesApi<{
+      greeting?: string
       ok: boolean
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
       ...ownerScoped(this.owner ?? undefined),
-      body: { history, sdp },
+      body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
       timeoutMs: 45_000
     })
+
+    if (this.finalized) {
+      return
+    }
 
     if (!response?.ok || !response.transport?.sdp) {
       throw new Error('GPT-Live session creation failed')
     }
 
     this.sessionId = response.session?.id ?? null
+    this.greeting = response.greeting?.trim() ?? ''
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+  }
+
+  /** The call is connected: say the configured greeting once, then record the session. */
+  private handleStarted(sessionId: string | undefined): void {
+    if (!this.started && this.greeting) {
+      this.speak(null, this.greeting)
+    }
+
+    this.started = true
+    this.sessionId = sessionId ?? this.sessionId
   }
 
   private armSpeakingProbe(stream: MediaStream): void {
@@ -395,8 +580,7 @@ export class VoiceLiveSession {
 
     switch (event.type) {
       case 'session.started':
-        this.started = true
-        this.sessionId = event.session?.id ?? this.sessionId
+        this.handleStarted(event.session?.id)
 
         return
 
@@ -416,6 +600,10 @@ export class VoiceLiveSession {
         }
 
         this.handlers.onTranscript?.(fragment)
+
+        if (fragment.speaker === 'user') {
+          this.deliverHeldNote()
+        }
 
         return
       }
@@ -454,18 +642,35 @@ export class VoiceLiveSession {
     }
   }
 
-  /** Quiet progress for the live model ("Hermes is running the tests…"). */
+  /** Quiet task state for the live model ("Hermes is running the tests…"). Held, not sent: live,
+   *  GPT-Live answers every thinking append it gets while idle with an unprompted line, although
+   *  the vendor documents it as "not spoken on append" and offers no flag to suppress a reply. The
+   *  newest note goes out when the user starts talking, the one moment it may be asked for. */
   think(delegationId: null | string, content: string): void {
-    const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+    const text = appendText(content)
 
     if (text) {
-      this.send({
-        content: text,
-        delegation_id: delegationId,
-        event_id: this.nextEventId('think'),
-        type: 'session.thinking.append'
-      })
+      this.heldNote = { delegationId, text }
     }
+  }
+
+  /** GPT-Live has no speech-started event: the first input transcript delta is the earliest sign. */
+  private deliverHeldNote(): void {
+    const note = this.heldNote
+
+    if (note) {
+      this.heldNote = null
+      this.appendThinking(note.delegationId, note.text)
+    }
+  }
+
+  private appendThinking(delegationId: null | string, text: string): void {
+    this.send({
+      content: text,
+      delegation_id: delegationId,
+      event_id: this.nextEventId('think'),
+      type: 'session.thinking.append'
+    })
   }
 
   /** A result the voice should say aloud (paraphrased). */
@@ -478,6 +683,17 @@ export class VoiceLiveSession {
         type: 'session.commentary.append'
       })
     }
+  }
+
+  /** A spoken progress line in the voice's own words. Never commentary: GPT-Live paraphrases
+   *  commentary aloud, so the note inside it was read out word for word. A thinking append that
+   *  asks for one line is the vendor's documented way to get a reply without dictating it. */
+  progress(delegationId: null | string, note: null | string): void {
+    this.appendThinking(delegationId, appendText(progressInstruction(note)))
+  }
+
+  wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {
+    this.speak(delegationId, wrapUpLine(remainingItems))
   }
 
   /** Steer the live persona mid-conversation (session-wide). */

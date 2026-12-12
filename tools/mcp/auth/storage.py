@@ -11,7 +11,9 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,6 +46,12 @@ _TOKEN_DIR_NAME = "mcp-tokens"
 # Marks a client record Hermes wrote from ``oauth.client_id``. A registration response cannot carry it:
 # the SDK validates it into its model, which drops unknown keys, and ``set_client_info`` writes that.
 _CONFIGURED_CLIENT_MARK = "hermes_configured"
+# The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
+# ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
+_METADATA_SERVER_KEY = "hermes_server"
+_BINDING_LOCK_TIMEOUT_SECONDS = 30.0
+_binding_lock_holders: dict[str, threading.local] = {}
+_binding_lock_holders_guard = threading.Lock()
 
 class RefreshFenceTimeout(RuntimeError):
     """The refresh fence could not be acquired within its bound.
@@ -255,6 +263,10 @@ class HermesTokenStorage:
         # Whether the client record ``get_client_info`` last returned is the configured client
         # (``write_configured_client_info``), read in the same load: never a registration of its own.
         self.loaded_client_configured = False
+        # What ``load_oauth_metadata`` last read recorded for its document (``save_oauth_metadata``):
+        # (recorded at all, the PRM-advertised server or None without PRM). A cache from before the
+        # record existed reads (False, None): which server it belongs to is unknown.
+        self.loaded_metadata_server: tuple[bool, str | None] = (False, None)
         self._bound_issuer: str | None = None
 
     def _path(self, suffix: str) -> Path:
@@ -265,6 +277,21 @@ class HermesTokenStorage:
     _meta_path = partialmethod(_path, ".meta.json")
     _cimd_rejected_path = partialmethod(_path, ".cimd-off")
     _client_binding_path = partialmethod(_path, ".client-binding.json")
+    _client_binding_lock_path = partialmethod(_path, ".client-binding.lock")
+
+    @contextmanager
+    def _binding_lock(self):
+        """Cross-process lock over ``.client-binding.json``: every write to it re-reads it under this lock,
+        so a provider build recording evidence never replaces a binding another process's sign-in just
+        completed, and two first sign-ins cannot both bind."""
+        from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- hermes_cli.auth is heavy; only binding writes need it
+
+        lock_path = self._client_binding_lock_path()
+        with _binding_lock_holders_guard:
+            holder = _binding_lock_holders.setdefault(str(lock_path), threading.local())
+        with _file_lock(lock_path, holder, _BINDING_LOCK_TIMEOUT_SECONDS,
+                        f"Timed out waiting for the MCP OAuth client binding lock ({lock_path})"):
+            yield
 
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
@@ -405,17 +432,27 @@ class HermesTokenStorage:
         _write_json(self._client_info_path(), data)
         logger.debug("OAuth client info saved for %s", self._server_name)
 
-    def save_oauth_metadata(self, metadata: OAuthMetadata) -> None:
+    def save_oauth_metadata(self, metadata: OAuthMetadata, *, server: str | None, known: bool = True) -> None:
         """Persist server metadata so a restarted process can refresh without re-discovery;
-        otherwise the SDK guesses ``{server_url}/token`` (404) and forces re-auth."""
-        _write_json(self._meta_path(), _model_json(metadata))
+        otherwise the SDK guesses ``{server_url}/token`` (404) and forces re-auth. *server* is the
+        PRM-advertised server the document was fetched for (None without PRM); ``known=False`` keeps a
+        document whose server is unknown unrecorded."""
+        label = {_METADATA_SERVER_KEY: str(server) if server else None} if known else {}
+        _write_json(self._meta_path(), {**_model_json(metadata), **label})
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
     def load_oauth_metadata(self) -> OAuthMetadata | None:
         """Cached discovery, or None. Unlike the token and client files, an unreadable cache reads as
         absent: it is replaceable by re-discovery, so it must not block a valid stored grant."""
+        labels: list[tuple[bool, str | None]] = []
+
+        def fixup(data: dict) -> None:
+            known, server = _METADATA_SERVER_KEY in data, data.pop(_METADATA_SERVER_KEY, None)
+            labels.append((known, server if isinstance(server, str) and server else None))
         try:
-            return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+            meta = self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata", fixup)
+            self.loaded_metadata_server = labels[0] if meta is not None and labels else (False, None)
+            return meta
         except OSError as exc:
             logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
             return None
@@ -449,8 +486,9 @@ class HermesTokenStorage:
 
     def bind_configured_client(self, client_id: str, issuer: str) -> None:
         """Record *issuer* for the configured client unless one is already recorded for it."""
-        if self.configured_client_issuer(client_id) is None:
-            _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
+        with self._binding_lock():
+            if self.configured_client_issuer(client_id) is None:
+                _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
 
     def record_configured_client_evidence(self) -> None:
         """A client signed in by a Hermes from before bindings existed has no binding, but its sign-in left a
@@ -458,7 +496,13 @@ class HermesTokenStorage:
         sign-in from back then stamped no ``hermes_issuer``). That holds whether or not the client record
         still carries the ``issuer`` a device login stamped on it. Keep that as evidence
         (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
-        binding file."""
+        binding file: the check and the write happen under the binding lock."""
+        if self._client_binding_path().exists() or not self._tokens_path().exists():
+            return  # re-checked under the lock; nothing to record without a sign-in
+        with self._binding_lock():
+            self._record_configured_client_evidence_locked()
+
+    def _record_configured_client_evidence_locked(self) -> None:
         if self._client_binding_path().exists():
             return
         client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
@@ -476,7 +520,10 @@ class HermesTokenStorage:
 
     def forget_configured_client(self) -> None:
         """Drop the configured-client binding (the server entry itself was removed)."""
-        self._client_binding_path().unlink(missing_ok=True)
+        if not self._client_binding_path().exists():
+            return  # a server that never bound a configured client: touch nothing
+        with self._binding_lock():
+            self._client_binding_path().unlink(missing_ok=True)
 
     def cimd_rejected(self) -> bool:
         """True when this server has refused our metadata document before."""

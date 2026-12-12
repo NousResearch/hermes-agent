@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from persistence import StoreContention
+
 # Provider-layer failure codes → (title, hint). Codes are ``agent.error_classifier.FailoverReason``
 # values carried in ``error_surface.code``; anything unlisted falls back on the layer table.
 _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
@@ -149,5 +151,8 @@ AGENT_MISSING_FOR_TURN = (
 
 
 def resume_failed_message(exc: Any) -> str:
+    if isinstance(exc, StoreContention):
+        return (f"Could not reopen that session because its storage is busy. Details: {exc}. "
+                "Wait a moment, then retry reopening the same session.")
     return (f"Could not reopen that session (its transcript could not be read). Details: {exc}. "
             "Start a new session (/new), or pick another from /sessions.")

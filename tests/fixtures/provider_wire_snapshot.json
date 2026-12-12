@@ -11633,7 +11633,7 @@
  },
  "xai-oauth": {
   "api_mode": "codex_responses",
-  "base_url": "https://api.x.ai/v1",
+  "base_url": "https://cli-chat-proxy.grok.com/v1",
   "high": {
    "extra_body": {
     "prompt_cache_key": "pck_f6d11aab44ec88459ba6fe2e"

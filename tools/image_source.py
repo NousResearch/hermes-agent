@@ -189,7 +189,7 @@ def _on_disk_spelling(p: Path) -> Optional[Path]:
     ``None`` when there is no such file or several (guessing between twins would read the wrong
     one). The caller still applies its confinement and credential-read guard to the result.
     """
-    from tools.file_operations_common import filename_match_key
+    from tools.builtin.files.models import filename_match_key
     target = filename_match_key(p.name)
     try:
         matches = [c for c in p.parent.iterdir()

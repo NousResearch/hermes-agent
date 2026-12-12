@@ -75,7 +75,7 @@ def _dashboard_mount_busy() -> Optional[str]:
 
 
 def _approval_pending() -> Optional[str]:
-    from tools.approval import pending_gateway_approval_count
+    from approval.gate import pending_gateway_approval_count
     return "approval pending" if pending_gateway_approval_count() else None
 
 

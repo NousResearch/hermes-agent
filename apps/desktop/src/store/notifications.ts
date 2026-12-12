@@ -220,9 +220,18 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   },
   {
     category: 'api_key_rejected',
-    test: msg => /ElevenLabs STT API error \(HTTP 401\)/i.test(msg),
+    // Both paths name the provider by its label ("ElevenLabs Scribe STT error (HTTP 401): ...");
+    // older backends still say "ElevenLabs STT API error (HTTP 401)".
+    test: msg => /ElevenLabs[\w ]* STT (?:API )?error \(HTTP 401\)/i.test(msg),
     summarize: () => translateNow('notifications.errors.elevenLabsRejectedKey'),
     action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
+  },
+  {
+    // The transcriber's autodetect found nothing that can run here; its own text lists every
+    // provider and runs past the toast limit, which collapsed it to a bare "failed".
+    category: 'api_key_missing',
+    test: msg => /No STT provider available\b/.test(msg),
+    summarize: () => translateNow('notifications.errors.noSttProvider')
   },
   {
     category: 'method_not_allowed',

@@ -96,4 +96,4 @@ function validateDownloadedBundle(value, platform, arch) {
   return value
 }
 
-module.exports = { FORMATS, SHA256, artifactUrl, validateBundleInputs, validateDownloadedBundle }
+module.exports = { FORMATS, SHA256, artifactUrl, validateSide, validateBundleInputs, validateDownloadedBundle }

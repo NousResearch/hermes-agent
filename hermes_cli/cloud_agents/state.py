@@ -260,10 +260,12 @@ class CloudAccountStore:
             return True
 
     def forget_machine(self, account_id: str, machine_id: str) -> None:
+        """Drop the machine's pass, and every per-viewer one (``<machine id>#<viewer>``)."""
         with self._lock:
             record = self._accounts.get(account_id)
             if record is not None:
-                record.passes.pop(machine_id, None)
+                for slot in [k for k in record.passes if k == machine_id or k.startswith(machine_id + "#")]:
+                    del record.passes[slot]
 
     def forget_account(self, account_id: str) -> None:
         """Drop every cached listing, refusal, sequence and machine pass for *account_id* and

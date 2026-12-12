@@ -92,6 +92,9 @@ export const ruPluginSettings = {
 
 /** Russian copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const ruPluginsTab = {
+  capabilitiesTitle: 'Возможности хоста',
+  pinInspectionFailed: (pin, reason) => `Не удалось проверить коммит ${pin}: ${reason}`,
+  pinInspectionMismatch: pin => `Коммит ${pin} не проверен. Повторите проверку перед установкой.`,
   pageBlurb:
     'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
   restartRequired: 'Нужен перезапуск',

@@ -535,7 +535,7 @@ def test_standalone_promote_still_promotes_a_canary_candidate(tmp_path, monkeypa
 def candidate_workflow_step(tmp_path, r2_server, staged_candidate):
     """Run real workflow shell/CLIs; replace only service endpoints and tool setup."""
     manifest, fetched, base = staged_candidate
-    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-bundled-release.yml').read_text(encoding='utf-8-sig'))['jobs']
+    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-release-publish.yml').read_text(encoding='utf-8-sig'))['jobs']
     stable_jobs = hermes_yaml.safe_load(
         (ROOT / '.github/workflows/stable-release.yml').read_text(encoding='utf-8-sig'))['jobs']
     render = next(step for step in stable_jobs['complete']['steps']
@@ -686,3 +686,42 @@ def test_candidate_smoke_admission_fails_before_publication(tmp_path, monkeypatc
             assert not any(method == 'PUT' for method, _, _ in r2_server.requests)
             assert (dict(r2_server.store), body_file.read_bytes()) == before
     r2_server.store[key] = (raw, '"original"')
+
+
+def test_publish_head_verifies_unused_packages_and_rejects_size_mismatch(
+    tmp_path, r2_server, https_origin, staged_candidate
+):
+    """publish materializes only bundles/metadata/APT it inspects or uploads, and HEAD-checks the rest."""
+    manifest, _, base = staged_candidate
+    archive = manifest['archive']
+    publish_root = tmp_path / 'publish'
+    https_origin.requests.clear()
+    r2_server.requests.clear()
+    artifacts.publish(manifest, publish_root, base)
+
+    # Unused package bodies (dmg, zip, Store bundle, raw msix, standalone deb) are never written to disk,
+    # while bundles/metadata/APT are materialized and every unused package is still HEAD-checked on origin.
+    assert (publish_root / 'Product-win.msixbundle').is_file()
+    assert (publish_root / 'arm64-stable-mac.yml').is_file()
+    assert (publish_root / 'apt/pool/package.deb').is_file()
+    for item in manifest['files']:
+        rel = item['path']
+        if rel.endswith(('.dmg', '.zip', '.msix')) or rel.startswith(('Store-', 'deb/')):
+            assert not (publish_root / rel).exists(), rel
+            assert f'/releases/tag/{archive}/{rel}' in https_origin.requests
+
+    # A size mismatch or missing object on a HEAD-checked package still fails closed before any PUT.
+    zip_key = next(
+        f"releases/tag/{archive}/{item['path']}"
+        for item in manifest['files']
+        if item['path'].endswith('.zip')
+    )
+    original = r2_server.store[zip_key]
+    r2_server.store[zip_key] = (b'short', '"corrupt"')
+    r2_server.requests.clear()
+    try:
+        with pytest.raises(ValueError, match='Channel read-back differs'):
+            artifacts.publish(manifest, tmp_path / 'publish-bad', base)
+        assert not [path for method, path, _ in r2_server.requests if method == 'PUT']
+    finally:
+        r2_server.store[zip_key] = original

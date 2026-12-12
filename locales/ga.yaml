@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "próiseas cúlra"
     last_output: "is déanaí: {detail}"
     starting: "ag tosú"
+    running: "ag rith"
     exit_code: "scor {code}"
     verdict_killed: "maraithe"
     verdict_lost: "caillte"
@@ -2329,6 +2330,17 @@ cli:
     secret_set: "Socraithe"
     set_up: "Socraigh {name}"
     button_connect: "Ceangail"
+    button_install: "Suiteáil"
+    button_update: "Nuashonraigh"
+    button_enable: "Cumasaigh"
+    button_disable: "Díchumasaigh"
+    button_remove: "Bain"
+    button_authorize: "Údaraigh"
+    launch_runs: "Ritheann: {target}"
+    launch_connects_to: "Ceanglaíonn le: {target}"
+    launch_previously: "Roimhe seo: {target}"
+    launch_working_dir: "Comhadlann oibre: {cwd}"
+    launch_env: "Env: {vars}"
     button_cancel: "Cealaigh"
     button_continue: "Lean ar aghaidh"
     press_enter_open: "Brúigh Enter le hoscailt sa bhrabhsálaí"
@@ -3946,6 +3958,13 @@ tips:
     p11: "Clóscríobh / chun orduithe a bhrabhsáil, nó Ctrl+P don phailéad"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% úsáidte ({remaining}% fágtha)"
+    reset: "Athshocraítear {time}"
+    shares: "Scair úsáide de réir samhla:"
+    unavailable: "Úsáid ar iarraidh go sealadach"
+
 plan_usage:
   level_free: "Saor in aisce"
   basis_line: "1× = praghas {model}"

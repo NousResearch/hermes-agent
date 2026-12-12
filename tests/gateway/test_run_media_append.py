@@ -7,6 +7,8 @@ seam: ``TurnRunner._append_auto_media_tags`` with the dedup set the turn builds 
 
 import json
 
+import pytest
+
 from gateway.run_media_append import _collect_history_media_paths
 from gateway.run_turn_runner import TurnRunner
 
@@ -74,8 +76,10 @@ def test_echoed_prompt_path_is_neither_delivered_nor_counted_as_delivered():
     assert reply.splitlines()[-1] == f"MEDIA:{later}"
 
 
-def test_restated_tts_media_tag_keeps_the_voice_bubble_directive():
-    """A model that writes the TTS file's MEDIA: tag itself still gets a voice bubble, sent once."""
+@pytest.mark.parametrize("restated", ["MEDIA:{v}", "MEDIA: {v}", 'MEDIA:"{v}"'])
+def test_restated_tts_media_tag_keeps_the_voice_bubble_directive(restated):
+    """A model that writes the TTS file's MEDIA: tag itself (any form extract_media accepts) still gets
+    a voice bubble, sent once."""
     from gateway.platforms.base import BasePlatformAdapter
 
     voice = "/home/u/.hermes/audio_cache/reply.ogg"
@@ -86,7 +90,7 @@ def test_restated_tts_media_tag_keeps_the_voice_bubble_directive():
             {"success": True, "file_path": voice, "media_tag": f"[[audio_as_voice]]\nMEDIA:{voice}"})},
     ]
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
-        f"Here you go.\nMEDIA:{voice}", {"messages": turn}, [], set())
+        "Here you go.\n" + restated.format(v=voice), {"messages": turn}, [], set())
     assert BasePlatformAdapter.extract_media(reply)[0] == [(voice, True)]
 
 

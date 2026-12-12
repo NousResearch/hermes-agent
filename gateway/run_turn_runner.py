@@ -1381,8 +1381,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             tags, has_voice_directive = _collect_auto_append_media_tags(
                 result.get("messages", []), history_offset=len(agent_history),
                 history_media_paths=history_media_paths)
-            restated_tts = has_voice_directive and any(
-                tag in final_response for tag in tags if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS)
+            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
+            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
+            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
+                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
+            restated_tts = has_voice_directive and bool(restated & tts_audio)
             return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text

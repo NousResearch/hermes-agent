@@ -20,11 +20,12 @@ import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
-import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
+import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
 import { useComposerScope } from '../scope'
 
+import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
@@ -88,9 +89,6 @@ interface VoiceLiveConversationOptions {
   voicePrompts?: VoicePrompts
   beforeMicOpen?: () => Promise<void> | void
 }
-
-/** How many recent utterances' owners are remembered (claims for one arrive within seconds). */
-const UTTERANCES_KEPT = 8
 
 /** Our own machine reasons a live call can end with, each with i18n copy. */
 const LIVE_ENDED_COPY: Record<string, 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit'> = {
@@ -193,12 +191,9 @@ export function useVoiceLiveConversation({
   const speakingRef = useRef(false)
   const userUtteranceRef = useRef('')
   const utteranceTimerRef = useRef<null | number>(null)
-  // The utterance the user is on (the transport's number, else counted here), and what each recent
-  // one went to: an utterance has ONE owner. The first claim (a delegation for it, the card it
-  // answers, the aside it becomes) decides, and every later claim reads that decision, even one
-  // made while the first is still awaiting the card's answer.
+  // The utterance the user is on (the transport's number, else counted here); `askedCard` keeps
+  // what each recent one went to.
   const utteranceIdRef = useRef(0)
-  const utteranceOwnersRef = useRef(new Map<number, null | Promise<boolean>>())
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
   // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
@@ -232,9 +227,8 @@ export function useVoiceLiveConversation({
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
-  // The card asked aloud (its key), and the one already answered by voice.
-  const askedPromptRef = useRef<null | string>(null)
-  const answeredPromptRef = useRef<null | string>(null)
+  // The card asked aloud and the user's spoken answer to it.
+  const [askedCard] = useState(() => new LiveAskedCard(() => latest.current.voicePrompts))
   const wasEnabledRef = useRef(enabled)
   // The settled delegation's "finished" note, waiting for a quiet moment.
   const [finishedNote] = useState(
@@ -308,38 +302,6 @@ export function useVoiceLiveConversation({
     setActiveDelegation(id)
   }, [])
 
-  /** The user's words answering the card asked aloud: null when no asked card is pending, else
-   *  whether they answered it (then nothing else may use them). */
-  const answerAskedPrompt = useCallback((text: string): null | Promise<boolean> => {
-    const prompts = latest.current.voicePrompts
-    const prompt: null | VoicePrompt = prompts?.pending() ?? null
-
-    if (!prompts || !prompt || prompt.key !== askedPromptRef.current || !text.trim()) {
-      return null
-    }
-
-    if (answeredPromptRef.current === prompt.key) {
-      return Promise.resolve(true)
-    }
-
-    answeredPromptRef.current = prompt.key
-
-    return prompts.answer(prompt, text).then(
-      answered => {
-        if (!answered) {
-          answeredPromptRef.current = null
-        }
-
-        return answered
-      },
-      () => {
-        answeredPromptRef.current = null
-
-        return false
-      }
-    )
-  }, [])
-
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
   const unheardFinishedAnswer = useCallback((): string[] => {
@@ -351,29 +313,6 @@ export function useVoiceLiveConversation({
 
     return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
   }, [corrections, ledger])
-
-  /** Claim utterance `id`: whether its words answered the card asked aloud (null: no card was
-   *  pending when it was first claimed). Decided once per utterance (see utteranceOwnersRef). */
-  const claimUtterance = useCallback(
-    (id: number, text: string): null | Promise<boolean> => {
-      const owners = utteranceOwnersRef.current
-
-      if (!owners.has(id)) {
-        owners.set(id, answerAskedPrompt(text))
-
-        for (const old of owners.keys()) {
-          if (owners.size <= UTTERANCES_KEPT) {
-            break
-          }
-
-          owners.delete(old)
-        }
-      }
-
-      return owners.get(id) ?? null
-    },
-    [answerAskedPrompt]
-  )
 
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
@@ -509,7 +448,7 @@ export function useVoiceLiveConversation({
      *  transcript): never ones that answered the card, and they concern the task only while it is
      *  open, or when they broke into its result. */
     const asideForTask = async (utterance: number, request: string) => {
-      const answeredCard = claimUtterance(utterance, request)
+      const answeredCard = askedCard.claim(utterance, request)
 
       return !(answeredCard && (await answeredCard)) && corrections.concernsTask(request, asideView)
     }
@@ -564,7 +503,7 @@ export function useVoiceLiveConversation({
           utteranceTimerRef.current = null
           const utterance = userUtteranceRef.current
           userUtteranceRef.current = ''
-          void claimUtterance(utteranceIdRef.current, utterance)
+          void askedCard.claim(utteranceIdRef.current, utterance)
 
           if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
             stopTimerRef.current = window.setTimeout(() => {
@@ -653,7 +592,7 @@ export function useVoiceLiveConversation({
         spokenLines.delegated()
 
         // "The second one." / "Yes, go ahead." answers the card the turn is blocked on, not a new task.
-        const answering = claimUtterance(utterance, heard.prompt || heardPrompt)
+        const answering = askedCard.claim(utterance, heard.prompt || heardPrompt)
 
         if (answering && (await answering)) {
           delegatedThroughRef.current = heard.through
@@ -789,13 +728,13 @@ export function useVoiceLiveConversation({
       latest.current.onFatalError?.()
     }
   }, [
-    claimUtterance,
+    askedCard,
     corrections,
     end,
+    finishedNote,
     ledger,
     levelStore,
     refreshStatus,
-    finishedNote,
     setDelegation,
     spokenLines,
     unheardFinishedAnswer,
@@ -850,8 +789,8 @@ export function useVoiceLiveConversation({
       const prompts = latest.current.voicePrompts
       const prompt = prompts?.pending() ?? null
 
-      if (prompt && prompt.key !== askedPromptRef.current && floorRef.current.free(now)) {
-        askedPromptRef.current = prompt.key
+      if (prompt && askedCard.isNew(prompt) && floorRef.current.free(now)) {
+        askedCard.markAsked(prompt)
         session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
@@ -960,11 +899,12 @@ export function useVoiceLiveConversation({
     return () => window.clearInterval(timer)
   }, [
     activeDelegation,
+    askedCard,
     busy,
     corrections,
+    finishedNote,
     ledger,
     refreshStatus,
-    finishedNote,
     setDelegation,
     status
   ])

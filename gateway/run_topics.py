@@ -252,6 +252,12 @@ class GatewayTopicThreadsMixin:
             if route == session_entry.session_id:
                 await self._rename_telegram_topic_for_session_title(source, session_entry.session_id, title)
 
+    def _record_telegram_topic_binding_serialized(self, source: SessionSource, session_entry) -> None:
+        """/new's binding write, under the bind lock: a handoff that checked its route before /new
+        switched it writes first, so /new's binding lands last and the handoff sees it lost (#156538)."""
+        with _TOPIC_SWITCH_BIND_LOCK:
+            self._record_telegram_topic_binding(source, session_entry)
+
     def _bind_telegram_topic_if_route_holds(self, source: SessionSource, session_entry, *, reason: str,
                                             move: bool = False, released: Optional[list] = None) -> bool:
         """Bind only while the route still names ``session_entry``: commands dispatch concurrently, and
@@ -297,7 +303,9 @@ class GatewayTopicThreadsMixin:
             entry = await self._handoff_repoint(dest, session_key, cli_session_id)
             holds = await self._follow_telegram_topic_switch(dest.source, entry, reason="handoff",
                                                              departed=prior, move=True)
-        if not holds:
+        # A /new that switched while the bind ran waits on its lock and binds last: the handoff lost.
+        if not holds or (await asyncio.to_thread(self._is_telegram_topic_lane, dest.source) and await asyncio.to_thread(
+                self.session_store.peek_session_id, entry.session_key) != entry.session_id):
             raise RuntimeError("the destination topic switched to another session during the handoff")
 
     async def _handoff_source_session_id(self, row: dict, profile_name: Optional[str]) -> str:

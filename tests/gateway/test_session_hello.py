@@ -126,10 +126,11 @@ async def test_a_cold_watermarkless_hello_still_answers():
 
 def test_a_restart_wait_still_admits_the_folded_handshake():
     """An interactive socket reconnecting during a restart's after-turn wait may read replay and
-    apply capabilities with ``session.events.since``; the fold of those two must be admitted too."""
+    apply capabilities with ``session.events.since``; both ``client.hello`` and standalone
+    ``client.capabilities`` must be admitted."""
     from gateway.drain_control import RESTART_WAIT_WS_METHODS
 
-    assert {"client.hello", "session.events.since"} <= RESTART_WAIT_WS_METHODS
+    assert {"client.hello", "client.capabilities", "session.events.since"} <= RESTART_WAIT_WS_METHODS
 
 
 # ── Through the native socket's real dispatch: the shared capabilities seam ──────────────────────

@@ -130,10 +130,52 @@ export interface JsonRpcTransport {
   send(text: string): void
 }
 
+export interface CapabilitiesErrorInfo {
+  attempts: number
+  method: 'client.capabilities' | 'client.hello'
+}
+
+/** Bounded backoff delays before retrying a transient `client.capabilities` failure on the same transport. */
+export const CAPABILITIES_RETRY_DELAYS_MS = [150, 450] as const
+
+const TRANSIENT_CAPABILITY_REASONS = new Set(['runtime_draining'])
+
+function isMethodNotFoundError(error: unknown): boolean {
+  return error instanceof JsonRpcGatewayError && error.code === JSON_RPC_METHOD_NOT_FOUND
+}
+
+function isRetriableCapabilitiesError(error: unknown): boolean {
+  if (error instanceof JsonRpcGatewayError) {
+    if (error.code === 5035) {
+      return true
+    }
+
+    if (error.code === 4001) {
+      const reason = jsonRpcErrorReason(error)
+
+      return (
+        (typeof reason === 'string' && TRANSIENT_CAPABILITY_REASONS.has(reason)) ||
+        TRANSIENT_CAPABILITY_REASONS.has(error.message)
+      )
+    }
+
+    return false
+  }
+
+  // Timeout or transient transport send failure while the same socket stays attached.
+  return error instanceof Error
+}
+
 export interface JsonRpcRequestChannelOptions {
   createRequestId?: (nextId: number) => GatewayRequestId
   heartbeatDeadlineMs?: number
   heartbeatIntervalMs?: number
+  /**
+   * Capability advertisement (`client.capabilities` / `client.hello`) failed with a non-`-32601`
+   * error while this transport was still attached, after any bounded transient retries finished.
+   * Legacy `-32601` ("method not found") is silently ignored and never reaches this callback.
+   */
+  onCapabilitiesError?: (error: unknown, info: CapabilitiesErrorInfo) => void
   /** Called when the heartbeat deadline passes or a heartbeat send throws; the owner drops the transport. */
   onHeartbeatFailure?: (error: Error) => void
   /** Decoded `event` notification. */
@@ -322,11 +364,20 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  /** `gateway.ready` received while no transport was attached; flushed on `attach()`, cleared on `detach()`. */
+  private pendingReady: GatewayEvent<'gateway.ready'> | null = null
+  /** Monotonic token invalidating stale capability probes/retries across detach, re-attach, or a newer `gateway.ready`. */
+  private capabilitiesProbeSeq = 0
+  /** Armed backoff timer for a transient `client.capabilities` retry; cleared on detach/re-attach. */
+  private capabilitiesRetryTimer: ReturnType<typeof setTimeout> | null = null
+  /** Resolves an active capability retry sleep early with `false` on cancel so `waitForCapabilities()` never hangs. */
+  private cancelCapabilitiesRetryWait: (() => void) | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesError'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -339,6 +390,7 @@ export class JsonRpcRequestChannel {
     Pick<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesError'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -357,6 +409,7 @@ export class JsonRpcRequestChannel {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
       helloHandshake: options.helloHandshake,
+      onCapabilitiesError: options.onCapabilitiesError,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
       onRequestHandlerError: options.onRequestHandlerError,
@@ -416,6 +469,7 @@ export class JsonRpcRequestChannel {
   /** Bind a new connection generation. Any previous generation's heartbeat stops; its pending calls are the owner's to reject. */
   attach(transport: JsonRpcTransport): void {
     this.stopHeartbeat()
+    this.cancelCapabilitiesRetry()
     this.transport = transport
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
@@ -434,11 +488,21 @@ export class JsonRpcRequestChannel {
     if (this.options.desktopLocal()) {
       this.request('client.capabilities', { desktop_local: true }).catch(() => undefined)
     }
+
+    const ready = this.pendingReady
+    this.pendingReady = null
+
+    if (ready && this.transport === transport) {
+      this.handshake(ready)
+      this.options.onEvent?.(ready)
+    }
   }
 
   /** Drop the transport and fail every in-flight call with `error`. */
   detach(error: Error): void {
     this.stopHeartbeat()
+    this.cancelCapabilitiesRetry()
+    this.pendingReady = null
     this.transport = null
     // Nothing is known about the next backend until its own `client.capabilities` answer.
     this.backendClientActivity = false
@@ -747,14 +811,70 @@ export class JsonRpcRequestChannel {
     }
 
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
-      if ((frame.params as GatewayEvent).type === 'gateway.ready') {
-        this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
-      }
-
-      this.options.onEvent?.(frame.params as GatewayEvent)
+      this.handleEventFrame(frame.params as GatewayEvent)
     }
 
     return frame
+  }
+
+  private handleEventFrame(event: GatewayEvent): void {
+    if (event.type === 'gateway.ready') {
+      if (!this.transport) {
+        this.pendingReady = event as GatewayEvent<'gateway.ready'>
+
+        return
+      }
+
+      this.handshake(event as GatewayEvent<'gateway.ready'>)
+    }
+
+    this.options.onEvent?.(event)
+  }
+
+  private cancelCapabilitiesRetry(): void {
+    this.capabilitiesProbeSeq += 1
+
+    if (this.capabilitiesRetryTimer !== null) {
+      clearTimeout(this.capabilitiesRetryTimer)
+      this.capabilitiesRetryTimer = null
+    }
+
+    const cancelWait = this.cancelCapabilitiesRetryWait
+    this.cancelCapabilitiesRetryWait = null
+    cancelWait?.()
+  }
+
+  private sleepCapabilitiesRetry(delayMs: number): Promise<boolean> {
+    return new Promise<boolean>(resolve => {
+      const timer = setTimeout(() => {
+        this.capabilitiesRetryTimer = null
+        this.cancelCapabilitiesRetryWait = null
+        resolve(true)
+      }, delayMs)
+
+      if (this.options.unrefTimers) {
+        unrefTimer(timer)
+      }
+
+      this.capabilitiesRetryTimer = timer
+      this.cancelCapabilitiesRetryWait = () => resolve(false)
+    })
+  }
+
+  private isActiveCapabilitiesProbe(transport: JsonRpcTransport | null, probeSeq: number): boolean {
+    return transport !== null && this.transport === transport && this.capabilitiesProbeSeq === probeSeq
+  }
+
+  private reportCapabilitiesFailure(error: unknown, attempts: number, fallbackFromHelloError?: unknown): void {
+    if (isMethodNotFoundError(error)) {
+      if (fallbackFromHelloError !== undefined && !isMethodNotFoundError(fallbackFromHelloError)) {
+        this.options.onCapabilitiesError?.(fallbackFromHelloError, { attempts: 1, method: 'client.hello' })
+      }
+
+      return
+    }
+
+    this.options.onCapabilitiesError?.(error, { attempts, method: 'client.capabilities' })
   }
 
   /**
@@ -768,9 +888,11 @@ export class JsonRpcRequestChannel {
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     const transport = this.transport
     const hello = this.options.helloHandshake
+    this.cancelCapabilitiesRetry()
+    const probeSeq = this.capabilitiesProbeSeq
 
     if (!hello || ready.payload?.resumed_handshake !== true) {
-      this.capabilitiesReady = this.probeCapabilities(transport)
+      this.capabilitiesReady = this.probeCapabilities(transport, probeSeq).catch(() => undefined)
       this.announceClient(transport)
 
       return
@@ -779,13 +901,13 @@ export class JsonRpcRequestChannel {
     this.capabilitiesReady = this.request<HelloHandshakeResult | null>('client.hello', hello.params(), hello.timeoutMs)
       .then(
         result => {
-          if (this.transport === transport) {
+          if (this.isActiveCapabilitiesProbe(transport, probeSeq)) {
             this.adoptCapabilities(result?.capabilities_result)
             hello.onResult(result ?? {})
           }
         },
-        () => {
-          if (this.transport !== transport) {
+        (error: unknown) => {
+          if (!this.isActiveCapabilitiesProbe(transport, probeSeq)) {
             return
           }
 
@@ -793,7 +915,7 @@ export class JsonRpcRequestChannel {
           // the open socket absorbs. The capabilities probe and the per-session replay follow here.
           hello.onUnsupported()
 
-          return this.probeCapabilities(transport)
+          return this.probeCapabilities(transport, probeSeq, error)
         }
       )
       .catch(() => undefined)
@@ -806,16 +928,52 @@ export class JsonRpcRequestChannel {
    * backend treats a WebSocket client as a build that predates server requests
    * and fails every clarify/approval/… for it immediately instead of stalling
    * the agent for the full deadline. An older backend answers `-32601` here;
-   * that is ignored.
+   * that is ignored. Transient failures (`5035`, `4001 runtime_draining`,
+   * timeout/send error) retry with bounded backoff on the same transport, and
+   * terminal non-`-32601` failures surface through `onCapabilitiesError`.
    */
-  private probeCapabilities(transport: JsonRpcTransport | null): Promise<void> {
-    return this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
-      .then(result => {
-        if (this.transport === transport) {
+  private async probeCapabilities(
+    transport: JsonRpcTransport | null,
+    probeSeq: number,
+    fallbackFromHelloError?: unknown
+  ): Promise<void> {
+    const maxAttempts = CAPABILITIES_RETRY_DELAYS_MS.length + 1
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (!this.isActiveCapabilitiesProbe(transport, probeSeq)) {
+        return
+      }
+
+      try {
+        const result = await this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', {
+          server_requests: true
+        })
+
+        if (this.isActiveCapabilitiesProbe(transport, probeSeq)) {
           this.adoptCapabilities(result)
         }
-      })
-      .catch(() => undefined)
+
+        return
+      } catch (error) {
+        if (!this.isActiveCapabilitiesProbe(transport, probeSeq)) {
+          return
+        }
+
+        const retryDelayMs = CAPABILITIES_RETRY_DELAYS_MS[attempt - 1]
+
+        if (retryDelayMs !== undefined && !isMethodNotFoundError(error) && isRetriableCapabilitiesError(error)) {
+          if (!(await this.sleepCapabilitiesRetry(retryDelayMs))) {
+            return
+          }
+
+          continue
+        }
+
+        this.reportCapabilitiesFailure(error, attempt, fallbackFromHelloError)
+
+        return
+      }
+    }
   }
 
   /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */

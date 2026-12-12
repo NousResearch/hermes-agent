@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
-import { JsonRpcGatewayClient } from './json-rpc-gateway'
+import { CAPABILITIES_RETRY_DELAYS_MS, type CapabilitiesErrorInfo, type JsonRpcGatewayError } from './json-rpc-channel.js'
+import { type GatewayClientOptions, JsonRpcGatewayClient } from './json-rpc-gateway'
 
 /**
  * Minimal EventTarget-based WebSocket stand-in, matching the replay suite's: the folded-handshake
@@ -22,6 +23,10 @@ class FakeWebSocket extends EventTarget {
   }
 
   send(data: string): void {
+    if (this.readyState !== FakeWebSocket.OPEN) {
+      throw new Error('InvalidStateError: WebSocket is not OPEN')
+    }
+
     this.sent.push(data)
   }
 
@@ -60,7 +65,12 @@ let sockets: FakeWebSocket[]
 
 /** A client that names itself (the Webapp/Desktop announce `client`), exposing what the handshake adopted. */
 class IdentifiedClient extends JsonRpcGatewayClient {
+  desktopLocal = false
   identity: CanonicalClientIdentity | null = null
+
+  protected override isDesktopLocal(): boolean {
+    return this.desktopLocal
+  }
 
   protected override clientIdentity(): CanonicalClientIdentity | null {
     return this.identity
@@ -71,12 +81,13 @@ class IdentifiedClient extends JsonRpcGatewayClient {
   }
 }
 
-const makeClient = () =>
+const makeClient = (extra: Partial<GatewayClientOptions> = {}) =>
   new IdentifiedClient({
     socketFactory: url => new FakeWebSocket(url) as unknown as WebSocket,
     heartbeatIntervalMs: 0,
     heartbeatDeadlineMs: 0,
-    connectTimeoutMs: 1000
+    connectTimeoutMs: 1000,
+    ...extra
   })
 
 /** A `gateway.ready` frame; `resumed` advertises the folded handshake (a session-authority socket). */
@@ -497,6 +508,127 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     } finally {
       vi.useRealTimers()
       client.close()
+    }
+  })
+
+  it('buffers pre-open gateway.ready until open so desktop_local and server_requests both send post-open in order', async () => {
+    const client = makeClient()
+    client.desktopLocal = true
+    const readyOrder: string[] = []
+    client.on('gateway.ready', () => {
+      const socket = sockets[sockets.length - 1]
+      readyOrder.push(JSON.stringify(socket.requests().map(r => r.params)))
+    })
+
+    const connecting = client.connect('ws://x')
+    const socket = sockets[sockets.length - 1]
+
+    // Premature gateway.ready while socket is still CONNECTING (readyState === 0).
+    socket.serverFrame(readyFrame(false))
+    expect(socket.sent).toHaveLength(0)
+    expect(readyOrder).toEqual([])
+
+    socket.open()
+    await connecting
+
+    // Both desktop_local and server_requests ran post-open, BEFORE gateway.ready listeners ran.
+    expect(socket.requests().map(r => ({ method: r.method, params: r.params }))).toEqual([
+      { method: 'client.capabilities', params: { desktop_local: true } },
+      { method: 'client.capabilities', params: { server_requests: true } }
+    ])
+    expect(readyOrder).toEqual([JSON.stringify([{ desktop_local: true }, { server_requests: true }])])
+    client.close()
+  })
+
+  it('preserves folded-handshake watermarks when gateway.ready arrives before open on reconnect', async () => {
+    const client = makeClient()
+    const first = client.connect('ws://x')
+    const firstSocket = sockets[sockets.length - 1]
+    firstSocket.open()
+    await first
+    firstSocket.serverFrame(readyFrame(true))
+    firstSocket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 4 } })
+    client.invalidate('drop')
+
+    const second = client.connect('ws://x')
+    const socket = sockets[sockets.length - 1]
+    socket.serverFrame(readyFrame(true))
+    expect(socket.sent).toHaveLength(0)
+
+    socket.open()
+    await second
+
+    expect(socket.requestFor('client.hello')?.params).toMatchObject({
+      capabilities: { server_requests: true },
+      watermarks: { s1: 4 }
+    })
+    expect(socket.requestFor('session.events.since')).toBeUndefined()
+    client.close()
+  })
+
+  it('discards buffered pre-open frames if the socket closes before open so they never leak to a later socket', async () => {
+    const client = makeClient()
+    const readyEvents: number[] = []
+    client.on('gateway.ready', () => void readyEvents.push(sockets.length))
+
+    const firstDial = client.connect('ws://x')
+    const firstSocket = sockets[sockets.length - 1]
+    firstSocket.serverFrame(readyFrame(false))
+    firstSocket.close()
+    await expect(firstDial).rejects.toThrow(/WebSocket closed during handshake/)
+    expect(readyEvents).toEqual([])
+
+    const secondDial = client.connect('ws://x')
+    const secondSocket = sockets[sockets.length - 1]
+    secondSocket.open()
+    await secondDial
+
+    expect(secondSocket.sent).toHaveLength(0)
+    expect(readyEvents).toEqual([])
+    client.close()
+  })
+
+  it('forwards onCapabilitiesError on permanent failure and retries transient 5035 silently', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      const errors: Array<{ error: unknown; info: CapabilitiesErrorInfo }> = []
+      const client = makeClient({
+        onCapabilitiesError: (error, info) => void errors.push({ error, info })
+      })
+
+      const firstDial = client.connect('ws://x')
+      const firstSocket = sockets[sockets.length - 1]
+      firstSocket.open()
+      await firstDial
+      firstSocket.serverFrame(readyFrame(false))
+
+      const firstProbe = firstSocket.requestFor('client.capabilities')!
+      firstSocket.fail(firstProbe, 5035, 'backend is retiring')
+      await vi.advanceTimersByTimeAsync(CAPABILITIES_RETRY_DELAYS_MS[0])
+
+      const retries = firstSocket.requests().filter(r => r.method === 'client.capabilities')
+      expect(retries).toHaveLength(2)
+      firstSocket.answer(retries[1], { client_activity: true })
+      await client.waitForCapabilities()
+      expect(client.clientActivity).toBe(true)
+      expect(errors).toEqual([])
+
+      client.invalidate('reconnect')
+      const secondDial = client.connect('ws://x')
+      const secondSocket = sockets[sockets.length - 1]
+      secondSocket.open()
+      await secondDial
+      secondSocket.serverFrame(readyFrame(false))
+
+      secondSocket.fail(secondSocket.requestFor('client.capabilities')!, 4000, 'invalid params')
+      await client.waitForCapabilities()
+      expect(errors).toHaveLength(1)
+      expect(errors[0].info).toEqual({ attempts: 1, method: 'client.capabilities' })
+      expect((errors[0].error as JsonRpcGatewayError).code).toBe(4000)
+      client.close()
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

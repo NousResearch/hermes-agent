@@ -27,3 +27,7 @@ export function usePromptPinActive(): boolean {
 export function togglePromptPinned(): void {
   $promptPinned.set(!$promptPinned.get())
 }
+
+export function setPromptPinned(on: boolean): void {
+  $promptPinned.set(on)
+}

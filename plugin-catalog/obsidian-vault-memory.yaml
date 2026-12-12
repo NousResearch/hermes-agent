@@ -1,0 +1,40 @@
+name: obsidian-vault-memory
+title: Obsidian Vault Memory
+repo: https://github.com/Rizkijack/hermes-obsidian-vault-memory
+sha: a62bc2d8031fa651c512f8a5e440bef31b62dda8
+description: >-
+  Memory provider that serves MEMORY.md/USER.md and AGENTS contexts from an
+  Obsidian vault folder (plain Markdown notes, multi-part §-delimited chains),
+  injecting them into the system prompt, with a vault_memory read/write tool,
+  per-turn keyword recall (prefetch), and automatic session logs under
+  Sessions/auto/. Naming note — "Obsidian" here means a vault folder as used
+  by the Obsidian note-taking app (obsidian.md, by Dynalist); this plugin is
+  not affiliated with Obsidian or Dynalist, and the Obsidian desktop app is
+  not required or bundled. Not to be confused with the separate
+  obsidian-memory dashboard plugin (different author and purpose) or the
+  mdvault marketplace plugin (a different memory provider). Disclosure —
+  reads and writes only inside the configured vault folder (default
+  ~/Documents/Obsidian Vault, override with OBSIDIAN_VAULT_PATH); no network
+  calls, no credentials, and no shell commands; completed turns are appended
+  to vault session-log files (truncated: 600 user / 1000 assistant chars per
+  turn).
+maintainer: Justshrimp
+tier: community
+category: memory
+docs_url: https://github.com/Rizkijack/hermes-obsidian-vault-memory#readme
+version: "1.2.0"
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OBSIDIAN_VAULT_PATH
+known_issues:
+  - "Vault path defaults to ~/Documents/Obsidian Vault (override OBSIDIAN_VAULT_PATH); the folder must contain a .obsidian directory to be treated as available."
+  - "Automatic session logging rides Hermes sync_turn/on_session_end provider hooks; in one-shot CLI sessions those hooks may not fire (caller-scope gating) — long-running gateway sessions are the intended environment."
+  - "The vault_memory tool is provided by the memory provider (get_tool_schemas), so catalog capabilities list no ctx-registered tools."
+requires_hermes: ">=0.22"

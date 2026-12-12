@@ -73,6 +73,15 @@ def test_minimax_m2_reasoning_models_get_floor_but_non_reasoning_minimax_does_no
         assert floor(slug) is None, slug
 
 
+def test_grok_4_7_gets_the_same_floor_as_the_grok_4_x_reasoning_line():
+    """grok-4.7 reasoning calls run minutes long (observed p99 >100s, max 285s), so they
+    need the same 300s non-stream stale floor as grok-4.5/4.6 (#167046)."""
+    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor
+
+    assert floor("grok-4.7") == floor("grok-4.6") == 300.0
+    assert floor("x-ai/grok-4.7") == floor("x-ai/grok-4.7:free") == 300.0
+
+
 def test_mythos_models_get_their_fable_twins_floor():
     """Mythos models have the same specs as their Fable twins, so they need the same floor."""
     from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor

@@ -162,6 +162,20 @@ includes chats a phone app started through the dashboard login under its own lab
 they continue like Desktop chats. Rows a separate WebUI process wrote with its own agent, and old cron
 or subagent runs, stay read-only.
 
+After moving a Hermes home from another machine, pre-move chats can stay read-only even once adopted:
+their ownership stamps name the old host's OS user (`uid:<n>`), and this host's owner is a different
+`uid:<n>`. Re-own those stamps once, as the owner, on the new host:
+
+```
+hermes sessions adopt --from-owner uid:502      # the old host's uid (see it with --dry-run first)
+```
+
+`--dry-run` prints how many session rows and history bindings name the subject and writes nothing.
+The command refuses a subject that is an existing local account on this host, because there those
+stamps belong to another person, and it only takes `uid:<number>` subjects — login and automation
+stamps are a different problem. Run it once per previous host (the option is repeatable), then
+restart the gateway so its cached sessions re-read the store.
+
 ### Open it from your phone or another computer
 
 In the native app, **Settings → Web Access** turns the Webapp on for other devices, behind sign-in with

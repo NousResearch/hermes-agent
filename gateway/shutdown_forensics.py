@@ -214,14 +214,20 @@ def check_systemd_timing_alignment(
     """
     if not os.environ.get("INVOCATION_ID"):
         return None  # Not running under systemd (or at least not directly)
-    # /proc/self/cgroup: "0::/user.slice/.../hermes-gateway.service"
-    unit_name: Optional[str] = None
+    # In mixed layouts, ordinary controller rows may stop at the parent user
+    # manager. Prefer a service in the unified hierarchy, then systemd's v1 path.
+    unified_path = legacy_path = ""
     with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
         for line in fh:
-            parts = reversed(line.strip().split("/"))
-            unit_name = next((p for p in parts if p.endswith(".service")), None)
-            if unit_name:
-                break
+            fields = line.rstrip("\r\n").split(":", 2)
+            if len(fields) != 3:
+                continue
+            hierarchy, controllers, path = fields
+            if controllers == "name=systemd":
+                legacy_path = path
+            elif hierarchy == "0" and not controllers:
+                unified_path = path
+    unit_name = _cgroup_service_name(unified_path) or _cgroup_service_name(legacy_path)
     if (timeout_us := _systemd_timeout_stop_us(unit_name) if unit_name else None) is None:
         return None
     timeout_stop_sec = timeout_us / 1_000_000.0
@@ -229,6 +235,16 @@ def check_systemd_timing_alignment(
     return {"unit": unit_name, "timeout_stop_sec": timeout_stop_sec, "drain_timeout": drain_timeout,
             "cron_drain_timeout": cron_drain_timeout, "expected_min": expected,
             "mismatch": timeout_stop_sec < expected}
+
+
+def _cgroup_service_name(path: str) -> Optional[str]:
+    unit_name = next((p for p in reversed(path.split("/")) if p.endswith(".service")), None)
+    if unit_name and (
+        unit_name.startswith("user@")
+        and unit_name.removeprefix("user@").removesuffix(".service").isdecimal()
+    ):
+        return None  # Only the per-user manager, not a service under it.
+    return unit_name
 
 
 def _systemd_timeout_stop_us(unit_name: str) -> Optional[int]:

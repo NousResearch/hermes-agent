@@ -41,6 +41,7 @@ class KiloHTTP:
         self.token_failure = None
         self.profile_status = 200
         self.revoke_status = 200
+        self.inference_status = 200
 
     def reply(self, request):
         path = request.url.path
@@ -96,8 +97,27 @@ class KiloHTTP:
         if path == "/api/v1/models":
             return 200, {"data": [{"id": "kilo/test-model"}]}
         assert path == "/api/v1/chat/completions"
-        assert "x-kilocode-organizationid" not in headers
+        if self.inference_status == 403:
+            return 403, {"error": {"code": "org_mismatch", "message": "organization access denied"}}
         return 200, {"choices": [{"index": 0, "message": {"role": "assistant", "content": "fixture inference"}}]}
+
+
+def _fixture_client(local):
+    transport = httpx.HTTPTransport()
+
+    def send(request):
+        assert request.url.host in ("uts.kiloapps.io", "ai-gateway.kilo.ai")
+        outbound = httpx.Request(request.method, local + request.url.raw_path.decode(), content=request.read(),
+                                 headers={**request.headers, "X-Fixture-URL": str(request.url)},
+                                 extensions=request.extensions)
+        response = transport.handle_request(outbound)
+        try:
+            return httpx.Response(response.status_code, headers=response.headers, content=response.read())
+        finally:
+            response.close()
+
+    # Every redirect goes through the host check too. No fixture credentials can reach the internet.
+    return httpx.Client(transport=httpx.MockTransport(send), timeout=3, follow_redirects=False)
 
 
 @pytest.fixture
@@ -138,22 +158,10 @@ def kilo(tmp_path, monkeypatch):
     thread.start()
     local = f"http://127.0.0.1:{server.server_port}"
 
-    def client(**kwargs):
-        transport = httpx.HTTPTransport()
+    def client():
+        return _fixture_client(local)
 
-        def send(request):
-            assert request.url.host in ("uts.kiloapps.io", "ai-gateway.kilo.ai")
-            outbound = httpx.Request(request.method, local + request.url.raw_path.decode(), content=request.read(),
-                                     headers={**request.headers, "X-Fixture-URL": str(request.url)},
-                                     extensions=request.extensions)
-            response = transport.handle_request(outbound)
-            try:
-                return httpx.Response(response.status_code, headers=response.headers, content=response.read())
-            finally:
-                response.close()
-
-        # All issuer and gateway HTTP is redirected in the transport to the one real local fixture.
-        return httpx.Client(transport=httpx.MockTransport(send), timeout=3, follow_redirects=False, **kwargs)
+    backend.local = local
 
     monkeypatch.setattr(oauth, "_client", client)
     try:
@@ -173,7 +181,11 @@ def _force_refresh(entry_id):
     return entry.access_token if entry else None
 
 
-def _refresh_process(entry_id, ready, start, result):
+def _refresh_process(local, entry_id, ready, start, result):
+    profile = get_provider_profile("kilocode")
+    assert profile is not None and profile.auth_handler is not None
+    oauth = importlib.import_module(profile.auth_handler.__module__)
+    oauth._client = lambda: _fixture_client(local)
     pool = load_pool("kilocode")
     ready.put(True)
     if start.wait(8):
@@ -184,6 +196,8 @@ def _refresh_process(entry_id, ready, start, result):
 def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, monkeypatch, capsys):
     from agent import auxiliary_client as aux
     from agent.agent_runtime_helpers import create_openai_client
+    from agent.error_classifier import FailoverReason, classify_api_error
+    from openai import APIConnectionError, PermissionDeniedError
     from hermes_cli import model_setup_flows_common
     from hermes_cli.config import load_config
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -218,6 +232,7 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     first, = oauth_rows()
     assert (first["access_token"], first["label"]) == ("inference-1", "Account (Team)")
     assert "profile-only" not in str(first) and "balance" not in first
+    assert not auth.resolve_api_key_provider_credentials("kilocode").get("api_key")
     cli("auth", "status", "kilocode")
     assert "logged in" in capsys.readouterr().out
     cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
@@ -238,16 +253,21 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
                                           "default_headers": headers}, reason="test", shared=False)
     response = primary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers)
     assert response.choices[0].message.content == "fixture inference"
-    request = httpx.Request("POST", f"{GATEWAY}/chat/completions")
-    from openai import PermissionDeniedError
-
-    denied = PermissionDeniedError("forbidden", response=httpx.Response(403, request=request), body=None)
-    assert aux._recover_provider_pool("kilocode", denied, failed_api_key="inference-1", base_url=GATEWAY) is False
+    assert "x-kilocode-organizationid" not in backend.requests[-1][1]
+    backend.inference_status = 403
+    with pytest.raises(PermissionDeniedError) as denied:
+        primary.chat.completions.create(model="kilo/test-model", messages=[])
+    verdict = classify_api_error(denied.value, provider="kilocode")
+    assert verdict.reason == FailoverReason.auth_permanent
+    assert not (verdict.retryable or verdict.should_rotate_credential or verdict.should_fallback)
+    assert aux._recover_provider_pool("kilocode", denied.value, failed_api_key="inference-1", base_url=GATEWAY) is False
     assert backend.seq == 1
+    backend.inference_status = 200
 
-    ctx = multiprocessing.get_context("fork")
+    ctx = multiprocessing.get_context("spawn")
     ready, result, start = ctx.Queue(), ctx.Queue(), ctx.Event()
-    workers = [ctx.Process(target=_refresh_process, args=(first["id"], ready, start, result)) for _ in range(2)]
+    workers = [ctx.Process(target=_refresh_process, args=(backend.local, first["id"], ready, start, result))
+               for _ in range(2)]
     for worker in workers:
         worker.start()
     try:
@@ -265,8 +285,7 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     auxiliary, _ = aux.resolve_provider_client("kilocode", "kilo/test-model")
     assert auxiliary is not None
     assert auxiliary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers).choices[0].message.content
-    from openai import APIConnectionError
-
+    assert "x-kilocode-organizationid" not in backend.requests[-1][1]
     with pytest.raises(APIConnectionError) as blocked:
         primary.with_options(base_url="https://proxy.invalid/v1").chat.completions.create(model="kilo/test-model", messages=[])
     assert "outside its gateway" in str(blocked.value.__cause__)
@@ -287,6 +306,45 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     cli("auth", "disconnect", "kilocode")
     assert not oauth_rows()
     assert "Local sign-in removed; remote revocation was not confirmed" in capsys.readouterr().out
+
+
+def test_auxiliary_refreshes_expired_oauth_and_preserves_api_key_headers(kilo, monkeypatch):
+    from agent import auxiliary_client as aux
+
+    backend, _, client = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    with auth._auth_store_lock():
+        store = auth._load_auth_store()
+        store["credential_pool"]["kilocode"][0]["expires_at_ms"] = 1
+        auth._save_auth_store(store)
+
+    with monkeypatch.context() as probe:
+        probe.setattr(aux, "_aux_probe_active", lambda: True)
+        aux.resolve_provider_client("kilocode", "kilo/test-model")
+    assert backend.seq == 1
+    monkeypatch.setattr(aux, "_openai_http_client_kwargs", lambda *_a, **_kw: {"http_client": client()})
+    auxiliary, _ = aux.resolve_provider_client("kilocode", "kilo/test-model")
+    assert auxiliary is not None
+    auxiliary.chat.completions.create(model="kilo/test-model", messages=[])
+    assert backend.requests[-1][1]["authorization"] == "Bearer inference-2"
+
+    seen = []
+
+    def api_request(request):
+        seen.append((str(request.url), request.headers["authorization"], request.headers["X-KiloCode-OrganizationId"]))
+        return httpx.Response(200, json={"choices": []})
+
+    monkeypatch.setattr(aux, "_openai_http_client_kwargs", lambda *_a, **_kw: {
+        "http_client": httpx.Client(transport=httpx.MockTransport(api_request)),
+    })
+    api_key_client, _ = aux.resolve_provider_client(
+        "kilocode", "kilo/test-model", explicit_api_key="fixture-api-key", explicit_base_url=GATEWAY,
+    )
+    assert api_key_client is not None
+    api_key_client.chat.completions.create(
+        model="kilo/test-model", messages=[], extra_headers={"X-KiloCode-OrganizationId": "fixture-org"},
+    )
+    assert seen == [(f"{GATEWAY}/chat/completions", "Bearer fixture-api-key", "fixture-org")]
 
 
 def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):

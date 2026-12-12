@@ -400,6 +400,8 @@ def _poll_device_token_generic(
     non-JSON error body, and the deadline become provider-specific exceptions via the supplied
     factories so each caller keeps its exact error contract. *cancelled* is checked before every
     request and during every wait; once it fires the poll raises :class:`DeviceFlowCancelled`.
+    A strict-single-use issuer permits only explicit OAuth pending/slow-down retries;
+    the first poll waits one interval and each slow-down adds five seconds.
     """
     deadline = time.monotonic() + (expires_in if strict_single_use else max(1, expires_in))
     current_interval = poll_interval

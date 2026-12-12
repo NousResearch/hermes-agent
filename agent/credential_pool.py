@@ -1960,7 +1960,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
         strict = strict_refresh_enabled(self.provider)
         for entry in self._entries:
-            if strict and entry.auth_type == AUTH_TYPE_OAUTH:
+            if entry.auth_type == AUTH_TYPE_OAUTH and (strict or "refresh_fence" in entry.extra):
+                if not strict:  # managed credentials cannot be leased without the plugin that owns their policy
+                    continue
                 state, _, deadline = refresh_fence_state(entry)
                 if state in ("in_flight", "reconnect_required") or (
                     state == "cooldown_until" and now < deadline

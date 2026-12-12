@@ -304,6 +304,7 @@ def install_bound_oauth_request_policy(client: Any, profile: Any, *, async_mode:
             raise RuntimeError("Refusing to send a managed OAuth bearer outside its gateway.")
         for header in denied:
             request.headers.pop(header, None)
+        request.extensions["hermes_bound_oauth"] = profile.name
 
     async def guard_async(request: httpx.Request) -> None:
         guard(request)

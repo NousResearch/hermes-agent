@@ -262,8 +262,12 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
         if not isinstance(rows, list):
             rows = []
         matches = [row for row in rows if isinstance(row, dict) and row.get("source") == SOURCE
-                   and row.get("auth_type") == "oauth"
-                   and (not sub or sub in (row.get("id"), row.get("label"), row.get("kilo_account_id")))]
+                   and row.get("auth_type") == "oauth"]
+        if sub:
+            labels = [row for row in matches if row.get("label") == sub]
+            matches = ([row for row in matches if row.get("id") == sub]
+                       or [row for row in matches if row.get("kilo_account_id") == sub]
+                       or (labels if len(labels) == 1 else []))
         if not matches:
             return {"removed": 0, "revoked": None}
         pools[PROVIDER] = [row for row in rows if row not in matches]
@@ -281,6 +285,14 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
         if not revoked:
             outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."
         return outcome
+
+
+def classify_api_error(error: Exception, *, status_code: int | None, **_: Any) -> dict[str, Any] | None:
+    request = getattr(error, "request", None)
+    if status_code == 403 and getattr(request, "extensions", {}).get("hermes_bound_oauth") == PROVIDER:
+        return {"reason": "auth_permanent", "retryable": False, "should_rotate_credential": False,
+                "should_fallback": False}
+    return None
 
 
 def auth_handler(action: str, args: Any) -> bool:

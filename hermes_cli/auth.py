@@ -415,7 +415,9 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             except Exception:
                 pass
             for entry in candidates:
-                if profile and profile.oauth_base_url and getattr(entry, "auth_type", None) == "oauth":
+                if getattr(entry, "auth_type", None) == "oauth" and (
+                    (profile and profile.oauth_base_url) or "refresh_fence" in getattr(entry, "extra", {})
+                ):
                     continue
                 key = getattr(entry, "access_token", "") or getattr(entry, "runtime_api_key", "")
                 val = _usable_declared_secret(provider_id, key, pool_source)

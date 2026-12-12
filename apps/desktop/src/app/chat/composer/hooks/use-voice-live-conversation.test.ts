@@ -1160,6 +1160,47 @@ describe('Live voice while Hermes works', () => {
     expect(session.speak.mock.calls).toEqual([['d1', 'Saturday is the better day.']])
   })
 
+  it.each([
+    ["Use Rome. How's it going?", [['Use Rome.']]],
+    ["Thanks. How's it going?", []]
+  ])('a short change said with a status question mid-task still reaches Hermes: %s', async (said, asides) => {
+    // Review of the status split: judged on the change alone, a 2-word correction was too short to
+    // read as one and was lost; a reaction plus a status question is still the voice's to answer.
+    const onAside = vi.fn(async () => true)
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onAside,
+        onSubmit: vi.fn(),
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    act(() => handlers.onTranscript?.(fragment('user', said)))
+    transport.context = [fragment('user', said), fragment('assistant', 'Still on it.')]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600)
+      void handlers.onDelegation('d1', transport.context, { action: 'aside', request: said })
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onAside.mock.calls).toEqual(asides)
+  })
+
   it('a status question said right after a change mid-task reaches Hermes without the status question', async () => {
     // Live (GPT-Live, lvf-gpt-02 / lvf-s3-01): "Actually, swap Paris for Rome." then "How's it going?"
     // 1.4 s later settle as ONE aside; the whole of it went to Hermes, which answered "I'm doing well".

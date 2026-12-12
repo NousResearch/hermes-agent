@@ -244,6 +244,26 @@ it('HADESK-625: folds an agent card while a status filter is active', () => {
   expect(screen.queryByText('default chat')).toBeNull()
 })
 
+it('a search-held agent arrow stays disabled but says why: a tip on its focusable wrapper and its description (#168313)', async () => {
+  const onToggle = vi.fn()
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, onToggle, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const reason = en.simplifiedAgents.clearSearchToCollapse
+
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(arrow.ownerDocument.getElementById(arrow.getAttribute('aria-describedby') ?? '')?.textContent).toBe(reason)
+
+  const hold = arrow.parentElement!
+  expect(hold.tabIndex).toBe(0)
+  fireEvent.pointerMove(hold, { pointerType: 'mouse' })
+
+  expect((await screen.findByRole('tooltip')).textContent).toBe(reason)
+  fireEvent.click(arrow)
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
 it('HADESK-625: a dragstarted press that never travels still folds the machine', () => {
   const onToggle = vi.fn()
   mount([agent('studio', 'default', 'Studio')], {}, onToggle)

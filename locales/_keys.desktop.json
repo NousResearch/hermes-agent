@@ -5444,6 +5444,7 @@
     "simplifiedAgents.chatCount",
     "simplifiedAgents.chatCountAtLeast",
     "simplifiedAgents.chats",
+    "simplifiedAgents.clearSearchToCollapse",
     "simplifiedAgents.description",
     "simplifiedAgents.feedbackPlaceholder",
     "simplifiedAgents.feedbackReasons.hard_to_navigate",

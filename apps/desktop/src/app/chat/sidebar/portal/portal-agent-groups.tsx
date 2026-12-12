@@ -7,6 +7,7 @@ import {
   type RefObject,
   type SetStateAction,
   useEffect,
+  useId,
   useRef,
   useState
 } from 'react'
@@ -191,6 +192,35 @@ function useCondensedChatCount(chats: AgentChatCount): string | undefined {
   return chats.more ? `${chats.value}+` : chats.value ? String(chats.value) : ''
 }
 
+interface SearchHeldTipProps {
+  children: (reasonId: string | undefined) => ReactNode
+  held: boolean
+  label: string
+  reason: string
+}
+
+/** The disclosure's tip. While a search holds the card open the arrow stays disabled, and a disabled
+ *  button fires no pointer or focus events, so the reason ("Clear search to collapse chats") is the
+ *  tip of a focusable wrapper around it and the arrow's description for screen readers (#168313). */
+function SearchHeldTip({ children, held, label, reason }: SearchHeldTipProps) {
+  const reasonId = useId()
+
+  if (!held) {
+    return <Tip label={label}>{children(undefined)}</Tip>
+  }
+
+  return (
+    <Tip label={reason}>
+      <span className="portal-agent-collapse-hold" tabIndex={0}>
+        {children(reasonId)}
+        <span className="sr-only" id={reasonId}>
+          {reason}
+        </span>
+      </span>
+    </Tip>
+  )
+}
+
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
 function AgentCard({
@@ -325,24 +355,27 @@ function AgentCard({
             </Button>
           </Tip>
           {foldable && (
-            <Tip label={toggleLabel}>
-              <Button
-                aria-expanded={open}
-                aria-label={toggleLabel}
-                className="portal-agent-collapse"
-                disabled={forcedOpen}
-                onClick={() => {
-                  recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
-                  onToggle(agentKey(agent), open)
-                }}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <span className="portal-caret-flip" ref={caretRef}>
-                  <ChevronDown aria-hidden />
-                </span>
-              </Button>
-            </Tip>
+            <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
+              {reasonId => (
+                <Button
+                  aria-describedby={reasonId}
+                  aria-expanded={open}
+                  aria-label={toggleLabel}
+                  className="portal-agent-collapse"
+                  disabled={forcedOpen}
+                  onClick={() => {
+                    recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
+                    onToggle(agentKey(agent), open)
+                  }}
+                  size="icon-xs"
+                  variant="ghost"
+                >
+                  <span className="portal-caret-flip" ref={caretRef}>
+                    <ChevronDown aria-hidden />
+                  </span>
+                </Button>
+              )}
+            </SearchHeldTip>
           )}
         </div>
       </PortalAgentContextMenu>

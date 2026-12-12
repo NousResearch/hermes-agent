@@ -913,6 +913,27 @@ def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
 
 
+def test_requirements_client_capture_handles_portaudio_init_error(monkeypatch):
+    class PortAudioError(Exception):
+        pass
+
+    _voice_loop_ready(monkeypatch)
+    monkeypatch.setattr(
+        ww,
+        "_import_audio",
+        lambda: (_ for _ in ()).throw(PortAudioError("no audio host")),
+    )
+    monkeypatch.setattr(pm, "available", lambda f: True)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
+
+    reqs = ww.check_wake_word_requirements(
+        {"capture": "client", "provider": "openwakeword"}
+    )
+    assert reqs["available"] is True
+    assert reqs["capture"] == "client"
+    assert reqs["audio_available"] is False
+
+
 def test_requirements_client_capture_without_local_mic(monkeypatch):
     monkeypatch.setattr(ww, "_audio_available", lambda: False)
     monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)

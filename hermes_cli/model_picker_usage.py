@@ -18,6 +18,64 @@ import time
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
+# Normalized ``account_usage_policy()`` fields the picker needs to draw a persistent heading.
+USAGE_DISPLAY_KEYS = ("display_mode", "precision", "warn_used_percent", "danger_used_percent",
+                      "show_unavailable", "summary_label")
+
+
+def usage_display_config(policy: dict[str, Any]) -> dict[str, Any]:
+    """The display subset of a normalized policy, as additive ``usage`` wire fields."""
+    return {key: policy[key] for key in USAGE_DISPLAY_KEYS if policy.get(key) is not None}
+
+
+def on_demand_usage_providers() -> dict[str, str]:
+    """``{slug: display name}`` of signed-in single-account providers whose policy says
+    ``fetch_mode: on_demand``."""
+    from agent.account_usage import declared_account_usage_policy
+    from agent.account_usage_cache import has_account_usage
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.models import _provider_has_credentials
+    from providers import list_providers
+
+    pooled = {slug: len(entries) for slug, entries in read_credential_pool().items() if entries}
+    found: dict[str, str] = {}
+    for profile in list_providers():
+        slug = str(getattr(profile, "name", "") or "").strip().lower()
+        policy = declared_account_usage_policy(slug) if slug else None
+        if (not policy or policy["fetch_mode"] != "on_demand" or slug in found
+                or pooled.get(slug, 0) >= 2 or not has_account_usage(slug)):
+            continue
+        if _provider_has_credentials(slug):
+            found[slug] = str(getattr(profile, "display_name", "") or slug)
+    return found
+
+
+def on_demand_usage_payload() -> dict:
+    """``model.options`` with ``picker_usage``: only the open picker's explicit usage read for
+    on-demand providers. Never rebuilds or refreshes any catalog, and never serves a cached
+    provider-wide gauge (it may belong to a previous login). Only normalized fields ride the wire."""
+    from agent.account_usage import account_usage_policy, fetch_account_usage
+
+    providers: list[dict[str, Any]] = []
+    for slug, name in on_demand_usage_providers().items():
+        policy = account_usage_policy(slug)
+        snapshot = fetch_account_usage(slug)
+        usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}
+        window = snapshot.windows[0] if snapshot and snapshot.available and snapshot.windows else None
+        used = window.used_percent if window else None
+        if window is not None and isinstance(used, (int, float)) and math.isfinite(used):
+            usage["unavailable"] = False
+            usage["windows"] = [{"label": window.label, "used_percent": min(100.0, max(0.0, float(used))),
+                                 "resets_at": window.reset_at.isoformat() if window.reset_at else None,
+                                 "scope": window.scope}]
+            usage["model_shares"] = [
+                {"model_id": str(model), "percent": float(share)}
+                for model, share in getattr(snapshot, "model_shares", ())
+                if type(share) in (int, float) and math.isfinite(share)]
+        providers.append({"slug": slug, "name": name, "models": [], "usage": usage})
+    return {"providers": providers}
+
+
 BAR_WIDTH = 10
 BAR_FILL = "|"
 BAR_EMPTY = " "

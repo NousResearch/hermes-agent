@@ -138,7 +138,8 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
   return key.length > 0 && pick === key
 }
 
-interface ModelOptionsRequest {
+export interface ModelOptionsRequest {
+  pickerUsage?: boolean
   /** When false, include ambient/unconfigured providers (onboarding/setup
    *  surfaces). Chat pickers default to true so only explicitly configured
    *  providers are listed (#56974). */
@@ -173,17 +174,51 @@ function hasSelectableModels(options: ModelOptionsResult | null | undefined): bo
 function restModelOptions(
   explicitOnly: boolean,
   refresh: boolean,
+  pickerUsage: boolean,
   profile?: null | string
 ): Promise<ModelOptionsResult> {
-  const opts = { explicitOnly, ...(refresh ? { refresh: true } : {}) }
+  const opts = { explicitOnly, ...(pickerUsage ? { pickerUsage } : {}), ...(refresh ? { refresh: true } : {}) }
   const profileKey = (profile ?? '').trim()
 
   return profileKey ? getGlobalModelOptions(opts, profileKey) : getGlobalModelOptions(opts)
 }
 
+function modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId }: ModelOptionsRequest) {
+  const params: Record<string, unknown> = {}
+
+  if (sessionId) {
+    params.session_id = sessionId
+  }
+
+  if (pickerUsage) {
+    params.picker_usage = true
+  }
+
+  if (refresh) {
+    params.refresh = true
+  }
+
+  if (explicitOnly) {
+    params.explicit_only = true
+  }
+
+  const profileKey = (profile ?? '').trim()
+
+  // An owner-routed session read is scoped by its session_id. The backend lets
+  // an explicit `profile` override that, and callers hand in the window's
+  // ambient profile, so sending it built the launch profile's catalog; the
+  // router adds the owner's own profile where its socket needs one.
+  if (profileKey && !(request && sessionId)) {
+    params.profile = profileKey
+  }
+
+  return params
+}
+
 export async function requestModelOptions({
   explicitOnly = true,
   gateway,
+  pickerUsage = false,
   profile,
   refresh = false,
   request,
@@ -192,29 +227,7 @@ export async function requestModelOptions({
   const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)
 
   if (dispatch) {
-    const params: Record<string, unknown> = {}
-
-    if (sessionId) {
-      params.session_id = sessionId
-    }
-
-    if (refresh) {
-      params.refresh = true
-    }
-
-    if (explicitOnly) {
-      params.explicit_only = true
-    }
-
-    const profileKey = (profile ?? '').trim()
-
-    // An owner-routed session read is scoped by its session_id. The backend lets
-    // an explicit `profile` override that, and callers hand in the window's
-    // ambient profile, so sending it built the launch profile's catalog; the
-    // router adds the owner's own profile where its socket needs one.
-    if (profileKey && !(request && sessionId)) {
-      params.profile = profileKey
-    }
+    const params = modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId })
 
     let gatewayError: unknown
     let gatewayOptions: ModelOptionsResult | undefined
@@ -225,7 +238,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && hasSelectableModels(gatewayOptions)) {
+    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -234,9 +247,9 @@ export async function requestModelOptions({
     // profile names are not unique across sources, so doing so can cache B's
     // catalog under A's tile. Ambient gateway requests retain the compatibility
     // recovery used by older backends with incomplete model.options responses.
-    if (!request) {
+    if (!request && !pickerUsage) {
       try {
-        const restOptions = await restModelOptions(explicitOnly, refresh, profile)
+        const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
         if (hasSelectableModels(restOptions)) {
           return {
@@ -258,5 +271,5 @@ export async function requestModelOptions({
     throw gatewayError
   }
 
-  return restModelOptions(explicitOnly, refresh, profile)
+  return restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 }

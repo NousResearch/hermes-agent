@@ -305,6 +305,10 @@ export const zhHantChrome = {
           : `${provider} 已達到用量上限；現在就可以先選好重設後要用的模型。`,
       modelResets: (time: string) => `${time} 恢復`,
       modelLimitedTip: (time: string) => `此模型已達到自身上限，將於 ${time} 恢復。這裡的其他模型仍可使用。`,
+      allowanceUsed: (percent: string) => `${percent}% 已用`,
+      allowanceRemaining: (percent: string) => `${percent}% 剩餘`,
+      modelShares: '各模型用量占比',
+      usageUnavailable: '暫時無法取得用量',
       usageLeft: (percent: number, time: null | string) =>
         time ? `剩餘 ${percent}% · ${time} 重設` : `剩餘 ${percent}%`,
       poolAccounts: (count: number) => `${count} 個帳戶`,

@@ -148,6 +148,11 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
                 "voice.gemini_live.api_key)"
             )
         ),
+        "source": "Gemini API key" if api_key else None,
+        # No Google plan covers Live (the AI-plan pilot is text models only), so the key is the
+        # one credential: no voice.gemini_live.auth choice.
+        "auth": "api_key",
+        "credentials": {"subscription": False, "api_key": bool(api_key)},
         "model": str(section.get("model") or DEFAULT_GEMINI_LIVE_MODEL),
         "voice": str(section.get("voice") or DEFAULT_GEMINI_LIVE_VOICE),
     }

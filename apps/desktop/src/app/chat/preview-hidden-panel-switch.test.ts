@@ -7,7 +7,7 @@ vi.mock('./right-rail/preview-console-store', () => ({ forgetPreviewConsole: () 
 
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, isPaneVisible, watchContributedPanes } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, isPaneVisible, watchContributedPanes } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { closeOverviewPane } from '@/store/overview-pane'
 import { $previewTabs, $visiblePreviewTabs, openPreview } from '@/store/preview'
@@ -65,4 +65,24 @@ it('keeps the side hidden on return to a chat whose file tab the toggle hid, unt
   // Show brings the same tab back in front.
   expect(toggleDeveloperToolPanel()).toBe(true)
   expect(isPaneVisible(pane)).toBe(true)
+})
+
+it('lets classic reopen a file the redesign toggle hid in that chat', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace'], { id: 'main' }), group(['portal-overview'])]))
+  $selectedStoredSessionId.set('chat-c')
+  const plan = { kind: 'file', label: 'plan.md', source: '/work/plan.md', url: 'file:///work/plan.md' } as const
+  openPreview(plan)
+
+  const pane = `preview-tile:${$previewTabs.get().find(tab => tab.target.url === plan.url)!.id}`
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect(isPaneVisible(pane)).toBe(false)
+
+  // Classic lays out its own tree; the reopen must lift the hide the redesign toggle left.
+  $shellChoice.set(false)
+  openPreview(plan)
+
+  expect($hiddenTreePanes.get().has(pane)).toBe(false)
+  $shellChoice.set(true)
 })

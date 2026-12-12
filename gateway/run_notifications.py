@@ -1305,7 +1305,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         evt = await follow_detached_pin(self, evt)
         identity = self._completion_delivery_identity(evt)
         claim = self._CompletionClaim()
-        accepted = identity_claimed = refused = carried = False
+        accepted = identity_claimed = refused = carry = False
         try:
             claim = await self._preflight_completion_delivery(evt, claim)
             if not claim.proceed:
@@ -1328,8 +1328,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             completion_ids += [sibling["delegation_id"] for sibling, claim_id in sibling_claims if claim_id]
             evt = {**evt, "completion_ids": completion_ids}
             carry = carry_completion_into_running_turn(self, synth_text, evt, claim, identity, sibling_claims)
-            if carry is True:
-                carried = True  # the running turn's tool result delivers it; claims settle there
+            if carry is True:  # the running turn's tool result delivers it; claims settle there
                 return True
             if not carry or not await carry:  # a process completion no tool result carried: queue it
                 injection_result = await self._inject_watch_notification(synth_text, evt, raise_not_accepted=True)
@@ -1347,7 +1346,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             refused = not exc.permanent
             return False
         finally:
-            if not carried:
+            if carry is not True:
                 settle_completion_claims(self, claim, sibling_claims, identity, identity_claimed, accepted, refused)
 
     async def _settle_carried_completions(self, agent: Any = None, *, final: bool = False) -> None:

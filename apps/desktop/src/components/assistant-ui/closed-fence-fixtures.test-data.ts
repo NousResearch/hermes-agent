@@ -4,6 +4,13 @@ const sentences = ['The quarterly report shows steady growth across all sectors.
   'Customer retention rates improved for the third consecutive month.', ''].join('\n')
 
 export const closedFences = [
+  { info: '', body: [
+    'Runda 3, czesc 1. Zmieniasz JEDNA rzecz: usun pin interpretera.',
+    'NIE ruszaj .venv, NIE uruchamiaj hermes update.',
+    `"STARY PIN = " + [Environment]::GetEnvironmentVariable('HERMES_DESKTOP_PYTHON','User')`,
+    `[Environment]::SetEnvironmentVariable('HERMES_DESKTOP_PYTHON',$null,'User')`,
+    'Zamelduj wynik i CZEKAJ.', ''
+  ].join('\n') },
   { info: 'text', body: 'User\r\n+----- Desktop\r\n`----- Terminal\r\nRuntime\r\n' },
   { info: 'text', body: 'User\n │\n ├─ Desktop\n └─ Terminal\n │\n ▼\nRuntime\n' },
   { info: 'text', body: '---\ntype: inventory\ntags:\n  - inventory\n  - purchases\nvendor: "Example Shop"\n---\n[[2026-08-31-example-shop-order]]\n' },

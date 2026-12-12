@@ -419,6 +419,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
+
+      // The agent's copy, frozen and sanitized the same way as the text the chat keeps.
+      const apiVisibleText =
+        options?.apiText === undefined
+          ? undefined
+          : sanitizeComposerInput(
+              options.fromQueue ? options.apiText : freezeComposerTransportPayload(options.apiText).transportText
+            ).trim()
       const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -428,7 +436,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // renders inline without embedding the full source — see optimisticAttachmentRef.
       let attachmentRefs = attachments.map(optimisticAttachmentRef).filter((r): r is string => Boolean(r))
 
-      const buildContextText = (atts: ComposerAttachment[]): string => {
+      const buildContextText = (atts: ComposerAttachment[], body = visibleText): string => {
         // atts may be the post-sync array, which can reintroduce holes; filter
         // before touching a.refText / a.kind.
         const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
@@ -440,7 +448,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         // Terminal fences live inside visibleText (frozen above / at enqueue).
         return (
-          [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
+          [contextRefs, body].filter(Boolean).join('\n\n') ||
           (present.some(a => a.kind === 'image') ? 'What do you see in this image?' : '')
         )
       }
@@ -1231,6 +1239,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           session_id: targetId,
           text,
           submission_id: submissionId,
+          // The model-facing text (`cli_turn_v1.api_text`): the persisted row keeps `text`.
+          ...(apiVisibleText &&
+            apiVisibleText !== visibleText && { api_text: buildContextText(syncedAttachments, apiVisibleText) }),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user

@@ -1,0 +1,76 @@
+import { cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { COMPOSER_AREAS, type ComposerMiddleware } from '@/app/chat/composer/contrib'
+import { useMiddlewareSubmit } from '@/app/chat/composer/hooks/use-middleware-submit'
+import { registry } from '@/contrib/registry'
+import { chatMessageText } from '@/lib/chat-messages'
+import { clearNotifications } from '@/store/notifications'
+import { setMessages } from '@/store/session'
+
+import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID } from './index-test-utils'
+import { clearSingleFlightSessionResumeState } from './single-flight-resume'
+
+vi.mock('@/hermes', () => ({
+  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getProfiles: vi.fn(async () => ({ profiles: [] })),
+  getSession: vi.fn(),
+  PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
+  setApiRequestProfile: vi.fn(),
+  transcribeAudio: vi.fn()
+}))
+
+const NOTE =
+  '\n\n[@mentions resolved from the Bot Mode roster — the user is referring to: @research = agent profile "research".]'
+let dispose: () => void = () => {}
+
+beforeEach(() => {
+  clearSingleFlightSessionResumeState()
+  // The shape Bot Mode's @-mention middleware returns: the agent's text carries the roster note.
+  dispose = registry.register({
+    id: 'agent-only-note',
+    area: COMPOSER_AREAS.middleware,
+    data: {
+      handler: draft => ({ ...draft, text: draft.text + NOTE, userText: draft.text })
+    } satisfies ComposerMiddleware
+  })
+})
+
+afterEach(() => {
+  dispose()
+  cleanup()
+  clearNotifications()
+  setMessages([])
+  vi.restoreAllMocks()
+})
+
+describe('agent-only context from a composer middleware', () => {
+  it('reaches the agent as api_text while the bubble and the stored text keep what was typed', async () => {
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    const { result } = renderHook(() => useMiddlewareSubmit(handle!.submitText))
+    await result.current.onSubmit('@research check the sources')
+
+    expect(requestGateway).toHaveBeenCalledWith(
+      'prompt.submit',
+      {
+        session_id: RUNTIME_SESSION_ID,
+        submission_id: expect.any(String),
+        text: '@research check the sources',
+        api_text: '@research check the sources' + NOTE
+      },
+      1_800_000
+    )
+    const userTexts = handle!
+      .state()
+      .messages.filter(message => message.role === 'user')
+      .map(chatMessageText)
+
+    expect(userTexts).toEqual(['@research check the sources'])
+  })
+})

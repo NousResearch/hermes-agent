@@ -879,6 +879,10 @@ export interface SubmitTextOptions {
    *  body — model-facing scaffolding the UI must never render — so the slash
    *  dispatcher passes the invocation (`/work fix the leak`) here. */
   displayText?: string
+  /** What the agent receives when it differs from the submitted text, which the transcript
+   *  shows and stores (a composer middleware's agent-only context, e.g. Bot Mode's resolved
+   *  @mentions). Sent as the gateway's model-facing `api_text`. */
+  apiText?: string
   /** `hidden` types the persisted user row (display_kind) so no bubble
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */

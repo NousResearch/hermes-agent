@@ -132,13 +132,21 @@ def _next_run_overdue_seconds(next_run_at: Any) -> Optional[float]:
     return (now().astimezone(UTC) - dt.astimezone(UTC)).total_seconds()
 
 
+def _running_past_next_run(job: dict[str, Any]) -> bool:
+    from cron.executions import execution_in_progress
+    return bool(job.get("running") or execution_in_progress(job.get("live_execution"))) and (
+        _next_run_overdue_seconds(job.get("next_run_at")) or 0) > 0
+
+
 def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
-    """``("Next run" | "Overdue", value)`` for one job.
+    """``("Next run" | "Running" | "Overdue", value)`` for one job.
 
     A stamp parked past `cron doctor`'s grace on a job that is supposed to fire is the only
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
+    if _running_past_next_run(job):
+        return ("Running", color(f"{stamp}  (fired; still running)", Colors.GREEN))
     overdue_s = _next_run_overdue_seconds(stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
@@ -553,7 +561,8 @@ def cron_status():
     if active_jobs is None:
         print(color("  Jobs could not be read from the unwritable store.", Colors.RED))
     elif store_report is not None:
-        overdue = sum(1 for j in active_jobs if (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
+        overdue = sum(1 for j in active_jobs if (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0
+                      and not _running_past_next_run(j))
         print(color(f"  {overdue} due run(s) not fired", Colors.RED))
     if store_report is not None:
         print()
@@ -660,7 +669,8 @@ def _print_active_jobs_summary(jobs) -> None:
     # `_parse_aware` hands back one shared ZoneInfo, and Python compares same-tzinfo datetimes
     # by wall clock (wrong across a DST fold) — normalise to UTC before ordering.
     next_runs = [(parsed.astimezone(UTC), j["next_run_at"]) for j in jobs
-                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None]
+                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None
+                 and not _running_past_next_run(j)]
     print(f"  {len(jobs)} active job(s)")
     if next_runs:
         earliest = min(next_runs, key=lambda run: run[0])[1]
@@ -750,7 +760,8 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     if isinstance(fire_err := job.get("last_fire_error"), dict) and fire_err.get("detail"):
         # The handoff error survives next_run_at advancing beyond the failed dispatch.
         issues.append(_missed_fire_issue(job, fire_err))
-    if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
+    if (job.get("enabled", True) and job.get("state") not in {"paused", "completed"}
+            and not _running_past_next_run(job)):
         next_run = str(job.get("next_run_at") or "").strip()
         issue = _next_run_overdue_issue(next_run) if next_run else "active job has no next_run_at"
         if issue:

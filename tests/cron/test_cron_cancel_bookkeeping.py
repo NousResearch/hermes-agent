@@ -204,3 +204,19 @@ def test_the_job_list_still_shows_a_live_run_behind_a_refused_trigger(store):
 
     executions.finish_execution(live, success=True)
     assert jobs.list_jobs(include_disabled=True)[0]["live_execution"] is None
+
+
+def test_the_formatted_job_marks_a_live_run_without_its_owner(store):
+    from cron.job_args import _format_job
+
+    job = jobs.create_job(prompt="long", schedule="30m", deliver="local")
+    live = executions.create_execution(job["id"], source="test")["id"]
+    executions.mark_execution_running(live)
+
+    formatted = _format_job(jobs.list_jobs()[0])
+    shown = json.dumps(formatted)
+    assert formatted["running"] is True
+    assert "pid" not in shown and "process" not in shown and live not in shown
+
+    executions.finish_execution(live, success=True)
+    assert "running" not in _format_job(jobs.list_jobs()[0])

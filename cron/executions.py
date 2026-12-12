@@ -746,6 +746,13 @@ def live_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
     return live
 
 
+def execution_in_progress(record: Optional[dict[str, Any]]) -> bool:
+    if not record:
+        return False
+    stale_after = _live_owner_stale_after_seconds()
+    return stale_after is None or _stale_age_seconds(record["claimed_at"], record.get("progress_at")) <= stale_after
+
+
 def latest_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Load latest execution for many jobs in one query."""
     clean = [str(job_id) for job_id in dict.fromkeys(job_ids) if job_id]

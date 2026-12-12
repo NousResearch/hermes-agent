@@ -1,0 +1,21 @@
+name: safetocall
+title: SafeToCall
+repo: https://github.com/AvrahamAdvisory/safetocall-plugins
+sha: f2ac7db5e1eef8afd0ff36e352baf48cfe798c70
+description: "Read-only check of one EVM smart contract before the user sends a transaction to it: did its code change recently (proxy upgrade), is a timelock change queued and when can it execute, and who can change it (single key, multisig, timelock). Verdict no_flags_found, caution or stop, with a one-line reason and not_checked[]. Chains: Ethereum, Base, Arbitrum One, Optimism, Polygon, BNB Smart Chain. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure: hosted-only connector with no local code; every tool call sends the chain id and the contract address to https://safetocall.xyz/mcp (operated by the maintainer). No account, no key, no wallet; it never signs, sends or approves anything. The remote MCP is free and rate-limited per IP (in-memory counter, cleared daily); access logs keep shortened IPs for 14 days (https://safetocall.xyz/privacy). The free answer is condensed (verdict, reason, not_checked[]) and includes a pointer to a separate paid route (x402, USDC on Base) for the full facts; the plugin never pays, and the skill tells the agent not to pay, sign or set up payment. Not an audit, not a scam or phishing scanner, not financial advice. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: AvrahamAdvisory
+tier: community
+category: tools
+docs_url: https://safetocall.xyz/docs
+version: "0.2.2"
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+known_issues:
+  - "EVM only, six chains (1, 8453, 42161, 10, 137, 56). Upgrade history read from public nodes covers about the last 7 days; each answer lists what it did not check."
+  - "The free remote endpoint has a daily per-IP limit; when it is reached the tool says so."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

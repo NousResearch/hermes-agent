@@ -4,7 +4,7 @@ import type { OverlayState } from './interfaces.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { $uiState } from './uiStore.js'
 
-export function capturePromptResponseGuard<K extends 'approval' | 'clarify' | 'sudo' | 'secret'>(
+export function capturePromptResponseGuard<K extends 'approval' | 'clarify' | (typeof SENSITIVE_PROMPTS)[number]>(
   key: K,
   prompt: OverlayState[K]
 ): () => boolean {

@@ -1,5 +1,5 @@
 import { Box, type ScrollBoxHandle, Text } from '@hermes/ink'
-import { type RefObject, useState } from 'react'
+import { type RefObject, useRef, useState } from 'react'
 
 import type { Theme } from '../theme.js'
 
@@ -23,6 +23,7 @@ export function OverlayScrollbar({
 
   const [hover, setHover] = useState(false)
   const [grab, setGrab] = useState<null | number>(null)
+  const grabRef = useRef<null | number>(null)
 
   const s = scrollRef.current
   const vp = Math.max(0, s?.getViewportHeight() ?? 0)
@@ -57,20 +58,24 @@ export function OverlayScrollbar({
       onMouseDown={(e: { localRow?: number }) => {
         const row = Math.max(0, Math.min(vp - 1, e.localRow ?? 0))
         const off = row >= thumbTop && row < thumbTop + thumb ? row - thumbTop : Math.floor(thumb / 2)
+        grabRef.current = off
         setGrab(off)
         jump(row, off)
       }}
       onMouseDrag={(e: { localRow?: number }) =>
-        jump(Math.max(0, Math.min(vp - 1, e.localRow ?? 0)), grab ?? Math.floor(thumb / 2))
+        jump(Math.max(0, Math.min(vp - 1, e.localRow ?? 0)), grabRef.current ?? Math.floor(thumb / 2))
       }
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onMouseUp={() => setGrab(null)}
+      onMouseUp={() => {
+        grabRef.current = null
+        setGrab(null)
+      }}
       width={1}
     >
-      {!scrollable ? (
-        <Text color={trackColor}>{vBar(vp)}</Text>
-      ) : (
+      {/* Nothing to scroll → draw nothing (the width={1} Box still reserves
+          the column). Drawn cells composite to a dark bar on transparent terminals. */}
+      {!scrollable ? null : (
         <>
           {thumbTop > 0 ? <Text color={trackColor}>{vBar(thumbTop)}</Text> : null}
 

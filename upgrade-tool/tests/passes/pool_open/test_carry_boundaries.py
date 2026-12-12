@@ -51,18 +51,16 @@ def test_empty_local_block_shadows_root_without_removing_owned_row(tmp_path, pro
     put(auth, {"providers": {} if local is None else {provider: local}, "credential_pool": {provider: [row]}})
     result, _ = execute(tmp_path, source, target)
     assert not result.owed
-    if local is None and provider in {"openai-codex", "xai-oauth"} and target == "0.21.3":
-        # v2026.9.14:hermes_cli/auth_oauth_grants.py:270-292 matches material after the
-        # typed seeder reads the effective block; a sole local row becomes root fallback.
-        assert provider not in view(auth)["credential_pool"]
-        return
     (actual,) = view(auth)["credential_pool"][provider]
     assert actual["id"] == "owned"
     if local is None:
         assert actual.get("refresh_token") == "fixture refresh"
     else:
         assert actual == row
-    assert execute(tmp_path, source, target)[1] == [True]
+    second_heals = local is None and target == "0.21.3" and provider in {"openai-codex", "xai-oauth"}
+    assert execute(tmp_path, source, target)[1] == [not second_heals]
+    if second_heals:
+        assert provider not in view(auth)["credential_pool"]
 
 
 def test_borrower_merges_cooldown_against_each_disk_peer(tmp_path):

@@ -158,18 +158,9 @@ def singleton_row(home: HomeView) -> dict | None:
     }
 
 
-# Original: recognize the persisted fixed point of a raw strip followed by a typed reseed.
-def settled_reseed(row: dict, root: dict, peers: list, reseed: list[dict], state: State) -> bool:
-    return (
-        freshness(row, state) <= freshness(root, state)
-        and any(isinstance(peer, dict) and not oauth(peer) for peer in peers)
-        and any(all(row.get(key) == value for key, value in seed.items()) for seed in reseed)
-    )
-
-
 # Match the lock-held scan initiated at v2026.9.7 hermes_cli/auth_oauth_grants.py:461-529.
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:324-440; changes: dry run only.
-def project(work: Work, state: State, *, reseed: list[dict] | None = None) -> Fork | None:
+def project(work: Work, state: State) -> Fork | None:
     provider, home, root_home = work.provider, state.home, state.ctx.root
     if home.is_root or provider not in SINGLE_USE or root_home.id in state.ctx.held:
         return None
@@ -182,13 +173,13 @@ def project(work: Work, state: State, *, reseed: list[dict] | None = None) -> Fo
     local_single = (
         singleton_row(home) if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC) else None
     )
-    return visit(work.doc, root, work.provider, state, single, local_single, reseed)
+    return visit(work.doc, root, work.provider, state, single, local_single)
 
 
 # Copied from hermes-agent v2026.9.21 hermes_cli/auth_oauth_grants.py:608-635; changes: in-memory visit.
 def visit(
     local: dict, root: dict, provider: str, state: State,
-    single: dict | None, local_single: dict | None, reseed: list[dict] | None = None,
+    single: dict | None, local_single: dict | None,
 ) -> Fork:
     home, root_home = state.home, state.ctx.root
     fork = Fork(deepcopy(local), deepcopy(root))
@@ -206,11 +197,6 @@ def visit(
             kept.append(row)
             continue
         index, weak = counterpart(row, r_rows, strict=strict)
-        if reseed and index is not None and not weak and settled_reseed(
-            row, r_rows[index], p_rows, reseed, state
-        ):
-            kept.append(row)
-            continue
         if index is not None and weak and not dated:
             fork.ambiguous = True
             fork.protected_rows.append(row)

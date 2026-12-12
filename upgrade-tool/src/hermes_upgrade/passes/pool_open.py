@@ -85,7 +85,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from hermes_upgrade.engine.api import HomeView, Step, StepContext
-from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState
+from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState, StopMember
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
@@ -108,7 +108,6 @@ from hermes_upgrade.passes.pool_open_memory import (
     read_pkce,
     reconcile,
     save_auth,
-    singleton_sources,
     typed,
 )
 from hermes_upgrade.routines import (
@@ -246,7 +245,7 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     borrowed_rows = None
     if ctx.target in FORK_TARGETS:
-        fork = fork_0211.project(work, state, reseed=singleton_sources(work, state)[0])
+        fork = fork_0211.project(work, state)
         memory.fork = fork
         if fork is not None and not fork.damaged:
             doc = work.doc = fork.local
@@ -275,26 +274,17 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
 
 
 def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
-    # stop() marks the member held too; only a typed failure may retain an earlier raw commit.
-    raw_prefix = stopped and state.extra.damage
-    if state.held and not raw_prefix:
+    if state.held and not stopped:
         return
     ctx, home, machine, memory = state.ctx, state.home, state.machine, state.extra
     provider, doc, raw = work.provider, work.doc, work.raw_rows
     pool = mapping(doc.get("credential_pool"))
     if memory.fork is not None and not memory.fork.damaged:
         raw = fork_0211.rows(memory.fork.root if memory.fallback_update_only else doc, provider)
-    if memory.fork is not None and not memory.fork.damaged and (not stopped or raw_prefix):
+    if memory.fork is not None and not memory.fork.damaged:
         fork_0211.publish(state)
     if stopped:
         return
-    if memory.fork is not None and memory.fork.root_changed and not memory.fallback_update_only:
-        root_member = Member(ctx.root, state.key)
-        with _open(ctx, root_member, True, machine) as (root_work, root_memory):
-            root_state = PassState(ctx.target, ctx.root, state.key, root_memory, ctx, machine)
-            if not root_memory.damage:
-                root_work.dirty |= reconcile(root_work, root_state, apply=True, fingerprint_rotation=True)
-                _save(root_work, root_state, False)
     if not work.dirty:
         return
     disk = {row["id"]: row for row in raw if row.get("id")}
@@ -416,15 +406,8 @@ def _fork_ambiguous(ctx: StepContext, provider: str, machine: Machine) -> bool:
         seen.add(marker)
         advanced = False
         for i, (item, (doc, pkce)) in enumerate(zip(inputs, locals_, strict=True)):
-            singleton = (
-                read_pkce(item.home) if provider == "anthropic" else effective_block(doc, root, provider)
-            )
-            mem = Memory(item.cfg, item.env, singleton=singleton if pkce or provider != "anthropic" else None)
-            state = PassState(ctx.target, item.home, key, mem, ctx, machine)
-            work = Work(provider, doc, fork_0211.rows(doc, provider), [])
-            fork = fork_0211.visit(
-                doc, root, provider, state, single, pkce, singleton_sources(work, state)[0]
-            )
+            state = PassState(ctx.target, item.home, key, Memory(), ctx, machine)
+            fork = fork_0211.visit(doc, root, provider, state, single, pkce)
             if not fork.pending:
                 continue
             advanced = True
@@ -488,11 +471,7 @@ class _PoolBinding(Binding):
             for provider in sorted(blocked):
                 ctx.owe("pool-open", f"{AUTH}#{provider}: Ambiguous credential fork order; left unchanged.")
             with _BLOCKED_GRAPHS.set(blocked), _MODELED_START.set(self.modeled_start):
-                bound.apply(ctx)
-                # A profile with no pending work in the first census can now
-                # match material adopted later in that census. Rescan safely.
-                while _raw_fork_pending(ctx, machine):
-                    bound.apply(ctx)
+                _apply_round(ctx, machine, actions)
                 for home_id, providers in _deferred_creations(ctx, machine).items():
                     names = ", ".join(providers)
                     ctx.owe("pool-open", f"{home_id}/{AUTH}: Hermes will seed {names} at its next start.")
@@ -500,21 +479,35 @@ class _PoolBinding(Binding):
         return replace(bound, needed=needed, apply=apply)
 
 
-def _raw_fork_pending(ctx: StepContext, machine: Machine) -> bool:
-    for member in _members(ctx):
-        provider = member.key.partition("#")[2]
-        if member.home.is_root or provider not in fork_0211.SINGLE_USE:
+def _apply_round(ctx: StepContext, machine: Machine, actions) -> None:
+    # Only the member census is captured up front; each load sees the preceding
+    # visits' staged writes, even when it had nothing to do in the initial image.
+    slots = {action.name: action.variant.publishes for action in actions}
+    for member in tuple(_members(ctx)):
+        if ctx.evidence.later_than(member.home.id, member.key, ctx.target):
             continue
-        if any(
-            out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
-            for out in (member, *_writes(ctx, member))
-        ):
-            continue
-        with _open(ctx, member, False, machine) as (_, memory):
-            fork = memory.fork
-            if not memory.defer_creation and fork is not None and fork.pending and not fork.damaged:
-                return True
-    return False
+        with _open(ctx, member, True, machine) as (work, memory):
+            state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
+            if not _admit(work, state) or not any(action.pending(work, state) for action in actions):
+                continue
+            if any(
+                out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
+                for out in _writes(ctx, member)
+            ):
+                ctx.owe("pool-open", f"pool-open: dependent data held or newer than {ctx.target}")
+                continue
+            state._slots = slots
+            stopped = False
+            try:
+                for action in actions:
+                    if not state.blocked(action.name):
+                        state._slot = action.name
+                        action.run(work, state)
+            except StopMember:
+                stopped = True
+            finally:
+                state._slot = None
+            _save(work, state, stopped)
 
 
 BINDING = _PoolBinding(_open, members=_members, writes=_writes, save=_save, admit=_admit)

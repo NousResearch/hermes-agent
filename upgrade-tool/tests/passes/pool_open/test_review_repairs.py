@@ -67,17 +67,13 @@ def test_owned_profile_row_uses_effective_root_block(tmp_path, provider, source,
     put(auth, {"providers": {}, "credential_pool": {provider: [row]}})
     result, _ = execute(tmp_path, source, target)
     assert not result.owed
-    if provider in {"openai-codex", "xai-oauth"} and target == "0.21.2":
-        # The root seed ran first; the typed profile seed now shares a grant with it.
-        # v2026.9.11:hermes_cli/auth_oauth_grants.py:270-292 and
-        # agent/credential_pool.py:2712-2784 (last local row removed, root writes by ID).
-        assert provider not in view(auth)["credential_pool"]
-        assert execute(tmp_path, source, target)[1] == [True]
-        return
     (actual,) = view(auth)["credential_pool"][provider]
     assert actual["id"] == "profile-owner" and actual["priority"] == 4
     assert {key: actual[key] for key in material} == material
-    assert execute(tmp_path, source, target)[1] == [True]
+    second_heals = target == "0.21.2" and provider in {"openai-codex", "xai-oauth"}
+    assert execute(tmp_path, source, target)[1] == [not second_heals]
+    if second_heals:
+        assert provider not in view(auth)["credential_pool"]
 
 
 def test_rewritten_read_only_auth_records_explicit_mode(tmp_path):
@@ -112,7 +108,7 @@ def test_typed_save_keeps_a_numeric_manual_label(tmp_path):
     assert view(auth)["credential_pool"]["openai-api"][0]["label"] == 17
 
 
-def test_adopted_block_reseeds_already_settled_root_in_same_run(tmp_path):
+def test_adopted_block_reseeds_root_on_its_next_start(tmp_path):
     provider = "openai-codex"
     profile = tmp_path / "profiles" / "named"
     put(profile / "config.yaml", {})
@@ -139,8 +135,11 @@ def test_adopted_block_reseeds_already_settled_root_in_same_run(tmp_path):
     assert not result.owed
     data = view(tmp_path / "auth.json")
     assert data["providers"][provider]["last_refresh"] == 20
-    assert data["credential_pool"][provider][0]["last_refresh"] == 20
-    assert execute(tmp_path, "0.21.1", "0.21.2")[1] == [True]
+    assert data["credential_pool"][provider][0]["last_refresh"] == 10
+    # v2026.9.11:hermes_cli/auth_oauth_grants.py:612-633 saves the block;
+    # only a root load seeds its own rows (agent/credential_pool.py:2478-2505).
+    assert execute(tmp_path, "0.21.1", "0.21.2")[1] == [False]
+    assert view(tmp_path / "auth.json")["credential_pool"][provider][0]["last_refresh"] == 20
 
 
 @pytest.mark.parametrize("priorities", [(0, 7), (7, 0)])

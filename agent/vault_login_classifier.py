@@ -34,12 +34,12 @@ PAYMENT_AUTOFILL_TOKENS = ("cc-number", "cc-name", "cc-exp", "cc-exp-month", "cc
 ADDRESS_AUTOFILL_TOKENS = ("address-line1", "address-line2", "address-level2", "address-level1",
                            "postal-code", "country-name", "country")
 _CHECKOUT_HEURISTICS = (
-    (re.compile(r"\b(?:card\s*number|cardnumber|ccnumber|cc\s*num|pan)\b"), "cc-number"),
+    (re.compile(r"\b(?:card\s*number|cardnumber|ccnumber|cc\s*num(?:ber)?|card\s*num|pan(?:\s*number)?)\b"), "cc-number"),
     (re.compile(r"\b(?:name\s*on\s*card|cardholder|cc\s*name|ccname)\b"), "cc-name"),
-    (re.compile(r"\b(?:cvc|cvv|csc|security\s*code|card\s*code)\b"), "cc-csc"),
-    (re.compile(r"\b(?:exp(?:iry|iration)?\s*month|exp\s*mm|ccmonth)\b"), "cc-exp-month"),
-    (re.compile(r"\b(?:exp(?:iry|iration)?\s*year|exp\s*yy(?:yy)?|ccyear)\b"), "cc-exp-year"),
-    (re.compile(r"\b(?:exp(?:iry|iration)?(?:\s*date)?|mm\s*yy|valid\s*thru)\b"), "cc-exp"),
+    (re.compile(r"\b(?:cvc2?|cvv2?|ccv|csc|security\s*code|card\s*code)\b"), "cc-csc"),
+    (re.compile(r"\b(?:exp(?:iry|iration)?\s*month|exp\s*mm|ccmonth|valid(?:ity)?\s*month)\b"), "cc-exp-month"),
+    (re.compile(r"\b(?:exp(?:iry|iration)?\s*year|exp\s*yy(?:yy)?|ccyear|valid(?:ity)?\s*year)\b"), "cc-exp-year"),
+    (re.compile(r"\b(?:exp(?:iry|iration)?(?:\s*date)?|mm\s*yy|valid(?:ity)?\s*(?:date|thru|through|to))\b"), "cc-exp"),
     (re.compile(r"\b(?:address\s*(?:line\s*)?2|apt|suite|unit)\b"), "address-line2"),
     (re.compile(r"\b(?:address(?:\s*line\s*1)?|street)\b"), "address-line1"),
     (re.compile(r"\b(?:city|town|locality)\b"), "address-level2"),
@@ -195,7 +195,8 @@ def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLogin
             return ClassifiedLoginControl(control, 100, "country-name" if token == "country" else token)
     if control.type in ("password", "email"):
         return None
-    searchable = _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+    # Hosted fields often use camelCase names, including creditCard[securityCode].
+    searchable = _normalize_text(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", f"{control.name} {control.label}"))
     for pattern, token in _CHECKOUT_HEURISTICS:
         if pattern.search(searchable):
             return ClassifiedLoginControl(control, 70, token)
@@ -218,7 +219,10 @@ def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict
     for token, value in values.items():
         candidates = sorted((c for c in classified if c.token == token), key=lambda c: (-c.score, c.control.index))
         if candidates:
-            fills.append({"index": candidates[0].control.index, "token": token, "value": value})
+            control = candidates[0].control
+            if token == "cc-exp-year" and control.max_length == 2:
+                value = value[-2:]
+            fills.append({"index": control.index, "token": token, "value": value})
     if any(f["token"] == "cc-exp" for f in fills):
         fills = [f for f in fills if f["token"] not in ("cc-exp-month", "cc-exp-year")]
     return fills
@@ -355,9 +359,10 @@ def _guarded(template: str, expected_origin: str) -> str:
 # option this matches; the read-back accepts the selected option only if it matches too, so the two
 # can never disagree about what "the right option" is.
 _OPTION_MATCH_JS = """  const norm = (t) => String(t || "").trim().toLowerCase();
-  const optionMatches = (o, value) => {
-    const want = norm(value);
-    return [o.value, o.textContent].some((t) => norm(t) === want || norm(t) === want.replace(/^0/, ""));
+  const optionMatches = (o, f) => {
+    const want = norm(f.value);
+    return [o.value, o.textContent].map(norm).some((t) => t === want || t === want.replace(/^0/, "")
+      || (f.token === "cc-exp-year" && t.length === 2 && t === want.slice(-2)));
   };"""
 
 
@@ -381,7 +386,7 @@ __OPTION_MATCH__
     if (!el || (f.token === "current-password" && el.type !== "password")) continue;
     try {
       if (el.tagName === "SELECT") {
-        const opt = Array.from(el.options).find((o) => optionMatches(o, f.value));
+        const opt = Array.from(el.options).find((o) => optionMatches(o, f));
         if (opt) { el.value = opt.value; el.dispatchEvent(new Event("change", { bubbles: true, composed: true })); filled += 1; }
         continue;
       }
@@ -611,7 +616,7 @@ __OPTION_MATCH__
     if (!el) { missing.push(f.index); continue; }
     if (el.tagName === "SELECT") {
       const selected = el.options[el.selectedIndex];
-      if (selected && optionMatches(selected, f.value)) landed += 1; else reverted += 1;
+      if (selected && optionMatches(selected, f)) landed += 1; else reverted += 1;
       continue;
     }
     if (holds(f, String(el.value))) landed += 1; else reverted += 1;

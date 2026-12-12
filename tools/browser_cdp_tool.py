@@ -14,6 +14,7 @@ import logging
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from agent.redact_vault_values import REDACTED_VAULT_VALUE, redact_registered_vault_values
 from agent.redaction.cdp_path import redact_cdp_url
 from tools.registry import registry, tool_error
 
@@ -76,6 +77,8 @@ def _redact_cdp_output(
         return REDACT_WALK_DEPTH_MARKER
     if isinstance(value, str):
         return redact_sensitive_text(value, force=True)
+    if type(value) in (int, float):
+        return REDACTED_VAULT_VALUE if redact_registered_vault_values(str(value)) == REDACTED_VAULT_VALUE else value
     if isinstance(value, (list, tuple)):
         return type(value)(
             _redact_cdp_output(item, _depth=_depth + 1) for item in value
@@ -281,8 +284,10 @@ async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id:
     from agent.proxy_bypass import loopback_connect_kwargs
     # max_size=None: CDP responses (e.g. DOM.getDocument) can be large; ping_interval=None: CDP
     # servers don't expect pings.
+    # CDP reads can carry page values that are only redacted after the socket receives them.
+    wire_logger = logging.Logger("hermes.cdp.transport", level=logging.WARNING)
     async with websockets.connect(ws_url, max_size=None, open_timeout=timeout, close_timeout=5,
-                                  ping_interval=None, **loopback_connect_kwargs(ws_url)) as ws:
+                                  ping_interval=None, logger=wire_logger, **loopback_connect_kwargs(ws_url)) as ws:
         next_id = 1
 
         async def _send(req: dict[str, Any], what: str) -> dict[str, Any]:

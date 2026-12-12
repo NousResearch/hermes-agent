@@ -7,19 +7,13 @@ paid per request) and available wherever a browser is. Its actions:
 - ``list``  → handles + metadata (for logins this includes the
   identifier — it is NOT a secret; ``fill`` types it with the password). Passwords are
   never returned.
-- ``fill``  → server-side fill of the CURRENT page from a vault
-  handle: the password field for logins, card fields for payment items (after
-  the user confirms), address fields for address items. The secret is
-  resolved locally, the page origin must EXACTLY match the item's bound
-  origin (pre-checked AND re-asserted synchronously inside the fill script),
-  the field is chosen by the ported login-control classifier, injection runs
-  exclusively over the supervisor CDP WebSocket (never argv) — or, for a plugin browser with no CDP
-  endpoint, through its registered ``BrowserPageBackend`` (Camofox's REST evaluate) — and the tool
-  result reports only ``{filled_fields, kind, origin, success}`` (a login also says whether its
-  identifier was filled, ``identifier_filled``) — the
-  password never appears in tool results, logs, or the session DB, and its
-  exact bytes are registered with the browser-result redaction boundary so
-  no later browser tool call can echo them back to the model.
+- ``fill`` → resolve a vault handle locally and fill the current page. An item with
+  a saved origin requires an exact match. Every payment fill requires approval
+  through the active session, including cards without a saved origin. On CDP, the
+  prompt names the checkout and any receiving payment iframe, and the write is
+  pinned to the approved frame document. Other fills address the page through CDP
+  or its registered ``BrowserPageBackend``. Results contain field counts and
+  metadata. Credential values are registered for browser-result redaction.
 - ``enter_code`` → a one-time code for the current page: minted from a saved
   login's authenticator key (same origin binding as ``fill``, checked before
   the code is generated) or typed by the user into their surface's prompt.
@@ -31,17 +25,35 @@ autofill (kernel-login-autofill.ts / fill_from_vault.ts).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
-import logging
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Any, Dict, Generator, Optional
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import Any, Dict, Generator, Optional, TYPE_CHECKING
 
-from agent.vault_store import normalize_origin
+from agent import vault_backends
+from agent.redact_vault_values import register_vault_redaction_value
+from agent.vault_backends.base import UnlockRequired
+from agent.vault_login_classifier import (
+    ClassifiedLoginControl,
+    LoginControl,
+    build_inspection_js,
+    build_origin_check_js,
+    build_unstamp_js,
+    classify_checkout_control,
+    classify_login_control,
+    select_checkout_fills,
+    select_password_fill,
+)
+from agent.vault_store import ADDRESS_FIELDS, PAYMENT_FIELDS, VaultError, normalize_origin
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+
+if TYPE_CHECKING:
+    from browser.supervisor_frames import FrameContext
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +186,6 @@ def _stamps_removed(task_id: str, nonce: str) -> Generator[None, None, None]:
     channel would act on a page the operation never inspected), so the old page keeps its stamps.
     It still runs while a human holds the Bot Desktop screen (see ``_fenced_page_op``).
     """
-    from agent.vault_login_classifier import build_unstamp_js
     try:
         yield
     finally:
@@ -376,7 +387,8 @@ def _deep_probe(selector: str, *, rendered: bool = True) -> str:
 # Per kind: a JS probe that is truthy on a tab holding the form this kind fills.
 _TAB_PROBES = {
     "login": _deep_probe("input[type=password]"),
-    "payment": _deep_probe("input[autocomplete^=cc-], [name*=card i], [placeholder*=card i], [name*=cvc i], [name*=cvv i]"),
+    "payment": _deep_probe("[autocomplete*=cc- i], [name*=card i], [id*=card i], [placeholder*=card i], "
+                           "[name*=cvc i], [name*=cvv i], [name*=expiry i]"),
     "address": _deep_probe("input[autocomplete^=address-], [autocomplete=postal-code], [name*=address i], [name*=zip i], [name*=postal i]"),
 }
 # Input.insertText types into whatever holds focus, and a frame on the page (another origin, its own
@@ -401,10 +413,11 @@ def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str)
         supervisor = None
     if supervisor is None:
         return None
-    focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind))
+    frame_probe = {"include_frames": True} if kind == "payment" and hasattr(supervisor, "page_frame_contexts") else {}
+    focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind), **frame_probe)
     if not focused.get("ok"):
         return None
-    if isinstance(origins, str):
+    if isinstance(origins, str) and (origins or kind != "payment"):
         return _CheckedPage(origins or str(focused.get("url") or ""), focused.get("session_id"))
     return _CheckedPage(normalize_origin(str(focused.get("url") or "")), focused.get("session_id"))
 
@@ -477,7 +490,7 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
 # ---------------------------------------------------------------------------
 
 def browser_vault_list() -> str:
-    """List login handles + metadata across every enabled backend. Passwords are never included.
+    """List vault handles and metadata across enabled backends.
 
     A locked external manager contributes no items; instead it is reported under ``locked`` so the
     agent knows to call fill (which prompts the user to unlock) or tell the user.
@@ -498,10 +511,10 @@ def browser_vault_list() -> str:
             continue
         for meta in metas:
             entry = {"handle": meta.id, "backend": backend.name, "label": meta.label, "kind": meta.kind,
-                     "origin": meta.origin, "available": meta.kind == "login" or bool(meta.origin)}
+                     "origin": meta.origin, "available": meta.kind in {"login", "payment"} or bool(meta.origin)}
             if len(meta.allowed_origins) > 1:
                 entry["allowed_origins"] = list(meta.allowed_origins)
-            if meta.has_otp or backend.needs_unlock:
+            if meta.kind == "login" and (meta.has_otp or backend.needs_unlock):
                 entry["two_factor"] = "automatic" if meta.has_otp else "automatic if the manager stores a TOTP seed, else the user is asked"
             if meta.identifier:
                 entry["identifier"] = meta.identifier
@@ -630,9 +643,7 @@ _TAB_PROBES["otp"] = _deep_probe("input[autocomplete=one-time-code], input[name*
 def _saved_login(handle: str) -> tuple[Any, Any]:
     """(backend, meta) for a vault handle, or (None, None) when nothing is saved under it (or its manager is
     locked): enter_code then asks the user instead of minting a code."""
-    from agent.vault_backends import UnlockRequired, backend_for_handle
-
-    backend = backend_for_handle(handle) if handle else None
+    backend = vault_backends.backend_for_handle(handle) if handle else None
     if backend is None:
         return None, None
     try:
@@ -731,21 +742,18 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
 
 @plugin_errors_as_refusal
 def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
-    """Fill the current page's login from a vault handle: the identifier and the password.
+    """Fill the current page using a saved login, payment card or address.
 
     The identifier is typed as trusted browser input: a normal input tool writes the value into
     the DOM without React/Vue/MUI accepting it, and the page then re-renders the field empty. The
     password goes by the guarded JS write on its stamped control (never a keystroke, which lands
-    wherever focus is). Both are read back. A card or address item goes by the same JS write:
-    the login identifier is the only value ever typed.
-    Pass ``with_identifier=False`` to write the password only.
-    The password is resolved server-side and never enters a result; the result reports only
-    counts and metadata.
+    wherever focus is). Both are read back. Cards and addresses use guarded JS writes.
+    Card fills require per-call approval and can target payment iframes over CDP.
+    Pass ``with_identifier=False`` to write only the password for a login. Results
+    contain field counts and metadata.
     """
-    from agent.vault_backends import UnlockRequired, backend_for_handle
-
     effective_task_id = task_id or "default"
-    backend = backend_for_handle(handle)
+    backend = vault_backends.backend_for_handle(handle)
     if backend is not None and backend.needs_unlock and not backend.is_unlocked():
         unlocked = json.loads(browser_vault_unlock(backend.name))
         if not unlocked.get("success"):
@@ -769,13 +777,11 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
         )
     # Origin binding pre-check (the authoritative re-check runs inside the fill script), before the user is
     # asked to confirm a card, before the backend's fill_context is entered and before any value is resolved.
+    if meta.kind == "payment":
+        return _fill_payment(backend, handle, meta, effective_task_id)
     page = _bound_page_origin(effective_task_id, meta, meta.kind)
     if isinstance(page, dict):
         return json.dumps(page)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
-        return json.dumps({"success": False, "error_type": "payment_declined",
-                           "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
-
     with backend.fill_context(), _pinned_page_session(effective_task_id, page) as unpinned:
         refusal = unpinned or snapshot_refusal(backend, handle, meta, page.origin)
         if refusal is not None:
@@ -1059,7 +1065,7 @@ def _typing_channel(task_id: str) -> tuple[Any, Any, Any]:
 
 
 def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce: str,
-              secret: dict[str, str]) -> dict[str, Any]:
+              secret: dict[str, str], *, evaluate=None) -> dict[str, Any]:
     """Write the fields with the JS fill script (no CDP channel: page/plugin backends).
 
     Returns ``{"success": True}`` or a refusal dict ready to be serialised: the caller does not have
@@ -1068,7 +1074,7 @@ def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce
     from agent.vault_login_classifier import build_fill_js
     from agent.vault_store import scrub_secret_from_text
 
-    fill_result = _eval_js_secret(task_id, build_fill_js(fills, expected_origin=page_origin, nonce=nonce))
+    fill_result = (evaluate or _eval_js_secret)(task_id, build_fill_js(fills, expected_origin=page_origin, nonce=nonce))
     if not fill_result.get("success"):
         out = {"success": False, "error": scrub_secret_from_text(str(fill_result.get("error") or "fill failed"), secret)}
         if fill_result.get("error_type"):
@@ -1089,7 +1095,8 @@ def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce
     return {"success": True}
 
 
-def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origin: str) -> dict[str, Any]:
+def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origin: str,
+               *, evaluate=None) -> dict[str, Any]:
     """Poll the filled controls until the page has kept every value for ``_FILL_VERIFY_STABLE_S``.
 
     A miss resets the window; a fill that has not landed in full by ``_FILL_VERIFY_CEILING_S`` is
@@ -1103,6 +1110,7 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
     """
     from agent.vault_login_classifier import build_fill_verify_js
 
+    evaluate = evaluate or _eval_js_secret
     expected = len(fills)
     started = time.monotonic()
     held_since: Optional[float] = None
@@ -1110,8 +1118,8 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
     reverted = 0
     while True:
         time.sleep(_FILL_VERIFY_INTERVAL_S)
-        verify = _eval_js_secret(task_id, build_fill_verify_js(fills, nonce=nonce, expected_origin=page_origin,
-                                                               unstamp=False))
+        verify = evaluate(task_id, build_fill_verify_js(fills, nonce=nonce, expected_origin=page_origin,
+                                                       unstamp=False))
         moved = _channel_refusal(verify)
         if moved is not None:
             return moved
@@ -1148,21 +1156,6 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     """Inspect the page (stamping under ``nonce``), resolve the item's secret and write it; runs inside
     the backend's fill_context after the origin guard passed. ``with_identifier`` also writes the
     login's (non-secret) identifier."""
-    from agent.redact import register_vault_redaction_value
-    from agent.vault_login_classifier import (
-        ClassifiedLoginControl,
-        LoginControl,
-        build_fill_js,
-        build_fill_verify_js,
-        build_inspection_js,
-        classify_checkout_control,
-        classify_login_control,
-        select_checkout_fills,
-        select_password_fill,
-    )
-    from agent.vault_backends import UnlockRequired
-    from agent.vault_store import ADDRESS_FIELDS, PAYMENT_FIELDS, scrub_secret_from_text
-
     # ── Inspect + classify page controls ────────────────────────────────────
     inspect = _eval_js(effective_task_id, build_inspection_js(nonce))
     if not inspect.get("success"):
@@ -1203,7 +1196,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
                 fills += identifier_fill
         else:
             secret = backend.resolve_secret(handle)
-            fills = select_checkout_fills(classified, secret, PAYMENT_FIELDS if meta.kind == "payment" else ADDRESS_FIELDS)
+            fills = select_checkout_fills(classified, secret, ADDRESS_FIELDS)
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
@@ -1215,9 +1208,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # Register the secret bytes with the model-egress redaction boundary
     # BEFORE they touch the page: any later browser_* result (including
     # browser_cdp Runtime.evaluate reads) that echoes them is scrubbed.
-    # Address values are not secrets but the card fields are: register every payment value.
-    for value in (secret.values() if meta.kind == "payment" else [secret.get("password", "")]):
-        register_vault_redaction_value(value)
+    register_vault_redaction_value(secret.get("password", ""))
 
     # Trusted typing (CDP ``Input.insertText``) types the identifier when the task's CDP supervisor
     # is available: a controlled input (React/Vue/MUI) accepts a trusted input event and rejects a
@@ -1276,14 +1267,205 @@ def _login_next(meta: Any, *, identifier_filled: bool) -> str:
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 
 
-def _confirm_payment_fill(label: str, origin: str) -> bool:
+@dataclass(frozen=True)
+class _PaymentFrame:
+    origin: str
+    context: FrameContext | None = None
+
+
+def _eval_payment_frame(task_id: str, expression: str, *, frame: FrameContext,
+                        page: _CheckedPage, nonce: str, inspect: bool = False,
+                        secret: bool = False, cleanup: bool = False) -> dict[str, Any]:
+    _, session, refusal = _eval_channel(task_id)
+    if taken := refusal or (secret and _human_lease_refusal(task_id)):
+        return taken
+    supervisor = _ensure_supervisor(task_id)
+    if supervisor is None or session != page.session:
+        return dict(_MOVED)
+    top = ("location.origin" if frame.is_top else
+           "location.ancestorOrigins[location.ancestorOrigins.length - 1]")
+    # The marker lives in the isolated world, so a new document cannot inherit the approval.
+    # Comparing self.origin also rejects opaque/sandboxed frames whose URL still has a web origin.
+    marker = f'globalThis[{json.dumps("payment-" + nonce)}]'
+    guard = f"{top} === {json.dumps(page.origin)} && self.origin === location.origin"
+    if inspect:
+        body = f"{marker} = true; return [location.origin, ({expression})];"
+    else:
+        guard += f" && {marker} === true"
+        body = (f"delete {marker}; " if cleanup else "") + f"return ({expression});"
+    script = ("(() => { 'use strict'; if (!(" + guard + ")) "
+              "return {__proto__: null, refused: 'origin_changed'}; " + body + " })()")
+    result = supervisor.evaluate_runtime(script, session_id=session, frame=frame, secret=secret, await_promise=False)
+    if result.get("ok"):
+        return {"success": True, "result": result.get("result")}
+    if result.get("code") == "session_changed":
+        return dict(_MOVED)
+    return {"success": False, "error_type": "eval_failed", "error": "Could not evaluate the checkout frame."}
+
+
+_PaymentControl = tuple[_PaymentFrame, ClassifiedLoginControl]
+_PAYMENT_TOKENS = {*PAYMENT_FIELDS.values(), "cc-exp"}
+
+
+def _payment_controls(task_id: str, page: _CheckedPage, nonce: str,
+                      cleanup: ExitStack) -> dict[str, list[_PaymentControl]]:
+
+    supervisor = _ensure_supervisor(task_id) if page.session else None
+    contexts = (supervisor.page_frame_contexts(page.session)
+                if hasattr(supervisor, "page_frame_contexts") else [None])
+    groups: dict[str, list[_PaymentControl]] = {}
+    for frame in contexts:
+        if frame is None:
+            cleanup.enter_context(_stamps_removed(task_id, nonce))
+            seen = _eval_js(task_id, build_inspection_js(nonce))
+            origin, controls = page.origin, seen.get("result")
+        else:
+            evaluate = partial(_eval_payment_frame, frame=frame, page=page, nonce=nonce)
+            seen = evaluate(task_id, build_inspection_js(nonce), inspect=True).get("result")
+            if not isinstance(seen, list) or len(seen) != 2:
+                continue
+            origin, controls = seen
+            cleanup.callback(evaluate, task_id, build_unstamp_js(nonce), cleanup=True)
+        if not isinstance(origin, str) or not origin.startswith(("http://", "https://")):
+            continue
+        raw_controls = _parse_json_result(controls)
+        if isinstance(raw_controls, str):
+            raw_controls = _parse_json_result(raw_controls)
+        if not isinstance(raw_controls, list):
+            continue
+        target = _PaymentFrame(origin, frame)
+        for raw in raw_controls:
+            if isinstance(raw, dict) and (control := classify_checkout_control(LoginControl.from_dict(raw))):
+                if control.token in _PAYMENT_TOKENS:
+                    groups.setdefault(origin, []).append((target, control))
+    return groups
+
+
+def _payment_rank(group: list[_PaymentControl]) -> tuple[bool, int, int]:
+    tokens = {control.token for _, control in group}
+    complete_expiry = "cc-exp" in tokens or {"cc-exp-month", "cc-exp-year"} <= tokens
+    return ("cc-number" in tokens, int(complete_expiry) + int("cc-csc" in tokens),
+            max(control.score for _, control in group))
+
+
+def _register_payment_values(secret: dict[str, str], fills: list[dict[str, Any]]) -> None:
+    for value in secret.values():
+        register_vault_redaction_value(value)
+    for fill in fills:
+        value = fill["value"]
+        register_vault_redaction_value(value)
+        if fill["token"] == "cc-exp" and "/" in value:
+            month, year = value.split("/", 1)
+            for shown_month in (month, month.lstrip("0")):
+                for separator in ("", "/", " / "):
+                    register_vault_redaction_value(shown_month + separator + year)
+        if fill["token"] == "cc-number":
+            digits = re.sub(r"[ -]", "", value)
+            register_vault_redaction_value(digits)
+            groups = ([digits[:4], digits[4:10], digits[10:]] if len(digits) == 15 else
+                      [digits[i:i + 4] for i in range(0, len(digits), 4)])
+            for separator in (" ", "-"):
+                register_vault_redaction_value(separator.join(groups))
+
+
+def _write_payment_fields(task_id: str, page: _CheckedPage, nonce: str,
+                          group: list[_PaymentControl], secret: dict[str, str]) -> dict[str, Any]:
+    # Separate hosted controls can share an origin but each document numbers its own stamps.
+    indexed = [replace(entry, control=replace(entry.control, index=i)) for i, (_, entry) in enumerate(group)]
+    fills = select_checkout_fills(indexed, secret, PAYMENT_FIELDS)
+    if not fills:
+        return {"success": False, "error": "No fillable payment field matched the saved card."}
+    by_frame: dict[_PaymentFrame, list[dict[str, Any]]] = {}
+    for fill in fills:
+        frame, control = group[fill["index"]]
+        by_frame.setdefault(frame, []).append({**fill, "index": control.control.index})
+    _register_payment_values(secret, fills)
+
+    routes = [(frame.origin, fields, _eval_js_secret if frame.context is None else
+               partial(_eval_payment_frame, frame=frame.context, page=page, nonce=nonce, secret=True))
+              for frame, fields in by_frame.items()]
+    for i, (origin, fields, evaluate) in enumerate(routes):
+        written = _js_write(task_id, fields, origin, nonce, secret, evaluate=evaluate)
+        if not written["success"]:
+            if i:
+                written["error"] += " Earlier payment fields may already contain the card details."
+            return written
+
+    # Verify after every frame has received its fields, since a gateway can re-render one
+    # hosted control in response to a change in another.
+    landed = 0
+    for origin, fields, evaluate in routes:
+        result = _read_back(task_id, fields, nonce, origin, evaluate=evaluate)
+        if not result["success"]:
+            return result
+        landed += result["landed"]
+    return {"success": True, "filled_fields": landed, "fields": sorted(f["token"] for f in fills)}
+
+
+def _fill_payment(backend: Any, handle: str, meta: Any, task_id: str) -> str:
+    if saved_origins(meta):
+        page = _bound_page_origin(task_id, meta, "payment")
+    else:
+        page = _focus_bound_origin(task_id, "", "payment") or _current_page_check(task_id)
+    if isinstance(page, dict):
+        return json.dumps(page)
+    if page is None or not page.origin.startswith(("http://", "https://")):
+        return json.dumps(_unreadable_page_refusal(task_id, "Could not determine the checkout page origin."))
+
+    with _pinned_page_session(task_id, page) as unpinned, ExitStack() as cleanup:
+        if unpinned:
+            return json.dumps(unpinned)
+        nonce = secrets.token_hex(8)
+        groups = _payment_controls(task_id, page, nonce, cleanup)
+        if not groups:
+            return json.dumps({"success": False, "error": "No payment form fields were found in this checkout."})
+        # A card is sent to one approved origin only, even when several frames advertise card fields.
+        origin = max(groups, key=lambda origin: _payment_rank(groups[origin]))
+        group = groups[origin]
+        iframe = any(frame.context is not None and not frame.context.is_top for frame, _ in group)
+        if not _confirm_payment_fill(meta.label, page.origin, origin if iframe else None):
+            return json.dumps({"success": False, "error_type": "payment_declined",
+                               "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
+        return json.dumps(_fill_approved_payment(backend, handle, meta, task_id, page, nonce, group))
+
+
+def _fill_approved_payment(backend: Any, handle: str, meta: Any, task_id: str, page: _CheckedPage,
+                           nonce: str, group: list[_PaymentControl]) -> dict[str, Any]:
+    # Re-check the approved contexts before even resolving the card. The write and read-back
+    # also carry the guard, in case the checkout navigates while the vault is opening.
+    for frame in dict.fromkeys(frame for frame, _ in group):
+        if frame.context is None:
+            continue
+        checked = _eval_payment_frame(task_id, build_origin_check_js(frame.origin), frame=frame.context,
+                                      page=page, nonce=nonce)
+        if checked.get("result") != {"ok": True}:
+            return {"success": False, "error_type": "origin_changed",
+                    "error": "The approved checkout frame changed before the card could be filled."}
+    with backend.fill_context():
+        if refusal := snapshot_refusal(backend, handle, meta, page.origin):
+            return refusal
+        try:
+            secret = backend.resolve_secret(handle)
+        except UnlockRequired:
+            return {"success": False, "error_type": "unlock_required",
+                    "error": f"{backend.display_name} locked again; call browser_vault action=unlock."}
+        except (RuntimeError, VaultError):
+            return {"success": False, "error_type": "backend_unavailable",
+                    "error": "The vault could not resolve the saved payment card."}
+        result = _write_payment_fields(task_id, page, nonce, group, secret)
+    if result["success"]:
+        result.update(backend=backend.name, kind="payment", origin=page.origin)
+    return result
+
+
+def _confirm_payment_fill(label: str, origin: str, iframe_origin: str | None = None) -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
     round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
     from approval.prompt import request_elicitation_consent
 
     return request_elicitation_consent(
-        f"Fill payment card '{label}' on {origin}",
+        f"Fill payment card '{label}' on {origin}" + (f" in payment iframe {iframe_origin}" if iframe_origin else ""),
         "The agent wants to enter your saved card details into this checkout page. The card number and "
         "CVC never enter the conversation. Approve only if you intend to pay here.",
         surface="vault-payment", title="Confirm payment card fill?") == "accept"
@@ -1300,8 +1482,10 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "enter the conversation. "
         "Actions: list (call first: saved logins/cards/addresses as handles; locked password managers appear "
         "under `locked`); fill (handle: a login writes the identifier and the password, card fields after the "
-        "user confirms, address fields; refused unless the page "
-        "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
+        "user confirms the checkout and any receiving payment iframe, and address fields; "
+        "bound items require an exact page origin match, cards without a saved origin still require approval; "
+        "for payment iframes in the managed browser use target=browser); "
+        "save_login (nothing saved for this site: the user enters it in a masked prompt, "
         "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "

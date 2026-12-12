@@ -72,6 +72,18 @@ Sites that ask for a code after the password are handled the same way:
   to type. The agent tells you to complete it on your device and waits for
   the page to move on.
 
+## Payment cards
+
+To save a local card for approved checkouts, run `hermes vault add --kind payment`
+and press Enter at the site origin prompt. A card saved with a website still
+requires the checkout page to match that exact origin.
+Hermes asks for one-time approval before reading the card from the vault. The
+prompt shows the card label, the checkout origin, and the payment iframe origin
+when the form is embedded. Use the managed browser (`target: "browser"`) to fill
+hosted fields over CDP. A single approval covers the selected receiving origin,
+including multiple frames on that origin. Filling fields leaves checkout
+submission to a separate step.
+
 ## Already using 1Password or Bitwarden?
 
 Nothing to enable. If the `op` or `bw` command-line tool is installed and signed
@@ -202,11 +214,12 @@ vault:
 
 ## What this does and does not guarantee
 
-**Does:** the password never enters the model's context through Hermes: not in
-tool results, logs, the session database, or the CLI arguments of any process.
-Fills happen over the supervised browser session's direct CDP socket and are
-refused unless the page origin exactly matches the saved origin, checked again
-inside the page immediately before the write. With the Camofox browser plugin,
+**Does:** Hermes keeps credentials out of tool results, logs, session records,
+and CLI arguments during a fill. For items with a saved origin, the vault
+requires an exact checkout or login page origin match and checks it again at
+write time. Every card fill also requires approval, and a CDP payment fill
+verifies that the approved frame still holds the same document. Supervised fills
+run over the browser's direct CDP socket. With the Camofox browser plugin,
 which has no CDP endpoint, the same checks run and the fill goes to the Camofox
 tab through its REST evaluate endpoint, only when `CAMOFOX_URL` is loopback or
 HTTPS. In the Hermes Desktop in-app Browser the fill goes to that exact tab

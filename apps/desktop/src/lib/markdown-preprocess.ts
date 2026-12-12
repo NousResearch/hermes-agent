@@ -30,7 +30,6 @@ const REASONING_TAG_PREFIXES = Array.from(
 const PARTIAL_OPEN_REASONING_TAG_RE = new RegExp(`(^|\\n)[ \\t]*<(?:${REASONING_TAG_PREFIXES})?$`, 'i')
 const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
-const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
@@ -96,12 +95,8 @@ const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   'gm'
 )
 
-// A fenced block whose entire body is a loopback URL is the preview-pane
-// hand-off: the widget already paints that address, so the whole block is
-// dropped instead of painting the raw text twice. Bare loopback URLs in
-// PROSE are user-facing content and must survive (#121683) — "dev server at
-// http://localhost:3000" is the address the reader needs, wherever it sits
-// in the sentence.
+// A fenced loopback origin is a preview hand-off. Loopback addresses in prose
+// and fenced URLs with paths are user-facing links, not duplicate previews.
 const LOCAL_PREVIEW_ONLY_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?\/?$/i
 const URL_ONLY_LINE_RE = /^\s*https?:\/\/\S+\s*$/i
 // Autolink-shaped spans (bare or angle-bracketed http(s) URLs) that must be
@@ -208,10 +203,6 @@ const settledProseCache = new Map<string, string>()
 // the LAST `Sources` header and never inside a fenced block, so ordinary
 // `[7] todo` lines or fenced examples can't anchor anything.
 const SOURCE_LIST_ENTRY_RE = /^[ \t]*(?:[-*+][ \t]+)?\[((?:\d+(?:\s*,\s*\d+)*))\][ \t]*(?:[-–:][ \t]*)?https?:\/\/\S/
-// Any fence line toggles code-block state while scanning for the `Sources`
-// section — the same toggle the bundled skill uses to drop fenced code from
-// a draft's prose.
-const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
@@ -476,88 +467,13 @@ const MARKDOWN_INLINE_META_RE = /[\\`*_~[\]<>$&]/g
 const DIRECTIVE_SLOT_RE = /\uE000(\d+)\uE001/g
 const DIRECTIVE_OR_CODE_RE = new RegExp(`(${DIRECTIVE_WITH_BODY_RE.source})|${INLINE_CODE_SPLIT_RE.source}`, 'g')
 
-/**
- * Returns true when `body` contains a line that's exactly `marker` (modulo
- * leading/trailing horizontal whitespace) — i.e. an unambiguous close fence
- * for an opening fence with the same marker.
- *
- * Implemented with string comparisons (not RegExp) so that input-derived
- * `marker` values can never bleed into a regex pattern. This matters for
- * CodeQL's `js/incomplete-hostname-regexp` dataflow, which would otherwise
- * trace test-fixture URLs from the input through `marker` into the regex
- * source, even though `marker` is captured by `(`{3,}|~{3,})` and can only
- * ever be backticks or tildes.
- */
-function hasCloseFenceLine(body: string, marker: string): boolean {
-  const lines = body.split('\n')
-
-  // Original regex required `\n` immediately before the close fence, so the
-  // first line of `body` (which has no preceding newline within `body`)
-  // cannot itself be the close fence.
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i]
-    let lo = 0
-    let hi = line.length
-
-    while (lo < hi && (line[lo] === ' ' || line[lo] === '\t')) {
-      lo += 1
-    }
-
-    while (hi > lo && (line[hi - 1] === ' ' || line[hi - 1] === '\t')) {
-      hi -= 1
-    }
-
-    if (line.slice(lo, hi) === marker) {
-      return true
-    }
-  }
-
-  return false
-}
-
+// Fence boundaries have already been identified. Only clean stray runs in prose.
 function scrubBacktickNoise(text: string): string {
   if (!text.includes('``')) {
     return text
   }
 
-  const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
-  const protectedRanges: { end: number; start: number }[] = []
-  let match: RegExpExecArray | null
-
-  while ((match = balancedFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-
-    protectedRanges.push({ end: balancedFenceRe.lastIndex, start })
-  }
-
-  const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})[ \t]*\n([\s\S]*)$/gi
-
-  while ((match = danglingCodeFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-    const marker = match[2] || '```'
-    const info = match[3] || ''
-    const body = match[4] || ''
-
-    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
-      protectedRanges.push({ end: text.length, start })
-
-      break
-    }
-  }
-
-  protectedRanges.sort((a, b) => a.start - b.start)
-
-  const fenceNoiseRe = /`{3,}/g
-  let out = ''
-  let cursor = 0
-
-  for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
-    out += text.slice(range.start, range.end)
-    cursor = range.end
-  }
-
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
     // Match EXACTLY 2 backticks (not part of a longer run) on each side.
@@ -581,25 +497,43 @@ function scrubBacktickNoise(text: string): string {
 // `Hermes` does not fuse into `noHermes`. The seam check reads the two chars at
 // the match edges rather than slicing the accumulated text, which would copy
 // O(n) per closed block on every flush.
-export function stripReasoningBlocks(text: string): string {
+export function stripReasoningBlocks(text: string, segments?: MarkdownSegment[]): string {
   if (!text.includes('<')) {
     return text
   }
 
-  const closed = text.replace(REASONING_BLOCK_RE, (match: string, _tag: string, offset: number, whole: string) => {
-    const prev = whole[offset - 1]
-    const next = whole[offset + match.length]
+  const parts = segments ?? splitFencedCode(text)
+  if (!parts.some(part => !part.code && part.text.includes('<'))) {
+    return text
+  }
 
-    return prev && next && !/\s/.test(prev) && !/\s/.test(next) ? ' ' : ''
-  })
-
-  return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
+  // Mask tag starts at the same offsets. Reasoning can enclose whole listings,
+  // but a tag written inside a listing is not a reasoning opener. An unfinished
+  // listing in private reasoning must not hide the reasoning's own closing tag.
+  const masked = parts
+    .map(part => (part.code ? part.text.replace(part.unclosed ? /<(?!\/)/g : /</g, ' ') : part.text))
+    .join('')
+  let cursor = 0
+  let visible = ''
+  let visibleMask = ''
+  for (const match of masked.matchAll(REASONING_BLOCK_RE)) {
+    const end = match.index + match[0].length
+    const seam = text[match.index - 1] && text[end] && !/\s/.test(text[match.index - 1] + text[end]) ? ' ' : ''
+    visible += text.slice(cursor, match.index) + seam
+    visibleMask += masked.slice(cursor, match.index) + seam
+    cursor = end
+  }
+  visible += text.slice(cursor)
+  visibleMask += masked.slice(cursor)
+  const tail = OPEN_REASONING_BLOCK_RE.exec(visibleMask) ?? PARTIAL_OPEN_REASONING_TAG_RE.exec(visibleMask)
+  return tail ? visible.slice(0, tail.index + tail[1].length) : visible
 }
 
 export interface MarkdownSegment {
   code: boolean
   // A closed fence whose closer is the very next line.
   empty: boolean
+  unclosed?: true
   text: string
 }
 
@@ -608,7 +542,7 @@ const hasFenceMarker = (text: string): boolean => text.includes('```') || text.i
 // Prose and fenced-code segments in order; joined, they are `text` exactly. A
 // fence opens only on its own line (after any blockquote / list-item prefix)
 // and closes only on a line holding the same character at least as long — the
-// rule normalizeFenceBlocks applies. A ``` inside a code line, or the inner
+// Markdown delimiter rule. A ``` inside a code line, or the inner
 // fences of a ````-fenced markdown example, is code, not a boundary: treating it
 // as one ran the prose rewrites over the rest of the listing (`arr[0]` lost its
 // index, `$5` gained a backslash) and dropped the closing fences.
@@ -656,19 +590,13 @@ export function splitFencedCode(text: string): MarkdownSegment[] {
   if (fence) {
     segments.push(
       { code: false, empty: false, text: text.slice(cursor, fence.start) },
-      { code: true, empty: false, text: text.slice(fence.start) }
+      { code: true, empty: false, text: text.slice(fence.start), unclosed: true }
     )
   } else {
     segments.push({ code: false, empty: false, text: text.slice(cursor) })
   }
 
   return segments
-}
-
-function isUrlOnlyBlock(lines: string[]): boolean {
-  const nonEmpty = lines.filter(line => line.trim())
-
-  return nonEmpty.length > 0 && nonEmpty.every(line => URL_ONLY_LINE_RE.test(line))
 }
 
 // Where a bare URL match really ends. Peels what the prose wrapped around it:
@@ -783,19 +711,12 @@ function collectSourceListIds(text: string): Set<string> {
 
   const ids = new Set<string>()
   const lines = text.split('\n')
-  let inFence = false
   let headerIndex = -1
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
 
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
-    }
-
-    if (!inFence && SOURCES_HEADER_RE.test(line)) {
+    if (SOURCES_HEADER_RE.test(line)) {
       headerIndex = index
     }
   }
@@ -804,21 +725,8 @@ function collectSourceListIds(text: string): Set<string> {
     return ids
   }
 
-  inFence = false
-
   for (let index = headerIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]
-
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
-
-      continue
-    }
-
-    if (inFence) {
-      continue
-    }
-
     const match = line.match(SOURCE_LIST_ENTRY_RE)
 
     if (match) {
@@ -1290,163 +1198,77 @@ function normalizeProseMath(text: string): string {
   return escapeCurrencyDollarsPreservingMath(cjkEscaped)
 }
 
-function extend(out: string[], lines: string[]) {
-  for (const line of lines) {
-    out.push(line)
+// Return the listing's URL lines, or null if it should stay a code segment.
+function urlOnlyFenceBody(part: MarkdownSegment): string | null {
+  if (!part.code || part.unclosed || !/https?:\/\//i.test(part.text)) {
+    return null
   }
+  const lines = part.text.split('\n')
+  const info = lines[0].replace(/^(?:`+|~+)/, '').trim()
+  if ((info && !sanitizeLanguageTag(info)) || !/^[ \t]*(?:`+|~+)[ \t]*\r?$/.test(lines[lines.length - 1])) {
+    return null
+  }
+  const body = lines.slice(1, -1)
+  const nonEmpty = body.filter(line => line.trim())
+  return nonEmpty.length && nonEmpty.every(line => URL_ONLY_LINE_RE.test(line)) ? body.join('\n') : null
 }
 
-function pushProseFence(out: string[], indent: string, info: string, lines: string[]) {
-  if (info) {
-    out.push(`${indent}${info}`.trimEnd())
+// Only ordinary fence lines (not list/quote prefixes) participate in the
+// existing preview hand-off. Remove whole lines, including their separator,
+// then let the usual prose path autolink public URLs and loopback paths.
+function unwrapUrlOnlyFences(text: string, parts: MarkdownSegment[]): MarkdownSegment[] {
+  let offset = 0
+  let cursor = 0
+  let result = ''
+  for (const part of parts) {
+    const start = offset
+    offset += part.text.length
+    const body = urlOnlyFenceBody(part)
+    if (body === null) {
+      continue
+    }
+    const lineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1
+    if (!/^[ \t]*$/.test(text.slice(lineStart, start))) {
+      continue
+    }
+    result += text.slice(cursor, lineStart)
+    cursor = offset
+    if (!LOCAL_PREVIEW_ONLY_RE.test(body.trim())) {
+      result += body
+    } else if (cursor < text.length) {
+      cursor += 1 // consume the newline after the closer
+    } else {
+      result = result.replace(/\n$/, '')
+    }
   }
-
-  extend(out, lines)
+  return cursor ? splitFencedCode(result + text.slice(cursor)) : parts
 }
 
-function findClosingFence(lines: string[], start: number, marker: string): number {
-  for (let cursor = start + 1; cursor < lines.length; cursor += 1) {
-    const closeMatch = (lines[cursor] || '').match(FENCE_LINE_RE)
-
-    if (!closeMatch) {
-      continue
-    }
-
-    const closeMarker = closeMatch[2] || ''
-    const closeInfo = (closeMatch[3] || '').trim()
-
-    if (!closeInfo && closeMarker[0] === marker[0] && closeMarker.length >= marker.length) {
-      return cursor
-    }
+// Except for the URL hand-off, only an unfinished, settled block needs the
+// content heuristic; a streaming opener is expected to acquire a closer.
+function normalizeFenceBlocks(segment: MarkdownSegment, streaming: boolean): MarkdownSegment {
+  if (!segment.code) {
+    return segment
   }
 
-  return -1
-}
-
-// Languages that should be routed to the math (KaTeX) renderer instead of
-// being shown as a syntax-highlighted code block.
-//
-// We deliberately recognize ONLY `math` here, not `latex` or `tex`.
-// Reasoning: GitHub-style markdown uses ` ```math ` to mean "render as
-// math" and ` ```latex `/` ```tex ` to mean "show LaTeX/TeX source code"
-// (syntax highlighted). Conflating the two breaks code blocks where a
-// user is *discussing* LaTeX rather than embedding it (e.g.,
-// ```latex\n\begin{equation}\n  E = mc^2\n\end{equation}``` shown as a
-// teaching example). Anyone who wants math rendered should use ```math.
-const MATH_FENCE_LANGUAGES = new Set(['math'])
-
-function isMathFence(language: string): boolean {
-  return MATH_FENCE_LANGUAGES.has(language.toLowerCase())
-}
-
-function normalizeFenceBlocks(text: string): string {
-  const sourceLines = text.split('\n')
-  const out: string[] = []
-  let index = 0
-
-  while (index < sourceLines.length) {
-    const line = sourceLines[index] || ''
-    const match = line.match(FENCE_LINE_RE)
-
-    if (!match) {
-      out.push(line)
-      index += 1
-
-      continue
-    }
-
-    const indent = match[1] || ''
-    const marker = match[2] || '```'
-    const infoRaw = (match[3] || '').trim()
-    const languageToken = infoRaw.split(/\s+/, 1)[0] || ''
-    const language = sanitizeLanguageTag(languageToken)
-    const openerValid = !infoRaw || Boolean(language)
-
-    if (!openerValid) {
-      out.push(`${indent}${infoRaw}`.trimEnd())
-      index += 1
-
-      continue
-    }
-
-    const closeIndex = findClosingFence(sourceLines, index, marker)
-    const bodyLines = sourceLines.slice(index + 1, closeIndex === -1 ? sourceLines.length : closeIndex)
-    const body = bodyLines.join('\n')
-
-    if (closeIndex !== -1 && !body.trim()) {
-      index = closeIndex + 1
-
-      continue
-    }
-
-    if (closeIndex !== -1 && LOCAL_PREVIEW_ONLY_RE.test(body.trim())) {
-      index = closeIndex + 1
-
-      continue
-    }
-
-    if (closeIndex !== -1 && isUrlOnlyBlock(bodyLines)) {
-      extend(out, bodyLines)
-      index = closeIndex + 1
-
-      continue
-    }
-
-    if (closeIndex === -1) {
-      if (!body.trim()) {
-        index += 1
-
-        continue
-      }
-
-      if (isLikelyProseFence(infoRaw, body)) {
-        pushProseFence(out, indent, infoRaw, bodyLines)
-      } else if (isMathFence(language)) {
-        // Streaming math fence — rewrite the language tag to "math".
-        // remark-math + rehype-katex pick up ```math fenced blocks via
-        // the language-math class on the resulting <code> element. We
-        // keep the fence intact (instead of converting to $$..$$) so
-        // any literal `$$` characters in the body don't collide with
-        // an outer math wrapper. No close emitted yet — streaming.
-        out.push(`${indent}${marker}math`)
-        extend(out, bodyLines)
-      } else {
-        out.push(`${indent}${marker}${language}`)
-        extend(out, bodyLines)
-      }
-
-      break
-    }
-
-    if (isLikelyProseFence(infoRaw, body)) {
-      pushProseFence(out, indent, infoRaw, bodyLines)
-      index = closeIndex + 1
-
-      continue
-    }
-
-    if (isMathFence(language)) {
-      // Closed math fence — rewrite the language tag to "math" so
-      // rehype-katex's language-math class detection picks it up.
-      // Body stays untouched (no $$..$$ rewrite) so authors can write
-      // arbitrary LaTeX including `$$display$$` markers without them
-      // colliding with our wrapper. Without this rewrite the block
-      // would render as a syntax-highlighted "latex" code listing.
-      out.push(`${indent}${marker}math`)
-      extend(out, bodyLines)
-      out.push(`${indent}${marker}`)
-      index = closeIndex + 1
-
-      continue
-    }
-
-    out.push(`${indent}${marker}${language}`)
-    extend(out, bodyLines)
-    out.push(`${indent}${marker}`)
-    index = closeIndex + 1
+  const { text, unclosed } = segment
+  const newline = text.indexOf('\n')
+  const opener = newline < 0 ? text : text.slice(0, newline)
+  const info = opener.replace(/^(?:`+|~+)/, '').trim()
+  const end = unclosed ? text.length : text.lastIndexOf('\n')
+  const body = newline < 0 ? '' : text.slice(newline + 1, end)
+  if (/^(?:https?:\/\/|[-*+]\s)/i.test(info) || (unclosed && !streaming && isLikelyProseFence(info, body))) {
+    return { code: false, empty: false, text: [info, body].filter(Boolean).join('\n') }
   }
 
-  return out.join('\n')
+  if (!body.trim()) {
+    return { code: false, empty: true, text: '' }
+  }
+
+  // Preserve the case-insensitive routing of ```MATH to KaTeX.
+  return sanitizeLanguageTag(info) === 'math'
+    ? { ...segment, text: text.replace(/^(`+|~+)([ \t]*)math\b/i, '$1$2math') }
+    : segment
 }
 
 function preprocessProseSegment(part: string, sourceListIds: Set<string>, cacheable: boolean): string {
@@ -1458,7 +1280,8 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
     }
   }
 
-  const { text: prose, restore } = liftDirectives(part)
+  const cleaned = part.includes('[') && part.includes('#') ? part.replace(PREVIEW_MARKER_RE, '') : part
+  const { text: prose, restore } = liftDirectives(scrubBacktickNoise(cleaned))
   const visible = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds)
   const result = restore(visible.includes('<') ? clampHtmlNestingDepth(visible) : visible)
 
@@ -1473,32 +1296,17 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
   return result
 }
 
-export function preprocessMarkdown(text: string): string {
-  const stripped = stripReasoningBlocks(text)
-  const cleaned = stripped.includes('[') && stripped.includes('#') ? stripped.replace(PREVIEW_MARKER_RE, '') : stripped
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = hasFenceMarker(scrubbed) ? normalizeFenceBlocks(scrubbed) : scrubbed
-  const initialSegments = splitFencedCode(normalizedFences)
-  let hasEmptyFence = false
-
-  for (const segment of initialSegments) {
-    if (segment.empty) {
-      hasEmptyFence = true
-      break
-    }
-  }
-
-  const strippedEmptyFences = hasEmptyFence
-    ? initialSegments
-        .filter(segment => !segment.empty)
-        .map(segment => segment.text)
-        .join('')
-    : normalizedFences
-  const segments = hasEmptyFence ? splitFencedCode(strippedEmptyFences) : initialSegments
+export function preprocessMarkdown(text: string, streaming = false): string {
+  const raw = splitFencedCode(text)
+  const visible = stripReasoningBlocks(text, raw)
+  const parts = visible === text ? raw : splitFencedCode(visible)
+  const segments = unwrapUrlOnlyFences(visible, parts).map(part => normalizeFenceBlocks(part, streaming))
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectSourceListIds).
-  const sourceListIds = collectSourceListIds(strippedEmptyFences)
+  const sourceListIds = SOURCES_QUICK_RE.test(visible)
+    ? collectSourceListIds(segments.map(part => (part.code ? '\n' : part.text)).join(''))
+    : EMPTY_SOURCE_LIST_IDS
   const canCacheSettledProse = sourceListIds.size === 0
   const lastIndex = segments.length - 1
 

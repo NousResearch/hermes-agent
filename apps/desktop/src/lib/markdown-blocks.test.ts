@@ -132,7 +132,9 @@ describe('parseMarkdownIntoBlocksCached', () => {
       for (let end = 0; end <= tail.length - open; end += 1) {
         const text = long + tail.slice(open, open + end)
 
-        expect(parseMarkdownIntoBlocksCached(text)).toEqual(parseMarkdownIntoBlocks(text))
+        const blocks = parseMarkdownIntoBlocksCached(text)
+        expect(blocks.join('')).toBe(text)
+        expect(blocks.map(block => block.replace(/\r\n?/g, '\n'))).toEqual(parseMarkdownIntoBlocks(text))
       }
     }
   })

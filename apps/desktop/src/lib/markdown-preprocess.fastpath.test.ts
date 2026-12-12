@@ -21,7 +21,7 @@ describe('preprocessMarkdown fast paths and settled prose cache', () => {
     )
     expect(preprocessMarkdown('Visit https://example.com/a')).toBe('Visit <https://example.com/a>')
     expect(preprocessMarkdown('Drop \uE200citeturn0search0\uE201 and citeturn0search1!')).toBe('Drop  and !')
-    expect(preprocessMarkdown('Before\n```\n\n```\nAfter')).toBe('Before\nAfter')
+    expect(preprocessMarkdown('Before\n```\n\n```\nAfter')).toBe('Before\n\nAfter')
     expect(preprocessMarkdown('~~~ts\nconst x = 1\n~~~')).toBe('~~~ts\nconst x = 1\n~~~')
   })
 

@@ -117,6 +117,18 @@ def test_turn_lease_expires_at_reads_only_the_holders_row(backend, scope_a):
     assert coord.turn_lease_expires_at(session_id=ROOT, holder="") is None
 
 
+def test_turn_lease_expires_at_within_a_bound_answers_like_the_plain_read(backend, scope_a):
+    # CONTRACT: ``timeout_s`` only bounds the wait: the same expiry for the holder, None for another holder and empty arguments, and an expired row still answers for its holder until someone reclaims it.
+    coord = backend.open(scope_a).coordination
+    assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=0.1) is True
+    expires = coord.turn_lease_expires_at(session_id=ROOT, holder="holder-a")
+    assert coord.turn_lease_expires_at(session_id=ROOT, holder="holder-a", timeout_s=5.0) == expires
+    assert coord.turn_lease_expires_at(session_id=ROOT, holder="holder-b", timeout_s=5.0) is None
+    assert coord.turn_lease_expires_at(session_id=SessionId(""), holder="holder-a", timeout_s=5.0) is None
+    wait_past(expires)
+    assert coord.turn_lease_expires_at(session_id=ROOT, holder="holder-a", timeout_s=5.0) == expires
+
+
 def test_turn_lease_refresh_extends_the_expiry(backend, scope_a):
     coord = backend.open(scope_a).coordination
     start = time.time()

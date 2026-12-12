@@ -10,7 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $voicePlayback } from '@/store/voice-playback'
 
 import { audibleSpeechBetween } from './voice-audible-speech'
-import { playSpeechText, startSpeechStream, stopVoicePlayback } from './voice-playback'
+import {
+  isVoicePlaybackSilenced,
+  playSpeechText,
+  silenceVoicePlayback,
+  startSpeechStream,
+  stopVoicePlayback
+} from './voice-playback'
 
 const gateway = vi.hoisted(() => {
   let nextUrl: string | null = 'ws://gateway.test/api/ws'
@@ -109,6 +115,7 @@ class FakeAudioContext {
     duration: length / rate,
     getChannelData: () => new Float32Array(length)
   }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
   createBufferSource = vi.fn(() => ({
     buffer: null as unknown,
     connect: vi.fn(),
@@ -262,6 +269,44 @@ describe('voice-playback teardown (#91991)', () => {
     expect(FakeAudio.instances[0]?.src).toBe('')
     expect(FakeAudio.instances[0]?.load).toHaveBeenCalled()
     expect($voicePlayback.get().status).toBe('idle')
+    await expect(playback).resolves.toBe(false)
+  })
+
+  it('talk-over mutes a live reply without stopping it, and the barge-in that follows clears the mute', async () => {
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+    const output = FakeAudioContext.instances[0].createGain.mock.results[0]?.value as { gain: { value: number } }
+
+    silenceVoicePlayback(true)
+
+    expect(output.gain.value).toBe(0)
+    expect(ws.close).not.toHaveBeenCalled()
+    expect($voicePlayback.get().status).toBe('speaking')
+
+    // A cough: the reply is heard again.
+    silenceVoicePlayback(false)
+    expect(output.gain.value).toBe(1)
+
+    silenceVoicePlayback(true)
+    stopVoicePlayback()
+
+    expect(isVoicePlaybackSilenced()).toBe(false)
+    await expect(session.done).resolves.toBe('done')
+  })
+
+  it('talk-over mutes a data-url reply in place', async () => {
+    gateway.setNextUrl(null)
+    const playback = playSpeechText('hello world', { messageId: 'm1', source: 'read-aloud' })
+
+    await vi.advanceTimersByTimeAsync(0)
+    silenceVoicePlayback(true)
+
+    expect(FakeAudio.instances[0]).toMatchObject({ muted: true, paused: false })
+    stopVoicePlayback()
     await expect(playback).resolves.toBe(false)
   })
 

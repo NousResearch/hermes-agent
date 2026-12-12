@@ -10,8 +10,10 @@ import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import {
+  isVoicePlaybackSilenced,
   markVoicePlaybackInterrupted,
   playSpeechText,
+  silenceVoicePlayback,
   type SpeechStreamSession,
   startSpeechStream,
   stopVoicePlayback,
@@ -198,6 +200,9 @@ function speakVoiceAck(
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
+/** A reply is audible right now: playing and not muted for a talk-over (voice-barge-in). */
+const replyAudible = () => $voicePlayback.get().status === 'speaking' && !isVoicePlaybackSilenced()
+
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,
@@ -226,7 +231,7 @@ export function useVoiceConversation({
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
   const listenerRef = useRef<ConversationListener | null>(null)
-  listenerRef.current ??= createConversationListener()
+  listenerRef.current ??= createConversationListener(replyAudible)
   const listener = listenerRef.current
   // The live listening take and the barge capture's take, if any.
   const takeRef = useRef<ListenTake | null>(null)
@@ -1079,6 +1084,8 @@ export function useVoiceConversation({
       // Tap the conversation's mic instead of opening a second capture stream.
       mic: listener.currentMic(),
       silenceMs: () => bargeTakeRef.current?.holdMs() ?? $voiceSilenceMs.get(),
+      // The mic heard the user over the reply: mute it now, ahead of the barge-in confirming.
+      silencePlayback: silenced => silenceVoicePlayback(silenced),
       onSpeech: duringPlayback => {
         // Snapshot what the capture can hold before playback is cut: the text
         // audible within the recorder's pre-roll, which spans a gap between

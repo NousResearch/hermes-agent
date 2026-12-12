@@ -5,6 +5,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
+import { openUncancelled } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
 
@@ -119,9 +120,14 @@ function createMicRecorder(stream: MediaStream, mimeType: string, copy: MicRecor
   }
 }
 
-/** Open the capture device once for a whole Voice Chat (see voice-shared-mic).
+/** Open the capture device once for a whole Voice Chat (see voice-shared-mic),
+ *  plus its uncancelled twin for talk-over (`voiceAudible`: the reply is audible).
  *  Same permission, contention and error-copy path as a recorder take. */
-export async function openSharedMic(copy: MicRecorderErrorCopy, isCurrent: () => boolean): Promise<SharedMic> {
+export async function openSharedMic(
+  copy: MicRecorderErrorCopy,
+  isCurrent: () => boolean,
+  voiceAudible: () => boolean
+): Promise<SharedMic> {
   const checkCurrent = () => {
     if (!isCurrent()) {
       throw new DOMException('Capture cancelled', 'AbortError')
@@ -153,7 +159,7 @@ export async function openSharedMic(copy: MicRecorderErrorCopy, isCurrent: () =>
     throw micError(error, copy)
   }
 
-  const mic = await createSharedMic(stream)
+  const mic = await createSharedMic(stream, { uncancelled: await openUncancelled(), voiceAudible })
 
   if (!isCurrent()) {
     mic.release()

@@ -32,6 +32,10 @@ let currentAudio: HTMLAudioElement | null = null
 // stopVoicePlayback() deterministic no matter how playbacks overlap.
 const liveStops = new Set<() => void>()
 let sequence = 0
+// Talk-over silence (voice-barge-in): the mic heard the user over the reply before the barge-in
+// confirmed. Every live output mutes at once; a cough lets the reply be heard again.
+let silenced = false
+const outputs = new Map<AudioContext, GainNode>()
 let claimTurnKey: string | null = null
 let inFlight: { done: Promise<boolean>; turnKey: string } | null = null
 
@@ -127,7 +131,7 @@ function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: V
   const context = clipContext()
   const source = context.createBufferSource()
   source.buffer = buffer
-  source.connect(context.destination)
+  source.connect(speechOutput(context))
 
   return new Promise<void>(resolve => {
     let endAudible = (): void => undefined
@@ -157,6 +161,43 @@ function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: V
   })
 }
 
+/** Where a playback context's speech goes: one gain per context, muted while silenced. */
+function speechOutput(context: AudioContext): AudioNode {
+  for (const known of outputs.keys()) {
+    if (known.state === 'closed') {
+      outputs.delete(known)
+    }
+  }
+
+  let output = outputs.get(context)
+
+  if (!output) {
+    output = context.createGain()
+    output.gain.value = silenced ? 0 : 1
+    output.connect(context.destination)
+    outputs.set(context, output)
+  }
+
+  return output
+}
+
+/** Mute (or unmute) every live reply without stopping it: the user may be talking over it. */
+export function silenceVoicePlayback(next: boolean) {
+  silenced = next
+
+  for (const output of outputs.values()) {
+    output.gain.value = next ? 0 : 1
+  }
+
+  if (currentAudio) {
+    currentAudio.muted = next
+  }
+}
+
+export function isVoicePlaybackSilenced(): boolean {
+  return silenced
+}
+
 export function stopVoicePlayback() {
   inFlight = null
   sequence += 1
@@ -169,6 +210,7 @@ export function stopVoicePlayback() {
 
   liveStops.clear()
   endAudibleSpeech()
+  silenceVoicePlayback(false)
 
   if (currentAudio) {
     currentAudio.pause()
@@ -299,6 +341,7 @@ export interface SpeechStreamSession {
 function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions): SpeechStreamSession {
   return openClientDirectSpeechSession(tts, {
     onFailure: reportVoiceSpeechFailure,
+    output: speechOutput,
     onFirstAudio: () => {
       setVoicePlaybackState(currentState('speaking', options))
       firstAudible(options)
@@ -423,7 +466,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(speechOutput(context))
 
     const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
     source.start(startAt)
@@ -595,6 +638,7 @@ async function playSpeechDataUrl(
   }
 
   const audio = new Audio(response.data_url)
+  audio.muted = silenced
   currentAudio = audio
   let endAudible = (): void => undefined
 

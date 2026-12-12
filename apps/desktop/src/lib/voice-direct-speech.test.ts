@@ -80,7 +80,12 @@ const mp3Tts: DirectTtsConfig = {
 const pcmTts: DirectTtsConfig = { ...mp3Tts, model: 'gpt-4o-mini-tts', provider: 'openai', voice: 'alloy' }
 
 function host() {
-  return { onFailure: vi.fn(), onFirstAudio: vi.fn(), track: () => () => undefined }
+  return {
+    onFailure: vi.fn(),
+    onFirstAudio: vi.fn(),
+    output: (context: AudioContext) => context.destination,
+    track: () => () => undefined
+  }
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0)

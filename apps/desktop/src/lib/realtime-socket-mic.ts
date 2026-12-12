@@ -1,75 +1,10 @@
-import { resampleLinear } from './live-pcm'
+import { cutMicFrames, openUncancelled } from './voice-talk-over'
 
 /**
  * The microphone of the Realtime socket engines (Grok Voice, ElevenLabs), cut into ~100 ms frames.
- *
- * Chromium's echo canceller (AEC3) mutes the near end for about the first second of double talk:
- * someone who talks over the voice loses their first words ("Actually, just the most important
- * thing" reached the server as "Most thing"), and the server's VAD hears them that much later, so
- * the reply also stops late. When none of the voice's audio reaches the mic (headphones), there is
- * nothing to cancel, so the call sends a second capture of the same mic with cancellation off
- * (noise suppression and gain control still on). `EchoRoute` decides which, from the call itself.
+ * The call sends the uncancelled capture whenever `EchoRoute` (voice-talk-over) finds no echo path,
+ * so a barge-in reaches the server from its first word.
  */
-
-/** ~100 ms per append (xAI guidance). */
-const MIC_FRAME_MS = 100
-/** int16 RMS below this is not speech (the canceller's comfort noise sits near 3). */
-const QUIET_RMS = 150
-/** Frames of the voice playing (cancelled track quiet) the verdict is read over: ~6 s. */
-const EVIDENCE_WINDOW = 60
-/** No verdict before ~2 s of the voice has played. */
-const MIN_EVIDENCE = 20
-/** int16 RMS of someone talking into the uncancelled track (AGC holds speech in the thousands). */
-const SPEECH_RMS = 600
-/** Consecutive loud frames over the voice that count as the user talking: ~200 ms. */
-const SPEECH_FRAMES = 2
-
-function rms(frame: Float32Array): number {
-  let sum = 0
-
-  for (const sample of frame) {
-    sum += sample * sample
-  }
-
-  return frame.length ? Math.sqrt(sum / frame.length) * 32_768 : 0
-}
-
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-
-  return sorted[Math.floor(sorted.length / 2)] ?? 0
-}
-
-/**
- * Which capture to send. While the voice plays and the cancelled track hears no one, the
- * uncancelled track carries only the voice's echo: quiet there means no echo path, so the
- * uncancelled track is safe to send and keeps the start of a barge-in. The median shrugs off the
- * few frames where the canceller muted a user who started talking. The route only changes between
- * words, never inside an utterance.
- */
-export class EchoRoute {
-  private readonly evidence: number[] = []
-  private uncancelled = false
-
-  /** True: send the uncancelled frame. */
-  pick(cancelledRms: number, uncancelledRms: number, voicePlaying: boolean): boolean {
-    if (voicePlaying && cancelledRms < QUIET_RMS) {
-      this.evidence.push(uncancelledRms)
-
-      if (this.evidence.length > EVIDENCE_WINDOW) {
-        this.evidence.shift()
-      }
-    }
-
-    const echoFree = this.evidence.length >= MIN_EVIDENCE && median(this.evidence) < QUIET_RMS
-
-    if (echoFree !== this.uncancelled && cancelledRms < QUIET_RMS && uncancelledRms < QUIET_RMS) {
-      this.uncancelled = echoFree
-    }
-
-    return this.uncancelled
-  }
-}
 
 export interface RealtimeMic {
   setMuted(muted: boolean): void
@@ -77,24 +12,6 @@ export interface RealtimeMic {
 }
 
 const CANCELLED: MediaTrackConstraints = { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
-const UNCANCELLED: MediaTrackConstraints = { autoGainControl: true, echoCancellation: false, noiseSuppression: true }
-
-/** A second capture with cancellation off, or null when the browser cannot give one. */
-async function openUncancelled(): Promise<MediaStream | null> {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: UNCANCELLED })
-
-    if (stream.getAudioTracks?.()[0]?.getSettings?.().echoCancellation === false) {
-      return stream
-    }
-
-    stream.getTracks().forEach(track => track.stop())
-  } catch {
-    // The cancelled capture alone still works.
-  }
-
-  return null
-}
 
 export interface RealtimeMicIO {
   /** One ~100 ms frame to send. */
@@ -147,7 +64,22 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
 
   try {
     context = new AudioContext({ sampleRate: rate })
-    node = cutFrames(context, rate, streams, io, () => muted)
+    node = cutMicFrames(
+      context,
+      rate,
+      streams,
+      {
+        onFrame: (frame, talk) => {
+          if (talk.talkOver) {
+            io.onTalkOver()
+          }
+
+          io.onFrame(frame)
+        },
+        voicePlaying: io.voicePlaying
+      },
+      () => muted
+    )
   } catch (error) {
     // `mic` never reaches the caller (a device gone mid-setup, an unsupported rate): release it here.
     mic.close()
@@ -156,69 +88,4 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   }
 
   return mic
-}
-
-/** Wire `streams` into one processor, one channel each, that cuts ~100 ms frames for `io`. */
-function cutFrames(
-  audio: AudioContext,
-  rate: number,
-  streams: MediaStream[],
-  io: RealtimeMicIO,
-  muted: () => boolean
-): ScriptProcessorNode {
-  const channels = streams.length
-  const merger = audio.createChannelMerger(channels)
-  streams.forEach((stream, channel) => audio.createMediaStreamSource(stream).connect(merger, 0, channel))
-  const processor = audio.createScriptProcessor(4096, channels, 1)
-  const frameSamples = (rate * MIC_FRAME_MS) / 1_000
-  const route = new EchoRoute()
-  let carry = streams.map(() => new Float32Array(0))
-  let loudRun = 0
-
-  processor.onaudioprocess = event => {
-    const merged = carry.map((tail, channel) => {
-      const input = resampleLinear(event.inputBuffer.getChannelData(channel), audio.sampleRate, rate)
-      const joined = new Float32Array(tail.length + input.length)
-      joined.set(tail)
-      joined.set(input, tail.length)
-
-      return joined
-    })
-
-    let offset = 0
-
-    while (merged[0].length - offset >= frameSamples) {
-      offset += frameSamples
-
-      // A disabled track is silence on both captures: it would teach the route there is no echo.
-      if (muted()) {
-        loudRun = 0
-
-        continue
-      }
-
-      const [cancelledFrame, uncancelledFrame] = merged.map(samples => samples.subarray(offset - frameSamples, offset))
-      const playing = io.voicePlaying()
-      const uncancelledRms = uncancelledFrame === undefined ? 0 : rms(uncancelledFrame)
-      const sendUncancelled = uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), uncancelledRms, playing)
-      loudRun = sendUncancelled && playing && uncancelledRms >= SPEECH_RMS ? loudRun + 1 : 0
-
-      if (loudRun === SPEECH_FRAMES) {
-        io.onTalkOver()
-      }
-
-      io.onFrame(sendUncancelled ? uncancelledFrame : cancelledFrame)
-    }
-
-    carry = merged.map(samples => samples.slice(offset))
-  }
-
-  // A silent sink keeps the processor running without monitoring the mic.
-  const sink = audio.createGain()
-  sink.gain.value = 0
-  merger.connect(processor)
-  processor.connect(sink)
-  sink.connect(audio.destination)
-
-  return processor
 }

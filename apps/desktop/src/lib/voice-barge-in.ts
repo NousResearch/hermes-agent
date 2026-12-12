@@ -27,10 +27,17 @@
 //   talking over the user for 300 ms reads as not listening.
 // - Given the conversation's shared mic (voice-shared-mic) the monitor taps
 //   that graph instead of opening a second capture stream.
+// - Talk-over: the echo canceller holds the user's first second down while the
+//   reply plays, so the levels above trip late (1.2 s on the voice rig). Where
+//   the shared mic's uncancelled capture is trusted (no echo path), ~200 ms of
+//   the user talking over the reply SILENCES it at once (muted, not stopped);
+//   TALK_CONFIRM_FRAMES more of talking within TALK_OVER_CONFIRM_MS trip the
+//   barge-in, and a cough or a door lets the reply be heard again.
 
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import type { MicLevelListener, SharedMic } from '@/lib/voice-shared-mic'
+import type { TalkFrame } from '@/lib/voice-talk-over'
 import { $voiceSilenceMs } from '@/store/voice-prefs'
 
 const CALIBRATION_MS = 400
@@ -55,6 +62,10 @@ const PRE_ROLL_RESTART_MS = 5_000 // cap pre-roll: restart the recorder while qu
 // silence window the loop uses; read live per frame so a config refresh
 // mid-turn keeps the two matched.
 const UTTERANCE_MAX_MS = 30_000
+// Talk-over frames are ~100 ms: 3 more of talking after the ~200 ms that silenced
+// the reply is half a second of speech, longer than a cough.
+const TALK_CONFIRM_FRAMES = 3
+const TALK_OVER_CONFIRM_MS = 1_500
 
 export interface BargeMonitorCallbacks {
   /** Cut playback / interrupt now; the flag describes capture, not delivery time. */
@@ -81,6 +92,9 @@ export interface BargeMonitorCallbacks {
   /** Quiet (ms) that ends the captured interruption; read every frame.
    *  Omitted: the voice loop's `$voiceSilenceMs`. */
   silenceMs?: () => number
+  /** Mute (true) or unmute the reply without stopping it, while a talk-over
+   *  is confirmed. Omitted: talk-over is not read. */
+  silencePlayback?: (silenced: boolean) => void
 }
 
 export interface BargeTriggerLevels {
@@ -112,9 +126,16 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   let recorder: MediaRecorder | null = null
   let chunks: Blob[] = []
   let mimeType = ''
+  let talkTimer: number | null = null
 
   const cleanup = () => {
     disposed = true
+
+    if (talkTimer !== null) {
+      window.clearTimeout(talkTimer)
+      talkTimer = null
+      callbacks.silencePlayback?.(false)
+    }
 
     stopMeter?.()
     stopMeter = null
@@ -376,6 +397,58 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         }
       }
 
+      const trip = (now: number, duringPlayback: boolean) => {
+        tripped = true
+        trippedAt = now
+        quietSince = null
+
+        // The barge-in owns the reply from here (onSpeech stops it).
+        if (talkTimer !== null) {
+          window.clearTimeout(talkTimer)
+          talkTimer = null
+        }
+
+        callbacks.onSpeech(duringPlayback)
+
+        if (disposed) {
+          return
+        }
+
+        if (!callbacks.onUtterance || !recorder) {
+          cleanup()
+          callbacks.onUtterance?.(null)
+        }
+      }
+
+      let talkFrames = 0
+
+      const onTalk = (talk: TalkFrame) => {
+        const silencePlayback = callbacks.silencePlayback
+
+        if (disposed || tripped || !silencePlayback) {
+          return
+        }
+
+        if (talkTimer === null) {
+          if (talk.talkOver) {
+            silencePlayback(true)
+            talkFrames = 0
+            talkTimer = window.setTimeout(() => {
+              talkTimer = null
+              silencePlayback(false)
+            }, TALK_OVER_CONFIRM_MS)
+          }
+
+          return
+        }
+
+        talkFrames += talk.talking ? 1 : 0
+
+        if (talkFrames >= TALK_CONFIRM_FRAMES) {
+          trip(audioNowMs(), true)
+        }
+      }
+
       const onLevel = (level: number, now: number, isCurrent: boolean) => {
         if (disposed) {
           return
@@ -404,19 +477,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           spanMs >= sustainedMs * SUSTAINED_MAJORITY &&
           aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
         ) {
-          tripped = true
-          trippedAt = now
-          quietSince = null
-          callbacks.onSpeech(playing || now <= playbackStoppedAt)
-
-          if (disposed) {
-            return
-          }
-
-          if (!callbacks.onUtterance || !recorder) {
-            cleanup()
-            callbacks.onUtterance?.(null)
-          }
+          trip(now, playing || now <= playbackStoppedAt)
         } else if (isCurrent && !above && now - segmentStartedAt >= PRE_ROLL_RESTART_MS) {
           // Bound quiet pre-roll only after queued speech has been considered.
           rotateSegment()
@@ -427,10 +488,12 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       if (shared) {
         const offLevel = shared.onLevel(onLevel as MicLevelListener)
         const offFailure = shared.onFailure(failMeter)
+        const offTalk = shared.onTalk(onTalk)
         stopMeter = offLevel
         stopShared = () => {
           offLevel()
           offFailure()
+          offTalk()
         }
 
         if (shared.failed) {

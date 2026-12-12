@@ -112,7 +112,12 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: async () => {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        // No uncancelled twin here: the talk-over capture is optional.
+        if (audio.echoCancellation === false) {
+          throw new DOMException('echo cancellation is fixed', 'OverconstrainedError')
+        }
+
         const track = { stop: vi.fn() }
         tracks.push(track)
 
@@ -253,7 +258,11 @@ it('records successive takes from one shared mic and lets only the conversation 
   const { result } = renderHook(() => useMicRecorder(en.notifications.voice))
   let opening!: ReturnType<typeof openSharedMic>
   act(() => {
-    opening = openSharedMic(en.notifications.voice, () => true)
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
   })
   await flush()
   CaptureContext.instances[0].loading.resolve()

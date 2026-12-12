@@ -7,9 +7,15 @@
 //
 // A ~1 s ring of PCM is kept at all times, so a stream opened at speech onset
 // still hears the first syllable.
+//
+// Given an uncancelled capture of the same device, the graph also reads it for
+// talk-over (voice-talk-over): the echo canceller holds the user's first second
+// down while the reply plays, so the barge-in monitor learns from this reading,
+// ~0.2 s in, that the user is talking over the voice.
 
 import { closeMeterContext } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import { cutMicFrames, type TalkFrame } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
 
@@ -28,12 +34,24 @@ export interface SharedMic {
   onLevel: (listener: MicLevelListener) => () => void
   onPcm: (listener: (chunk: ArrayBuffer) => void) => () => void
   onFailure: (listener: () => void) => () => void
+  /** One reading per ~100 ms frame of whether the user talks over the voice; never fires
+   *  without an uncancelled capture. */
+  onTalk: (listener: (talk: TalkFrame) => void) => () => void
   /** The last ~PRE_ROLL_MS of PCM, oldest first. */
   preRoll: () => ArrayBuffer[]
   release: () => void
 }
 
 const PRE_ROLL_MS = 1_000
+/** Talk-over frames are read at speech rate; nothing is sent anywhere. */
+const TALK_FRAME_RATE = 16_000
+
+export interface SharedMicTalkOver {
+  /** The same device with echo cancellation off, or null when the browser cannot give one. */
+  uncancelled: MediaStream | null
+  /** The reply is audible right now (the echo evidence is read only then). */
+  voiceAudible: () => boolean
+}
 
 function toPcm16(input: Float32Array): ArrayBuffer {
   const pcm = new Int16Array(input.length)
@@ -54,10 +72,11 @@ function trackEchoCancellation(stream: MediaStream): boolean {
 
 /** Build the shared graph on an already-open capture stream. Resolves once
  *  the level worklet runs (or failed: `failed` says which); never rejects. */
-export async function createSharedMic(stream: MediaStream): Promise<SharedMic> {
+export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTalkOver): Promise<SharedMic> {
   const levelListeners = new Set<MicLevelListener>()
   const pcmListeners = new Set<(chunk: ArrayBuffer) => void>()
   const failureListeners = new Set<() => void>()
+  const talkListeners = new Set<(talk: TalkFrame) => void>()
   const ring: ArrayBuffer[] = []
   let ringSamples = 0
   let failed = false
@@ -65,6 +84,7 @@ export async function createSharedMic(stream: MediaStream): Promise<SharedMic> {
   let context: AudioContext | null = null
   let stopMeter: (() => void) | null = null
   let tap: ScriptProcessorNode | null = null
+  let talkTap: ScriptProcessorNode | null = null
 
   const fail = () => {
     if (failed || released) {
@@ -87,12 +107,16 @@ export async function createSharedMic(stream: MediaStream): Promise<SharedMic> {
     stopMeter = null
     tap?.disconnect()
     tap = null
+    talkTap?.disconnect()
+    talkTap = null
     levelListeners.clear()
     pcmListeners.clear()
     failureListeners.clear()
+    talkListeners.clear()
     closeMeterContext(context)
     context = null
     stream.getTracks().forEach(track => track.stop())
+    talkOver.uncancelled?.getTracks().forEach(track => track.stop())
   }
 
   const audioWindow = window as Window & { webkitAudioContext?: BrowserAudioContext }
@@ -143,6 +167,12 @@ export async function createSharedMic(stream: MediaStream): Promise<SharedMic> {
         source.connect(node)
         node.connect(audioContext.destination)
         tap = node
+
+        if (talkOver.uncancelled) {
+          const onFrame = (_frame: Float32Array, talk: TalkFrame) => talkListeners.forEach(listener => listener(talk))
+          const io = { onFrame, voicePlaying: talkOver.voiceAudible }
+          talkTap = cutMicFrames(audioContext, TALK_FRAME_RATE, [stream, talkOver.uncancelled], io, () => false)
+        }
       }
     } catch {
       fail()
@@ -170,6 +200,7 @@ export async function createSharedMic(stream: MediaStream): Promise<SharedMic> {
     onLevel: subscribe(levelListeners),
     onPcm: subscribe(pcmListeners),
     onFailure: subscribe(failureListeners),
+    onTalk: subscribe(talkListeners),
     preRoll: () => [...ring],
     release
   }

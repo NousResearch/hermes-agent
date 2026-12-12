@@ -36,7 +36,7 @@ it.each(cases)('copies the expected payload from the closed $info card %#', asyn
     if (!card) {
       throw new Error('Expected the fenced block to have its own code card')
     }
-    expect(container.querySelector('.katex, math, strong, em')).toBeNull()
+    expect(container.querySelector('.katex, math, strong, em, [data-streamdown=strong], [data-streamdown=emphasis]')).toBeNull()
     expect(Array.from(container.querySelectorAll('p'), p => p.textContent)).toEqual(['Before.', 'After.'])
     await act(async () => {
       fireEvent.click(within(card).getByRole('button', { name: 'Copy code' }))
@@ -78,7 +78,7 @@ it('keeps malformed URL openers, empty fences and stray backticks out of the ren
   expect(container.querySelector('[data-slot="code-card"]')).toBeNull()
   expect(container.textContent).not.toContain('```')
   expect(container.textContent).toContain('https://example.com')
-  expect(container.querySelector('strong')?.textContent).toBe('First')
+  expect(within(container).getByRole('listitem').textContent).toBe('First step')
 })
 
 it('keeps substantial code eligible for artifacts but not bullet-list drafts', () => {

@@ -1,7 +1,7 @@
 import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
-import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
+import { LiveUtteranceHold, RECOVERED_DELEGATION_PREFIX } from '@/lib/voice-live-utterance-hold'
 import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-talk-over'
 
 /**
@@ -356,6 +356,12 @@ export function wrapUpInstruction(fullAnswer: string, remainingItems: number): s
   )
 }
 
+/** A recovered hand-off (`voice-live-utterance-hold.ts`) is no vendor delegation: its result is
+ *  appended as the session's own, as the greeting is. */
+function wireDelegationId(delegationId: null | string): null | string {
+  return delegationId?.startsWith(RECOVERED_DELEGATION_PREFIX) ? null : delegationId
+}
+
 function appendText(content: string): string {
   return content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
 }
@@ -528,6 +534,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     this.utterances = new LiveUtteranceHold({
       activeDelegationId: () => this.activeDelegationId,
       contextWindow: () => this.contextWindow(),
+      delegationRecovered: id => this.delegationOpened(id),
       finalized: () => this.finalized,
       onDelegation: (id, context, options) => handlers.onDelegation(id, context, options)
     })
@@ -752,8 +759,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         const id = event.delegation?.id
 
         if (id) {
-          this.activeDelegationId = id
-          this.commentary.keepOnly(id)
+          this.delegationOpened(id)
           this.utterances.delegationCreated(id)
         }
 
@@ -781,6 +787,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       default:
         return
     }
+  }
+
+  private delegationOpened(id: string): void {
+    this.activeDelegationId = id
+    this.commentary.keepOnly(id)
   }
 
   private handleTranscript(event: LiveServerEvent): void {
@@ -816,6 +827,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (fragment.speaker === 'user') {
       this.deliverHeldNote()
       this.utterances.heardUser(fragment.text)
+    } else if (said && !fragment.relayed) {
+      this.utterances.heardVoice(fragment.text)
     }
   }
 
@@ -856,7 +869,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private appendThinking(delegationId: null | string, text: string): void {
     this.send({
       content: text,
-      delegation_id: delegationId,
+      delegation_id: wireDelegationId(delegationId),
       event_id: this.nextEventId('think'),
       type: 'session.thinking.append'
     })
@@ -888,7 +901,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     for (const chunk of chunkForCommentary(content)) {
       this.send({
         content: chunk,
-        delegation_id: delegationId,
+        delegation_id: wireDelegationId(delegationId),
         event_id: this.nextEventId('say'),
         type: 'session.commentary.append'
       })

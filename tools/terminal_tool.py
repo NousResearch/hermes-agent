@@ -629,6 +629,8 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
     session_key = _current_session_key()
     shared = _tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip() if scope.docker_profile_scoped else ""
     if shared:
+        if not _tenv_bool("TERMINAL_DOCKER_IMPLICIT_MOUNTS", "true"):
+            raise RuntimeError("terminal.docker_implicit_mounts=false cannot use docker_shared_container_key")
         # Explicit opt-in: trusted profiles configuring the same terminal.docker_shared_container_key share
         # ONE container/cache slot (and sandbox dir) regardless of profile name (#84671).
         return f"shared:{shared}"
@@ -755,6 +757,9 @@ def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
     """
     env = _active_environments.get(key) if key else None
     tag = getattr(env, "env_type", None)
+    if tag == "docker" and not _tenv_bool("TERMINAL_DOCKER_IMPLICIT_MOUNTS", "true"):
+        if getattr(env, "_implicit_mounts", True):
+            return None  # a cached container cannot shed its host binds
     if key and isinstance(tag, str) and tag not in backends:
         logger.info("Not reusing the %s environment cached under %s: this call resolves to %s",
                     tag, key[:16], "/".join(sorted(backends)))
@@ -1032,6 +1037,7 @@ def _get_env_config() -> dict[str, Any]:
         "docker_run_as_host_user": _tenv_bool("TERMINAL_DOCKER_RUN_AS_HOST_USER", "false"),
         "docker_snap_compat": _tenv_bool("TERMINAL_DOCKER_SNAP_COMPAT", "false"),
         "docker_network": _tenv_bool("TERMINAL_DOCKER_NETWORK", "true"),
+        "docker_implicit_mounts": _tenv_bool("TERMINAL_DOCKER_IMPLICIT_MOUNTS", "true"),
         "docker_extra_args": docker_extra_args,
         "docker_shm_size": docker_shm_size,
         # Cross-process reuse: attach to a labeled container at startup

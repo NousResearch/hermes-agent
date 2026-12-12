@@ -248,3 +248,31 @@ def test_fit_turn_uploads_returns_none_when_vision_tools_unavailable(shots, monk
     agent = _make_agent()
     msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shots[0]}}]}]
     assert fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes") is None
+
+
+def test_rendition_latch_never_evicts_images_still_live_in_history_and_prunes_dropped():
+    """Exceeding _MAX_FITTED_RENDITIONS must keep renditions still referenced in api_messages
+    (whether original or already-swapped fitted URLs) and prune entries dropped by compaction."""
+    from agent.conversation_compression_image_shrink import (
+        _MAX_FITTED_RENDITIONS, _active_image_digests, _latch_rendition,
+        apply_fitted_renditions, fitted_renditions,
+    )
+
+    agent = _make_agent()
+    total = _MAX_FITTED_RENDITIONS + 5
+    originals = [f"data:image/png;base64,orig-{i:04d}-" + ("A" * 80) for i in range(total)]
+    fitted = [f"data:image/jpeg;base64,fit-{i:04d}" for i in range(total)]
+    # Earlier turns carry their already-swapped fitted URLs; the newest turn carries its original.
+    history = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}}]} for f in fitted]
+    active = _active_image_digests(history)
+    for orig, fit in zip(originals, fitted):
+        _latch_rendition(agent, orig, fit, active_digests=active)
+
+    assert len(fitted_renditions(agent)) == total
+    replay = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}}]} for u in originals]
+    assert apply_fitted_renditions(agent, replay) == total
+
+    # Once compaction drops the older turns, inactive entries above the cap are pruned.
+    trimmed = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": originals[-1]}}]}]
+    assert apply_fitted_renditions(agent, trimmed) == 1
+    assert len(fitted_renditions(agent)) == _MAX_FITTED_RENDITIONS

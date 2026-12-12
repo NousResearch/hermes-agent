@@ -96,3 +96,14 @@ def test_sdk_400_field_length_is_not_a_body_byte_cap(body):
     assert isinstance(error, openai.BadRequestError)
     result = classify_api_error(error)
     assert (result.reason, result.should_compress) == (FailoverReason.format_error, False), str(error)
+
+
+def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
+    """Groq 413 TPM classifies as context_overflow so the request compacts, but its TPM Limit
+    must never be parsed as the model's context_length and cached into metadata."""
+    from agent.model_metadata import get_context_length_from_provider_error, parse_context_limit_from_error
+
+    msg = "Request too large for model `llama-3.3-70b-versatile` on tokens per minute (TPM): Limit 6000, Requested 12000"
+    assert classify_api_error(_APIError(msg, status_code=413)).reason == FailoverReason.context_overflow
+    assert parse_context_limit_from_error(msg) is None
+    assert get_context_length_from_provider_error(msg, 128_000) is None

@@ -250,25 +250,57 @@ def fitted_renditions(agent: Any) -> dict[str, str]:
     return _fitted_store(agent)[0]
 
 
-def _latch_rendition(agent: Any, orig_url: str, new_url: str) -> None:
+def _active_image_digests(api_messages: list) -> set[str]:
+    """SHA-256 digests of every image URL currently present in ``api_messages`` (original or fitted)."""
+    digests: set[str] = set()
+    for msg in api_messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            url = _part_image_url(part)
+            if url:
+                digests.add(_url_digest(url))
+    return digests
+
+
+def _prune_inactive_renditions(
+    renditions: dict[str, str], fitted_digests: set[str], active_digests: set[str],
+) -> None:
+    """Evict oldest renditions no longer referenced in ``api_messages`` once over the cap.
+    Live history entries (matched by either original or fitted digest) are never evicted."""
+    if len(renditions) <= _MAX_FITTED_RENDITIONS:
+        return
+    for key in list(renditions):
+        if len(renditions) <= _MAX_FITTED_RENDITIONS:
+            break
+        fitted_digest = _url_digest(renditions[key])
+        if key in active_digests or fitted_digest in active_digests:
+            continue
+        renditions.pop(key, None)
+        fitted_digests.discard(fitted_digest)
+
+
+def _latch_rendition(
+    agent: Any, orig_url: str, new_url: str, *, active_digests: Optional[set[str]] = None,
+) -> None:
     renditions, orig_lengths, fitted_digests = _fitted_store(agent)
     key = _url_digest(orig_url)
-    if key not in renditions and len(renditions) >= _MAX_FITTED_RENDITIONS:
-        evicted_key = next(iter(renditions))
-        evicted_val = renditions.pop(evicted_key)
-        fitted_digests.discard(_url_digest(evicted_val))
     renditions[key] = new_url
     orig_lengths.add(len(orig_url))
     fitted_digests.add(_url_digest(new_url))
+    if active_digests is not None:
+        _prune_inactive_renditions(renditions, fitted_digests, active_digests)
 
 
 def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
     """Swap latched renditions into the per-call ``api_messages``; returns parts swapped.
     Runs before the send-path image eviction, so eviction counts the fitted bytes."""
-    renditions, orig_lengths, _ = _fitted_store(agent)
+    renditions, orig_lengths, fitted_digests = _fitted_store(agent)
     if not renditions:
         return 0
     swapped = 0
+    active_digests: Optional[set[str]] = set() if len(renditions) > _MAX_FITTED_RENDITIONS else None
     for msg in api_messages:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
@@ -276,11 +308,19 @@ def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
         replacements: dict[int, str] = {}
         for i, part in enumerate(content):
             url = _part_image_url(part)
-            if url and (not orig_lengths or len(url) in orig_lengths) and (fitted := renditions.get(_url_digest(url))):
-                replacements[i] = fitted
+            if not url:
+                continue
+            digest = _url_digest(url) if (active_digests is not None or not orig_lengths or len(url) in orig_lengths) else None
+            if digest is not None:
+                if active_digests is not None:
+                    active_digests.add(digest)
+                if fitted := renditions.get(digest):
+                    replacements[i] = fitted
         if replacements:
             _replace_parts(msg, replacements)
             swapped += len(replacements)
+    if active_digests is not None:
+        _prune_inactive_renditions(renditions, fitted_digests, active_digests)
     return swapped
 
 
@@ -376,9 +416,10 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     upload_bytes = sum(len(new_url or url) for (*_, url), new_url in zip(uploads, fitted))
     verdict = settle_fit(plan, request_bytes=after, upload_bytes=upload_bytes, changed=count > 0)
     if verdict is not Fit.TURN_TOO_LARGE:
+        active_digests = _active_image_digests(api_messages)
         for (*_, url), new_url in zip(uploads, fitted):
             if new_url:
-                _latch_rendition(agent, url, new_url)
+                _latch_rendition(agent, url, new_url, active_digests=active_digests)
     logger.info("request-bytes fit: %s, %d of %d upload(s) re-encoded, %d → %d bytes (limit %s)",
                 verdict.value, count, len(uploads), before, after, limit)
     return UploadFit(verdict, count, before, after, limit)

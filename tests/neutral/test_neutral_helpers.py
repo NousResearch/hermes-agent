@@ -87,6 +87,13 @@ def test_a_declared_cause_outranks_the_text():
     ("turn lease lost", "turn_lease"),
     ("holds a deleted state.db-wal inode", "deleted_wal"),
     ("state.db was replaced underneath the gateway", "replaced"),
+    # Owner-wire-loss machine strings (t_0b7dcbe7) are the taxonomy and name their
+    # own bucket; exact match only — a wrapped/incidental mention (e.g. the
+    # unrelated GatewayClientError("owner_unavailable") hermes_cli.cron raises)
+    # must not be absorbed by a loosened substring rule.
+    ("owner_unavailable", "owner_unavailable"),
+    ("worker_receipt_timeout", "owner_unavailable"),
+    ("cron submit failed: owner_unavailable", "unknown"),
     (OSError(errno.ENOSPC, "No space left on device"), "disk"),
     ("attempt to write a readonly database", "disk"),
     ("something else", "unknown"),

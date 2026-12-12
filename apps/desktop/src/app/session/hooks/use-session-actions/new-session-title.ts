@@ -8,23 +8,42 @@ import { applySessionTitle } from '@/store/session'
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 
+const VOICE_CHAT_TITLE_CHARS = 60
+
+/** A voice-only chat's name: the user's first words to the voice, on one line, cut at a word. */
+export function voiceChatTitle(said: string): string {
+  const line = said.replace(/\s+/g, ' ').trim()
+
+  if (line.length <= VOICE_CHAT_TITLE_CHARS) {
+    return line
+  }
+
+  const cut = line.slice(0, VOICE_CHAT_TITLE_CHARS)
+  const space = cut.lastIndexOf(' ')
+
+  return `${(space > 20 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '')}…`
+}
+
 /** Rename the just-created session to the pending `/new` title, before its first
  *  prompt. A rename, never `session.create`'s `title`: that resolves an existing
  *  session of the same name and would attach the send to it (the CLI's `/new`
- *  renames for the same reason). */
+ *  renames for the same reason). The chat of a voice call the voice answers
+ *  itself (`voiceSaid`: the user's first words) is persisted now and listed with
+ *  no message (`voice_chat`), named after those words unless `/new` named it. */
 export async function applyNewSessionTitle(
   runtimeSessionId: string,
   storedSessionId: string | null,
   route: AgentProfileRoute | null,
-  requestGateway: RequestGateway
+  requestGateway: RequestGateway,
+  voiceSaid?: string
 ): Promise<void> {
-  const title = takeNewSessionTitle()
+  const title = takeNewSessionTitle() ?? (voiceSaid ? voiceChatTitle(voiceSaid) : null)
 
   if (!title) {
     return
   }
 
-  const params = { session_id: runtimeSessionId, title }
+  const params = { session_id: runtimeSessionId, title, ...(voiceSaid && { voice_chat: true }) }
 
   try {
     const result = await (route

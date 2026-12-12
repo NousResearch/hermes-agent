@@ -108,8 +108,11 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
 
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
-# as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat (``_voice_chat``: a call the live voice answered itself, whose spoken lines are display rows, never
+# messages) is listed with none.
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR {_sql_json_extract('s.model_config', '$._voice_chat')} IS NOT NULL
+    OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
         UNION

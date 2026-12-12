@@ -833,6 +833,22 @@ describe('Live voice while Hermes works', () => {
     expect(session.think.mock.calls.filter(([, text]) => String(text).includes('the task is finished'))).toHaveLength(1)
   })
 
+  it('a quick answer held behind the user still talking is not overwritten by a running note (review repro)', async () => {
+    const turn: Turn = { reply: null, steps: 2, tool: { args: { query: 'weekend weather Austin' }, name: 'web_search' } }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    // The answer is complete inside the note hold, while the user keeps talking.
+    act(() => handlers.onUserSpeaking?.(true))
+    turn.reply = voiceReply(false, ['a1', 'Saturday is the better hiking day.'])
+    hook.rerender({ busy: false })
+    await wait(400)
+    await wait(4_000)
+
+    const notes = session.think.mock.calls.map(([, text]) => String(text))
+    expect(notes.at(-1)).toContain('the task is done')
+    expect(notes.some(note => note.includes('still running'))).toBe(false)
+  })
+
   it('a status note never words the steps taken as finished work', async () => {
     const turn: Turn = { reply: null, steps: 9, tool: { args: { query: 'Lectric XP4 throttle' }, name: 'web_search' } }
     const { session, wait } = await delegating(turn)

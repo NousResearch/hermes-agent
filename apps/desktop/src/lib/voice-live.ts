@@ -216,6 +216,18 @@ const CONTEXT_WINDOW_MS = 5 * 60_000
 // voice_context limit (which keeps the newest tail).
 const CONTEXT_MAX_CHARS = 6_000
 
+/** The request is the user's words, all of them, from where their utterance began: what the voice
+ *  said inside it (an acknowledgement in a pause, before or after the delegation) is not. */
+function requestContext(fragments: LiveTranscriptFragment[], utterance: number): LiveTranscriptFragment[] {
+  const start = fragments.findIndex(fragment => fragment.speaker === 'user' && fragment.utterance === utterance)
+
+  if (start < 0) {
+    return fragments
+  }
+
+  return [...fragments.slice(0, start), ...fragments.slice(start).filter(fragment => fragment.speaker === 'user')]
+}
+
 function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
   if (!raw || typeof raw !== 'object') {
     return undefined
@@ -487,13 +499,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private utteranceId = 0
   private utteranceTimer: null | number = null
   private lastUserAt = 0
-  /** A delegation held while the user may still be talking: the newest id, the transcript as it
-   *  arrived (the voice's words after it are not part of the request), when, and its timer. */
+  /** A delegation held while the user may still be talking: the newest id, the user utterance it
+   *  is for (the voice's words inside it are not part of the request), when, and its timer. */
   private heldDelegation: null | {
-    before: Set<LiveTranscriptFragment>
     id: string
     since: number
     timer: number
+    utterance: number
   } = null
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
@@ -755,7 +767,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (held) {
       held.id = id
     } else if (now - this.lastUserAt < DELEGATION_SETTLE_MS) {
-      this.heldDelegation = { before: new Set(this.transcript), id, since: now, timer: 0 }
+      this.heldDelegation = { id, since: now, timer: 0, utterance: this.utteranceId }
     } else {
       this.openDelegation(id, this.contextWindow())
 
@@ -786,11 +798,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
 
       this.heldDelegation = null
-      // The request is the user's words, all of them: the voice's acknowledgement in the pause is not.
-      this.openDelegation(
-        held.id,
-        this.contextWindow().filter(fragment => fragment.speaker === 'user' || held.before.has(fragment))
-      )
+      this.openDelegation(held.id, requestContext(this.contextWindow(), held.utterance))
     }, Math.max(0, wait))
   }
 

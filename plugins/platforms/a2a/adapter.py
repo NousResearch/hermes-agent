@@ -302,6 +302,33 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
     def _error(self, http_code: int, req_id: Any, code: int, message: str):
         self._json(http_code, _err(req_id, code, message))
 
+    def _text(self, code: int, body: str, content_type: str = "text/plain; version=0.0.4; charset=utf-8"):
+        """A plain-text response (the Prometheus exposition; see ``_wants_text_exposition``)."""
+        payload = body.encode("utf-8")
+        self.send_response(code)
+        for k, v in (("Content-Type", content_type), ("Content-Length", str(len(payload)))):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _wants_text_exposition(self) -> bool:
+        """Whether this ``/metrics`` reader asked for the Prometheus text format.
+
+        Prometheus sends ``Accept: application/openmetrics-text;…,text/plain;…``, so accepting
+        either spelling is enough to serve it; a browser, ``curl`` or the plugin's own tools
+        send ``*/*`` or no ``Accept`` at all and keep getting the JSON snapshot they always got.
+        ``?format=prometheus|json`` overrides the header either way (handy for curl and for a
+        scrape config that cannot set headers).
+        """
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        forced = (query.get("format") or [""])[0].strip().lower()
+        if forced in ("prometheus", "openmetrics", "text"):
+            return True
+        if forced == "json":
+            return False
+        accept = (self.headers.get("Accept") or "").lower()
+        return "openmetrics-text" in accept or "text/plain" in accept
+
     def _client_ip(self) -> str:
         """The peer's address; an IPv4 peer of a dual-stack ``::`` bind keeps its plain IPv4 identity."""
         ip = self.client_address[0] if self.client_address else ""
@@ -333,6 +360,11 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
             return self._json(200, adapter._build_card(public_url, agent=agent))
         if subpath == "/metrics":
+            # A scraper cannot read JSON: serve Prometheus text when the client asks for it
+            # (Accept: text/plain / application/openmetrics-text, or ?format=prometheus) and
+            # the JSON snapshot otherwise, so nothing that reads this endpoint today changes.
+            if self._wants_text_exposition():
+                return self._text(200, protocol.prometheus_exposition(protocol.metrics.snapshot()))
             return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
             return self._json(404, {"error": "not found"})

@@ -352,6 +352,66 @@ class Metrics:
 metrics = Metrics()
 
 
+#: ``HELP`` text for the exposition. Keys are snapshot names; a name not listed here still
+#: gets a line, with a generic sentence, so adding a counter to ``Metrics._COUNTERS`` does not
+#: silently vanish from the scrape.
+_METRIC_HELP = {
+    "uptime_seconds": "Seconds since this process created the A2A metrics object.",
+    "inbound_total": "Inbound A2A JSON-RPC requests handled.",
+    "outbound_total": "Outbound A2A requests this gateway sent to peers.",
+    "streams_started": "message/stream SSE responses started.",
+    "push_sent": "Push-notification deliveries that succeeded.",
+    "push_failed": "Push-notification deliveries that failed.",
+    "tasks_completed": "Inbound A2A tasks that reached TASK_STATE_COMPLETED.",
+    "tasks_failed": "Inbound A2A tasks that reached TASK_STATE_FAILED.",
+    "anti_loop_triggers": "Inbound turns refused by the per-context ping-pong cap.",
+    "rate_limit_triggers": "Requests refused by the per-peer A2A_RATE_LIMIT bucket.",
+    "a2a_sessions_expired_total": "Delegation sessions that expired by TTL.",
+    "a2a_sessions_purged_total": "Delegation session rows purged by the reaper.",
+    "a2a_sessions_orphaned_total": "Delegation sessions whose owning turn vanished.",
+    "avg_latency_ms": "Mean latency of the last 100 inbound tasks, milliseconds.",
+    "a2a_sessions_active_ephemeral": "Open ephemeral delegation sessions.",
+    "a2a_sessions_active_continual": "Open continual delegation sessions.",
+    "a2a_sessions_idle": "Open delegation sessions with no turn in flight.",
+}
+
+
+def _exposition_value(value: Any) -> str:
+    """One sample value: ints verbatim, floats without a locale/exponent surprise, bools 0/1."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+def prometheus_exposition(snapshot: dict[str, Any], prefix: str = "a2a_") -> str:
+    """Render a ``Metrics.snapshot()`` as Prometheus/OpenMetrics text exposition.
+
+    The JSON snapshot stays the source of truth (operators read it, and ``a2a_list`` embeds
+    it), but a scraper cannot parse JSON: Prometheus' ``/metrics`` format is line-oriented
+    text. This is the same numbers in that format, so ``GET /metrics`` can serve both — see
+    ``adapter._wants_text_exposition`` for the content negotiation.
+
+    The type comes from ``Metrics._COUNTERS`` (not from the name), because only some of them
+    carry a ``_total`` suffix: ``tasks_failed`` and ``streams_started`` are counters too, and
+    publishing them as gauges would make every ``rate()``/``increase()`` rule lie. The name is
+    ``a2a_`` + the snapshot key, except keys that already carry the prefix, so
+    ``inbound_total`` becomes ``a2a_inbound_total`` and ``a2a_sessions_idle`` stays as it is.
+    """
+    lines: list[str] = []
+    for key, value in snapshot.items():
+        name = key if key.startswith(prefix) else prefix + key
+        kind = "counter" if (key in Metrics._COUNTERS or key.endswith("_total")) else "gauge"
+        lines.append(f"# HELP {name} {_METRIC_HELP.get(key, 'A2A adapter metric.')}")
+        lines.append(f"# TYPE {name} {kind}")
+        lines.append(f"{name} {_exposition_value(value)}")
+    return "\n".join(lines) + "\n"
+
+
 class TaskStore:
     """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug +
     tenant; readers pass a scope and get not-found outside it (spec authz rule)."""

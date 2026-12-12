@@ -822,6 +822,36 @@ def test_http_error_body_is_truncated(client, gateway):
 # ---------------------------------------------------------------------------- endpoints
 
 
+def test_endpoint_default_follows_the_gateways_a2a_port(monkeypatch):
+    """A client started next to the gateway follows ``A2A_PORT``; explicit settings still win."""
+    from hermes_delegate.client import DEFAULT_URL, default_endpoint, resolve_endpoint
+
+    monkeypatch.delenv("HERMES_DELEGATE_A2A_URL", raising=False)
+    monkeypatch.delenv("A2A_PORT", raising=False)
+    assert default_endpoint() == DEFAULT_URL == "http://127.0.0.1:9900"
+    assert resolve_endpoint() == DEFAULT_URL
+
+    monkeypatch.setenv("A2A_PORT", "8787")  # this host's gateway
+    assert default_endpoint() == "http://127.0.0.1:8787"
+    assert resolve_endpoint() == "http://127.0.0.1:8787"
+    assert A2AClient(token=TOKEN).base_url == "http://127.0.0.1:8787"
+
+    # The explicit env var beats the port; a passed default beats the port but not the env var.
+    assert resolve_endpoint(default="http://127.0.0.1:9000") == "http://127.0.0.1:9000"
+    monkeypatch.setenv("HERMES_DELEGATE_A2A_URL", "http://127.0.0.1:9100")
+    assert resolve_endpoint(default="http://127.0.0.1:9000") == "http://127.0.0.1:9100"
+
+
+def test_an_unusable_a2a_port_falls_back_instead_of_raising(monkeypatch):
+    """A typo in the gateway env must not make every MCP client fail to start."""
+    from hermes_delegate.client import DEFAULT_URL, default_endpoint
+
+    monkeypatch.delenv("HERMES_DELEGATE_A2A_URL", raising=False)
+    for bad in ("", " ", "not-a-port", "0", "-1", "70000", "8787x"):
+        monkeypatch.setenv("A2A_PORT", bad)
+        assert default_endpoint() == DEFAULT_URL, bad
+
+
 def test_insecure_non_loopback_endpoint_is_refused():
     with pytest.raises(InsecureEndpoint) as excinfo:
         A2AClient(base_url="http://gateway.example.com:9900", token=TOKEN)

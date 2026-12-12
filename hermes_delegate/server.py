@@ -144,8 +144,9 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Stdio MCP server that delegates work to Hermes agents over A2A.",
     )
     parser.add_argument("--url", default=None,
-                        help=f"A2A endpoint of the Hermes gateway (default: $HERMES_DELEGATE_A2A_URL "
-                             f"or {DEFAULT_URL}).")
+                        help="A2A endpoint of the Hermes gateway (default: $HERMES_DELEGATE_A2A_URL, "
+                             "else http://127.0.0.1:$A2A_PORT when the gateway sets one, else "
+                             f"{DEFAULT_URL}).")
     parser.add_argument("--token-env", default="HERMES_DELEGATE_TOKEN", metavar="NAME",
                         help="Env var holding the bearer token (default: HERMES_DELEGATE_TOKEN). "
                              "The token is never accepted as a flag value.")

@@ -541,6 +541,64 @@ class TestV1Task:
         assert protocol.ERR_TASK_NOT_CANCELABLE == -32002
 
 
+class TestMetricsExposition:
+    """``GET /metrics`` serves Prometheus text to a scraper and JSON to everyone else."""
+
+    def test_renders_every_snapshot_key_with_a_type(self):
+        snapshot = {"uptime_seconds": 12.5, "inbound_total": 3, "tasks_failed": 0,
+                    "avg_latency_ms": 41.25, "a2a_sessions_active_ephemeral": 2,
+                    "a2a_sessions_idle": 1}
+        text = protocol.prometheus_exposition(snapshot)
+        # One HELP/TYPE/sample triple per key, and the prefix is applied exactly once.
+        assert text.count("# TYPE ") == len(snapshot)
+        assert "# TYPE a2a_inbound_total counter" in text
+        assert "# TYPE a2a_uptime_seconds gauge" in text
+        # A counter whose name has no _total suffix is still a counter (it comes from _COUNTERS).
+        assert "# TYPE a2a_tasks_failed counter" in text
+        assert "# TYPE a2a_sessions_idle gauge" in text
+        assert "a2a_inbound_total 3" in text
+        assert "a2a_avg_latency_ms 41.25" in text
+        assert "a2a_sessions_idle 1" in text          # already prefixed: not a2a_a2a_
+        assert "a2a_a2a_" not in text
+        assert text.endswith("\n")
+        # Every sample line is ``name value`` — the shape a text parser requires.
+        for line in text.splitlines():
+            assert line.startswith("#") or len(line.split(" ")) == 2, line
+
+    def test_an_unknown_counter_still_gets_a_line(self):
+        """A new counter in Metrics._COUNTERS must not silently disappear from the scrape."""
+        text = protocol.prometheus_exposition({"brand_new_total": 7})
+        assert "# TYPE a2a_brand_new_total counter" in text
+        assert "a2a_brand_new_total 7" in text
+
+    def test_live_endpoint_negotiates_text_and_json(self, monkeypatch):
+        monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+        monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+        adapter, base = _make_live_adapter(monkeypatch)
+
+        async def run():
+            assert await adapter.connect() is True
+            # A scraper (Prometheus sends exactly this Accept) gets the text format.
+            accept = ("application/openmetrics-text;version=1.0.0,"
+                      "text/plain;version=0.0.4;q=0.5,*/*;q=0.1")
+            body, content_type = await asyncio.to_thread(
+                _get_text, base + "/metrics", {"Accept": accept})
+            assert content_type.startswith("text/plain")
+            assert "# TYPE a2a_inbound_total counter" in body
+            assert body.lstrip().startswith("#")
+            # No Accept (browser, curl, the plugin's own tooling): the JSON snapshot, as before.
+            snapshot = await asyncio.to_thread(_get_json, base + "/metrics")
+            assert "inbound_total" in snapshot and "uptime_seconds" in snapshot
+            # ?format= overrides either way, for a scrape config that cannot set headers.
+            forced, _ctype = await asyncio.to_thread(_get_text, base + "/metrics?format=prometheus")
+            assert "# TYPE a2a_inbound_total counter" in forced
+            as_json = await asyncio.to_thread(_get_json, base + "/metrics?format=json")
+            assert "inbound_total" in as_json
+            await adapter.disconnect()
+
+        asyncio.run(run())
+
+
 class TestPersistence:
     def test_persist_and_load(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1172,6 +1230,13 @@ def _get_json(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
+
+
+def _get_text(url, headers=None):
+    """``(body, content_type)`` of a GET — the Prometheus exposition is not JSON."""
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().decode(), r.headers.get("Content-Type", "")
 
 
 def _post_json(url, body, headers=None):

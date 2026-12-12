@@ -270,14 +270,33 @@ def validate_agent_url(url: str, base_url: str, *, allow_hosts: tuple[str, ...] 
     )
 
 
-def resolve_endpoint(default: str = DEFAULT_URL) -> str:
-    """Endpoint from ``HERMES_DELEGATE_A2A_URL``, else ``default``.
+def default_endpoint() -> str:
+    """Loopback endpoint to use when nothing else says otherwise.
+
+    ``A2A_PORT`` first, because that is the inbound adapter's own port setting
+    (``plugins/platforms/a2a/adapter.py`` reads the same variable, default ``9900``), so a
+    client started next to a gateway configured on a non-default port — this host runs
+    ``8787`` — reaches the right listener without being told a URL. An unusable value falls
+    back to ``9900`` instead of raising: a typo in the gateway's env must not make every MCP
+    client fail to start.
+    """
+    port = (os.environ.get("A2A_PORT") or "").strip()
+    if port.isdigit() and 0 < int(port) < 65536:
+        return f"http://127.0.0.1:{int(port)}"
+    return DEFAULT_URL
+
+
+def resolve_endpoint(default: Optional[str] = None) -> str:
+    """``HERMES_DELEGATE_A2A_URL``, else ``default``, else :func:`default_endpoint`.
 
     An env var rather than ``config.yaml`` on purpose: this process is spawned by an *external*
     MCP client (Claude Desktop, Cursor, Codex), which has no way to read Hermes config.
     """
     # health: allow HX002 -- external MCP client launches this process; it cannot read config.yaml
-    return (os.environ.get("HERMES_DELEGATE_A2A_URL") or "").strip() or default
+    explicit = (os.environ.get("HERMES_DELEGATE_A2A_URL") or "").strip()
+    if explicit:
+        return explicit
+    return default or default_endpoint()
 
 
 def resolve_token(env_name: str = "HERMES_DELEGATE_TOKEN") -> str:
@@ -406,7 +425,9 @@ def _agent_entries(payload: Any) -> list[dict]:
 class A2AClient:
     """JSON-RPC client for one Hermes gateway A2A endpoint."""
 
-    base_url: str = DEFAULT_URL
+    #: ``default_factory`` (not the constant) so an ``A2AClient()`` built next to a gateway on a
+    #: non-default ``A2A_PORT`` reaches it, exactly like ``--url`` resolution does.
+    base_url: str = field(default_factory=default_endpoint)
     #: The bearer token. ``repr=False`` so a stray ``repr()``/log of the client never prints it.
     token: str = field(default="", repr=False)
     allow_insecure: bool = False

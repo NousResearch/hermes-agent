@@ -255,4 +255,24 @@ def routing_agent_kwargs(config, model, provider, base_url):
     return {'providers_allowed': pr.get('only'), 'providers_ignored': pr.get('ignore'), 'providers_order': pr.get('order'),
             'provider_sort': pr.get('sort'), 'provider_require_parameters': pr.get('require_parameters', False),
             'provider_data_collection': pr.get('data_collection'), 'service_tier': tier, 'request_overrides': overrides,
-            'openrouter_min_coding_score': score if isinstance(score, (int, float)) and 0 <= score <= 1 else None}
+            'openrouter_min_coding_score': score if isinstance(score, (int, float)) and 0 <= score <= 1 else None,
+            'api_mode': wire_api_mode(model, provider, base_url)}
+
+
+def wire_api_mode(model, provider, base_url):
+    """The wire protocol the CLI, gateway and cron resolve through ``resolve_runtime_provider``
+    before constructing ``AIAgent``. Without it the agent infers the wire from the URL alone, so a
+    named provider declaring ``transport: codex_responses`` silently runs on ``chat_completions``.
+    Reads the worker's bound session config; ``None`` (URL inference) when nothing resolves."""
+    if not isinstance(provider, str) or not provider.strip() or provider.strip().lower() == 'auto':
+        return None
+    from hermes_cli.runtime_provider import deferred_token_mint, resolve_runtime_provider
+    try:
+        with deferred_token_mint():
+            runtime = resolve_runtime_provider(requested=provider, explicit_base_url=base_url or None,
+                                               target_model=model or None)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).debug("Could not resolve wire api_mode for provider %s", provider, exc_info=True)
+        return None
+    return runtime.get('api_mode') or None

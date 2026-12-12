@@ -1,6 +1,6 @@
 name: hermes-discovery-one
 repo: https://github.com/jtoberling/hermes-discovery-one
-sha: c0c6b2c15549fddca8d8aa5c53d108227f9a57e0
+sha: 729ffc2999c06e12d5a6f24101767f9194745765
 title: Discovery One
 description: "Read-only fleet observatory for Hermes Agent - hierarchical fleet -> profile -> session -> timeline views over every agent on the machine, with honest numbers throughout: engine-recorded token sums where the database has them, character-based estimates clearly marked with ~= elsewhere, exact per-bucket message counts, and tool results parsed out of JSON envelopes instead of rendered as raw dumps. Fleet cards carry a windowed input/output token tile that follows the graph range (5 m ... All), per-card activity sparklines with always-visible totals, delta highlighting for agents whose state moved since the last poll, and explicit quiet / no-database states instead of silent blanks. Display preferences persist per page in first-party cookies. Runs as a single self-contained ESM module under the Hermes Desktop Plugin SDK (sidebar nav entry, full-page MissionControl view, statusbar chip); the whole UI including its stylesheet ships vendored in one file inside this repo. Disclosure - opens every profile's state.db under the Hermes home (default plus profiles/*) with SQLite mode=ro and has no write path to any database, config file, or other plugin's data; reads gateway_state.json and checks /proc/<pid> liveness for gateway status; honors an optional HERMES_HOME override; makes zero network calls beyond same-origin requests to its own /api/plugins/hermes-discovery-one/ backend (no CDN, no remote loaders); registers no tools, hooks, middleware, or required environment variables."
 maintainer: jtoberling
@@ -8,10 +8,10 @@ tier: community
 category: general
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/jtoberling/hermes-discovery-one#readme
-version: "0.11.0"
+version: "0.11.1"
 screenshots:
-  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/c0c6b2c15549fddca8d8aa5c53d108227f9a57e0/docs/img/density-cozy-090.png
-  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/c0c6b2c15549fddca8d8aa5c53d108227f9a57e0/docs/img/timeline-090.png
+  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/729ffc2999c06e12d5a6f24101767f9194745765/docs/img/density-cozy-090.png
+  - https://raw.githubusercontent.com/jtoberling/hermes-discovery-one/729ffc2999c06e12d5a6f24101767f9194745765/docs/img/timeline-090.png
 platforms: []
 capabilities:
   provides_tools: []

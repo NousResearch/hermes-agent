@@ -848,6 +848,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
+    from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
         is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
     )
@@ -870,8 +871,13 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     projected_messages = []
     for message in messages:
         message = _with_tool_call_labels(message)
+        # Unwrap compaction before cutting the image turn's injected context, while the
+        # original parts are still available.
+        sent = (typed_ask_view(project_compaction_message_for_display(message))
+                if message.get("role") == "user" else None)
         if coerce is not None:
             message = coerce(message)
+            sent = None if sent is None else coerce(sent)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).
         failed_turn = not message.get("display_kind") and untyped_failed_turn_display_kind(
             message.get("role"), message.get("content"))
@@ -888,6 +894,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected_compaction = project_compaction_message_for_display(message)
             if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
+        if sent is not None:
+            message = {**message, "display_content": sent["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := steer_display_text(message)):
@@ -907,7 +915,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             # Keep the physical content for inspection/export compatibility;
             # Desktop consumes this display-only projection. A legacy hidden
             # wrapper must not hide a successfully recovered live ask.
-            projected["display_content"] = display_view.get("content")
+            projected["display_content"] = (sent or display_view).get("content")
             # A refused ask embedded in a carrier keeps its content_refused tag so the reopened
             # transcript still renders the greyed refused block (#149708 review).
             if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:

@@ -731,6 +731,28 @@ class TestWireInvariant:
         replayed_user = _user_messages(_chat_requests(handler)[0])[0]
         assert json.dumps(replayed_user, sort_keys=True) == json.dumps(continuing_user, sort_keys=True)
 
+    def test_transcript_views_show_a_multimodal_turn_without_its_injected_context(self, wire_env):
+        """#119190: the stored row keeps the injected context for the model, and every transcript view
+        shows the turn as the user sent it (the row as stored had nothing been injected)."""
+        from gateway.platforms.api_server import APIServerAdapter
+        from hermes_cli.web_routers.sessions import _project_for_display
+        from tui_gateway.server import _history_to_messages  # bound to server.py's globals
+        _, _, db, sid = wire_env
+        self._stored_multimodal_turn(wire_env)
+        sent = "what is this\n[screenshot]"
+
+        [row] = [r for r in transcript_rows(db, sid) if r["role"] == "user"]
+        assert "PLUGIN-CTX" in row["content"]  # storage and replay keep what the model saw
+        [rest] = _project_for_display([row])
+        resumed = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).display]
+        views = {
+            "rest": rest.get("display_content", rest["content"]),  # Desktop and web /messages
+            "resume": [m["text"] for m in _history_to_messages(resumed) if m["role"] == "user"],
+            "api_server": APIServerAdapter._message_response(row)["content"],
+            "timeline": [e.preview for e in db.messages.read_session_timeline(sid).entries],
+        }
+        assert views == {"rest": sent, "resume": [sent], "api_server": sent, "timeline": [" ".join(sent.split())]}
+
 
 # ---------------------------------------------------------------------------
 # Review fixes: re-anchoring, MoA, in-place compaction backfill, override

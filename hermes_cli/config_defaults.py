@@ -58,6 +58,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # inside the allowed ref root, so the same profile's agent can always read its
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
+    # None preserves the legacy gateway fallback after merging defaults.
+    "message_timestamps": {"enabled": None},
     "attachments": {
         "storage": "hermes-home",
     },

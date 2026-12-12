@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gateway import message_timestamps
-from gateway.message_timestamps import (
+from agent import message_timestamps
+from agent.message_timestamps import (
     coerce_message_timestamp,
     format_message_timestamp,
     render_user_content_with_timestamp,
@@ -70,7 +70,7 @@ def test_early_embedded_local_time_replays_with_injection_on_or_off(style, enabl
         inject_timestamps=enabled,
     )
 
-    expected = render_user_content_with_timestamp("hello", 1.0) if enabled else content
+    expected = content
     assert history[0]["content"] == expected
     assert history[1]["content"] == "hi"
 
@@ -143,7 +143,7 @@ def test_unsupported_embedded_time_does_not_abort_history(enabled):
         [{"role": "user", "content": content}], inject_timestamps=enabled
     )
 
-    assert history[0]["content"] == ("hello" if enabled else content)
+    assert history[0]["content"] == content
 
 
 @pytest.mark.platforms("windows")
@@ -196,10 +196,10 @@ def test_build_history_injects_only_when_enabled():
     agent_history, _ = _build_gateway_agent_history(history)
     assert agent_history[0]["content"] == "hello"
 
-    # Enabled: user content gets exactly one timestamp prefix.
+    # Enabled: replay stays clean; the model request owns rendering.
     agent_history, _ = _build_gateway_agent_history(history, inject_timestamps=True)
-    assert agent_history[0]["content"].startswith("[")
-    assert agent_history[0]["content"].endswith("hello")
+    assert agent_history[0]["content"] == "hello"
+    assert agent_history[0]["timestamp"] == history[0]["timestamp"]
     # Assistant message is never timestamped.
     assert agent_history[1]["content"] == "hi"
 
@@ -223,7 +223,8 @@ def test_regular_user_message_still_replays_with_timestamp():
     message = {"role": "user", "content": "what is next?", "timestamp": 1_000_000_000.0}
     history, _ = _build_gateway_agent_history([message], inject_timestamps=True)
     assert history[0]["content"].endswith(message["content"])
-    assert history[0]["content"] != message["content"]
+    assert history[0]["content"] == message["content"]
+    assert history[0]["timestamp"] == message["timestamp"]
 
 
 def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
@@ -236,7 +237,6 @@ def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
     from gateway.config import GatewayConfig
     from gateway.run import _build_gateway_agent_history
     from gateway.session import SessionStore
-    from hermes_time import get_timezone
     from persistence.conversation.messages import NewMessage
     from tests.fixtures.storage_seed import seed_session
 
@@ -281,7 +281,7 @@ def test_compactor_restatement_replays_unstamped_through_session_db(tmp_path):
     assert restatement(first) == restatement(sent)
     assert restatement(replay) == restatement(sent)
     assert next(m for m in replay if m["role"] == "user" and str(m["content"]).endswith("this is a pasted log"))[
-        "content"] == render_user_content_with_timestamp(pasted, sent_at, tz=get_timezone())
+        "content"] == pasted
 
 
 def test_compaction_summary_stays_unstamped_across_real_prune(tmp_path):

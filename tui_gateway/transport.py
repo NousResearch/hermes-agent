@@ -281,18 +281,22 @@ class FanoutTransport:
         except Exception:
             logger.debug("fanout overflow close failed; membership already dropped", exc_info=True)
 
-    def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None) -> bool:
+    def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None,
+              on_recipients: Callable[[list[Transport]], None] | None = None) -> bool:
         """Fan *obj* out. A peer whose bounded backlog is full loses its subscription; *overflow*
         (called with its transport, under the membership lock) may return one final frame that
         replaces the dropped backlog, so a socket that is still healthy learns it must resume
         rather than silently continuing with partial history. Without such a notice the peer's
-        transport is closed so the client notices, reconnects and replays."""
+        transport is closed so the client notices, reconnects and replays. *on_recipients* (called
+        under the membership lock, before any peer is sent the frame) gets the exact transports
+        the frame is queued for, so a reply can never arrive from a recipient not yet recorded."""
         # Freeze the queued frame so a caller cannot mutate it after admission. Same serialization
         # guard as the single-peer transports: an unserializable frame reaches every peer as -32603.
         encoded = serialize_frame(obj, "fanout", logger)
         size = len(encoded.encode("utf-8", errors="surrogatepass"))
         frame = json.loads(encoded)
         overflowed: list[Transport] = []
+        targets: list[_FanoutPeer] = []
         with self._lock:
             for peer in list(self._peers):
                 if not peer.attached:
@@ -313,6 +317,10 @@ class FanoutTransport:
                             threading.Thread(target=self._drain, args=(peer,),
                                              name="tui-fanout", daemon=True).start()
                     continue
+                targets.append(peer)
+            if on_recipients is not None:
+                on_recipients([peer.transport for peer in targets])
+            for peer in targets:
                 peer.pending.append((frame, size))
                 peer.pending_bytes += size
                 if not peer.writing:

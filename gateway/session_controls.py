@@ -859,7 +859,7 @@ class AuthorityConnection:
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
-                                               snapshot.handle.ref.session_id)}
+                                               snapshot.handle.ref.session_id, transport=self.transport)}
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
@@ -915,7 +915,7 @@ class AuthorityConnection:
         if not replay['snapshot_required']:
             self.replay_cursors[ref.session_id] = (
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
-        return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
+        return {**replay, 'open_requests': open_requests(stream, ref.session_id, transport=self.transport)}
 
     async def submit(self, ref, params):
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):

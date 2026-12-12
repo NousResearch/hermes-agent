@@ -66,7 +66,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
         sid = record.get("subagent_id")
         if not sid:
             return
-        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id")}
+        retained = {k: record.get(k) for k in ("goal", "delegation_id", "owner_agent_session_id", "owner_profile_home")}
         owners = set()
         prev = _recent_subagents.get(sid)
         if prev is not None:
@@ -130,21 +130,41 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
-def interrupt_subagent(subagent_id: str) -> bool:
+def interrupt_subagent(subagent_id: str, *, via: str = "TUI", once: bool = False) -> bool:
     """Request that one running subagent stop at its next iteration boundary
     (cooperative: the flag propagates to in-flight tools and recurses into
-    grandchildren via AIAgent.interrupt()). True iff a matching subagent was found."""
+    grandchildren via AIAgent.interrupt()). True iff a matching subagent was found.
+
+    ``once``: a child already asked to stop answers True without a second interrupt (an HTTP
+    client retrying Stop must not re-interrupt it); the check and the mark share the registry lock."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id)
-    agent = record.get("agent") if record else None
-    if agent is None:
-        return False
-    agent._delegate_stop_requested = True  # read where a run that never started settles its record
+        agent = record.get("agent") if record else None
+        if agent is None:
+            return False
+        if once and getattr(agent, "_delegate_stop_requested", False) is True:
+            return True
+        agent._delegate_stop_requested = True  # read where a run that never started settles its record
     try:
-        return bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
+        return bool(request_hard_interrupt(agent, f"Interrupted via {via} ({subagent_id})"))
     except Exception as exc:
         logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
         return False
+
+
+def finished_subagent_owners(subagent_id: str) -> Optional[tuple[frozenset[str], Optional[str]]]:
+    """``(owner session ids, owner profile home key)`` of a recently finished child that is not live
+    again, else None. Lets a control surface answer "already finished" only to the conversation that owned it."""
+    with _active_subagents_lock:
+        if subagent_id in _active_subagents:
+            return None
+        record = _recent_subagents.get(subagent_id)
+        if record is None:
+            return None
+        owners: set[str] = {str(o) for o in record.get("ancestor_owner_session_ids") or () if o}
+        if record.get("owner_agent_session_id"):
+            owners.add(str(record["owner_agent_session_id"]))
+        return frozenset(owners), record.get("owner_profile_home")
 
 def _subagent_transport_matches(record, transport) -> bool:
     """Authority follows the owning session's LIVE transport slot, read at check time.

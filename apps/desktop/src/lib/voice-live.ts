@@ -1,5 +1,6 @@
 import { capabilityScoped, type OwnerScope, ownerScoped, type ProfileScope, profileScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 
 /**
@@ -492,6 +493,17 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** What the voice says now is text it was handed to read (`speak`): from that hand-off until the
    *  user next speaks or the voice is asked for words of its own (`progress`). */
   private relaying = false
+  /** Where on the call's clock the latest hand-off was made: user words that started before it
+   *  were said before the voice began reading (their transcript lands late), so they end nothing. */
+  private relayFromMs = 0
+  /** How far the call's clock runs behind wall time, from the least-delayed event seen so far. */
+  private clockLagMs: null | number = null
+  /** Results wait here while the voice is still voicing the previous one (voice-live-commentary.ts). */
+  private readonly commentary = new LiveCommentaryQueue((delegationId, content) => {
+    this.relaying = true
+    this.relayFromMs = this.callClockNow()
+    this.appendCommentary(delegationId, content)
+  })
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -667,6 +679,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         const loud = peak > 6
         quietFrames = loud ? 0 : quietFrames + 1
+
+        if (loud) {
+          this.commentary.voiceHeard()
+        }
         const speaking = loud || quietFrames < 4
 
         if (speaking !== this.lastSpeaking) {
@@ -696,6 +712,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
       case 'session.input_transcript.delta':
       case 'session.output_transcript.delta': {
+        this.noteCallClock(event.end_ms)
         const fragment = this.transcriptFragment(event)
 
         this.transcript.push(fragment)
@@ -704,8 +721,12 @@ export class VoiceLiveSession implements VoiceLiveTransport {
           this.transcript.splice(0, this.transcript.length - 1_500)
         }
 
-        if (fragment.speaker === 'user' && fragment.text.trim()) {
+        if (fragment.speaker === 'user' && fragment.text.trim() && fragment.startMs >= this.relayFromMs) {
           this.relaying = false
+        }
+
+        if (fragment.speaker === 'assistant' && fragment.text.trim()) {
+          this.commentary.voiceHeard()
         }
 
         this.handlers.onTranscript?.(fragment)
@@ -798,8 +819,19 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
    *  result policy asks for it as given): what it says next is that result. */
   speak(delegationId: null | string, content: string): void {
-    this.relaying = true
-    this.appendCommentary(delegationId, content)
+    this.commentary.say(delegationId, content)
+  }
+
+  private noteCallClock(endMs: number | undefined): void {
+    if (endMs) {
+      const lag = Date.now() - endMs
+      this.clockLagMs = this.clockLagMs === null ? lag : Math.min(this.clockLagMs, lag)
+    }
+  }
+
+  /** Now on the call's clock (0 before any timed event: every user word then counts as new). */
+  private callClockNow(): number {
+    return this.clockLagMs === null ? 0 : Date.now() - this.clockLagMs
   }
 
   private appendCommentary(delegationId: null | string, content: string): void {
@@ -878,6 +910,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.utterances.dispose()
+    this.commentary.dispose()
 
     if (this.speakingProbe) {
       window.clearInterval(this.speakingProbe)

@@ -1,3 +1,4 @@
+import { normalizeWs } from '@/lib/chat-messages/parts'
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 
@@ -72,18 +73,91 @@ export interface AsideView {
   taskOpen: () => boolean
 }
 
+/** Where the running turn stands for `LiveVoiceCorrections.speakable`. */
+export interface SpeakableTurn {
+  /** The turn has stayed over long enough to count as finished. */
+  settled: boolean
+  /** Hermes steps (tool results) the turn has taken; absent when unknown. */
+  steps?: number
+}
+
 export class LiveVoiceCorrections {
   /** Hermes' result was handed to the voice and it has not finished saying it yet. */
   private resultAiring = false
+  /** Hermes' step count when an aside joined the running turn, until the turn shows whether it
+   *  read the aside (see `overtakenByAside`). */
+  private asideAtStep: null | number = null
+  /** What the turn wrote before it could read that aside (normalized bubble texts). */
+  private overtaken: null | Set<string> = null
+  /** Something written after the overtaken answer has been seen: that answer never comes back. */
+  private overtakenSuperseded = false
   private resultEndedAt = 0
   /** The user's current (or last) utterance started over a result the voice was still saying. */
   private overResult = false
   /** Bumped by every user transcript fragment: newer speech makes a pending aside judgement stale. */
   private heard = 0
 
-  /** What of `response` may be voiced: what answers the last spoken correction (afterLastCorrection). */
-  speakable(response: null | PendingVoiceResponse): null | PendingVoiceResponse {
-    return afterLastCorrection(response)
+  /** What of `response` may be voiced: what answers the last spoken correction (afterLastCorrection),
+   *  and, given the running `turn`, never an answer an aside overtook (`overtakenByAside`). */
+  speakable(response: null | PendingVoiceResponse, turn?: SpeakableTurn): null | PendingVoiceResponse {
+    const current = afterLastCorrection(response)
+
+    return current && turn ? this.overtakenByAside(current, turn) : current
+  }
+
+  /** Words the voice kept to itself joined the running turn as a note, at Hermes' step `steps`. */
+  asideJoined(steps: number | undefined): void {
+    this.asideAtStep = steps ?? null
+    this.overtaken = null
+    this.overtakenSuperseded = false
+  }
+
+  /** A new request (or none): no earlier aside bears on it. */
+  requestChanged(): void {
+    this.asideAtStep = null
+    this.overtaken = null
+    this.overtakenSuperseded = false
+  }
+
+  /** Hermes reads a note at its next step. An answer it finished without taking one was written
+   *  before it could read the aside, so the gateway runs the aside as a follow-up turn that answers
+   *  again ("swap Paris for Rome" gets the Rome answer): the earlier answer is never voiced, and
+   *  until that answer is complete nothing of it is. Only when the turn stays over with nothing
+   *  newer (no follow-up came, or it wrote nothing) is the earlier answer the answer after all. */
+  private overtakenByAside(response: PendingVoiceResponse, { settled, steps }: SpeakableTurn): null | PendingVoiceResponse {
+    if (this.asideAtStep !== null) {
+      if (steps !== this.asideAtStep) {
+        this.asideAtStep = null
+      } else if (response.pending) {
+        return null
+      } else {
+        this.overtaken = new Set(response.bubbles.map(bubble => normalizeWs(bubble.text)))
+        this.asideAtStep = null
+      }
+    }
+
+    const overtaken = this.overtaken
+
+    if (!overtaken) {
+      return response
+    }
+
+    const bubbles = response.bubbles.filter(bubble => !overtaken.has(normalizeWs(bubble.text)))
+    const first = bubbles[0]
+
+    if (first) {
+      this.overtakenSuperseded = true
+
+      return { ...response, bubbles, id: first.id, text: bubbles.map(bubble => bubble.text).join('\n\n') }
+    }
+
+    if (settled && !this.overtakenSuperseded) {
+      this.overtaken = null
+
+      return response
+    }
+
+    return null
   }
 
   /** The user is heard; `continuing` when the fragment extends an utterance already under way. */

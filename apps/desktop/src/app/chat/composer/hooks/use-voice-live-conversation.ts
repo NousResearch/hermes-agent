@@ -297,10 +297,14 @@ export function useVoiceLiveConversation({
     busyRef.current = busy
   }, [busy])
 
-  const setDelegation = useCallback((id: null | string) => {
-    delegationRef.current = id
-    setActiveDelegation(id)
-  }, [])
+  const setDelegation = useCallback(
+    (id: null | string) => {
+      delegationRef.current = id
+      corrections.requestChanged()
+      setActiveDelegation(id)
+    },
+    [corrections]
+  )
 
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
@@ -429,6 +433,10 @@ export function useVoiceLiveConversation({
       void Promise.resolve(note(prompt))
         .catch(() => false)
         .then(accepted => {
+          if (accepted && delegationGenRef.current === generation) {
+            corrections.asideJoined(latest.current.turnProgress?.()?.stepsDone)
+          }
+
           if (!accepted && sessionRef.current === session && delegationGenRef.current === generation) {
             submit()
           }
@@ -864,7 +872,15 @@ export function useVoiceLiveConversation({
 
       const now = Date.now()
 
-      const response = corrections.speakable(latest.current.pendingResponse())
+      // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
+      // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
+      // the turn, and busy reads false for a beat in both while Hermes is still working.
+      const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
+
+      const response = corrections.speakable(latest.current.pendingResponse(), {
+        settled: idleSettled,
+        steps: latest.current.turnProgress?.()?.stepsDone
+      })
 
       // A complete answer has its finished note (driveReply): a running note sent now would replace it.
       if (!response || response.pending || busyRef.current) {
@@ -872,11 +888,6 @@ export function useVoiceLiveConversation({
       }
 
       speakWhileWaiting(now, Boolean(response))
-
-      // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
-      // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
-      // the turn, and busy reads false for a beat in both while Hermes is still working.
-      const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
 
       if (response) {
         if (driveReply(response, now, idleSettled)) {

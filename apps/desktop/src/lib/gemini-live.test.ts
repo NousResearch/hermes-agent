@@ -330,6 +330,28 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  // Gemini transcribes the user late: a transcript of words said before Hermes' answer went out
+  // ended the reading, so the answer was captioned as Gemini's own words.
+  it("a late transcript of words said before the answer went out does not make the reading Gemini's own", async () => {
+    vi.useFakeTimers()
+    const { handlers, session, ws } = await startLiveSession()
+    const spoken = () =>
+      handlers.onTranscript.mock.calls.flatMap(([fragment]) =>
+        fragment.speaker === 'assistant' ? [[fragment.text, Boolean(fragment.relayed)]] : []
+      )
+
+    session.speak('call-1', 'Lisbon will be warmest this weekend.')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame)).toHaveLength(1)
+
+    ws.receive({ serverContent: { inputTranscription: { text: "How's it going?" } } })
+    ws.receive({ serverContent: { modelTurn: { parts: [] }, outputTranscription: { text: 'Lisbon will be warmest' } } })
+
+    expect(spoken()).toEqual([['Lisbon will be warmest', true]])
+
+    session.close()
+  })
+
   it('auto-clears userSpeaking after 2.5s idle so queued notices are not stranded', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()

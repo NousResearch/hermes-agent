@@ -1483,7 +1483,7 @@ export interface LogsResponse {
 export interface PlatformStatus {
   error_code?: string
   error_message?: string
-  state: string
+  state?: null | string
   updated_at: string
 }
 

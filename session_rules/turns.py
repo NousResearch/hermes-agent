@@ -689,6 +689,35 @@ def _is_blank_user_turn(message: Any) -> bool:
     return all(map(_blank_part, content))
 
 
+# The ``message_agent`` sender stamp: "Message from 🤖 <name> (@<handle>): ".
+_BOT_DELEGATION_STAMP_RE = re.compile(
+    r"^Message from 🤖 .+? \(@[A-Za-z0-9_-]+\): ", re.DOTALL
+)
+
+
+def _is_bot_delegation_delivery(message: Any) -> bool:
+    """Whether *message* is a bot-to-bot task delivery, not machine noise.
+
+    ``message_agent`` stamps every delivery ``Message from 🤖 <name>
+    (@<handle>): ...`` at the sender (``tools/bot_mode_dm.py``; the relay
+    rewrites the stamp, ``tools/bot_relay.py::_SENDER_STAMP_RE``). The row is
+    persisted as an internal notification like Kanban/heartbeat traffic, but
+    unlike that traffic it carries a live instruction another agent is waiting
+    on — so the compressor must treat it as an actionable task (#161347).
+    Only an internal-notification row can match: a human row never carries
+    that kind, and an ops notice never carries the stamp.
+    """
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if message.get("display_kind") != "internal_notification":
+        return False
+    return bool(
+        _BOT_DELEGATION_STAMP_RE.match(
+            _content_text_for_contains(message.get("content"))
+        )
+    )
+
+
 def _is_actionable_user_turn(message: Any) -> bool:
     """Return whether *message* contains user input worth anchoring."""
     if not isinstance(message, dict) or message.get("role") != "user":
@@ -696,7 +725,11 @@ def _is_actionable_user_turn(message: Any) -> bool:
     # display_kind rows (internal notifications, hidden scaffolding) are not human input
     # and must not anchor the tail or seed auto-focus. Mirrors is_user_originated_turn.
     # A /steer row is typed for the renderer and the alternation repair, but it IS human input.
+    # A bot-delegation delivery is typed internal_notification too, but it carries a live
+    # instruction another agent is waiting on, so it IS worth anchoring (#161347).
     display_kind = message.get("display_kind")
+    if display_kind == "internal_notification" and _is_bot_delegation_delivery(message):
+        return not _is_blank_user_turn(message)
     if (display_kind and display_kind != STEER_DISPLAY_KIND) or _is_context_summary_message(message):
         return False
     return not _is_blank_user_turn(message)

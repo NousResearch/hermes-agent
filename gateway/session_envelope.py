@@ -319,6 +319,15 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     return payload
 
 
+def native_prompt(payload):
+    """A messaging turn's prompt, for viewers that did not submit it."""
+    envelope = payload.get('native_text_v1')
+    text = payload.get('text')
+    if not envelope or 'automation' in envelope or not isinstance(text, str) or not text.strip():
+        return {}
+    return {'prompt': text}
+
+
 def restore_native_source(payload, runner=None):
     """restore_native's source (provenance included) without re-verifying the captured media:
     admission needs only the route; execution's restore_native still checks every byte."""

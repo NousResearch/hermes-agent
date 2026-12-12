@@ -33,6 +33,11 @@ def test_messaging_then_authenticated_ws_reuses_live_agent(tmp_path):
     assert receipt["unauthenticated_rejected"], receipt
     assert receipt["ws_completed"], receipt
     assert receipt["same_agent"], receipt
+    # The viewer's own turn has no prompt; the Telegram turn's prompt reaches it (#167712).
+    frames = json.loads((state / "frames.json").read_text())
+    prompts = [f["params"]["payload"].get("prompt") for f in frames
+               if f.get("params", {}).get("type") == "message.start"]
+    assert prompts[:2] == [None, "BLOCK_FIFO"], prompts
 
 
 @pytest.mark.platforms("linux")

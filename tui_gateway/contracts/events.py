@@ -158,11 +158,14 @@ class MessageStartPayload(Payload):
     """``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;
     ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card
     (``session_automation.admission_display``: a background-process completion) and its model
-    text, so a viewer that did not submit the turn paints the same header the submitter would."""
+    text, so a viewer that did not submit the turn paints the same header the submitter would. A
+    messaging platform's turn carries its ``prompt`` (``session_envelope.native_prompt``), so that
+    viewer draws the user's message above the reply instead of only after the turn."""
 
     display_kind: str | None = None
     display_text: str | None = None
     notification_category: str | None = None
+    prompt: str | None = None
     text: str | None = None
     #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
     #: looking at a re-sent frame of the turn it already has, not a new turn.

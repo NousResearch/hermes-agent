@@ -26423,7 +26423,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would. A\nmessaging platform's turn carries its ``prompt`` (``session_envelope.native_prompt``), so that\nviewer draws the user's message above the reply instead of only after the turn.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -26460,6 +26460,18 @@
             ],
             "default": null,
             "title": "Notification Category"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt"
           },
           "text": {
             "anyOf": [

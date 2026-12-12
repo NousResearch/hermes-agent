@@ -20,10 +20,11 @@ Contract (documented in apps/docs/content/en/developer-guide/model-provider-plug
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Tuple
 
 from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 from hermes_cli.auth_constants import AuthError
@@ -36,6 +37,133 @@ logger = logging.getLogger(__name__)
 _UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
+
+REFRESH_FENCE = "refresh_fence"
+
+
+class UnspentRefreshToken(Exception):
+    """The issuer explicitly reports that the submitted token was not spent."""
+
+    def __init__(self, retry_after: float):
+        super().__init__("OAuth refresh temporarily unavailable")
+        self.retry_after = retry_after
+
+
+def strict_refresh_enabled(provider: str) -> bool:
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    return bool(profile and profile.strict_refresh_fence)
+
+
+def refresh_fence_state(entry: PooledCredential) -> tuple[str, int, float]:
+    fence = entry.extra.get(REFRESH_FENCE)
+    if not isinstance(fence, dict):
+        return "ready", 0, 0
+    generation = fence.get("generation")
+    if type(generation) is not int or generation < 0:
+        return "reconnect_required", 0, 0
+    state = fence.get("state")
+    if state in ("ready", "in_flight", "reconnect_required"):
+        return state, generation, 0
+    deadline = fence.get("deadline")
+    if state == "cooldown_until" and type(deadline) in (float, int) and 0 < deadline < float("inf"):
+        return state, generation, deadline
+    return "reconnect_required", generation, 0
+
+
+def refresh_fenced_row(
+    pool: CredentialPool, entry: PooledCredential, post: Callable[[PooledCredential], Any], *,
+    allow_post: bool, failed_key: Optional[str],
+) -> Optional[PooledCredential]:
+    """Rotate a single-use pair under the pool's already-held owner lock."""
+    from agent.credential_pool import _MARK_OK, AUTH_TYPE_OAUTH, STATUS_DEAD, PooledCredential
+    from agent.credential_pool_selection import borrowed_pool_root
+    from hermes_cli import auth
+
+    root = borrowed_pool_root(pool.provider)
+    store = auth._load_auth_store(root)
+    pools = store.get("credential_pool", {})
+    rows = pools.get(pool.provider, []) if isinstance(pools, dict) else []
+    if not isinstance(rows, list):
+        return None
+    index = next((i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == entry.id), None)
+    if index is None:
+        return None
+    stored = PooledCredential.from_dict(pool.provider, rows[index])
+    pool._replace_entry(entry, stored)
+    if stored.auth_type != AUTH_TYPE_OAUTH:
+        return None
+    state, generation, deadline = refresh_fence_state(stored)
+
+    def commit(updated: PooledCredential) -> PooledCredential:
+        rows[index] = updated.to_dict()
+        auth._save_auth_store(store, target_path=root)
+        pool._replace_entry(entry, updated)
+        return updated
+
+    def reconnect() -> None:
+        terminal = replace(
+            stored, access_token="", refresh_token=None, expires_at_ms=None,
+            last_status=STATUS_DEAD, last_status_at=time.time(),
+            extra={**stored.extra, REFRESH_FENCE: {"state": "reconnect_required", "generation": generation}},
+        )
+        with contextlib.suppress(OSError):
+            commit(terminal)
+        pool._replace_entry(entry, terminal)
+        logger.warning(
+            "%s OAuth credential %s requires reconnect. Run 'hermes auth add %s --type oauth'.",
+            pool.provider, entry.id, pool.provider,
+        )
+
+    if state == "in_flight":
+        reconnect()
+        return None
+    if state == "reconnect_required" or not stored.refresh_token:
+        return None
+    if state == "cooldown_until" and time.time() < deadline:
+        return None
+    replacement = (
+        stored.refresh_token != entry.refresh_token
+        or (failed_key is not None and stored.runtime_api_key != failed_key)
+    )
+    if replacement and (
+        stored.last_status in (None, "ok") and stored.access_token
+        and not plugin_row_is_expiring(stored, unreadable=True)
+    ):
+        return stored
+    if not allow_post or (stored.last_status == STATUS_DEAD):
+        return None
+
+    in_flight = {"state": "in_flight", "generation": generation}
+    try:
+        commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: in_flight}))
+    except OSError:
+        logger.warning("%s: could not durably fence OAuth refresh; no token was submitted.", pool.provider)
+        return None
+
+    try:
+        rotated = apply_plugin_refresh_result(stored, post(stored))
+        if (
+            not isinstance(rotated.access_token, str) or not rotated.access_token.strip()
+            or not isinstance(rotated.refresh_token, str) or not rotated.refresh_token.strip()
+            or rotated.refresh_token == stored.refresh_token
+            or type(rotated.expires_at_ms) is not int or rotated.expires_at_ms <= int(time.time() * 1000)
+        ):
+            raise ValueError("Invalid OAuth rotation")
+        return commit(replace(
+            rotated, **_MARK_OK,
+            extra={**rotated.extra, REFRESH_FENCE: {"state": "ready", "generation": generation + 1}},
+        ))
+    except UnspentRefreshToken as exc:
+        cooldown = {"state": "cooldown_until", "generation": generation, "deadline": time.time() + exc.retry_after}
+        try:
+            commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: cooldown}))
+        except OSError:
+            reconnect()
+    except Exception:  # no response or commit failure is safe to retry
+        reconnect()
+    return None
 
 
 def external_process_pool_key(provider: str) -> Optional[str]:

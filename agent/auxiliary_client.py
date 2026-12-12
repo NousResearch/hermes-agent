@@ -197,7 +197,7 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
     return {"http_client": client} if client is not None else {}
 
 
-def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
+def _create_openai_client(*, api_key: str, base_url: str, bound_oauth: Any = None, **kwargs: Any) -> Any:
     if _aux_probe_active():
         # Availability probe: resolved credentials/base_url are the answer.
         return _AuxProbeClientStub(api_key=api_key, base_url=base_url)
@@ -206,7 +206,14 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
     apply_xai_grok_proxy_headers(kwargs, base_url=base_url)
     # Hermes owns aux retry/fallback policy (#54465); disable SDK-internal retries by default.
     kwargs.setdefault("max_retries", 0)
-    return OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    if bound_oauth is not None:
+        from agent.process_bootstrap import install_bound_oauth_request_policy
+
+        install_bound_oauth_request_policy(kwargs.get("http_client"), bound_oauth)
+    client = OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    if bound_oauth is not None:
+        client._hermes_bound_oauth = bound_oauth
+    return client
 
 
 # Interrupt protection for atomic aux tasks: a compression summary killed by an ordinary
@@ -3469,6 +3476,13 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
     if verdict is None:  # the ladder hands in the failed request's own verdict: hooks fire once per request
         verdict = aux_errors.classify_attempt(exc, normalized)
     status_code = verdict.status_code
+    from agent.process_bootstrap import bound_oauth_profile
+    bound = bound_oauth_profile(normalized, failed_api_key, pool)
+    if bound is not None:
+        if status_code == 403:
+            return False
+        from hermes_cli.runtime_provider import oauth_credential_pool
+        pool = oauth_credential_pool(pool, "oauth")
     gated = verdict.reason is FailoverReason.model_entitlement
 
     def _rotate(fallback_status: int) -> bool:
@@ -3486,7 +3500,9 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
         return True
 
     if aux_errors.auth_refresh(verdict):
-        if pool.try_refresh_current() is not None:
+        refreshed = (pool.try_refresh_matching(api_key_hint=failed_api_key) if bound is not None
+                     else pool.try_refresh_current())
+        if refreshed is not None:
             _evict_cached_clients(normalized)
             return True
         return _rotate(401)
@@ -4414,6 +4430,12 @@ def _resolve_auto_route(
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
+    if runtime.get("auth_mode") == "oauth":
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(main_provider)
+        if profile and profile.oauth_base_url:
+            base_url, api_key = profile.oauth_base_url, ""
     routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
     if routed is not None:
         return routed
@@ -4502,7 +4524,15 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     # Hermes owns the auxiliary retry/timeout budget; disable SDK-internal retries.
     # See #54465.
     async_kwargs.setdefault("max_retries", 0)
-    return AsyncOpenAI(**async_kwargs), model
+    bound_oauth = getattr(sync_client, "_hermes_bound_oauth", None)
+    if bound_oauth is not None:
+        from agent.process_bootstrap import install_bound_oauth_request_policy
+
+        install_bound_oauth_request_policy(async_kwargs.get("http_client"), bound_oauth, async_mode=True)
+    client = AsyncOpenAI(**async_kwargs)
+    if bound_oauth is not None:
+        client._hermes_bound_oauth = bound_oauth
+    return client, model
 
 
 def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
@@ -5019,8 +5049,37 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
                                                explicit_base_url=req.explicit_base_url, requested_model=req.model)
         return _route_or_warn(req, client, default_model,
                               "resolve_provider_client: anthropic requested but no Anthropic credentials found")
+    from providers import get_provider_profile
+    from agent.process_bootstrap import bound_oauth_profile
+
+    profile = get_provider_profile(provider)
     creds = resolve_creds(provider)
     api_key = str(creds.get("api_key", "")).strip()
+    if profile and profile.oauth_base_url:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.runtime_provider import choose_pool_key, endpoint_oauth_mode, oauth_credential_pool
+
+        config = load_config_readonly().get("model")
+        model_cfg = config if isinstance(config, dict) else {}
+        explicit_key = _normalize_api_key(req.explicit_api_key)
+        known_oauth = bound_oauth_profile(provider, explicit_key)
+        if known_oauth and req.explicit_base_url and req.explicit_base_url.rstrip("/") != profile.oauth_base_url:
+            return None, None
+        mode = endpoint_oauth_mode(provider, model_cfg, api_key=explicit_key or api_key,
+                                   explicit_base_url=req.explicit_base_url or "")
+        if known_oauth or (not explicit_key and mode == "oauth"):
+            pool = oauth_credential_pool(load_pool(provider), "oauth")
+            if pool is not None:
+                picked = choose_pool_key(pool, provider, model=req.model, mode="choose" if _aux_probe_active() else "select")
+                if picked is None:
+                    return None, None
+                model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
+                headers = _endpoint_default_headers(profile.oauth_base_url, provider, is_vision=req.is_vision, xai=True)
+                client = _create_openai_client(api_key=picked.api_key, base_url=profile.oauth_base_url,
+                                               bound_oauth=profile, default_headers=headers or {})
+                return _route_client(req, client, model)
+            if known_oauth or model_cfg.get("auth_mode") == "oauth":
+                return None, None
     # Explicit api_key override (fallback_model / custom_providers entry) lets callers
     # authenticate where no built-in credential is registered for this alias.
     api_key = _normalize_api_key(req.explicit_api_key) or api_key
@@ -5055,8 +5114,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     headers = _endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
     client = _create_openai_client(api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
     from agent.provider_route_hooks import model_api_mode  # a Responses-only model: call_llm() streams responses
-    from providers import get_provider_profile
-    profile = get_provider_profile(provider) if final_model and not req.raw_codex else None
+    profile = profile if final_model and not req.raw_codex else None
     if profile is not None and model_api_mode(profile, final_model) == "codex_responses":
         logger.debug("resolve_provider_client: %s model %s needs Responses API — wrapping", provider, final_model)
         client = CodexAuxiliaryClient(client, final_model)

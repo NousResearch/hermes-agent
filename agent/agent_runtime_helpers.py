@@ -586,6 +586,11 @@ def recover_with_credential_pool(
         )
         return False, has_retried_429
     api_key_hint, credential_id = _failed_credential_identity(agent, pool)
+    if status_code == 403:
+        from agent.process_bootstrap import bound_oauth_profile
+
+        if bound_oauth_profile(current_provider, api_key_hint, pool):
+            return False, has_retried_429
     effective_reason = classified_reason
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
@@ -1491,6 +1496,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
+    profile = None
     try:
         from providers import get_provider_profile
 
@@ -1574,6 +1580,14 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
+    provider = str(getattr(agent, "provider", "") or "")
+    bound = process_bootstrap.bound_oauth_profile(
+        provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None))
+    if bound is not None:
+        process_bootstrap.install_bound_oauth_request_policy(client_kwargs.get("http_client"), bound)
+        agent.auth_mode = "oauth"
+    elif profile is not None and profile.oauth_base_url:
+        agent.auth_mode = "api_key"
     client = process_bootstrap.OpenAI(**client_kwargs)
     # Routing proxies name the deployment they served in a response header (#54864).
     from agent.served_model import install_served_model_capture

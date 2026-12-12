@@ -8,13 +8,13 @@ from __future__ import annotations
 
 
 def persist_model_selection(model: str, provider: str, *, base_url: str | None = None,
-                            api_mode: str | None = None) -> dict:
+                            api_mode: str | None = None, auth_mode: str | None = None) -> dict:
     """Save *model* on *provider* as the default: writes the ``model:`` section (``provider``, then
     ``base_url`` and ``api_mode`` when given), scrubs inline endpoint credentials from it, saves
     config.yaml and deactivates the previously active OAuth provider. Returns the saved section."""
     from hermes_cli.model_setup_flows_common import _persist_model
 
-    return _persist_model(model, provider, base_url=base_url, api_mode=api_mode)
+    return _persist_model(model, provider, base_url=base_url, api_mode=api_mode, auth_mode=auth_mode)
 
 
 def note_setup_failure(failure_class: str) -> None:

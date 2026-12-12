@@ -713,6 +713,12 @@ _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
 
 def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_url) -> tuple:
     """(api_mode, base_url) for a pool entry of ``provider``."""
+    from providers import get_provider_profile
+
+    if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH:
+        profile = get_provider_profile(provider)
+        if profile and profile.oauth_base_url:
+            return "chat_completions", profile.oauth_base_url
     if provider == "actual" and str(getattr(entry, "source", "")).startswith("env:"):
         base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
     if provider in _POOL_ENTRY_SIMPLE_MODES:
@@ -765,6 +771,11 @@ def _resolve_runtime_from_pool_entry(*, provider: str, entry: PooledCredential, 
     model_cfg = model_cfg or _get_model_config()
     api_mode, base_url = _pool_entry_mode_and_url(provider, entry, model_cfg, _effective_model(model_cfg, target_model),
                                                   _pool_entry_base_url(entry).rstrip("/"))
+    from providers import get_provider_profile
+    profile = get_provider_profile(provider)
+    if profile and profile.oauth_base_url and entry.auth_type == AUTH_TYPE_OAUTH:
+        return _runtime(provider, api_mode, base_url, _pool_entry_api_key(entry), source=entry.source,
+                        credential_pool=pool, requested_provider=requested_provider)
     declared, entry_key = _owned_url_credential(base_url, model_cfg, provider)
     base_url = _finalize_base_url(provider, api_mode, base_url)
     if declared:  # the URL's owner supplies the key; the built-in's pool rows are another account's
@@ -886,6 +897,8 @@ class PoolChoice:
             logger.warning("Could not load the %s credential pool: %s", pool_name, exc)
             return None
         self.model = _normalize_resolved_model(model or self.model, provider)  # the model recovery benches under
+        if profile is not None and profile.oauth_base_url:
+            pool = oauth_credential_pool(pool, "api_key")
         self.picked = choose_pool_key(pool, provider, model=self.model, endpoint_url=endpoint_url,
                                       as_called=_to_openai_base_url, mode="choose")
         self._endpoint_url = endpoint_url
@@ -899,6 +912,39 @@ class PoolChoice:
         if self.picked.pool.commit(self.picked.entry.id, model=self.model, endpoint_url=self._endpoint_url,
                                    as_called=_to_openai_base_url) is None:
             logger.info("Credential pool entry %s left the pool before its first request", self.picked.entry.id)
+
+
+def oauth_credential_pool(pool: Optional[CredentialPool], auth_type: str) -> Optional[CredentialPool]:
+    """Restrict a mixed pool's leases and recovery to the chosen authentication method."""
+    if pool is None:
+        return None
+    rows = pool.entries()
+    kept = [row for row in rows if row.auth_type == auth_type]
+    if not kept:
+        return None
+    if len(kept) == len(rows):
+        return pool
+    view = CredentialPool(pool.provider, kept)
+    view._persisted_token_pairs = pool._persisted_token_pairs
+    view._store_seen = pool._store_seen
+    view._borrowed_root_ids = pool._borrowed_root_ids
+    return view
+
+
+def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str = "", api_key: str = "") -> str:
+    """Return 'oauth', 'api_key', or '' (not a provider with endpoint-bound OAuth)."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    if not profile or not profile.oauth_base_url:
+        return ""
+    if explicit_base_url:
+        return AUTH_TYPE_OAUTH if not api_key and explicit_base_url.rstrip("/") == profile.oauth_base_url else "api_key"
+    if _cfg_provider(model_cfg) == provider:
+        mode = model_cfg.get("auth_mode")
+        if mode in (AUTH_TYPE_OAUTH, "api_key"):
+            return mode
+    return "api_key" if api_key else AUTH_TYPE_OAUTH
 
 
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
@@ -919,8 +965,26 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
         pool = None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
-    picked = choose_pool_key(pool, provider, model=target_model)
+    mode = ""
+    if pool is not None and endpoint_oauth_mode(provider, model_cfg):
+        if _cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") in ("api_key", AUTH_TYPE_OAUTH):
+            mode = model_cfg["auth_mode"]
+        elif explicit_base_url:
+            mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url)
+        else:
+            api_pool = oauth_credential_pool(pool, "api_key")
+            mode = "api_key" if api_pool is not None and api_pool.choose() is not None else AUTH_TYPE_OAUTH
+        scoped = oauth_credential_pool(pool, mode)
+    else:
+        scoped = pool
+    picked = choose_pool_key(scoped, provider, model=target_model)
     if picked is None:
+        if mode == AUTH_TYPE_OAUTH and (
+            (scoped is not None and scoped.entries()) or
+            (_cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") == AUTH_TYPE_OAUTH)
+        ):
+            raise AuthError(f"No usable {provider} OAuth credential. Check `hermes auth status {provider}`.",
+                            provider=provider, code="oauth_unavailable")
         return None
     pool, entry = picked.pool, picked.entry
     if credential_pool_matches_provider(pool, provider, base_url=_pool_entry_base_url(entry)):
@@ -1024,7 +1088,9 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
-    if not explicit_api_key and not explicit_base_url:
+    if not explicit_api_key and (
+        not explicit_base_url or endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url) == AUTH_TYPE_OAUTH
+    ):
         return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)
     if resolver is not None:

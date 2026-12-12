@@ -742,7 +742,7 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     return curated
 
 
-def _model_flow_api_key_provider(config, provider_id, current_model=""):
+def _model_flow_api_key_provider(config, provider_id, current_model="", *, auth_mode=None):
     """Generic flow for API-key providers (z.ai, MiniMax, OpenCode, etc.)."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.config import save_env_value, load_config
@@ -771,7 +771,9 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
     if not current_base:
         with contextlib.suppress(Exception):
             _m = load_config().get("model") or {}
-            if str(_m.get("provider") or "").strip().lower() == provider_id:
+            if str(_m.get("provider") or "").strip().lower() == provider_id and not (
+                auth_mode == "api_key" and _m.get("auth_mode") == "oauth"
+            ):
                 current_base = str(_m.get("base_url") or "").strip()
     effective_base = current_base or pconfig.inference_base_url
 
@@ -815,7 +817,7 @@ def _model_flow_api_key_provider(config, provider_id, current_model=""):
     _finish_model(
         selected, provider_id, f"Default model set to: {selected} (via {pconfig.name})", base_url=effective_base,
         api_mode=opencode_model_api_mode(provider_id, selected) if selected and is_opencode else None,
-        drop_api_mode=not is_opencode)
+        drop_api_mode=not is_opencode, auth_mode=auth_mode)
 
 
 def _anthropic_authenticate() -> bool:

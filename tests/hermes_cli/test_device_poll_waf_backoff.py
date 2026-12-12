@@ -38,9 +38,9 @@ def _post_returning(*responses):
     return post
 
 
-def _poll(post, *, expires_in=600, poll_interval=5):
+def _poll(post, *, expires_in=600, poll_interval=5, strict_single_use=False):
     return adf._poll_device_token_generic(
-        post, expires_in=expires_in, poll_interval=poll_interval,
+        post, expires_in=expires_in, poll_interval=poll_interval, strict_single_use=strict_single_use,
         validate_success=lambda payload: None,
         on_non_json_error=lambda response: RuntimeError("non-JSON error response"),
         on_error=lambda response, payload: RuntimeError(f"oauth:{payload.get('error')}"),
@@ -90,3 +90,56 @@ def test_persistent_block_ends_at_deadline_without_oversleeping(monkeypatch):
     # A 403 without x-vercel-mitigated is a real rejection, not edge mitigation: fail fast.
     with pytest.raises(httpx.HTTPStatusError):
         _poll(_post_returning(_non_json(403)))
+
+
+def test_strict_device_poll_waits_before_first_post_and_adds_five(monkeypatch):
+    sleeps = _fake_clock(monkeypatch)
+    times = []
+    responses = iter([
+        httpx.Response(400, json={"error": error})
+        for error in ("authorization_pending", "slow_down", "slow_down")
+    ] + [_ok()])
+
+    def post():
+        times.append(adf.time.monotonic())
+        return next(responses)
+
+    assert _poll(post, strict_single_use=True)["access_token"] == "tok"
+    assert times == [1005, 1010, 1020, 1035]
+    assert sleeps == [5, 5, 10, 15]
+
+
+@pytest.mark.parametrize("response", [
+    _non_json(503),
+    httpx.Response(503, json={"error": "authorization_pending"}),
+    httpx.Response(400, json=[]),
+    httpx.Response(400, json={"error": "access_denied"}),
+    httpx.Response(400, json={"error": "expired_token"}),
+    httpx.Response(400, json={"error": "invalid_grant"}),
+    httpx.ReadTimeout("response lost"),
+])
+def test_strict_device_poll_never_reposts_an_ambiguous_exchange(monkeypatch, response):
+    _fake_clock(monkeypatch)
+    observed = []
+
+    def post():
+        observed.append(adf.time.monotonic())
+        if len(observed) > 1:
+            return _ok()
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    failure = None
+    try:
+        _poll(post, strict_single_use=True)
+    except (RuntimeError, httpx.ReadTimeout) as exc:
+        failure = exc
+    assert observed == [1005]
+    assert failure is not None
+
+
+def test_strict_device_poll_never_posts_at_deadline(monkeypatch):
+    assert _fake_clock(monkeypatch) == []
+    with pytest.raises(TimeoutError):
+        _poll(lambda: pytest.fail("posted after deadline"), expires_in=5, strict_single_use=True)

@@ -1440,6 +1440,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
+        from agent.credential_pool_plugin import refresh_fenced_row, strict_refresh_enabled
+
+        if entry.auth_type == AUTH_TYPE_OAUTH and (post := plugin_refresh_hook(self.provider)) is not None:
+            if strict_refresh_enabled(self.provider):
+                with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+                    return refresh_fenced_row(self, entry, post, allow_post=allow_post, failed_key=failed_key)
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
             if force:
                 self._mark_exhausted(entry, None)
@@ -1950,7 +1956,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
+        from agent.credential_pool_plugin import refresh_fence_state, strict_refresh_enabled
+
+        strict = strict_refresh_enabled(self.provider)
         for entry in self._entries:
+            if strict and entry.auth_type == AUTH_TYPE_OAUTH:
+                state, _, deadline = refresh_fence_state(entry)
+                if state in ("in_flight", "reconnect_required") or (
+                    state == "cooldown_until" and now < deadline
+                ):
+                    continue
+                if not refresh and (entry.expires_at_ms or 0) <= int(now * 1000):
+                    continue
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.

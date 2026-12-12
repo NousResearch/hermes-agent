@@ -1,0 +1,333 @@
+"""Kilo UTS contract through parsed CLI, real loopback, and isolated HTTP fixtures."""
+
+import base64
+import hashlib
+import importlib
+import json
+import multiprocessing
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
+
+import httpx
+import pytest
+
+from agent.credential_pool import load_pool
+from hermes_cli import auth, main
+from hermes_cli.auth_constants import AuthError
+from providers import get_provider_profile
+
+ISSUER = "https://uts.kiloapps.io"
+GATEWAY = "https://ai-gateway.kilo.ai/api/v1"
+CLIENT_ID = f"{ISSUER}/oauth/clients/hermes"
+SCOPE = "kilo-gateway:inference kilo-gateway:profile.read"
+
+
+def cli(*argv):
+    parser, subparsers = main._build_cli_parser()
+    args = main._parse_cli_args(parser, subparsers, list(argv))
+    return args.func(args)
+
+
+class KiloHTTP:
+    def __init__(self):
+        self.requests = []
+        self.seq = 0
+        self.latest = None
+        self.authorization = None
+        self.token_failure = None
+        self.profile_status = 200
+        self.revoke_status = 200
+
+    def reply(self, request):
+        path = request.url.path
+        headers = dict(request.headers)
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        self.requests.append((path, headers, form))
+        if path in ("/token", "/device_authorization", "/revoke"):
+            assert request.url.host == "uts.kiloapps.io"
+            assert headers["content-type"] == "application/x-www-form-urlencoded"
+            assert form.pop("client_id") == CLIENT_ID
+            assert not ({"authorization", "dpop"} & headers.keys())
+            assert "client_secret" not in form
+        if path == "/device_authorization":
+            assert form == {"scope": SCOPE, "resource": "https://ai-gateway.kilo.ai"}
+            return 200, {"device_code": "device", "user_code": "KILO-TEST", "expires_in": 90, "interval": 1,
+                         "verification_uri": f"{ISSUER}/device", "verification_uri_complete": "https://do-not-show.test/"}
+        if path == "/token":
+            grant = form["grant_type"]
+            if grant == "authorization_code":
+                assert self.authorization is not None
+                assert form["redirect_uri"] == self.authorization["redirect_uri"][0]
+                verifier = hashlib.sha256(form["code_verifier"].encode()).digest()
+                assert base64.urlsafe_b64encode(verifier).decode().rstrip("=") == self.authorization["code_challenge"][0]
+                assert form["code"] == "local-code"
+            elif grant == "refresh_token":
+                if form["refresh_token"] != self.latest:
+                    return 400, {"error": "invalid_grant"}
+                if self.token_failure:
+                    return self.token_failure
+            else:
+                assert form == {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "device"}
+            self.seq += 1
+            self.latest = f"refresh-{self.seq}"
+            return 200, {
+                "access_token": "wrong-top-level", "expires_in": 1,
+                "refresh_token": self.latest, "refresh_token_expires_in": 3600,
+                "issued_tokens": [
+                    {"scope": scope, "audience": "kilo-gateway", "token_type": "Bearer", "expires_in": 600,
+                     "access_token": token}
+                    for scope, token in (("kilo-gateway:profile.read", "profile-only"),
+                                         ("kilo-gateway:inference", f"inference-{self.seq}"))
+                ],
+            }
+        if path == "/revoke":
+            assert set(form) == {"token"}
+            return self.revoke_status, {}
+        assert request.url.host == "ai-gateway.kilo.ai"
+        if path == "/api/v1/profile":
+            assert headers["authorization"] == "Bearer profile-only"
+            return self.profile_status, {"account": {"name": "Account\u202e", "id": "account-id"},
+                                         "organization": {"name": "Team"}, "balance": {"credits": 7}}
+        assert headers["authorization"] == f"Bearer inference-{self.seq}"
+        if path == "/api/v1/models":
+            return 200, {"data": [{"id": "kilo/test-model"}]}
+        assert path == "/api/v1/chat/completions"
+        assert "x-kilocode-organizationid" not in headers
+        return 200, {"choices": [{"index": 0, "message": {"role": "assistant", "content": "fixture inference"}}]}
+
+
+@pytest.fixture
+def kilo(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.delenv("KILOCODE_API_KEY", raising=False)
+    monkeypatch.delenv("KILOCODE_BASE_URL", raising=False)
+    profile = get_provider_profile("kilocode")
+    oauth = importlib.import_module(profile.auth_handler.__module__)
+    backend = KiloHTTP()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def dispatch(self):
+            original = self.headers["X-Fixture-URL"]
+            headers = dict(self.headers.items())
+            headers.pop("X-Fixture-URL")
+            request = httpx.Request(self.command, original, headers=headers,
+                                    content=self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            result = backend.reply(request)
+            status, payload, *extra = result
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            for k, v in (extra[0] if extra else {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = dispatch
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    local = f"http://127.0.0.1:{server.server_port}"
+
+    def client(**kwargs):
+        transport = httpx.HTTPTransport()
+
+        def send(request):
+            assert request.url.host in ("uts.kiloapps.io", "ai-gateway.kilo.ai")
+            outbound = httpx.Request(request.method, local + request.url.raw_path.decode(), content=request.read(),
+                                     headers={**request.headers, "X-Fixture-URL": str(request.url)},
+                                     extensions=request.extensions)
+            response = transport.handle_request(outbound)
+            try:
+                return httpx.Response(response.status_code, headers=response.headers, content=response.read())
+            finally:
+                response.close()
+
+        # All issuer and gateway HTTP is redirected in the transport to the one real local fixture.
+        return httpx.Client(transport=httpx.MockTransport(send), timeout=3, follow_redirects=False, **kwargs)
+
+    monkeypatch.setattr(oauth, "_client", client)
+    try:
+        yield backend, oauth, client
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def oauth_rows():
+    return [row for row in auth.read_credential_pool("kilocode") if row["auth_type"] == "oauth"]
+
+
+def _force_refresh(entry_id):
+    entry = load_pool("kilocode").try_refresh_matching(credential_id=entry_id)
+    return entry.access_token if entry else None
+
+
+def _refresh_process(entry_id, ready, start, result):
+    pool = load_pool("kilocode")
+    ready.put(True)
+    if start.wait(8):
+        entry = pool.try_refresh_matching(credential_id=entry_id)
+        result.put(entry.access_token if entry else None)
+
+
+def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, monkeypatch, capsys):
+    from agent import auxiliary_client as aux
+    from agent.agent_runtime_helpers import create_openai_client
+    from hermes_cli import model_setup_flows_common
+    from hermes_cli.config import load_config
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    backend, oauth, client = kilo
+    monkeypatch.setattr(oauth.device, "_is_remote_session", lambda: False)
+    monkeypatch.setattr(oauth.device, "_can_open_graphical_browser", lambda: True)
+    browser = []
+
+    def open_callback(url):
+        parsed = urlsplit(url)
+        assert parsed._replace(query="").geturl() == ISSUER + "/authorize"
+        query = backend.authorization = parse_qs(parsed.query)
+        assert query["scope"] == [SCOPE] and query["client_id"] == [CLIENT_ID]
+        redirect = urlsplit(query["redirect_uri"][0])
+        assert (redirect.hostname, redirect.path) == ("127.0.0.1", "/callback") and redirect.port
+        callback = urlencode({"code": "local-code", "state": query["state"][0], "iss": ISSUER})
+
+        def visit():
+            with urlopen(f"{redirect.geturl()}?{callback}", timeout=5) as response:
+                browser.append(response.status)
+
+        thread = threading.Thread(target=visit)
+        thread.start()
+        browser.append(thread)
+        return True
+
+    monkeypatch.setattr(oauth.pkce.webbrowser, "open", open_callback)
+    cli("auth", "add", "kilo", "--type", "oauth")
+    browser[0].join(timeout=5)
+    assert browser[1:] == [200]
+    first, = oauth_rows()
+    assert (first["access_token"], first["label"]) == ("inference-1", "Account (Team)")
+    assert "profile-only" not in str(first) and "balance" not in first
+    cli("auth", "status", "kilocode")
+    assert "logged in" in capsys.readouterr().out
+    cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
+    monkeypatch.setattr(main, "_require_tty", lambda _: None)
+    monkeypatch.setattr(main, "_pick_provider", lambda *_: "kilocode")
+    monkeypatch.setattr(model_setup_flows_common, "_ask", lambda *a, **k: "1")
+    monkeypatch.setattr(model_setup_flows_common, "_pick_model_or_prompt", lambda models, *a, **k: models[0])
+    cli("model")
+    assert load_config()["model"]["auth_mode"] == "oauth"
+    monkeypatch.setenv("KILOCODE_BASE_URL", "https://proxy.invalid/v1")
+    runtime = resolve_runtime_provider(requested="kilocode")
+    assert (runtime["base_url"], runtime["api_key"]) == (GATEWAY, "inference-1")
+    monkeypatch.setattr(aux, "_openai_http_client_kwargs", lambda *_a, **_kw: {"http_client": client()})
+    headers = {"x-KiLoCoDe-OrGaNiZaTiOnId": "not-the-bound-org"}
+    agent = SimpleNamespace(provider="kilocode", _credential_pool=runtime["credential_pool"],
+                            _build_keepalive_http_client=lambda *_a, **_kw: client(), _client_log_context=lambda: "")
+    primary = create_openai_client(agent, {"base_url": GATEWAY, "api_key": runtime["api_key"],
+                                          "default_headers": headers}, reason="test", shared=False)
+    response = primary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers)
+    assert response.choices[0].message.content == "fixture inference"
+    forbidden = SimpleNamespace(status_code=403)
+    assert aux._recover_provider_pool("kilocode", Exception("forbidden"), failed_api_key="inference-1",
+                                      verdict=forbidden, base_url=GATEWAY) is False
+    assert backend.seq == 1
+
+    ctx = multiprocessing.get_context("fork")
+    ready, result, start = ctx.Queue(), ctx.Queue(), ctx.Event()
+    workers = [ctx.Process(target=_refresh_process, args=(first["id"], ready, start, result)) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    try:
+        assert [ready.get(timeout=8) for _ in workers] == [True, True]
+        start.set()
+        assert [result.get(timeout=8) for _ in workers] == ["inference-2", "inference-2"]
+    finally:
+        for worker in workers:
+            worker.join(timeout=3)
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=3)
+    assert sum(1 for path, _, form in backend.requests if path == "/token" and form.get("grant_type") == "refresh_token") == 1
+    assert oauth_rows()[0]["refresh_token"] == "refresh-2"
+    auxiliary, _ = aux.resolve_provider_client("kilocode", "kilo/test-model")
+    assert auxiliary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers).choices[0].message.content
+    with pytest.raises(httpx.HTTPError):
+        primary.with_options(base_url="https://proxy.invalid/v1").chat.completions.create(model="kilo/test-model", messages=[])
+
+    # Active-Kilo logout uses the exact same revoker and leaves the API key intact.
+    cli("logout")
+    assert not oauth_rows()
+    assert next(form for path, _, form in backend.requests if path == "/revoke") == {"token": "refresh-2"}
+    assert auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "fake-api-key"
+    backend.profile_status = 503
+    monkeypatch.setattr(oauth.device, "_is_remote_session", lambda: True)
+    cli("auth", "add", "kilocode", "--type", "oauth")
+    assert oauth_rows()[0]["label"] == "Kilo account"
+    output = capsys.readouterr().out
+    assert "https://uts.kiloapps.io/device" in output and "KILO-TEST" in output
+    assert "do-not-show.test" not in output and "details were unavailable" in output
+    backend.revoke_status = 503
+    cli("auth", "disconnect", "kilocode")
+    assert not oauth_rows()
+    assert "Local sign-in removed; remote revocation was not confirmed" in capsys.readouterr().out
+
+
+def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):
+    backend, oauth, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    initial, = oauth_rows()
+    backend.token_failure = (429, {"error": "temporarily_unavailable"}, {"Retry-After": "45"})
+    seen = []
+    original = backend.reply
+
+    def reply(request):
+        if request.url.path == "/token":
+            seen.append(oauth_rows()[0]["refresh_fence"])
+        return original(request)
+
+    backend.reply = reply
+    assert _force_refresh(initial["id"]) is None
+    assert seen == [{"state": "in_flight", "generation": 0}]
+    cooldown = oauth_rows()[0]["refresh_fence"]
+    assert cooldown["state"] == "cooldown_until" and cooldown["deadline"] > time.time() + 40
+    backend.token_failure = None
+    cli("auth", "reset", "kilocode")
+    assert _force_refresh(initial["id"]) is None
+    assert len(seen) == 1
+    monkeypatch.setattr(oauth.time, "time", lambda: cooldown["deadline"] + 1)
+    assert _force_refresh(initial["id"]) == "inference-2"
+    assert oauth_rows()[0]["refresh_fence"] == {"state": "ready", "generation": 1}
+
+
+@pytest.mark.parametrize("failure", ["commit", "invalid_grant", "unavailable"])
+def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatch, failure):
+    backend, _, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    row, = oauth_rows()
+    save = auth._save_auth_store
+    if failure == "commit":
+        def fail_rotation(store, **kwargs):
+            if any(row.get("access_token") == "inference-2" for row in store["credential_pool"]["kilocode"]):
+                raise OSError("fixture final write failure")
+            return save(store, **kwargs)
+        monkeypatch.setattr(auth, "_save_auth_store", fail_rotation)
+    else:
+        backend.token_failure = ((400, {"error": "invalid_grant"}) if failure == "invalid_grant"
+                                 else (503, {"error": "temporarily_unavailable"}))
+    assert _force_refresh(row["id"]) is None
+    terminal, = oauth_rows()
+    assert terminal["refresh_fence"]["state"] == "reconnect_required"
+    assert not terminal.get("refresh_token") and not terminal["access_token"]
+    cli("auth", "reset", "kilocode")
+    assert _force_refresh(row["id"]) is None
+    assert len([r for r in backend.requests if r[0] == "/token"]) == 2

@@ -415,6 +415,8 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             except Exception:
                 pass
             for entry in candidates:
+                if profile and profile.oauth_base_url and getattr(entry, "auth_type", None) == "oauth":
+                    continue
                 key = getattr(entry, "access_token", "") or getattr(entry, "runtime_api_key", "")
                 val = _usable_declared_secret(provider_id, key, pool_source)
                 if val:
@@ -997,6 +999,14 @@ def _merge_pool_row_generation(
     from agent.credential_pool import STATUS_DEAD
 
     merge_disk = None if status_cleared else disk_entry
+    # Fenced generations are written only by their owner transaction, never by
+    # an ordinary pool-counter, reset, or cooldown write from a stale process.
+    if disk_entry is not None and "refresh_fence" in disk_entry:
+        entry = {
+            **{k: v for k, v in entry.items() if k not in _POOL_TOKEN_GENERATION_FIELDS},
+            **{k: disk_entry[k] for k in _POOL_TOKEN_GENERATION_FIELDS if k in disk_entry},
+            "refresh_fence": disk_entry["refresh_fence"],
+        }
     disk_pair = _credential_token_pair(disk_entry)
     if disk_entry is None or base_pair is None or not any(disk_pair) or disk_pair == base_pair:
         return _merge_disk_cooldown_state(entry, merge_disk, provider_id, base_fingerprint=base_fingerprint)
@@ -2309,6 +2319,8 @@ def _logout_default_provider_from_config() -> Optional[str]:
     OAuth provider (e.g. openai-codex) — otherwise logout said "No provider is currently logged in"
     and never reset model.provider."""
     provider = _get_config_provider()
+    if provider == "kilocode":
+        return provider
     flow = OAUTH_PROVIDER_FLOWS.get(provider or "")
     return provider if flow and flow.logout_from_config else None
 
@@ -2362,6 +2374,12 @@ def logout_command(args) -> None:
     if not target:
         print("No provider is currently logged in.")
         return
+    if target == "kilocode":
+        from hermes_cli.auth_plugin_providers import dispatch_plugin_auth
+
+        if dispatch_plugin_auth("logout", args, target):
+            return
+        raise AuthError("The Kilo provider is unavailable; no credentials were changed.", provider=target)
     if target == "nous":
         from hermes_cli.anon_auth import FREE_TIER_NOT_SIGNED_IN, is_guest_state
         if is_guest_state(get_provider_auth_state("nous")):

@@ -620,6 +620,11 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
     round-robin move)."""
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from hermes_cli.auth import _POOL_STATUS_FIELDS, _merge_disk_cooldown_state
+    fence = row.get("refresh_fence")
+    if fence is not None and fence != entry.extra.get("refresh_fence"):
+        from agent.credential_pool import PooledCredential
+
+        entry = PooledCredential.from_dict(entry.provider, row)
     updates: dict[str, Any] = {}
     if health:
         merged = _merge_disk_cooldown_state(entry.to_dict(), row, entry.provider)

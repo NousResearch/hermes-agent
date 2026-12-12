@@ -28,6 +28,60 @@ from tests.providers.fake_pkce_idp import FakeIdP
 from tests.waiting import wait_until
 
 
+@pytest.mark.parametrize("issuers", [(), ("https://wrong.test",), ("https://issuer.test", ""),
+                                    ("https://issuer.test", "https://issuer.test")])
+def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkeypatch, issuers):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    idp = FakeIdP().start()
+    idp.callback_issuers = issuers
+    seen = []
+
+    def browser(url):
+        def request():
+            try:
+                with urlopen(url, timeout=3) as reply:
+                    seen.append((reply.status, reply.read()))
+            except HTTPError as exc:
+                seen.append((exc.code, exc.read()))
+        worker = threading.Thread(target=request)
+        worker.start()
+        browsers.append(worker)
+
+    browsers = []
+    monkeypatch.setattr(pkce.webbrowser, "open", browser)
+    monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: True)
+    cfg = pkce.OAuthPKCEConfig("cid", idp.base + "/authorize", idp.base + "/token",
+                             expected_issuer="https://issuer.test", timeout_seconds=3)
+    try:
+        with pytest.raises(AuthError) as rejected:
+            pkce.login("test-issuer", cfg)
+        assert rejected.value.code == "oauth_issuer_mismatch"
+        assert not idp.token_requests
+        for worker in browsers:
+            worker.join(timeout=4)
+        assert len(seen) == 1 and seen[0][0] == 400
+        assert b"Authorization received." not in seen[0][1]
+    finally:
+        idp.stop()
+
+
+def test_issuer_bound_paste_does_not_exchange_bare_code_and_checks_state_first():
+    cfg = pkce.OAuthPKCEConfig("cid", "https://issuer.test/authorize", "https://issuer.test/token",
+                             expected_issuer="https://issuer.test",
+                             token_request=lambda _: pytest.fail("token endpoint received a bare code"))
+    with pytest.raises(AuthError) as rejected:
+        pkce.start_pkce_session("test-issuer", cfg).submit_code("just-a-code")
+    assert rejected.value.code == "oauth_state_mismatch"
+    with pytest.raises(AuthError) as denial:
+        pkce.parse_oauth_callback_url(
+            "http://127.0.0.1/callback?error=access_denied&state=wrong&iss=https://wrong.test",
+            expected_state="right", expected_issuer=cfg.expected_issuer,
+        )
+    assert denial.value.code == "oauth_state_mismatch"
+
+
 def test_default_oauth_timeout_is_ten_minutes_and_disconnect_action_registered():
     cfg = pkce.OAuthPKCEConfig(
         client_id="cid",

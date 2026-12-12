@@ -267,6 +267,51 @@ def close_shared_transports() -> int:
     return len(transports)
 
 
+def bound_oauth_profile(provider: str, api_key: Any, pool: Any = None):
+    """Recognize the OAuth bearer without treating API keys on the same origin as OAuth."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    if not profile or not profile.oauth_base_url or not isinstance(api_key, str) or not api_key:
+        return None
+    if pool is not None and any(row.auth_type == "oauth" and row.access_token == api_key for row in pool.entries()):
+        return profile
+    from hermes_cli.auth import read_credential_pool
+
+    if any(isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("access_token") == api_key
+           for row in read_credential_pool(profile.name)):
+        return profile
+    return None
+
+
+def install_bound_oauth_request_policy(client: Any, profile: Any, *, async_mode: bool = False) -> None:
+    """Check the final URL and headers of every request, including redirect hops."""
+    import httpx
+
+    if client is None:
+        raise RuntimeError("The OAuth request guard could not be installed.")
+    target = httpx.URL(profile.oauth_base_url)
+    root = target.path.rstrip("/")
+    denied = profile.oauth_stripped_headers
+
+    def guard(request: httpx.Request) -> None:
+        url = request.url
+        if (
+            url.scheme != target.scheme or url.host != target.host or url.port != target.port or url.userinfo
+            or not (url.path == root or url.path.startswith(root + "/"))
+            or any(segment in (".", "..") for segment in url.path.split("/"))
+        ):
+            raise RuntimeError("Refusing to send a managed OAuth bearer outside its gateway.")
+        for header in denied:
+            request.headers.pop(header, None)
+
+    async def guard_async(request: httpx.Request) -> None:
+        guard(request)
+
+    client.event_hooks["request"].append(guard_async if async_mode else guard)
+    client.follow_redirects = False
+
+
 def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False, verify: Any = True) -> Optional[Any]:
     """httpx client for OpenAI SDK calls with env-only proxy policy (None on failure).
 

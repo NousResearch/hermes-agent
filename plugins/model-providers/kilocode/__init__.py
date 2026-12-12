@@ -3,9 +3,15 @@
 from providers import register_provider
 from providers.base import ProviderProfile
 
+from .oauth import GATEWAY, auth_handler, disconnect_account, refresh_credential
+from .setup import model_setup
+
 kilocode = ProviderProfile(
     name="kilocode", aliases=("kilo-code", "kilo", "kilo-gateway"), env_vars=("KILOCODE_API_KEY",),
     base_url="https://api.kilo.ai/api/gateway", default_aux_model="google/gemini-3.6-flash",
+    auth_handler=auth_handler, refresh_credential=refresh_credential, disconnect_account=disconnect_account,
+    model_setup_flow=model_setup, single_use_refresh_token=True, strict_refresh_fence=True,
+    oauth_base_url=GATEWAY, oauth_stripped_headers=("X-KiloCode-OrganizationId",),
 )
 
 register_provider(kilocode)

@@ -98,7 +98,8 @@ def _commit_model_config(cfg: dict) -> None:
 
 
 def _persist_model(selected: str, provider: str, *, base_url: str | None = None, api_mode: str | None = None,
-                   drop_base_url: bool = False, drop_api_mode: bool = False, finish=None) -> dict:
+                   drop_base_url: bool = False, drop_api_mode: bool = False,
+                   auth_mode: str | None = None, finish=None) -> dict:
     """The standard persist step: ``_save_model_choice`` → model section with ``provider``,
     ``base_url`` then ``api_mode`` (that order is the config.yaml key order) → scrub inline
     endpoint credentials (``drop_api_mode`` also pops ``api_mode``) →
@@ -111,6 +112,8 @@ def _persist_model(selected: str, provider: str, *, base_url: str | None = None,
     if drop_base_url:
         model.pop("base_url", None)
     clear_model_endpoint_credentials(model, clear_api_mode=drop_api_mode)
+    if auth_mode is not None:
+        model["auth_mode"] = auth_mode
     if finish is not None:
         finish(cfg, model)
     _commit_model_config(cfg)

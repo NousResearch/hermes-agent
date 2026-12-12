@@ -1,9 +1,16 @@
 import path from 'node:path'
 
 import { autoUpdater as nativeUpdater } from 'electron'
-import electronUpdater, { type UpdateCheckResult } from 'electron-updater'
+import electronUpdater, { type UpdateCheckResult, type UpdateInfo } from 'electron-updater'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
-import type { UpdateInfoAndProvider } from 'electron-updater/out/AppUpdater'
+import type {
+  DownloadExecutorResult,
+  DownloadExecutorTask,
+  DownloadUpdateOptions,
+  UpdateInfoAndProvider
+} from 'electron-updater/out/AppUpdater'
+import type { Provider } from 'electron-updater/out/providers/Provider'
+import type { ResolvedUpdateFileInfo } from 'electron-updater/out/types'
 import { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
@@ -13,6 +20,7 @@ import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
+import { cachePendingBlockMap, type RangeHttpExecutor, runMacDifferentialDownload } from './mac-differential'
 
 export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
   private activeCheckBaseline: SemVer | null = null
@@ -58,6 +66,65 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
     }
 
     return result
+  }
+
+  private rangeHttpExecutor(): RangeHttpExecutor {
+    return (this as unknown as { httpExecutor: RangeHttpExecutor }).httpExecutor
+  }
+
+  protected override executeDownload(taskOptions: DownloadExecutorTask): Promise<DownloadExecutorResult> {
+    const wrappedTask: DownloadExecutorTask['task'] = async (
+      destinationFile,
+      downloadOptions,
+      packageFile,
+      removeTempDirIfAny
+    ) => {
+      await taskOptions.task(destinationFile, downloadOptions, packageFile, removeTempDirIfAny)
+
+      if (!taskOptions.downloadUpdateOptions.disableDifferentialDownload && this.downloadedUpdateHelper) {
+        await cachePendingBlockMap({
+          zipUrl: taskOptions.fileInfo.url,
+          expectedSize: taskOptions.fileInfo.info.size,
+          pendingCacheDir: this.downloadedUpdateHelper.cacheDirForPendingUpdate,
+          headers: taskOptions.downloadUpdateOptions.requestHeaders,
+          cancellationToken: taskOptions.downloadUpdateOptions.cancellationToken,
+          httpExecutor: this.rangeHttpExecutor(),
+          logger: this._logger
+        })
+      }
+    }
+
+    return super.executeDownload({ ...taskOptions, task: wrappedTask })
+  }
+
+  protected override async differentialDownloadInstaller(
+    fileInfo: ResolvedUpdateFileInfo,
+    downloadUpdateOptions: DownloadUpdateOptions,
+    installerPath: string,
+    provider: Provider<UpdateInfo>,
+    oldInstallerFileName: string
+  ): Promise<boolean> {
+    const testOnly = (this as unknown as { _testOnlyOptions?: { isUseDifferentialDownload?: boolean } | null })
+      ._testOnlyOptions
+
+    if ((testOnly != null && !testOnly.isUseDifferentialDownload) || !this.downloadedUpdateHelper) {
+      return true
+    }
+
+    return runMacDifferentialDownload({
+      fileInfo,
+      downloadUpdateOptions,
+      installerPath,
+      oldFilePath: path.join(this.downloadedUpdateHelper.cacheDir, oldInstallerFileName),
+      cacheDir: this.downloadedUpdateHelper.cacheDir,
+      pendingCacheDir: this.downloadedUpdateHelper.cacheDirForPendingUpdate,
+      appVersion: this.app.version,
+      previousBlockmapBaseUrlOverride: this.previousBlockmapBaseUrlOverride,
+      isUseMultipleRangeRequest: provider.isUseMultipleRangeRequest,
+      httpExecutor: this.rangeHttpExecutor(),
+      logger: this._logger,
+      onProgress: this.listenerCount('download-progress') > 0 ? info => this.emit('download-progress', info) : undefined
+    })
   }
 }
 

@@ -1131,6 +1131,54 @@ display:
 
 Defaults to `false`. Only platforms whose adapter implements `delete_message` honor the setting (currently Telegram and Discord). Failed runs **skip** cleanup so the bubbles remain as breadcrumbs.
 
+### Mirroring local turns to the platform (opt-in)
+
+When you open a messaging session (say, your Telegram DM) in the **Desktop app**, the TUI, or the
+dashboard and continue it there, that surface is the only one that sees the exchange — the
+platform's own chat never receives it, so the record on your phone is missing that stretch of
+the conversation.
+
+With `mirror_local_turns` on for a platform, Hermes forwards each completed local turn back to
+the session's own platform chat: your message as a quote block, then the assistant's reply.
+
+```yaml
+display:
+  platforms:
+    telegram:
+      mirror_local_turns: true          # off by default
+      mirror_local_turns_silent: true   # send with disable_notification (default)
+      mirror_local_turns_4096_split: false
+                                        # false: keep one message where possible; past the
+                                        #   platform cap the remainder paginates
+                                        # true: split into standalone ≤4096 messages
+      mirror_local_turns_label: "📲"    # first-line marker; "" hides it
+      mirror_local_turns_timestamp: false
+                                        # append the local completion time to the marker
+      mirror_local_turns_allow_groups: false
+                                        # group/channel sessions: off by default (see below)
+      mirror_local_turns_attachments: true
+                                        # upload user images and reply MEDIA: files
+```
+
+Notes:
+
+- Only complete exchanges are mirrored — synthetic activity (compaction notices, auto-continue,
+  background-process notes) and silent responses are skipped.
+- Delivery goes through the same standalone sender as `hermes send`, so no live gateway
+  connection is required. Pending mirrors are persisted in the profile's outbox and drained
+  **in order per chat**, with retries and the platform's flood wait, so a restart or a
+  transient failure does not leave a silent hole.
+- **Group and channel sessions are not mirrored by default.** Quoting a message you typed on the
+  desktop into a group would show it to every member; enable `mirror_local_turns_allow_groups`
+  only when that is what you want. A row with no stored `chat_type` is treated as non-DM too,
+  so legacy sessions need that explicit opt-in as well.
+- `mirror_local_turns_attachments` uploads images attached to the local turn and files referenced
+  with `MEDIA:` in the reply (up to 10); the markers are removed from the text.
+- Mirrored sends are silent by default, so a phone that already followed along on the desktop
+  is not pinged twice.
+- Mirroring copies your local messages and attachments into the platform chat — enable it only
+  for sessions whose content you want to appear there.
+
 ## Next Steps
 
 - [Telegram Setup](telegram.md)

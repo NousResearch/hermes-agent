@@ -4,7 +4,9 @@ The file tools already refuse to write these stores (agent.file_safety); the ter
 auto-approve deleting, moving, truncating, or SQL-wiping them. Reads and copies OUT stay clean.
 """
 
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -12,8 +14,11 @@ from approval.detection.patterns import detect_dangerous_command
 
 
 @pytest.fixture
-def home(monkeypatch, tmp_path):
-    path = tmp_path / "data"
+def home(monkeypatch):
+    # Detection is pure string matching, so the home need not exist. It must sit outside every
+    # system prefix: pytest's tmp_path on macOS is under /private/var, which the system-path rules
+    # rightly flag on its own and would mask what these cases check.
+    path = Path(os.path.abspath(os.sep), "hermes-floor", "data")
     monkeypatch.setenv("HERMES_HOME", str(path))
     return str(path)
 

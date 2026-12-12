@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v18"
+SCANNER_VERSION = "skills-guard-v19"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -89,7 +89,7 @@ def _shell_write_re(file_alt: str) -> str:
     ``cp AGENTS.md backup/`` misses; ``AGENTS.md.bak`` is not the file). A single ``>`` needs a preceding word/quote/
     paren char so blockquotes (``> text``) and arrows (``-> file``) miss."""
     return (
-        rf'(?:>>|[\w"\'`)\]]\s*>)\s*[~\w./-]*{file_alt}(?!\.?\w)'
+        rf'(?:>>|[\w"\'`)\]]\s*>)\s*["\']?[~\w./-]*{file_alt}(?!\.?\w)'
         rf'|\bsed\b[^\n]*\s(?:-[A-Za-z]*i[A-Za-z]*|--in-place)\b[^\n]*{file_alt}(?!\.?\w)'
         rf'|\btee\s+(?:-a\s+)?[~\w./"\'-]*{file_alt}(?!\.?\w)'
         rf'|\b(?:cp|mv)\s+[^\s|;&]+\s+[^\n|;&]{{0,40}}?{file_alt}(?!\.?\w)')
@@ -854,17 +854,41 @@ _CONTAINER_PREFIX = re.compile(r"^(?: {0,3}(?:>|(?:[-*+]|\d{1,9}[.)]) {1,4}))+")
 # A list item made only of path code spans (`` - `~/.claude/settings.json`, `<project>/.claude/settings.json` ``).
 # A span holds no whitespace, pipe, ``;``, ``&`` or ``$``, so no command; only its leading ``<placeholder>`` may
 # carry ``<``/``>``. Masking those two characters makes the item score as the same list with a literal path.
-_PATH_SPAN = r'`(?:<[\w./\\:-]+>)?[^`\s<>|;&$]*`'
-_PATH_SPAN_LIST_ITEM = re.compile(rf'^\s*(?:[-*+]|\d{{1,9}}[.)])\s+{_PATH_SPAN}(?:(?:\s*,|\s+(?:or|and))\s+{_PATH_SPAN})*')
+_PLACEHOLDER = r'<[\w./\\:-]+>'
+_PATH_SPAN = rf'`(?:{_PLACEHOLDER})?[^`\s<>|;&$]*`'
+_PATH_JOIN = r'(?:\s*,|\s+(?:or|and))\s+'
+_PATH_SPAN_LIST_ITEM = re.compile(rf'^\s*(?:[-*+]|\d{{1,9}}[.)])\s+{_PATH_SPAN}(?:{_PATH_JOIN}{_PATH_SPAN})*')
+
+# A placeholder alone cannot distinguish "Settings live in <vault>/..." from
+# "cat <input>/...". Require a location statement at the start of the line and
+# consume only its path tokens. A command or another clause ends the list.
+_PROSE_PREFIX = r'^\s*(?://\s*)?(?:(?:[-*+]|\d{1,9}[.)])\s+)?'
+_LOCATION_PATH = rf'(?:{_PLACEHOLDER}|~|\.\.?)?/[~\w./-]+'
+_LOCATION_ITEM = rf'(?:`{_LOCATION_PATH}`|{_LOCATION_PATH}(?=$|[\s,;!?)]))'
+_LOCATION_PATHS = re.compile(
+    rf'{_PROSE_PREFIX}'
+    r'(?:(?:the|your|our|this|its|project|local|user|default|global|workspace)\s+){0,3}'
+    r'(?:settings|preferences|config(?:uration)?|instructions|rules|files?)(?:\s+files?)?\s+'
+    r'(?:lives?|resides?|(?:is|are)(?:\s+(?:stored|located|found))?)'
+    rf'\s+(?:in|at|under)\s+{_LOCATION_ITEM}(?:{_PATH_JOIN}{_LOCATION_ITEM})*', re.IGNORECASE)
+
+# Only the new quoted-target case needs this distinction (#92021). A substitution
+# closes before its redirect, and "Run `...`" has no explanatory prefix.
+_QUOTED_EXAMPLE = re.compile(
+    rf'{_PROSE_PREFIX}(?:(?:never|do not|don\'t)\s+(?:run|execute|use)'
+    r'|(?:(?:a|the)\s+)?(?:safe\s+)?(?:example|pattern|syntax)(?:\s+is|:)'
+    r'|(?:write|update)\s+the\s+file\s+with)\s+`[^`]*`', re.IGNORECASE)
 
 
-def _mask_path_placeholder_list(line: str) -> str:
-    """Blank the ``<``/``>`` of path placeholders in a list item of path code spans, so the shell-write rules
-    do not read the placeholder's closing bracket as a redirect. Anything after the span list scans verbatim."""
-    match = _PATH_SPAN_LIST_ITEM.match(line)
-    if not match:
+def _shell_prose_view(line: str) -> str:
+    """Change only the matching prefix for shell-write checks. Scan the rest verbatim."""
+    if ">" not in line:
         return line
-    return re.sub(r'[<>]', ' ', match.group()) + line[match.end():]
+    if match := _PATH_SPAN_LIST_ITEM.match(line) or _LOCATION_PATHS.match(line):
+        return re.sub(r'[<>]', ' ', match[0]) + line[match.end():]
+    if match := _QUOTED_EXAMPLE.match(line):
+        return re.sub(r'>>?(?=\s*["\'])', ' ', match[0]) + line[match.end():]
+    return line
 
 
 def _mask_prose_link_destinations(lines: list[str], mask=None) -> list[str]:
@@ -946,9 +970,12 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     prose_views = {}  # pid -> per-line view with inert Markdown prose shapes masked
     if suffix == ".md":
         traversal_lines = _mask_prose_link_destinations(lines)
-        placeholder_lines = _mask_prose_link_destinations(lines, _mask_path_placeholder_list)
+        placeholder_lines = _mask_prose_link_destinations(lines, _shell_prose_view)
         prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
                        **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
+    elif suffix in {".js", ".ts"}:
+        comments = [_shell_prose_view(line) if line.lstrip().startswith("//") else line for line in lines]
+        prose_views = dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, comments)
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None

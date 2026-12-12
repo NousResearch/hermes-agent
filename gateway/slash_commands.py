@@ -189,7 +189,7 @@ def _local_audio_status_lines(source) -> list[str]:
     get it: their users are not at this machine."""
     if getattr(source, "platform", None) != Platform.LOCAL:
         return []
-    from tools.voice_mode import _describe_audio_devices
+    from speech.voice.mode import _describe_audio_devices
     devices = _describe_audio_devices()
     return ["", *devices] if devices else []
 
@@ -890,7 +890,8 @@ class GatewaySlashCommandsMixin(
                 for m in info["members"]:
                     status = t("gateway.voice.speaking") if m.get("is_speaking") else ""
                     lines.append(t("gateway.voice.status_member", name=m['display_name'], status=status))
-            lines += _local_audio_status_lines(event.source)
+            # Off-loop: the probe can install the audio extra (blocking pm sync).
+            lines += await asyncio.to_thread(_local_audio_status_lines, event.source)
             return "\n".join(lines)
 
         # Toggle: off → on, on/all → off

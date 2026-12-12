@@ -31,11 +31,11 @@ function themeNamed(name: string, fallback: string) {
  * Languages the app names (fences, `shikiLanguageForFilename`) that the lexer
  * has no grammar for, mapped to the closest grammar it has: env files and fish
  * read as shell (`KEY=value`, `#` comments, quotes, `$VAR`), ini as TOML
- * (`[section]`, `key = value`).
+ * (`[section]`, `key = value`). `.conf` stays plain: nginx, systemd and ssh
+ * configs share the extension and are not ini.
  */
 const LEXER_FALLBACK: Record<string, Lang> = {
   cfg: 'toml',
-  conf: 'toml',
   dotenv: 'bash',
   env: 'bash',
   fish: 'bash',

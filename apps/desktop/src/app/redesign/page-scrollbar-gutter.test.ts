@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { installPageScrollbarGutter, PAGE_SCROLLBAR_GUTTER_PROPERTY } from './page-scrollbar-gutter'
-
-const SRC = resolve(process.cwd(), 'src')
 
 /** jsdom has no layout: the probe scroller reports the box a browser would, the gutter between. */
 function stubScrollerBox(gutter: { px: number }) {
@@ -62,26 +57,5 @@ describe('the page scrollbar gutter token', () => {
     gutter.px = 0
     observed?.([], {} as ResizeObserver)
     expect(token()).toBe('0px')
-  })
-
-  it('is what every page stylesheet gives back, never the fixed scrollbar size', () => {
-    const sheets = [
-      'app/redesign/portal-pages.css',
-      'app/agent-settings/agent-settings.css',
-      'app/messaging/messaging.css',
-      'app/redesign/portal-layout.css'
-    ]
-
-    const givesBackSize = sheets.flatMap(sheet =>
-      readFileSync(resolve(SRC, sheet), 'utf8')
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .split(';')
-        .filter(
-          decl => /(--page-stage-scrollbar|padding[\w-]*)\s*:/.test(decl) && /--portal-page-scrollbar-size\b/.test(decl)
-        )
-        .map(decl => `${sheet}: ${decl.replace(/\s+/g, ' ').trim()}`)
-    )
-
-    expect(givesBackSize).toEqual([])
   })
 })

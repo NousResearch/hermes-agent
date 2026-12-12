@@ -489,24 +489,28 @@ def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> 
     live = _queued_completion_ids(target_queue, process_registry.completion_queue)
     with _orphan_lock:
         offered = frozenset(delegation_id for key, delegation_id in _offered if key == home)
-    with _DB_LOCK, _ledger() as store:
-        # Owners are probed and lost copies judged between the candidate read and the sweep's write; the store
-        # drops rows past the delivery budget or the replay age. The offers go out before that write commits,
-        # so a crash between them leaves every candidate pending.
-        candidates = store.coordination.list_orphan_completions(now=now)
+    with _DB_LOCK:
+        with _ledger_reader() as reader:
+            candidates = reader.coordination.list_orphan_completions(now=now)
         dead = frozenset(item.owner for item in candidates if not alive(item.owner.pid, item.owner.started_at))
         lost = frozenset(item.delegation_id for item in candidates
                          if (item.owner not in dead or item.delegation_id in offered) and live is not None
                          and not _copy_may_be_live(item.delegation_id, item.owner.pid, item.updated_at, live, home,
                                                    offered, now))
+        # Idle profiles should never compete with active turns for the writer. A dead owner or a
+        # lost copy still needs the sweep even if every offer has expired or exhausted its budget.
+        if not dead and not lost:
+            return 0
         sweep = dict(now=now, exclude_ids=offered, dead_owners=dead, lost_ids=lost)
-        orphans = store.coordination.list_orphan_completion_offers(**sweep)
-        reoffered = [item.delegation_id for item in orphans if item.delegation_id in lost]
-        if reoffered:
-            _note_reoffers(home, reoffered, now)
-        restored = _offer_pending(orphans, target_queue)
-        store.coordination.sweep_orphaned_completions(**sweep)
-        return restored
+        with _ledger() as store:
+            # Offer before committing the drops so a crash leaves every candidate pending.
+            orphans = store.coordination.list_orphan_completion_offers(**sweep)
+            reoffered = [item.delegation_id for item in orphans if item.delegation_id in lost]
+            if reoffered:
+                _note_reoffers(home, reoffered, now)
+            restored = _offer_pending(orphans, target_queue)
+            store.coordination.sweep_orphaned_completions(**sweep)
+            return restored
 
 
 def maybe_sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> int:

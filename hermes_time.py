@@ -1,8 +1,8 @@
 """Timezone-aware clock for Hermes.
 
 ``now()`` returns a tz-aware datetime in the user's configured IANA timezone. Resolution order:
-``HERMES_TIMEZONE`` env var, then ``timezone`` in ``~/.hermes/config.yaml``, else server-local
-time. Invalid timezone values log a warning and fall back — never crash.
+``HERMES_TIMEZONE`` where it applies, then the active profile's ``timezone`` config, else
+server-local time. Invalid timezone values log a warning and fall back — never crash.
 """
 
 import locale
@@ -85,14 +85,17 @@ def safe_strftime(value: datetime, fmt: str) -> str:
 
 
 def _env_timezone() -> str:
-    """``HERMES_TIMEZONE`` when it may speak for the active profile. Under the multiplexed
-    gateway the env var holds only the DEFAULT profile's value (bridged from its config.yaml at
-    startup), so every routed profile must read its own config.yaml instead."""
-    from agent.secret_scope import is_multiplex_active  # lazy: secret_scope pulls in more than a clock needs
+    """Use the process-wide zone only when it can speak for the current profile.
 
-    if is_multiplex_active():
+    A gateway can tick another profile's cron store even without multiplexed adapters.
+    The launch profile's environment must not make that profile's due slot look migrated.
+    """
+    tz_env = os.getenv("HERMES_TIMEZONE", "").strip()
+    if not tz_env:
         return ""
-    return os.getenv("HERMES_TIMEZONE", "").strip()
+    from agent.secret_scope import serves_routed_profile  # lazy: keep clock imports lightweight
+
+    return "" if serves_routed_profile() else tz_env
 
 
 def _timezone_cache_identity() -> tuple[str, str]:

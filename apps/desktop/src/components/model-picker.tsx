@@ -507,7 +507,10 @@ function ModelResults({
               onSelect={() => onSelectCustomModel(provider, customSlug)}
               value={`custom:${provider.slug}:${customSlug}`}
             >
-              <span className="min-w-0 flex-1 truncate">{copy.customModelUse(customSlug, provider.name)}</span>
+              {/* Wraps rather than truncates: the provider at the end is what tells the rows apart. */}
+              <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                {copy.customModelUse(customSlug, provider.name)}
+              </span>
             </CommandItem>
           ))}
         </CommandGroup>

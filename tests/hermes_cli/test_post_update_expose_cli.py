@@ -291,6 +291,27 @@ def test_installed_checkout_takes_its_commands_back(path_registrations, tmp_path
 
 class TestExposeCli:
     @posix_only
+    @pytest.mark.parametrize("create", [True, False])
+    def test_preserves_another_users_launchers_for_this_install(self, fake_install, monkeypatch, create):
+        home, root = fake_install
+        directory = home / "bin"
+        directory.mkdir()
+        wrapper = directory / "hermes"
+        body = f'#!/bin/sh\nexec "{root}/.hermes/bin/hermes" "$@"\n'
+        wrapper.write_text(body, encoding="utf-8")
+        link = directory / "hermes-acp"
+        link.symlink_to(root / "venv/bin/hermes-acp")
+        other_uid = wrapper.lstat().st_uid + 1
+        monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+
+        result = _launchers.expose_cli(create=create)
+
+        assert result["ok"], result
+        assert wrapper.read_bytes() == body.encode("utf-8")
+        assert link.readlink() == root / "venv/bin/hermes-acp"
+        assert not (directory / "hermes-agent").exists()
+
+    @posix_only
     @pytest.mark.parametrize("hermes", ["missing", "foreign"])
     def test_repair_only_preserves_missing_and_foreign_commands(self, fake_install, monkeypatch, hermes):
         home, root = fake_install

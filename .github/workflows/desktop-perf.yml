@@ -188,7 +188,9 @@ jobs:
           read -ra scenarios <<< "$PERF_SCENARIOS"
           run_suite() {
             local json=$1
-            node scripts/write-build-stamp.mjs
+            # Stamp each checkout with its own commit: the stamp reads GITHUB_SHA first, which
+            # names the dispatched ref for both.
+            GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF_NAME= node scripts/write-build-stamp.mjs
             # A release older than --no-gate exits 1 when it misses the committed reference-device
             # baseline; that verdict is not this comparison's, so only a missing report fails.
             local gate=()

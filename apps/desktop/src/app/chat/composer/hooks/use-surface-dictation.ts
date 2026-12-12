@@ -13,7 +13,7 @@ export interface SurfaceDictation {
   cancel: () => void
   /** Start dictating, or stop and transcribe the take in progress. */
   dictate: () => void
-  /** Stop and hand the transcript to `onTranscriptAndSend`. */
+  /** Stop and hand the transcript to `onTranscriptAndSend` (to `onTranscript` when there is none). */
   stopAndSend: () => void
   status: VoiceStatus
 }
@@ -42,7 +42,8 @@ export function useSurfaceDictation({
     maxRecordingSeconds: MAX_RECORDING_SECONDS,
     onTranscribeAudio: transcribeVoiceClip,
     onTranscript,
-    onTranscriptAndSend,
+    // Without a send of its own, ↑ still keeps the words: they land like a plain stop.
+    onTranscriptAndSend: onTranscriptAndSend ?? (text => text.trim() && onTranscript(text)),
     owner
   })
 

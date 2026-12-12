@@ -52,10 +52,19 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
   draft.current = room.draft
   const { composer, locked, setDraft, upload, uploads } = room
   const focusEnd = () => focusComposerEnd(composer)
+  const claim = useRef<{ holds: () => boolean } | null>(null)
+
+  // Work that settles later (a transcript) refocuses the room only while the user is still in it,
+  // never pulling focus out of the chat they moved to meanwhile.
+  const focusIfHeld = () => {
+    if (claim.current?.holds()) {
+      focusEnd()
+    }
+  }
 
   const place = (text: string, mode: InsertMode) => {
     setDraft(value => insertIntoRoomDraft(value, text, mode))
-    focusEnd()
+    focusIfHeld()
   }
 
   // Stop-and-send sends once the transcript is in the draft (the next render), not the stale one.
@@ -76,13 +85,23 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
   const lockedNow = useRef(locked)
   lockedNow.current = locked
   const heldWords = useRef('')
+  // Type-to-focus characters typed while the input is locked: the keyboard handler already took
+  // them, so they wait for the draft too.
+  const heldTyped = useRef('')
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- transcript held across a send, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- input held across a send, not an atom mirror
   useEffect(() => {
-    if (!locked && heldWords.current) {
-      const words = heldWords.current
-      heldWords.current = ''
-      setDraft(value => insertIntoRoomDraft(value, words, 'inline'))
+    if (locked || !(heldWords.current || heldTyped.current)) {
+      return
+    }
+
+    const words = heldWords.current
+    const typed = heldTyped.current
+    heldWords.current = ''
+    heldTyped.current = ''
+    setDraft(value => (words ? insertIntoRoomDraft(value + typed, words, 'inline') : value + typed))
+
+    if (claim.current?.holds()) {
       focusComposerEnd(composer)
     }
   }, [composer, locked, setDraft])
@@ -100,7 +119,7 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
   }
 
   const dictation = useSurfaceDictation({
-    focusInput: focusEnd,
+    focusInput: focusIfHeld,
     onTranscript: settle,
     onTranscriptAndSend: text => {
       if (!text.trim()) {
@@ -115,7 +134,7 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
     owner: room.owner
   })
 
-  useActiveComposerClaim(surface, {
+  claim.current = useActiveComposerClaim(surface, {
     attachImages: uploads ? (blobs => upload(blobs.map(blob => new File([blob], 'pasted-image', { type: blob.type })))) : undefined,
     // A take in progress keeps the dictation key, so the same key stops it.
     available: feature => !locked || !NEEDS_UNLOCKED.has(feature) || (feature === 'dictation' && dictation.status !== 'idle'),
@@ -134,7 +153,9 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
     },
     escape: true,
     focus: typeChar => {
-      if (typeChar && !locked) {
+      if (typeChar && lockedNow.current) {
+        heldTyped.current += typeChar
+      } else if (typeChar) {
         setDraft(value => value + typeChar)
       }
 

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 const request = vi.hoisted(() => vi.fn())
 const listeners = vi.hoisted(() => new Map<string, Set<(event: Record<string, unknown>) => void>>())
 // The room's dictation runs the composer's recorder; the mic and the transcription are faked.
-const mic = vi.hoisted(() => ({ owner: null as unknown, recording: false, transcript: 'hello from the mic' }))
+const mic = vi.hoisted(() => ({ gate: Promise.resolve(), owner: null as unknown, recording: false, transcript: 'hello from the mic' }))
 
 vi.mock('@/app/chat/composer/hooks/use-mic-recorder', () => ({
   useMicRecorder: () => ({
@@ -30,6 +30,7 @@ vi.mock('@/app/chat/composer/hooks/use-mic-recorder', () => ({
 vi.mock('@/app/chat/composer/transcribe-voice-clip', () => ({
   transcribeVoiceClip: async (_audio: Blob, owner: unknown) => {
     mic.owner = owner
+    await mic.gate
 
     return mic.transcript
   }
@@ -509,9 +510,9 @@ async function splitWithBusyChat() {
   ]
   focus.markActiveComposer('main')
   $floatingComposerOwner.set({ groupId: 'chat-group', id: 'chat-surface', target: 'main' })
-  render(<><div data-testid="busy-chat" /><CanonicalGroupWorkspace binding={binding} /></>)
+  render(<><div data-testid="busy-chat"><input aria-label="Chat input" /></div><CanonicalGroupWorkspace binding={binding} /></>)
   await screen.findByText('m1')
-  const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+  const composer = screen.getByRole('textbox', { name: 'Group message' }) as HTMLTextAreaElement
   fireEvent.pointerDown(screen.getByRole('log'))
 
   return {
@@ -564,14 +565,41 @@ it('keeps a transcript that settles while a send is in flight and puts it in the
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.send')).toBe(true))
 
-    // The take ends while the Send waits on the gateway: its words must not ride into that draft.
+    // The take ends while the Send waits on the gateway: its words must not ride into that draft,
+    // and neither may a type-to-focus key (the keyboard handler already took it).
     act(() => focus.requestComposerDictation())
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel dictation' })).toBeNull())
+    act(() => focus.requestComposerFocus('active', { typeChar: 'P' }))
     expect(composer.value).toBe('first message')
 
     act(() => finishSend())
-    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    await waitFor(() => expect(composer.value).toBe('P hello from the mic'))
   } finally {
+    restore()
+  }
+})
+
+it('lands a transcript that settles after the user moved into the chat without taking focus back', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  let transcribed = () => {}
+  mic.gate = new Promise<void>(resolve => { transcribed = resolve })
+
+  try {
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    act(() => focus.requestComposerDictation())
+
+    // While it transcribes, the user clicks into the chat beside the room and starts typing there.
+    const chatInput = screen.getByRole('textbox', { name: 'Chat input' })
+    fireEvent.pointerDown(chatInput)
+    act(() => chatInput.focus())
+    await act(async () => transcribed())
+
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(window.document.activeElement).toBe(chatInput)
+  } finally {
+    mic.gate = Promise.resolve()
     restore()
   }
 })

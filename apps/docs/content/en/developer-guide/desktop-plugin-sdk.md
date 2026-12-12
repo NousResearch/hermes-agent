@@ -717,7 +717,7 @@ import { DictationStrip, useActiveComposerClaim, useSurfaceDictation } from '@he
 // owner: the connection and profile your surface belongs to (recording, STT settings, transcription)
 const dictation = useSurfaceDictation({ focusInput, onTranscript: text => append(text), owner })
 
-useActiveComposerClaim(surfaceRef, {
+const { holds } = useActiveComposerClaim(surfaceRef, {
   target: 'my-plugin:room-1',
   focus: typeChar => { input.focus(); if (typeChar) append(typeChar) },
   insert: (text, mode) => { append(text); return true },
@@ -739,7 +739,7 @@ key covers. A feature you leave out, or that `available` withdraws, goes on to t
 the key before the claim, so nothing aimed at the active composer lands nowhere. Voice
 conversations, submits, ref chips, the model menu, screenshots, approval keys and the HUD always go
 to that chat.
-`useSurfaceDictation` runs the composer's own recorder and transcription. Render `DictationStrip`
+`holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
 whenever its `status` is not `idle` so the open mic stays visible.
 
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down

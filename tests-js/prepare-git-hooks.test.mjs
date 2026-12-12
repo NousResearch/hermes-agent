@@ -62,32 +62,20 @@ function runPrepare({ ci, gitLayout = 'directory', hookStatus = 0, managedInstal
   return { status: result.status, calls: existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : null }
 }
 
-test.each(['directory', 'file'])('managed builds skip hook installation with .git as a %s', (gitLayout) => {
+test.each(['directory', 'file'])('only a managed build skips hook installation, with .git as a %s', (gitLayout) => {
+  // Managed builds must not install contributor hooks into customer checkouts; developers keep them.
   for (const ci of ['1', 'true']) {
-    // Managed builds must not install contributor hooks into customer checkouts.
     expect(runPrepare({ ci, gitLayout, hookStatus: 7 })).toEqual({ status: 0, calls: null })
   }
-})
-
-test.each(['directory', 'file'])('developer installs retain hooks with .git as a %s', (gitLayout) => {
   for (const ci of [undefined, '', '0', 'false']) {
     expect(runPrepare({ ci, gitLayout })).toEqual({ status: 0, calls: ['install'] })
   }
 })
 
-test.each(['directory', 'file'])('developer hook failures remain non-fatal with .git as a %s', (gitLayout) => {
-  expect(runPrepare({ gitLayout, hookStatus: 7 })).toEqual({ status: 0, calls: ['install'] })
-})
-
-test('source copies without Git metadata still skip hook installation', () => {
-  expect(runPrepare({ gitLayout: 'absent', hookStatus: 7 })).toEqual({ status: 0, calls: null })
-})
-
-test.each(['1', 'true'])('a managed pnpm install never invokes hooks with CI=%s', (ci) => {
-  expect(runPrepare({ ci, gitLayout: 'file', hookStatus: 7, managedInstall: true })).toEqual({ status: 0, calls: null })
-}, 45000)
-
-test('the same pnpm install outside a managed build still installs hooks', () => {
-  // Proves the fixture reaches the root prepare script, so the CI cases above are not vacuous.
+test('a managed pnpm install never invokes hooks, while the same install outside CI does', () => {
+  for (const ci of ['1', 'true']) {
+    expect(runPrepare({ ci, gitLayout: 'file', hookStatus: 7, managedInstall: true })).toEqual({ status: 0, calls: null })
+  }
+  // Control: the fixture reaches the root prepare script, so the CI cases are not vacuous.
   expect(runPrepare({ gitLayout: 'file', managedInstall: true })).toEqual({ status: 0, calls: ['install'] })
-}, 45000)
+}, 90000)

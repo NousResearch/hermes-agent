@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
+from session_rules.turns import (
+    STEER_DISPLAY_KIND, _durable_content, _IMAGE_PART_TYPES, _is_multimodal_tool_result, user_originated_turn_view,
+)
 
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
@@ -81,5 +83,31 @@ def compact_result(result, *, user_message=None):
             # Consumers must not infer a new boundary from them after the real anchor is gone.
             value['_messages_are_turn_suffix'] = True
             value.pop('current_turn_user_idx', None)
+        value['messages'] = [_stored_message(message) for message in value['messages']]
     result['result'] = value
     return result
+
+
+# Live-only replay sidecar the transcript never persists: a turn reloaded from state.db replays the
+# persisted ``reasoning_details`` instead (``agent.bedrock_adapter._reasoning_details_blocks``), and its
+# bytes repeat them (Bedrock's redacted reasoning is the same base64 in both). A chained turn built
+# from this copy replays the prior turn the way a resumed session does.
+_LIVE_ONLY_FIELDS = frozenset({'bedrock_content_blocks'})
+
+
+def _stored_message(message):
+    """The stored copy of one turn message: what its transcript row keeps, as a resumed session
+    reads it. Live-only sidecars are dropped and inline media (a screenshot's data URL) becomes the
+    transcript's text marker (``agent.session_persistence._durable_content``)."""
+    if (not isinstance(message, dict) or not message.get('_db_persisted')
+            or type(message.get('_row_id')) is not int or message['_row_id'] <= 0):
+        return message
+    out = {k: v for k, v in message.items() if k not in _LIVE_ONLY_FIELDS}
+    if _has_inline_media(out.get('content')):
+        out['content'] = _durable_content(out['content'])
+    return out
+
+
+def _has_inline_media(content):
+    return _is_multimodal_tool_result(content) or (isinstance(content, list) and any(
+        isinstance(part, dict) and part.get('type') in _IMAGE_PART_TYPES for part in content))

@@ -191,3 +191,47 @@ async def _post(runner, profile, home, advice) -> bool:
             await present_notification(_send, platform=platform)
             delivered = delivered or any(sent)
     return delivered
+
+
+def housekeeping_state_db_maintenance(launch: tuple[Path, Path] | None = None, *, startup: bool = False) -> None:
+    """Archive, prune and incremental space reclaim for ONE profile's state.db; archive and prune are gated
+    by sessions.min_interval_hours. Startup never reclaims pages or runs a full VACUUM. Opens its own handle
+    on the profile's store and closes it when done.
+
+    Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
+    resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
+    the LAUNCH profile's retention settings and a multiplexed secondary was never archived, pruned
+    or vacuumed by anyone — the dashboard/serve trigger defers to the gateway for every profile a
+    gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
+    dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
+    from gateway.run import _profile_sessions_dir
+    from hermes_cli.config import load_config as _load_full_config
+    _sess_cfg = (_load_full_config().get("sessions") or {})
+    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
+        return
+    from gateway.session_ingress_media import native_inputs_root
+    from persistence_assembly import open_persistence, open_store_admin, profile_scope
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+    scope = profile_scope()
+    admin = open_store_admin(scope, read_only=False)
+    store = open_persistence(scope, eager=True)
+    try:
+        if _sess_cfg.get("auto_archive", False):
+            run_auto_archive(
+                store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
+                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
+        if _sess_cfg.get("auto_prune", False):
+            run_auto_prune_and_vacuum(
+                store, admin, store_home=scope.profile_dir,
+                media_root=str(native_inputs_root()),
+                retention_days=int(_sess_cfg.get("retention_days", 90)),
+                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
+                min_vacuum_interval_days=int(_sess_cfg.get("min_vacuum_interval_days", 30)),
+                vacuum=bool(_sess_cfg.get("vacuum_after_prune", True)),
+                sessions_dir=_profile_sessions_dir(launch), full_vacuum=False)
+            if not startup and _sess_cfg.get("vacuum_after_prune", True):
+                from persistence.core.admin import AdminUnsupported
+                if not isinstance(admin, AdminUnsupported):
+                    admin.reclaim_free_pages_incrementally()
+    finally:
+        store.close()

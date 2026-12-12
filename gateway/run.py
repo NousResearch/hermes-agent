@@ -771,7 +771,7 @@ def _approval_send_outcome(future, timeout: float) -> str:
         return "sent"
     # P5(b): a connector DECLINE is not a lane failure. The connector authorized the destination and refused it;
     # re-sending the same content as plain text into that same chat is the exfiltration the egress guard exists
-    # to stop. `failed` is the cue to fall back, so a decline needs its own verdict — callers must surface it 
+    # to stop. `failed` is the cue to fall back, so a decline needs its own verdict — callers must surface it
     # and send nothing further.
     #
     # CLASSIFY THE STRUCTURED RESPONSE, NOT THE ERROR STRING. The adapter
@@ -4074,42 +4074,10 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
     return home / "sessions"
 
 
-def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
-    """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
-    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
-    on the profile's store and closes it when done.
-
-    Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
-    resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
-    the LAUNCH profile's retention settings and a multiplexed secondary was never archived, pruned
-    or vacuumed by anyone — the dashboard/serve trigger defers to the gateway for every profile a
-    gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
-    dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
-    from hermes_cli.config import load_config as _load_full_config
-    _sess_cfg = (_load_full_config().get("sessions") or {})
-    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
-        return
-    from gateway.session_ingress_media import native_inputs_root
-    from persistence_assembly import open_persistence, open_store_admin, profile_scope
-    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
-    scope = profile_scope()
-    store = open_persistence(scope, eager=True)
-    try:
-        if _sess_cfg.get("auto_archive", False):
-            run_auto_archive(
-                store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
-                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
-        if _sess_cfg.get("auto_prune", False):
-            run_auto_prune_and_vacuum(
-                store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,
-                media_root=str(native_inputs_root()),
-                retention_days=int(_sess_cfg.get("retention_days", 90)),
-                min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
-                min_vacuum_interval_days=int(_sess_cfg.get("min_vacuum_interval_days", 30)),
-                vacuum=bool(_sess_cfg.get("vacuum_after_prune", True)),
-                sessions_dir=_profile_sessions_dir(launch))
-    finally:
-        store.close()
+def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None, *, startup: bool = False) -> None:
+    """Profile-scoped archive/prune and serving-only incremental reclaim."""
+    from gateway.run_housekeeping_disk import housekeeping_state_db_maintenance
+    housekeeping_state_db_maintenance(launch, startup=startup)
 
 
 def _housekeeping_deferred_fts_retry() -> None:

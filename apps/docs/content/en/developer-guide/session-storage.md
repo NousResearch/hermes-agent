@@ -146,6 +146,31 @@ rows in the same transaction and refuses while work is live or `unknown`. An inp
 was `started` when its owner died becomes `unknown` at the next owner start and is never
 replayed; its later inputs wait until it is resolved (`prompt.resolve_unknown`).
 
+Settled-turn retry caches are bounded during pruning. A terminal worker keeps its newest
+32 receipts, and none when its session is older than the prune window. Registered, running
+and unknown executions keep their receipts. Settled admission results keep the newest 16
+per session. For an age-only retention prune their idle horizon is the retention window,
+clamped between one day and seven days. Filtered prunes use seven days. Activity at either
+the conversation root or its recorded compression tip keeps results fresh. Orphaned results
+and well-shaped local-policy receipts with neither a session nor a target are reclaimed.
+Deleted sessions keep their compact retry replies for their tombstones' full seven-day horizon.
+
+A stored admission result keeps heavy message fields by transcript row id only when the
+stored field equals the result's field. Readers reload and redact referenced fields.
+The reply, flags, usage and cost stay by value, and unflushed messages stay by value.
+For flushed messages, live-only Bedrock sidecars are dropped and inline images become
+transcript text markers. Unflushed messages, including inline media, remain by value.
+Old result rows remain readable. An out-of-band transcript deletion leaves referenced fields
+as `None`, and an in-place rewrite reloads the field as the transcript now holds it.
+Normal session deletion and pruning compact the result before deleting transcript rows.
+
+The gateway archives and prunes at startup but never runs a full `VACUUM`. While serving,
+`vacuum_after_prune` reclaims pages in separate `incremental_vacuum(256)` transactions,
+with a 20-second pass budget and no checkpoint reset. New stores use
+`auto_vacuum=INCREMENTAL`. Existing stores retain their mode until a full rewrite.
+Run `hermes sessions optimize` once with Hermes stopped to convert a legacy store.
+CLI full-vacuum gates and throttles remain in effect.
+
 The `runtime_epoch` row is the store's owner fence: the gateway captures it once at boot
 and every write is checked against it, so bumping it is a takeover. Only the agent's lock
 holder may take it over — `begin_runtime_epoch()` refuses a bump while another process

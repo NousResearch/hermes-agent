@@ -99,7 +99,7 @@ class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
     if TYPE_CHECKING:
-        session_store: Optional[SessionStore]
+        session_store: SessionStore
 
     @staticmethod
     def _log_agent_budget() -> None:

@@ -129,6 +129,33 @@ def _mcp_registry_scope() -> Optional[str]:
     return registry.current_scope_key()
 
 
+def _profile_scope() -> Optional[str]:
+    """Registry scope of the profile serving the current task, ignoring any bound session
+    tool scope: the profile overlay key under a multiplexer, else None."""
+    from agent.secret_scope import serves_routed_profile  # health: allow PLC0415 -- lazy runtime scope
+
+    if not serves_routed_profile():
+        return None
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return registry.current_scope_key()
+
+
+def _is_session_tool_scope(scope: Optional[str]) -> bool:
+    """True when *scope* is the currently bound ephemeral session tool scope."""
+    if scope is None:
+        return False
+    from tools.registry import current_session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return scope == current_session_tool_scope()
+
+
+def _effective_caller_scope() -> Optional[str]:
+    """Profile-level caller scope: maps a bound session tool scope to the serving profile."""
+    scope = _mcp_registry_scope()
+    return _profile_scope() if _is_session_tool_scope(scope) else scope
+
+
 def _server_registry_scope(key) -> Optional[str]:
     if key in _store.scope_keys:
         return _store.scope_keys[key]
@@ -138,7 +165,15 @@ def _server_registry_scope(key) -> Optional[str]:
 def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
     if scope is None:
         return True
-    return _store.scope_keys.get(key) == scope or scope in _store.tool_scopes.get(key, ())
+    owner = _store.scope_keys.get(key, _key_scope(key))
+    if owner == scope or scope in _store.tool_scopes.get(key, ()):
+        return True
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        return owner == profile or (
+            profile is not None and profile in _store.tool_scopes.get(key, ())
+        )
+    return False
 
 
 _MISSING = object()
@@ -307,7 +342,14 @@ def _key_scope(key: ServerKey) -> Optional[str]:
 def _key_visible_in_scope(key: ServerKey, scope: Optional[str]) -> bool:
     if scope is None:
         return True
-    return _key_scope(key) == scope or scope in _store.tool_scopes.get(key, ())
+    if _key_scope(key) == scope or scope in _store.tool_scopes.get(key, ()):
+        return True
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        return _key_scope(key) == profile or (
+            profile is not None and profile in _store.tool_scopes.get(key, ())
+        )
+    return False
 
 
 def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
@@ -319,6 +361,41 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     for key, scopes in _store.tool_scopes.items():
         if scope in scopes and _key_name(key) == name and key in _store.servers:
             return key
+    # An ACP session that borrows editor MCP servers runs under its own session tool scope; its
+    # profile's config servers live under the profile's key (bare outside a multiplexer). Only
+    # the bound session scope falls back, and only to the profile serving this turn (#143502):
+    # a profile overlay scope never reaches another profile's connection (#106005).
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        if profile != scope:
+            if profile is not None:
+                candidate = _resolve_server_key(name, profile, current=False)
+                if candidate in _store.servers or candidate in _store.lazy_configs:
+                    return candidate
+            elif name in _store.servers or name in _store.lazy_configs:
+                return name
+    return own
+
+
+def _caller_policy_key(name: str) -> ServerKey:
+    """Consuming caller's policy-ledger key for *name* (``trust_levels``, ``cost_policies``,
+    ``parallel_safe``): session-owned server keeps ``(session_scope, name)``; otherwise a
+    bound session tool scope inherits the serving profile's own policy key (#143502, #133722)."""
+    scope = _mcp_registry_scope()
+    own = _server_key(name, scope, current=False)
+    if (
+        scope is None
+        or own in _store.servers
+        or own in _store.lazy_configs
+        or own in _store.trust_levels
+        or own in _store.cost_policies
+        or own in _store.parallel_safe
+    ):
+        return own
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        if profile != scope:
+            return _server_key(name, profile, current=False)
     return own
 
 
@@ -326,13 +403,17 @@ def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None
     scope = _mcp_registry_scope()
     if scope is None:
         return None
+    effective_scope = _profile_scope() if _is_session_tool_scope(scope) else scope
     with _store.lock:
         key = next((k for k, live in _store.servers.items() if live is server), None)
         if key is None:
             key = _resolve_server_key(name, scope, current=False)
-        if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+        owner = _store.scope_keys.get(key, _key_scope(key))
+        if owner == scope or owner == effective_scope:
             return None
-        return key, _store.adopted_identities.get(key, {}).get(scope)
+        if effective_scope is None:
+            return key, None
+        return key, _store.adopted_identities.get(key, {}).get(effective_scope)
 
 
 class _AdmissionLapsed(Exception):

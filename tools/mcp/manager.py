@@ -24,6 +24,7 @@ from tools.mcp import runtime as _runtime
 from tools.mcp import transport as _config
 from tools.mcp.models import (
     MCPRuntimeStore,
+    _caller_policy_key,
     _key_name,
     _key_scope,
     _key_visible_in_scope,
@@ -92,7 +93,7 @@ def _owner_scope_home() -> Optional[Path]:
     caller already bound is rebuilt rather than trusted: a bound mapping is a snapshot, and the
     gateway's boot-time one is taken before the profile's external secret source may have answered
     (#119092) — the rebuild retries that hydration (cached once it succeeds)."""
-    scope_key = _models._mcp_registry_scope()
+    scope_key = _models._effective_caller_scope()
     if scope_key is None:
         return None
     from agent.secret_scope import current_secret_scope_home
@@ -278,6 +279,19 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
 
     See #50394.
     """
+    active_scope = _models._mcp_registry_scope()
+    with _store.lock:
+        key = _resolve_server_key(server_name, active_scope, current=False)
+        rebind_to_profile = (
+            _models._is_session_tool_scope(active_scope)
+            and _key_scope(key) != active_scope
+            and key in _store.lazy_configs
+        )
+    if rebind_to_profile:
+        from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+        with session_tool_scope(None):
+            return _ensure_lazy_server_connected(server_name)
     with _store.lock:
         key = _resolve_server_key(server_name)
         server = _store.servers.get(key)
@@ -781,7 +795,7 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return False
     with _store.lock:
         server_name = _store.tool_server_names.get(tool_name)
-        return bool(server_name and _server_key(server_name) in _store.parallel_safe)
+        return bool(server_name and _caller_policy_key(server_name) in _store.parallel_safe)
 
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:

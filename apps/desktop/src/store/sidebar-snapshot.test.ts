@@ -594,4 +594,74 @@ describe('sidebar snapshot write deduplication', () => {
       window.localStorage.removeItem = originalRemoveItem
     }
   })
+
+  it('repairs an identical refresh after another window drops the scope from the index', () => {
+    const nowSpy = vi.spyOn(Date, 'now')
+    const indexKey = `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`
+    const rows = [row('a')]
+    const otherScopes = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES - 1 }, (_, index) =>
+      sidebarSnapshotScopeKey('local', `other-${index}`)
+    )
+
+    try {
+      nowSpy.mockReturnValue(1_000)
+      saveSidebarSnapshot(localScope, rows)
+
+      // A second window saved its own scopes from a stale index and replaced the
+      // shared index without localScope. Its page write landed, so this window's
+      // page key never changes — only the index does.
+      for (const [index, scope] of otherScopes.entries()) {
+        nowSpy.mockReturnValue(2_000 + index)
+        writeKey(scope, JSON.stringify({ v: 1, savedAt: 2_000 + index, rows: [row(`other-${index}`)] }))
+      }
+      writeKey(
+        indexKey,
+        JSON.stringify(otherScopes.map((scope, index) => ({ key: scope, at: 2_000 + index })))
+      )
+      for (const scope of [...otherScopes, indexKey]) {
+        window.dispatchEvent(new StorageEvent('storage', { key: scope }))
+      }
+
+      const writes: string[] = []
+      const unsubscribe = onPersistenceEvent(event => {
+        if (event.op === 'write') {
+          writes.push(event.key)
+        }
+      })
+
+      try {
+        nowSpy.mockReturnValue(1_500)
+        // Identical rows must still rewrite the page and its index entry, because
+        // the page is no longer reachable from eviction.
+        saveSidebarSnapshot(localScope, rows)
+      } finally {
+        unsubscribe()
+      }
+
+      expect(writes).toEqual([localScope, indexKey])
+      expect(JSON.parse(readKey(indexKey)!).map((entry: { key: string }) => entry.key)).toContain(localScope)
+
+      // Filling the index from here must evict the restored entry, not leave a ninth page behind.
+      for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+        nowSpy.mockReturnValue(3_000 + i)
+        saveSidebarSnapshot(sidebarSnapshotScopeKey('local', `fresh-${i}`), rows)
+      }
+
+      const storedKeys: string[] = []
+
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i)
+
+        if (key?.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`) && key !== indexKey) {
+          storedKeys.push(key)
+        }
+      }
+
+      expect(readSidebarSnapshot(localScope)).toBeNull()
+      expect(storedKeys).toHaveLength(SIDEBAR_SNAPSHOT_MAX_SCOPES)
+      expect(JSON.parse(readKey(indexKey)!)).toHaveLength(SIDEBAR_SNAPSHOT_MAX_SCOPES)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

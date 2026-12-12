@@ -464,6 +464,20 @@ function writeWithQuotaRecovery(scopeKey: string, encoded: string, savedAt: numb
   return false
 }
 
+/** Drop memoized rows for scopes the newest index no longer lists. A second
+ *  window can replace the shared index from a stale read without touching this
+ *  window's page key, so the memo must not suppress the identical refresh that
+ *  would put the page back under eviction. */
+function invalidateUnindexedMemos(): void {
+  const indexed = new Set(readIndex().map(entry => entry.key))
+
+  for (const key of lastSavedRowsByScope.keys()) {
+    if (!indexed.has(key)) {
+      lastSavedRowsByScope.delete(key)
+    }
+  }
+}
+
 function removeFromIndex(key: string): void {
   const entries = readIndex()
 
@@ -767,6 +781,10 @@ export function installSidebarSnapshotBoot(): void {
         lastSavedRowsByScope.clear()
       } else if (event.key.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`)) {
         lastSavedRowsByScope.delete(event.key)
+
+        if (event.key === SIDEBAR_SNAPSHOT_INDEX_KEY) {
+          invalidateUnindexedMemos()
+        }
       }
     })
   }

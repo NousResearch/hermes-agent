@@ -127,8 +127,8 @@ test.runIf(process.platform === 'win32')(
   60_000
 )
 
-function sshWith(exec) {
-  return { exec }
+function sshWith(exec, posixPlatform: () => Promise<unknown> = async () => null) {
+  return { exec, posixPlatform }
 }
 
 type SshExecOptions = { stdinData?: string | Buffer }
@@ -689,16 +689,21 @@ test.skipIf(process.platform !== 'win32')(
 )
 
 test('platform detection preserves POSIX and falls back to Windows PowerShell', async () => {
-  assert.deepEqual(await detectRemotePlatform(sshWith(async () => 'Linux\nx86_64\n')), { os: 'Linux', arch: 'x86_64' })
+  const linux = { os: 'Linux', arch: 'x86_64' }
+  assert.deepEqual(
+    await detectRemotePlatform(
+      sshWith(
+        async () => '',
+        async () => linux
+      )
+    ),
+    linux
+  )
   const calls: string[] = []
 
   const result = await detectRemotePlatform(
     sshWith(async command => {
       calls.push(command)
-
-      if (command.startsWith('uname ')) {
-        throw new Error('PowerShell does not recognize uname')
-      }
 
       return JSON.stringify({
         os: 'Windows',
@@ -711,7 +716,7 @@ test('platform detection preserves POSIX and falls back to Windows PowerShell', 
   )
 
   assert.equal(result.os, 'Windows')
-  assert.match(calls[1], /-EncodedCommand [A-Za-z0-9+/=]+$/)
+  assert.match(calls[0], /-EncodedCommand [A-Za-z0-9+/=]+$/)
 })
 
 test('platform detection surfaces transport failures as themselves, not unsupported-platform', async () => {
@@ -721,9 +726,14 @@ test('platform detection surfaces transport failures as themselves, not unsuppor
   transportErr.kind = 'timeout'
   await assert.rejects(
     detectRemotePlatform(
-      sshWith(async () => {
-        throw transportErr
-      })
+      sshWith(
+        async () => {
+          throw transportErr
+        },
+        async () => {
+          throw transportErr
+        }
+      )
     ),
     (err: any) => err.kind === 'timeout'
   )
@@ -731,11 +741,7 @@ test('platform detection surfaces transport failures as themselves, not unsuppor
   // and carries the probe detail for diagnosis.
   await assert.rejects(
     detectRemotePlatform(
-      sshWith(async command => {
-        if (command.startsWith('uname ')) {
-          throw new Error('not recognized')
-        }
-
+      sshWith(async () => {
         throw new Error('Hermes is not installed on the remote Windows host.')
       })
     ),
@@ -744,11 +750,7 @@ test('platform detection surfaces transport failures as themselves, not unsuppor
 
   await assert.rejects(
     detectRemotePlatform(
-      sshWith(async command => {
-        if (command.startsWith('uname ')) {
-          throw new Error('not recognized')
-        }
-
+      sshWith(async () => {
         throw new Error(
           '#< CLIXML <Objs><S S="progress">module load</S><S S="Error">The remote Hermes Python runtime was not found._x000D__x000A_</S></Objs>'
         )
@@ -776,11 +778,7 @@ test('platform detection preserves typed Windows probe failures', async () => {
 
     await assert.rejects(
       detectRemotePlatform(
-        sshWith(async command => {
-          if (command.startsWith('uname ')) {
-            throw new Error('PowerShell does not recognize uname')
-          }
-
+        sshWith(async () => {
           throw probeErr
         })
       ),

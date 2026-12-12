@@ -514,7 +514,8 @@ def test_explicit_catalog_check(warm_catalog, action, capsys, monkeypatch):
         assert [r["catalog_sha"] for r in result["plugins"]] == ["b" * 40] * 2
         rows = result["check_results"]
     elif action == "direct":
-        rows = [r.to_json() for r in run_checks(plugins, include_pip=False, refresh_catalog=True)]
+        with catalog.refresh_catalog_once():
+            rows = [r.to_json() for r in run_checks(plugins, include_pip=False)]
     else:
         plugins_cmd.cmd_check_updates(Namespace(json=True))
         rows = json.loads(capsys.readouterr().out)
@@ -556,11 +557,12 @@ def test_explicit_catalog_update(warm_catalog, action, monkeypatch):
 
 
 def test_no_catalog_refresh_for_non_catalog_install(warm_catalog):
-    from hermes_cli import plugins_cmd
+    from hermes_cli import plugin_catalog as catalog, plugins_cmd
 
     plugins, download = warm_catalog
     (plugins / ".install-metadata.json").write_text(json.dumps({"demo": {"pinned": True}}))
-    run_checks(plugins, include_pip=False, refresh_catalog=True)
+    with catalog.refresh_catalog_once():
+        run_checks(plugins, include_pip=False)
     assert not plugins_cmd.dashboard_update_user_plugin("demo")["ok"]
     download.assert_not_called()
 

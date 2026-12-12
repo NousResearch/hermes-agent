@@ -3065,7 +3065,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def join_voice_channel(self, channel, *, text_channel_id: int | None = None, source: dict | None = None) -> bool:
         """Join a voice channel; returns True on success. ``text_channel_id`` stores the
-        transcription-routing binding so programmatic joins work without ``/voice join``."""
+        transcription-routing binding so programmatic joins work without ``/voice join``.
+        A receiver that cannot start leaves the channel and raises: a bot that cannot hear
+        must not report that it joined and is listening."""
         if not self._client or not DISCORD_AVAILABLE:
             return False
         guild_id = channel.guild.id
@@ -3081,15 +3083,21 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             self._voice_clients[guild_id] = vc
             self._reset_voice_timeout(guild_id)
             self._bind_voice_text_channel(guild_id, text_channel_id, source)
+            receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
             try:
-                receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
                 receiver.start()
-                self._voice_receivers[guild_id] = receiver
-                self._voice_listen_tasks[guild_id] = asyncio.ensure_future(
-                    self._voice_listen_loop(guild_id)
-                )
             except Exception as e:
-                logger.warning("Voice receiver failed to start: %s", e)
+                logger.warning("Voice receiver failed to start (guild=%d): %s", guild_id, e)
+                # The guild lock is held, so leave_voice_channel cannot run; undo this join here.
+                receiver.stop()
+                self._voice_clients.pop(guild_id, None)
+                self._cancel_voice_timeout(guild_id)
+                self._voice_text_channels.pop(guild_id, None)
+                self._voice_sources.pop(guild_id, None)
+                await vc.disconnect(force=True)
+                raise
+            self._voice_receivers[guild_id] = receiver
+            self._voice_listen_tasks[guild_id] = asyncio.ensure_future(self._voice_listen_loop(guild_id))
 
             # Grok Voice speaks through the mixer, so it forces a mixer install even with the
             # voice_fx extras off (the ambient bed stays fx-gated).

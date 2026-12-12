@@ -77,4 +77,5 @@ def test_an_unloaded_model_counts_as_idle(monkeypatch):
         raise urllib.error.HTTPError(route, 400, "model is not loaded", {}, io.BytesIO(b""))
 
     monkeypatch.setattr(sup, "_request", request, raising=False)
+    monkeypatch.setattr(sup, "models", lambda: {"qwen": "unloaded"})
     assert sup._probe_idle("qwen") is True

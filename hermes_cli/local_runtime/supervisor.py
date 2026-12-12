@@ -10,7 +10,9 @@ token, generous budget, reasoning_content scanned); always dial 127.0.0.1 — re
 from __future__ import annotations
 
 from contextlib import suppress
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+from http.client import HTTPException
 import json
 import logging
 import os
@@ -41,6 +43,32 @@ _RESIDENT = ("loaded", "ready")
 # recoverable, but a stable one keeps external tooling pointed at the right place). Deliberately NOT
 # 8080 so we never collide with a user's own llama-server/Ollama-adjacent stack.
 _DEFAULT_PORT = 18434
+
+
+def _child_request_metrics_idle(text: str) -> bool | None:
+    """Only two unique, valid zero gauges support an idle claim."""
+    required = {"llamacpp:requests_processing", "llamacpp:requests_deferred"}
+    seen: set[str] = set()
+    valid: dict[str, Decimal] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or fields[0] not in required:
+            continue
+        name = fields[0]
+        if name in seen or len(fields) != 2:
+            valid.pop(name, None)
+            seen.add(name)
+            continue
+        seen.add(name)
+        try:
+            value = Decimal(fields[1])
+        except InvalidOperation:
+            continue
+        if value.is_finite() and value >= 0 and value == value.to_integral_value():
+            valid[name] = value
+    if any(value > 0 for value in valid.values()):
+        return False
+    return True if required == valid.keys() else None
 
 
 def state_path() -> Path:
@@ -522,28 +550,45 @@ class LlamaServerSupervisor:
         return self._probe_idle(model_id) is True
 
     def _probe_idle(self, model_id: str | None = None) -> bool | None:
-        """Tri-state idle probe for the sweeper: True = confirmed idle, False = confirmed
-        busy, None = the probe itself failed. The sweeper must never mistake a dead probe
-        for activity — that resets the idle clock and pins the model's VRAM. A model that
-        isn't loaded is idle: the router answers 400 for it (the reads don't autoload)."""
+        """Distinguish confirmed child activity, idle, and missing evidence.
+
+        A child snapshot does not establish that router-wide queues are idle.
+        """
         try:
             loaded = ([model_id] if model_id is not None
                       else [m for m, status in self.models().items() if status in _RESIDENT])
-            for mid in loaded:
-                try:
-                    slots = self._request(f"/slots?{child_query(mid)}")
-                except urllib.error.HTTPError as exc:
-                    if exc.code == 400:
-                        continue
-                    raise
-                if any(s.get("is_processing") for s in slots):
-                    return False
-                with self._open(f"/metrics?{child_query(mid)}", timeout_s=10, json_type=False) as r:
-                    text = r.read().decode()
-                for line in text.splitlines():
-                    if (line.startswith("llamacpp:requests_processing")
-                            and float(line.split()[-1]) != 0.0):
+        except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
+            return None
+        unknown = False
+        for mid in loaded:
+            result = self._probe_child_idle(mid)
+            if result is False:
+                return False
+            unknown |= result is None
+        return None if unknown else True
+
+    def _probe_child_idle(self, model_id: str) -> bool | None:
+        query = child_query(model_id)
+        try:
+            try:
+                slots: object = self._request(f"/slots?{query}")
+            except urllib.error.HTTPError as exc:
+                # A generic 400 is ambiguous; only an independent, non-loading
+                # status read can establish the legacy unloaded case.
+                if exc.code == 400 and self.models().get(model_id) == "unloaded":
+                    return True
+                return None
+            valid_slots = isinstance(slots, list) and bool(slots)
+            if isinstance(slots, list):
+                for slot in slots:
+                    processing = slot.get("is_processing") if isinstance(slot, dict) else None
+                    if processing is True:
                         return False
-            return True
-        except Exception:
+                    valid_slots &= processing is False
+            with self._open(f"/metrics?{query}", timeout_s=10, json_type=False) as response:
+                metrics = _child_request_metrics_idle(response.read().decode())
+            if metrics is False:
+                return False
+            return True if valid_slots and metrics is True else None
+        except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
             return None

@@ -69,7 +69,43 @@ def _request_agent_overrides(
     model = _clean_request_string(body.get("model"))
     if model and model != virtual_model and (provider or allow_bare_model):
         overrides["requested_model"] = model
-    model_options = body.get("model_options")
-    if isinstance(model_options, dict):
-        overrides["model_options"] = dict(model_options)
+    model_options = _extract_request_model_options(body)
+    if model_options:
+        overrides["model_options"] = model_options
     return overrides
+
+
+_TURN_OPT_OUT_KEYS = ("skip_background_review", "skip_title")
+
+
+def _extract_request_model_options(body: Any) -> Optional[dict[str, Any]]:
+    """Extract ``model_options`` from a request body, folding in top-level turn opt-out flags."""
+    if not isinstance(body, dict):
+        return None
+    raw_opts = body.get("model_options")
+    opts: dict[str, Any] = dict(raw_opts) if isinstance(raw_opts, dict) else {}
+    for key in _TURN_OPT_OUT_KEYS:
+        if key in body and key not in opts:
+            opts[key] = body[key]
+    return opts or None
+
+
+def _apply_request_turn_opt_outs(
+    agent_cls: Any, agent_kwargs: dict[str, Any], model_options: Any
+) -> Any:
+    """Apply per-request ``skip_background_review`` and ``skip_title`` opt-outs to ``AIAgent``."""
+    from gateway.platforms.api_server import _coerce_request_bool
+
+    opts = model_options if isinstance(model_options, dict) else {}
+    raw_skip_review = opts.get("skip_background_review", agent_kwargs.pop("skip_background_review", None))
+    raw_skip_title = opts.get("skip_title", agent_kwargs.pop("skip_title", None))
+    skip_review = _coerce_request_bool(raw_skip_review, default=False) if raw_skip_review is not None else False
+    skip_title = _coerce_request_bool(raw_skip_title, default=False) if raw_skip_title is not None else False
+    if skip_review:
+        agent_kwargs["skip_background_review"] = True
+    agent = agent_cls(**agent_kwargs)
+    if skip_review:
+        agent.skip_background_review = True
+    if skip_title:
+        agent.skip_title = True
+    return agent

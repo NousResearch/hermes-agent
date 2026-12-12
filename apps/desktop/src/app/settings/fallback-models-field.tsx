@@ -16,10 +16,9 @@ import { useSettingsRequestScope } from './profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
-// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). The editor only edits
-// the two selects; every other key rides along untouched, or an autosave
-// would rewrite a local-gateway chain as bare provider/model pairs and route
-// fallbacks to the public provider (#89184).
+// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). Preserve that routing
+// when the provider stays the same, including ordinary edits to local-gateway
+// chains (#89184). An explicit provider switch starts a different route.
 interface FallbackEntry extends Record<string, unknown> {
   provider: string
   model: string
@@ -134,7 +133,24 @@ export function FallbackModelsField({
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
-    commit(rows.map((item, i) => (i === index ? { ...item, entry: { ...item.entry, ...patch } } : item)))
+    commit(
+      rows.map((item, i) => {
+        if (i !== index) {
+          return item
+        }
+
+        const entry: FallbackEntry = { ...item.entry, ...patch }
+
+        if (entry.provider !== item.entry.provider) {
+          // These overrides belong to the outgoing endpoint, not the new provider.
+          for (const key of ['base_url', 'api_key', 'api', 'key_env', 'api_key_env', 'api_mode', 'transport']) {
+            delete entry[key]
+          }
+        }
+
+        return { ...item, entry }
+      })
+    )
 
   const moveRow = (index: number, delta: -1 | 1) => {
     const target = index + delta

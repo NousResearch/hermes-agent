@@ -27,6 +27,7 @@ beforeEach(() => {
     providers: [
       { name: 'GitHub Copilot', slug: 'copilot', models: ['gpt-5-mini', 'gpt-5.4-mini'] },
       { name: 'OpenAI Codex', slug: 'openai-codex', models: ['gpt-5.4-mini'] },
+      { name: 'Anthropic', slug: 'anthropic', models: ['claude-test-fixture'] },
       { name: 'Nous', slug: 'nous', models: ['hermes-4'] }
     ]
   })
@@ -92,6 +93,30 @@ describe('FallbackModelsField', () => {
     fireEvent.click(screen.getAllByLabelText('Remove')[0])
 
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'openai-codex', model: 'gpt-5.4-mini' }, routed])
+  })
+
+  it('keeps same-provider routing but does not carry it across a provider switch', async () => {
+    const routed = {
+      ...CHAIN[0],
+      api_mode: 'chat_completions',
+      transport: 'chat_completions',
+      base_url: 'https://fallback-fixture.invalid/v1',
+      key_env: 'FALLBACK_FIXTURE_KEY'
+    }
+    const onChange = renderField([routed, CHAIN[1]])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'gpt-5.4-mini' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...routed, model: 'gpt-5.4-mini' }, CHAIN[1]])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1]])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'anthropic', model: 'claude-test-fixture' }, CHAIN[1]])
   })
 
   it('adding a blank row does not persist a partial entry', async () => {

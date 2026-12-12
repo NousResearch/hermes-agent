@@ -1,6 +1,7 @@
 import type { ReadableAtom } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
+import { $sessionStates } from '@/store/session-states'
 import {
   createDraftSpokenLines,
   noteVoiceAside,
@@ -72,9 +73,11 @@ export function useVoiceSpokenLineBinding(
     creatingRef.current = true
     const starting = create(said)
       .then(created => {
-        const chat = $chat.get()
+        // The chat the create made, never the one on screen: the user can open another chat while
+        // the create is still writing its title, after its chat was shown.
+        const chat = typeof created === 'string' ? ($sessionStates.get()[created]?.storedSessionId ?? null) : null
 
-        if (created && chat !== null) {
+        if (chat !== null) {
           startedChatRef.current = chat
           adopt(chat)
         } else {

@@ -416,7 +416,13 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     if operation == "sidebar":
         valid = bool(payload) and not set(payload) - allowed_sidebar
     elif operation == "rename" and "voice_chat" in payload:
-        valid = set(payload) == {"title", "voice_chat"} and payload["voice_chat"] is True
+        # A voice chat is listed with no messages, so it needs a name to be listed by.
+        valid = (
+            set(payload) == {"title", "voice_chat"}
+            and payload["voice_chat"] is True
+            and isinstance(payload["title"], str)
+            and payload["title"].strip() != ""
+        )
     else:
         valid = operation in required and set(payload) == required[operation]
     if not valid:

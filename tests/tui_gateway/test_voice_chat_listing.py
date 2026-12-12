@@ -85,7 +85,12 @@ def test_a_later_auto_title_still_replaces_it(db, holder):
 
 
 def test_voice_chat_is_only_a_true_flag_on_a_rename():
-    for payload in ({"title": "x", "voice_chat": False}, {"title": "x", "voice_chat": "yes"}, {"voice_chat": True}):
+    for payload in (
+        {"title": "x", "voice_chat": False},
+        {"title": "x", "voice_chat": "yes"},
+        {"voice_chat": True},
+        {"title": "  ", "voice_chat": True},
+    ):
         with pytest.raises(AuthorityRefusal):
             parse_mutation("rename", payload)
 

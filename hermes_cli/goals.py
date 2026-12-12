@@ -125,22 +125,21 @@ JUDGE_SYSTEM_PROMPT = (
     "You are a strict judge evaluating whether an autonomous agent has "
     "achieved a user's stated goal. You receive the goal text, the agent's "
     "most recent response, and — when present — a list of background "
-    "processes the agent has running. Decide one of four verdicts.\n\n"
+    "processes the agent has running. Decide one of five verdicts.\n\n"
     "DONE — the goal is fully satisfied:\n"
     "- The response explicitly confirms the goal was completed, OR\n"
     "- The response clearly shows the final deliverable was produced.\n"
     "DONE requires the deliverable to actually exist. If the response only "
-    "explains why the goal cannot be reached, the verdict is BLOCKED, not "
-    "DONE.\n\n"
-    "BLOCKED — the goal cannot be satisfied as stated:\n"
-    "- The response explains the goal is genuinely unachievable (impossible, "
-    "out of scope, no valid path to the deliverable), or refuses to "
-    "fabricate a deliverable that cannot exist, OR\n"
-    "- The response explains progress is blocked and the next step needs "
-    "user input to proceed.\n"
-    "Return BLOCKED with the reason describing what is blocking. BLOCKED is "
-    "a refusal, not a completion — never return BLOCKED for a goal that "
-    "was achieved.\n"
+    "explains why the goal cannot be reached, the verdict is BLOCKED or "
+    "NEEDS_USER, not DONE.\n\n"
+    "BLOCKED — the goal cannot be satisfied as stated: the response explains "
+    "it is genuinely unachievable (impossible, out of scope, no valid path to "
+    "the deliverable), or refuses to fabricate a deliverable that cannot exist.\n"
+    "NEEDS_USER — progress is blocked until the USER does or answers something "
+    "only they can (sign in, provide a key or file, make a decision), after "
+    "which the agent could carry on.\n"
+    "Return BLOCKED or NEEDS_USER with the reason describing what is blocking. "
+    "Neither is a completion — never return them for a goal that was achieved.\n"
     "When the block is an error the agent hit (an HTTP status, an API, "
     "sign-in or token failure), quote the error text verbatim in the reason "
     "and attribute it only to a provider, service or credential the response "
@@ -174,6 +173,7 @@ JUDGE_SYSTEM_PROMPT = (
     "Reply ONLY with a single JSON object on one line. Shapes:\n"
     '{"verdict": "done", "reason": "<one sentence>"}\n'
     '{"verdict": "blocked", "reason": "<one sentence>"}\n'
+    '{"verdict": "needs_user", "reason": "<one sentence: what the user must do>"}\n'
     '{"verdict": "continue", "reason": "<one sentence>"}\n'
     '{"verdict": "wait", "wait_on_session": "<id>", "reason": "<one sentence>"}\n'
     '{"verdict": "wait", "wait_on_pid": <int>, "reason": "<one sentence>"}\n'
@@ -199,7 +199,7 @@ JUDGE_USER_PROMPT_TEMPLATE = (
     "Agent's most recent response:\n{response}\n\n"
     "{background_block}"
     "Current time: {current_time}\n\n"
-    "Is the goal satisfied — done, blocked, continue, or wait?"
+    "Is the goal satisfied — done, blocked, needs_user, continue, or wait?"
 )
 
 # With /goal add criteria: the judge must see ALL of them met, not just the original goal.
@@ -239,11 +239,11 @@ JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE = (
     "process to satisfy the Verification criterion (e.g. CI is the "
     "verification and it's still running), return WAIT on that process "
     "instead of re-poking — re-poking now would be pure busy-work.\n"
-    "- If the response explains the work is genuinely unachievable or hits "
-    "the stated Stop condition and needs user input, the goal is NOT done — "
-    "return BLOCKED with the reason describing the block.\n"
+    "- If the response explains the work is genuinely unachievable, the goal "
+    "is NOT done — return BLOCKED; if it hits the stated Stop condition or "
+    "otherwise needs the user to act or answer, return NEEDS_USER (with the reason).\n"
     "- Otherwise the goal is NOT done — CONTINUE.\n\n"
-    "Is the goal satisfied per its completion contract — done, blocked, continue, or wait?"
+    "Is the goal satisfied per its completion contract — done, blocked, needs_user, continue, or wait?"
 )
 
 # /goal draft: turn a plain objective into a reviewable contract (after Codex's "draft the goal").
@@ -535,7 +535,7 @@ class GoalState:
     max_turns: int = DEFAULT_MAX_TURNS
     created_at: float = 0.0
     last_turn_at: float = 0.0
-    last_verdict: Optional[str] = None        # "done" | "blocked" | "continue" | "wait" | "skipped"
+    last_verdict: Optional[str] = None        # "done" | "blocked" | "needs_user" | "continue" | "wait" | "skipped"
     last_reason: Optional[str] = None
     paused_reason: Optional[str] = None       # why we auto-paused (budget, etc.)
     consecutive_parse_failures: int = 0       # judge-output parse failures in a row
@@ -561,6 +561,9 @@ class GoalState:
     contract: GoalContract = field(default_factory=GoalContract)
     # /goal gate add <cmd>: ALL must pass before the judge may declare done.
     gates: list[GoalGate] = field(default_factory=list)
+    # Needs-user pause: blocker checks spent (MAX_BLOCKER_CHECKS, then a plain hold) and the next idle one.
+    blocker_checks: int = 0
+    next_blocker_check_at: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -569,8 +572,8 @@ class GoalState:
     def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations")}
-        floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
+        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks")}
+        floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
         return cls(
             goal=data.get("goal", ""),
             status=data.get("status", "active"),
@@ -908,12 +911,12 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
     reason = str(data.get("reason") or "").strip() or "no reason provided"
     verdict_raw = data.get("verdict")
     if isinstance(verdict_raw, str):
-        verdict = verdict_raw.strip().lower()
+        verdict = verdict_raw.strip().lower().replace("-", "_").replace(" ", "_")
     else:
         done_val = data.get("done")
         done = done_val.strip().lower() in {"true", "yes", "1", "done"} if isinstance(done_val, str) else bool(done_val)
         verdict = "done" if done else "continue"
-    if verdict not in {"done", "blocked", "continue", "wait"}:
+    if verdict not in {"done", "blocked", "needs_user", "continue", "wait"}:
         verdict = "continue"
     if verdict != "wait":
         return verdict, reason, False, None
@@ -975,7 +978,6 @@ def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout
     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
     reasoning_effort, retries) all apply. Returns the raw reply text."""
     # See #35566.
-    # Route through call_llm — same #35566 fix as the judge call above.
     resp = call_llm(
         task="goal_judge",
         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
@@ -1000,8 +1002,8 @@ def judge_goal(
     """Ask the auxiliary model whether the goal is satisfied.
 
     Returns ``(verdict, reason, parse_failed, wait_directive, transport_failed)``; verdict is done /
-    blocked / continue / wait / skipped. ``parse_failed`` means unusable output; transport errors
-    set ``transport_failed`` instead and fail-open to ``continue``.
+    blocked / needs_user / continue / wait / skipped. ``parse_failed`` means unusable output; transport
+    errors set ``transport_failed`` instead and fail-open to ``continue``.
     """
     if not goal.strip():
         return "skipped", "empty goal", False, None, False
@@ -1180,6 +1182,14 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
 
 # Paused goals stay paused until the user resumes them; every surface's paused row names this.
 GOAL_RESUME_HINT = "/goal resume to continue"
+# A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
+UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
+NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
+NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
+BLOCKED_VERDICTS = frozenset({"blocked", "needs_user"})
+# Idle re-check delays after a needs-user pause and after each failed check; past the last, it holds.
+BLOCKER_RECHECK_DELAYS = (120, 300, 600)
+MAX_BLOCKER_CHECKS = len(BLOCKER_RECHECK_DELAYS)
 
 
 _JUDGE_CONFIG_HINT = (
@@ -1229,6 +1239,18 @@ class GoalManager:
     def has_goal(self) -> bool:
         return self._state is not None and self._state.status in {"active", "paused"}
 
+    def awaiting_user(self) -> bool:
+        """Paused by a needs-user verdict whose blocker checks are not used up (those resume by themselves)."""
+        s = self._state
+        return s is not None and s.status == "paused" and (s.paused_reason or "").startswith(NEEDS_USER_PAUSE_PREFIX)
+
+    def judges_after_turn(self) -> bool:
+        """Every surface's post-turn hook runs ``evaluate_after_turn`` when this holds."""
+        return self.is_active() or self.awaiting_user()
+
+    def blocker_check_due(self) -> bool:
+        return self.awaiting_user() and 0 < getattr(self._state, "next_blocker_check_at", 0.0) <= time.time()
+
     def has_contract(self) -> bool:
         return self._state is not None and self._state.has_contract()
 
@@ -1252,7 +1274,9 @@ class GoalManager:
                 return f"⏳ Goal (parked {remaining}s — {wr}, {meta}): {s.goal}"
             return f"⊙ Goal (active, {meta}): {s.goal}"
         if s.status == "paused":
-            # No user turn re-judges a paused goal: name the way out ahead of the (often long,
+            if self.awaiting_user():
+                return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
+            # Nothing else restarts this pause: name the way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
             return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
@@ -1331,6 +1355,7 @@ class GoalManager:
         self._state.status = "active"
         self._state.paused_reason = None
         self._state.clear_wait()   # resuming starts fresh
+        self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         if reset_budget:
             self._state.turns_used = 0
         return self._save()
@@ -1640,6 +1665,35 @@ class GoalManager:
             "Use /goal resume to keep going, or /goal clear to stop.",
         )
 
+    def check_blocker(self, last_response: str = "") -> dict[str, Any]:
+        """One judge call on a needs-user pause: cleared resumes the goal (budget kept, as /goal resume
+        without the reset); the MAX_BLOCKER_CHECKS-th miss turns it into a plain hold until /goal resume."""
+        state = self._state
+        if state is None or not self.awaiting_user():
+            return _decision(state.status if state else None, False, None, "inactive", "not waiting on the user", "")
+        blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
+        user = last_user_message_from_db(self.session_id)
+        if isinstance(user, list):
+            user = " ".join(str(b.get("text", "")) for b in user if isinstance(b, dict))
+        # The goal judge itself: is "the blocker is cleared" DONE by the latest exchange?
+        verdict, reason, *_ = judge_goal(
+            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})",
+            f"User's latest message:\n{_truncate(str(user or ''), 2000)}\n\nAgent's latest response:\n{last_response}")
+        state.blocker_checks += 1
+        state.last_reason = reason
+        if verdict == "done":
+            self.resume(reset_budget=False)
+            return _decision("active", True, self.next_continuation_prompt(), "cleared", reason,
+                             "▶ Blocker cleared, resuming the goal.")
+        if state.blocker_checks >= MAX_BLOCKER_CHECKS:
+            state.next_blocker_check_at = 0.0
+            return self._pause_decision(
+                f"still blocked after {state.blocker_checks} checks: {blocker}", "needs_user", reason,
+                f"⏸ Still waiting on you after {state.blocker_checks} checks — the goal holds until /goal resume.")
+        state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
+        self._save()
+        return _decision("paused", False, None, "needs_user", reason, "")
+
     def evaluate_after_turn(
         self, last_response: str, *, user_initiated: bool = True,
         background_processes: Optional[list[dict[str, Any]]] = None,
@@ -1649,6 +1703,8 @@ class GoalManager:
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
         own continuations increment ``turns_used`` — both consume model budget."""
         state = self._state
+        if self.awaiting_user():
+            return self.check_blocker(last_response)   # a user reply is a blocker check
         if state is None or state.status != "active":
             return _decision(state.status if state else None, False, None, "inactive", "no active goal", "")
 
@@ -1684,14 +1740,18 @@ class GoalManager:
             if parked is not None:
                 return parked
 
-        # BLOCKED is NOT done: pause so the user sees the judge's reason and can re-scope or override,
-        # instead of burning turns on an unachievable goal or waving it through as complete.
-        # BLOCKED verdict: the judge ruled the goal genuinely cannot be satisfied as stated (impossible, out
-        # of scope, needs user input). See #100954.
-        if verdict == "blocked":
-            # Desktop's goal badge keys "blocked" on this paused_reason prefix (goal-display-state.ts).
+        # BLOCKED / NEEDS_USER are NOT done: pause with the judge's reason instead of burning turns or
+        # waving the goal through (#100954). Only a needs-user pause re-checks its blocker by itself.
+        if verdict == "needs_user":
+            state.blocker_checks, state.next_blocker_check_at = 0, time.time() + BLOCKER_RECHECK_DELAYS[0]
             return self._pause_decision(
-                f"judged unachievable: {reason}", "blocked", reason,
+                f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,
+                f"⏸ Goal waiting on you — paused: {reason} Reply once it's done and I'll check and resume, "
+                "or /goal resume.",
+            )
+        if verdict == "blocked":
+            return self._pause_decision(
+                f"{UNACHIEVABLE_PAUSE_PREFIX}{reason}", "blocked", reason,
                 f"🚫 Goal judged unachievable — paused: {reason} It stays paused until you /goal resume "
                 "(e.g. once you've unblocked it), or /goal <new objective> to replace it.",
             )
@@ -1862,10 +1922,9 @@ def run_kanban_goal_loop(
             verdict = "continue"
         _log(f"kanban goal loop: turn {turns_used}/{max_turns} verdict={verdict} reason={_truncate(reason, 120)}")
 
-        if verdict == "blocked":
-            # Unachievable is NOT done: block the card with the judge's reason now instead of
-            # re-poking an impossible goal, and never let it land in done.
-            # The judge ruled the goal cannot be satisfied at all — this is NOT done (#100954).
+        if verdict in BLOCKED_VERDICTS:
+            # Unachievable, or waiting on a user a headless worker lacks, is NOT done: block the card with
+            # the judge's reason now instead of re-poking it, and never let it land in done (#100954).
             _log(f"kanban goal loop: task {task_id} judged unachievable; blocking")
             _block(f"Goal-mode judge ruled the goal unachievable: {reason}")
             return _result("blocked_unachievable", f"judge verdict blocked: {reason}")

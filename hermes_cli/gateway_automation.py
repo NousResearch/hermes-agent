@@ -88,6 +88,9 @@ class GatewayGoalManager(_Remote):
     from hermes_cli.goals import GoalManager as _Local
     is_active = _Local.is_active
     has_goal = _Local.has_goal
+    awaiting_user = _Local.awaiting_user
+    judges_after_turn = _Local.judges_after_turn
+    blocker_check_due = _Local.blocker_check_due
     has_contract = _Local.has_contract
     status_line = _Local.status_line
     render_subgoals = _Local.render_subgoals
@@ -145,6 +148,11 @@ class GatewayGoalManager(_Remote):
 
     def stop_waiting(self):
         return bool(self._rpc("stop_waiting"))
+
+    def check_blocker(self, last_response=""):
+        """The blocker check's judge call runs in the gateway, like ``evaluate_after_turn``."""
+        decision = self._rpc("check_blocker", last_response or "")
+        return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
     def is_waiting(self):
         """Barrier check (and lazy clear) where the barrier lives: the pid / process session is the

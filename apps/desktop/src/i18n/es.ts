@@ -4249,6 +4249,7 @@ export const esOverrides = {
     subagent: 'Subagente',
     goalActive: 'Objetivo activo',
     goalBlocked: 'Objetivo bloqueado',
+    goalNeedsYou: 'Objetivo esperando por ti',
     goalDone: 'Objetivo completado',
     goalPaused: 'Objetivo en pausa',
     goalWaiting: 'Objetivo esperando',

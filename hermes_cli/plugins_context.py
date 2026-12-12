@@ -855,6 +855,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         release = register_session_env(self._manager.scope_key, names, resolver, owner=self.plugin_id)
         return self._track("session_env", getattr(resolver, "__qualname__", "resolver"), release)
 
+    def register_code_path(self, path: str | Path) -> PluginRegistration:
+        """Expose a directory inside this plugin's install dir on ``execute_code``'s ``PYTHONPATH``.
+        Relative paths resolve against the plugin directory; paths outside it are refused."""
+        if self.manifest.source == "entrypoint" or not self.manifest.path:
+            raise ValueError(f"Plugin '{self.manifest.name}' has no install directory for register_code_path")
+        from hermes_cli.plugins_code_paths import register_code_path
+        resolved, release = register_code_path(
+            self._manager.scope_key, path, self.manifest.path, owner=self.plugin_id,
+        )
+        handle = self._track("code_path", resolved, release)
+        _facade().logger.debug("Plugin %s registered code path: %s", self.manifest.name, resolved)
+        return handle
+
     def _track_callback(
         self, kind: str, key: str, callback: Callable, mapping: dict[str, list[Callable]],
         valid: set[str],

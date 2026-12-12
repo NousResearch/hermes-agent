@@ -14,6 +14,7 @@ from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
+from hermes_cli.plugins_code_paths import resolve_code_paths
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
@@ -212,6 +213,19 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
                     "environment; hermes root omitted from PYTHONPATH", child_python)
     if _existing_pp:
         _pp_parts.append(_existing_pp)
+    _plugin_code_paths = resolve_code_paths()
+    if _plugin_code_paths:
+        _seen_pp = {
+            os.path.normcase(os.path.realpath(entry))
+            for part in _pp_parts
+            for entry in part.split(os.pathsep)
+            if entry
+        }
+        for _plugin_path in _plugin_code_paths:
+            _norm = os.path.normcase(os.path.realpath(_plugin_path))
+            if _norm not in _seen_pp:
+                _seen_pp.add(_norm)
+                _pp_parts.append(_plugin_path)
     child_env["PYTHONPATH"] = os.pathsep.join(_pp_parts)
     return child_env
 

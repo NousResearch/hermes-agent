@@ -8,6 +8,7 @@ from persistence.sqlite import _holder, _schema
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence_assembly import profile_scope
+from tests.fixtures.storage_holder import omit_session_list_revision
 
 
 @pytest.fixture()
@@ -170,7 +171,7 @@ class TestAsyncDelegationsSchemaAgreement:
     def test_fresh_session_db_then_tool(self, tmp_path):
         import sqlite3
 
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
 
         db_path = tmp_path / "state.db"
         db = StoreHolder(db_path=db_path)
@@ -198,7 +199,7 @@ class TestAsyncDelegationsSchemaAgreement:
     def test_legacy_store_then_tool_then_session_db(self, tmp_path):
         import sqlite3
 
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
 
         db_path = tmp_path / "legacy-tool" / "state.db"
         db_path.parent.mkdir()
@@ -244,6 +245,8 @@ class TestReconcileColumnsErrorHandling:
         seed.close()
         conn = sqlite3.connect(str(db_path))
         try:
+            omit_session_list_revision(conn)
+            conn.commit()
             conn.execute("ALTER TABLE sessions DROP COLUMN last_read_at")
             conn.commit()
         finally:

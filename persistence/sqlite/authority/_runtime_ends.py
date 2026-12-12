@@ -99,6 +99,33 @@ def forget_persisted_close(holder, *, epoch, session_id, record):
     return bool(holder._execute_write(write))
 
 
+# The stored closes boot would restore a session for only to forget them: the receipt's target row
+# is ended (not by compression) and nothing is pending on the session (``end_idle_local_session``'s
+# idle check). A receipt that does not decode names no row, so its close stays.
+_FINISHED_CLOSES_SQL = (
+    "DELETE FROM state_meta WHERE key IN (SELECT c.key FROM state_meta c "
+    "JOIN state_meta r ON r.key = ? || substr(c.key, ?) "
+    "JOIN sessions s ON s.id = CASE WHEN json_valid(r.value) THEN json_extract(r.value, '$.entry.session_id') END "
+    "WHERE c.key LIKE ? AND s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') != 'compression' "
+    "AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(c.key, ?) "
+    "AND a.status IN ('queued','started','unknown')) "
+    "AND NOT EXISTS (SELECT 1 FROM worker_executions w WHERE w.session_id IN (substr(c.key, ?), s.id) "
+    "AND w.status IN ('registered','running','unknown')))")
+
+
+def forget_finished_closes(holder, *, epoch):
+    """Blocking: drop every stored close with nothing left to finish, in one owner write; returns
+    how many went."""
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX as CLOSE_PREFIX
+    start = len(CLOSE_PREFIX) + 1
+
+    def write(conn):
+        _epoch(conn, epoch)
+        return conn.execute(_FINISHED_CLOSES_SQL, (POLICY_PREFIX, start, CLOSE_PREFIX + '%', start, start)).rowcount
+    return holder._execute_write(write)
+
+
 def stored_close(holder, session_id):
     """The stored close record, read as ``get_meta`` reads (on the writer connection under its lock)."""
     from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX as CLOSE_PREFIX

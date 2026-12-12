@@ -95,25 +95,27 @@ def test_adopting_old_chats_lets_the_browser_login_continue_them(tmp_path, model
         assert status == 0 and 'Nothing to adopt' in out, out
 
 
-def _seed_long_and_moved(home):
+def _seed_long_and_refused(home):
     with open_persistence(profile_scope(home=home)) as db:
         # The owner's resume reply always carries the whole history: this one is over the 8 MiB a
         # default native client accepts in one frame.
         seed_session(db, 'long-desktop', 'desktop', model='old-model', cwd=str(home))
         seed_messages(db, 'long-desktop', {'role': 'user', 'content': 'x' * (9 * 1024 * 1024)})
-        seed_session(db, 'moved-desktop', 'desktop', model='old-model', cwd=str(home / 'deleted-worktree'))
-        seed_messages(db, 'moved-desktop', {'role': 'user', 'content': 'MOVED'})
-        for sid in ('long-desktop', 'moved-desktop'):
+        # A stale cwd is no longer refused (it falls back to the profile's cwd). A row whose stored
+        # model is blank still is: build_policy refuses the launch params the owner would resume with.
+        seed_session(db, 'blank-model-desktop', 'desktop', model=' ', cwd=str(home))
+        seed_messages(db, 'blank-model-desktop', {'role': 'user', 'content': 'REFUSED'})
+        for sid in ('long-desktop', 'blank-model-desktop'):
             db.sessions.end(sid, 'session_switch')
 
 
 @pytest.mark.platforms("linux")
 def test_adopt_survives_a_long_history_and_names_what_the_owner_refused(tmp_path, model_peer, monkeypatch, capsys):
-    with running_owner(tmp_path, model_peer, prepare=_seed_long_and_moved, extra_env=_OWNER_ENV) as (home, descriptor, _env):
+    with running_owner(tmp_path, model_peer, prepare=_seed_long_and_refused, extra_env=_OWNER_ENV) as (home, descriptor, _env):
         monkeypatch.setenv('HERMES_HOME', str(home))
         status, out = _adopt(capsys)
         assert status == 0 and 'Adopted 1 chat(s).' in out, out
-        assert 'Skipped 1: invalid_params (cwd: must be an absolute path to an existing directory).' in out, out
+        assert 'Skipped 1: invalid_params (model: must be a non-empty string).' in out, out
         resumed = asyncio.run(_browser_resume(home, descriptor, 'long-desktop'))
         assert resumed.get('result', {}).get('session_id') == 'long-desktop', str(resumed)[:300]
 

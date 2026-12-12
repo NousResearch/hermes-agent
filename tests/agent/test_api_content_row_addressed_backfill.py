@@ -289,3 +289,115 @@ class TestRowAddressedBackfillThroughTheWriterHandle:
         agent.persistence.messages.set_user_message_content.assert_called_once_with(
             "s1", 9, _durable_content(message["content"]), {"typed_ask": "look"})
         assert agent._session_db.method_calls == []
+
+
+class TestMidTurnCompactionWireBackfill:
+    """#166110: build_api_messages backfills committed rows before sending composed suffix,
+    or fails closed to the committed bare content when the store refuses."""
+
+    @staticmethod
+    def _send_agent(*, db=None, persistence=None, sid="s1"):
+        import threading
+
+        return types.SimpleNamespace(
+            api_mode="chat_completions",
+            ephemeral_system_prompt=None,
+            _compression_warning=None,
+            _current_turn_timestamp=10_000.0,
+            _session_db=db,
+            persistence=persistence,
+            session_id=sid,
+            _session_persist_lock=threading.Lock(),
+            _copy_reasoning_content_for_api=lambda _s, _t: None,
+            _should_sanitize_tool_calls=lambda: False,
+        )
+
+    def test_cas_refusal_and_missing_row_id_fail_closed_to_committed_bytes(self, tmp_path):
+        from agent.turn_context import build_api_messages
+
+        db = open_persistence(profile_scope(home=tmp_path))
+        seed_session(db, "s1", "cli")
+        try:
+            bare = "[Current user request — continuing after context compression:]\ndo work"
+            seed_messages(db, "s1", {"role": "user", "content": bare})
+            row_id = transcript_rows(db, "s1")[0]["id"]
+            agent = self._send_agent(db=db, persistence=db)
+
+            # Missing _row_id on a committed row: fail closed to bare committed bytes.
+            unaddressed = {"role": "user", "content": bare, "_db_persisted": True}
+            api_msgs, _ = build_api_messages(
+                agent, [unaddressed], current_turn_user_idx=0,
+                ext_prefetch_cache="RECALLED", plugin_user_context="CTX",
+                moa_config=None, active_system_prompt="",
+            )
+            assert api_msgs[0]["content"] == bare
+            assert "api_content" not in unaddressed
+            assert transcript_rows(db, "s1")[0]["api_content"] is None
+
+            # Archived row (CAS refuses): fail closed to bare committed bytes.
+            db.messages.compact("s1", [NewMessage.from_live({"role": "user", "content": bare})])
+            archived = {"role": "user", "content": bare, "_db_persisted": True, "_row_id": row_id}
+            api_msgs, _ = build_api_messages(
+                agent, [archived], current_turn_user_idx=0,
+                ext_prefetch_cache="RECALLED", plugin_user_context="CTX",
+                moa_config=None, active_system_prompt="",
+            )
+            assert api_msgs[0]["content"] == bare
+            assert "api_content" not in archived
+        finally:
+            db.close()
+
+    def test_backfill_routes_through_writer_handle_and_stamps_once(self):
+        from agent.turn_context import build_api_messages
+
+        # Owner handle (persistence.messages) wins over _session_db.
+        owner_db = MagicMock()
+        owner_persistence = types.SimpleNamespace(read_only=False, messages=MagicMock())
+        owner_persistence.messages.set_message_api_content.return_value = True
+        agent = self._send_agent(db=owner_db, persistence=owner_persistence)
+        msg = {"role": "user", "content": "handoff", "_db_persisted": True, "_row_id": 11}
+        expected = compose_user_api_content("handoff", "", "CTX")
+
+        first, _ = build_api_messages(
+            agent, [msg], current_turn_user_idx=0,
+            ext_prefetch_cache="", plugin_user_context="CTX",
+            moa_config=None, active_system_prompt="",
+        )
+        second, _ = build_api_messages(
+            agent, [msg], current_turn_user_idx=0,
+            ext_prefetch_cache="", plugin_user_context="CTX",
+            moa_config=None, active_system_prompt="",
+        )
+        assert first[0]["content"] == expected
+        assert second[0]["content"] == expected
+        assert msg["api_content"] == expected
+        owner_persistence.messages.set_message_api_content.assert_called_once_with("s1", 11, "handoff", expected)
+        assert owner_db.method_calls == []
+
+        # Worker client handle (_session_db, persistence=None).
+        worker_db = MagicMock()
+        worker_db.set_message_api_content.return_value = 1
+        worker_agent = self._send_agent(db=worker_db, persistence=None)
+        worker_msg = {"role": "user", "content": "handoff", "_db_persisted": True, "_row_id": 12}
+        out, _ = build_api_messages(
+            worker_agent, [worker_msg], current_turn_user_idx=0,
+            ext_prefetch_cache="", plugin_user_context="CTX",
+            moa_config=None, active_system_prompt="",
+        )
+        assert out[0]["content"] == expected
+        worker_db.set_message_api_content.assert_called_once_with("s1", 12, "handoff", expected)
+
+    def test_moa_bypass_skips_backfill_and_composes_live(self):
+        from agent.turn_context import build_api_messages
+
+        db = MagicMock()
+        agent = self._send_agent(db=db, persistence=None)
+        msg = {"role": "user", "content": "handoff", "_db_persisted": True, "_row_id": 13}
+        out, _ = build_api_messages(
+            agent, [msg], current_turn_user_idx=0,
+            ext_prefetch_cache="", plugin_user_context="CTX",
+            moa_config={"aggregator": {"model": "m"}}, active_system_prompt="",
+        )
+        assert out[0]["content"] == "handoff\n\nCTX"
+        assert "api_content" not in msg
+        db.set_message_api_content.assert_not_called()

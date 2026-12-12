@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +16,7 @@ import {
   $projects,
   $projectsRpcAvailable,
   $projectTree,
+  $reposScanning,
   addProjectFolder,
   addProjectFolders,
   applyRenamedSessionTitle,
@@ -85,6 +87,7 @@ const selectDesktopPaths = vi.mocked(fs.selectDesktopPaths)
 
 const gw = await import('@/store/gateway')
 const activeGateway = vi.mocked(gw.activeGateway)
+const activeGatewayConnectionId = vi.mocked(gw.activeGatewayConnectionId)
 const gatewayAtom = gw.$gateway
 
 const git = await import('@/lib/desktop-git')
@@ -92,8 +95,16 @@ const desktopGit = vi.mocked(git.desktopGit)
 
 const hermes = await import('@/hermes')
 const getHermesConfig = vi.mocked(hermes.getHermesConfig)
+const hermesApi = vi.mocked(hermes.hermesApi)
 const notifications = await import('@/store/notifications')
 const notify = vi.mocked(notifications.notify)
+
+// Describes that never set these would otherwise inherit a value a shuffled
+// earlier test left behind (a relayed connection id, remote mode).
+beforeEach(() => {
+  activeGatewayConnectionId.mockReturnValue(null)
+  isDesktopFsRemoteMode.mockReturnValue(false)
+})
 
 describe('project scope', () => {
   beforeEach(() => {
@@ -265,6 +276,15 @@ describe('resolveNewSessionCwd', () => {
     // moment it was created — "no folder" is what the bucket means.
     enterProject(NO_PROJECT_ID)
 
+    expect(resolveNewSessionCwd()).toBe('')
+  })
+
+  it('starts a chat in Home even when scoped into a project', () => {
+    $projectTree.set([{ id: 'p_app1', label: 'app1', path: '/work/app1', repos: [] } as never])
+    enterProject('p_app1')
+
+    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
+    applyConfiguredDefaultProjectDir(null)
     expect(resolveNewSessionCwd()).toBe('')
   })
 
@@ -807,6 +827,7 @@ describe('repository discovery policy', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     $activeGatewayProfile.set('default')
+    activeGatewayConnectionId.mockReturnValue(null)
     isDesktopFsRemoteMode.mockReturnValue(false)
   })
 
@@ -882,10 +903,107 @@ describe('repository discovery policy', () => {
     })
   })
 
-  it('does not scan the local filesystem for remote connections but still refreshes the project tree', async () => {
+  it('scans server repositories via /api/chat/workspaces?scan=1 in remote/browser mode and refreshes the project tree', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
     const scanRepos = vi.fn()
     desktopGit.mockReturnValue({ scanRepos } as never)
+    hermesApi.mockResolvedValueOnce({
+      home: '/srv',
+      repos: [{ label: 'scanned-app', last_active: 0, root: '/srv/scanned-app', sessions: 0 }],
+      scan_enabled: true
+    })
+
+    const request = vi.fn(async (method: string) =>
+      method === 'projects.tree'
+        ? {
+            active_id: null,
+            projects: [
+              {
+                id: '/srv/scanned-app',
+                isAuto: true,
+                label: 'scanned-app',
+                path: '/srv/scanned-app',
+                repos: [],
+                sessionCount: 0
+              }
+            ],
+            scoped_session_ids: []
+          }
+        : { accepted: false, repos: [] }
+    )
+
+    gatewayWith(request)
+    $projectTree.set([
+      { id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 } satisfies SidebarProjectTree
+    ])
+
+    await scanAndRecordRepos(true)
+
+    expect(scanRepos).not.toHaveBeenCalled()
+    expect(getHermesConfig).not.toHaveBeenCalled()
+    expect(hermesApi).toHaveBeenCalledWith({
+      path: '/api/chat/workspaces?scan=1',
+      profile: 'default'
+    })
+    expect(request).not.toHaveBeenCalledWith('projects.discover_repos', expect.anything())
+    expect(request).toHaveBeenCalledWith(
+      'projects.tree',
+      expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
+    )
+    expect($projectTree.get().map(project => project.id)).toEqual(['/srv/scanned-app'])
+  })
+
+  it('deduplicates non-forced remote scans per profile and rescans on force or profile switch', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockResolvedValue({ home: '/srv', repos: [], scan_enabled: true })
+    const request = vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] }))
+    gatewayWith(request)
+
+    await scanAndRecordRepos()
+    await scanAndRecordRepos()
+    expect(hermesApi).toHaveBeenCalledTimes(1)
+
+    await scanAndRecordRepos(true)
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+
+    $activeGatewayProfile.set('coder')
+    await scanAndRecordRepos()
+    expect(hermesApi).toHaveBeenCalledTimes(3)
+    expect(hermesApi).toHaveBeenLastCalledWith({
+      path: '/api/chat/workspaces?scan=1',
+      profile: 'coder'
+    })
+  })
+
+  it('keeps scan progress visible while another profile on the same gateway is still scanning', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    type Scan = { home: string; repos: never[]; scan_enabled: boolean }
+    const launchScan = deferred<Scan>()
+    const coderScan = deferred<Scan>()
+    hermesApi.mockReturnValueOnce(launchScan.promise).mockReturnValueOnce(coderScan.promise)
+    gatewayWith(vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] })))
+
+    $activeGatewayProfile.set('launch')
+    const launch = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(1))
+    $activeGatewayProfile.set('coder')
+    const coder = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(2))
+
+    launchScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await launch
+    expect($reposScanning.get()).toBe(true)
+
+    coderScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await coder
+    expect($reposScanning.get()).toBe(false)
+  })
+
+  it('falls back to projects.discover_repos on older gateways lacking /api/chat/workspaces (404)', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    const scanRepos = vi.fn()
+    desktopGit.mockReturnValue({ scanRepos } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) =>
       method === 'projects.tree'
@@ -902,21 +1020,28 @@ describe('repository discovery policy', () => {
 
     expect(scanRepos).not.toHaveBeenCalled()
     expect(getHermesConfig).not.toHaveBeenCalled()
-    // The desktop can't crawl the remote host's filesystem, so it asks the
-    // host to scan its own discovery roots (`projects.discover_repos` with
-    // `scan: true`) — repos with zero Hermes sessions must still surface —
-    // then refreshes the tree to pick up the merged list. Regression for
-    // #81723: the sidebar used to go silent in remote mode and never
-    // refresh again.
     expect(request).toHaveBeenCalledWith('projects.discover_repos', { profile: 'default', scan: true })
     expect(request).toHaveBeenCalledWith(
       'projects.tree',
       expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
     )
-    // A successful scan refreshes the tree (here to the empty list the mock
-    // tree returns), so a later discover-repos call replaces it instead of
-    // keeping the stale seed.
     expect($projectTree.get()).toEqual([])
+  })
+
+  it('preserves the cached project tree when /api/chat/workspaces fails with a non-404 error', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockRejectedValueOnce(new Error('500: Internal Server Error'))
+    const request = vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] }))
+    gatewayWith(request)
+    $projectTree.set([
+      { id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 } satisfies SidebarProjectTree
+    ])
+
+    await scanAndRecordRepos(true)
+
+    expect(request).not.toHaveBeenCalledWith('projects.discover_repos', expect.anything())
+    expect(request).not.toHaveBeenCalledWith('projects.tree', expect.anything())
+    expect($projectTree.get()).toEqual([{ id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 }])
   })
 
   it('surfaces a reject from remote discover_repos without clearing the sidebar', async () => {
@@ -924,6 +1049,7 @@ describe('repository discovery policy', () => {
     // keep its last known list and flag the failure, not go silently blank.
     isDesktopFsRemoteMode.mockReturnValue(true)
     desktopGit.mockReturnValue({ scanRepos: vi.fn() } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) => {
       if (method === 'projects.discover_repos') {
@@ -959,6 +1085,7 @@ describe('repository discovery policy', () => {
     // the silent, empty sidebar of #81723.
     isDesktopFsRemoteMode.mockReturnValue(true)
     desktopGit.mockReturnValue({ scanRepos: vi.fn() } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) =>
       method === 'projects.tree' ? { active_id: null, projects: [], scoped_session_ids: [] } : { accepted: false }
@@ -976,6 +1103,119 @@ describe('repository discovery policy', () => {
       expect.objectContaining({ preview_limit: expect.any(Number) })
     )
     expect($projectTree.get()).toEqual([{ id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 }])
+  })
+
+  it('routes remote workspace scan through the active relayed connection and drops late replies after a profile switch', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    activeGatewayConnectionId.mockReturnValue('gw-east')
+    $activeGatewayProfile.set('launch')
+    $projectTree.set([])
+
+    const apiSpy = vi.fn()
+    const { promise: pendingScan, resolve: resolveScan } = deferred<{
+      home: string
+      repos: { label: string; root: string }[]
+      scan_enabled: boolean
+    }>()
+    apiSpy.mockReturnValueOnce(pendingScan)
+    const originalDesktop = (window as { hermesDesktop?: unknown }).hermesDesktop
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { api: apiSpy }
+
+    const request = vi.fn(async () => ({
+      active_id: null,
+      projects: [{ id: '/srv/late', isAuto: true, label: 'late', path: '/srv/late', repos: [], sessionCount: 0 }],
+      scoped_session_ids: []
+    }))
+    gatewayWith(request)
+
+    try {
+      const running = scanAndRecordRepos(true)
+      await waitFor(() => expect(apiSpy).toHaveBeenCalledTimes(1))
+      expect(apiSpy).toHaveBeenCalledWith({
+        connectionId: 'gw-east',
+        path: '/api/chat/workspaces?scan=1',
+        priority: 'foreground',
+        profile: 'launch'
+      })
+
+      $activeGatewayProfile.set('coder')
+      resolveScan({ home: '/srv', repos: [{ label: 'late', root: '/srv/late' }], scan_enabled: true })
+      await running
+
+      expect(request).not.toHaveBeenCalledWith('projects.tree', expect.anything())
+      expect($projectTree.get()).toEqual([])
+    } finally {
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalDesktop
+    }
+  })
+
+  it('refreshes the project tree when host discovery reports scan_enabled=false', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockResolvedValueOnce({
+      home: '/srv',
+      repos: [{ label: 'session-repo', last_active: 10, root: '/srv/session-repo', sessions: 1 }],
+      scan_enabled: false
+    })
+    const request = vi.fn(async () => ({
+      active_id: null,
+      projects: [
+        {
+          id: '/srv/session-repo',
+          isAuto: true,
+          label: 'session-repo',
+          path: '/srv/session-repo',
+          repos: [],
+          sessionCount: 1
+        }
+      ],
+      scoped_session_ids: []
+    }))
+    gatewayWith(request)
+
+    await scanAndRecordRepos(true)
+
+    expect(request).toHaveBeenCalledWith(
+      'projects.tree',
+      expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
+    )
+    expect($projectTree.get().map(project => project.id)).toEqual(['/srv/session-repo'])
+  })
+
+  it('keeps a newer local scan deduplicated when an older superseded scan finishes', async () => {
+    gatewayWith(
+      vi.fn(async (method: string) =>
+        method === 'projects.tree'
+          ? { active_id: null, projects: [], scoped_session_ids: [] }
+          : { accepted: true, repos: [] }
+      )
+    )
+    getHermesConfig.mockResolvedValue({
+      desktop: { repo_scan_enabled: true, repo_scan_exclude_paths: [], repo_scan_roots: ['/work'] }
+    })
+    type Repos = Array<{ label: string; root: string }>
+    const older = deferred<Repos>()
+    const newer = deferred<Repos>()
+    const scanRepos = vi
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise)
+      .mockResolvedValue([])
+    desktopGit.mockReturnValue({ scanRepos } as never)
+
+    const olderRun = scanAndRecordRepos()
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(1))
+    const newerRun = scanAndRecordRepos(true)
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(2))
+
+    older.resolve([])
+    await olderRun
+    await scanAndRecordRepos()
+    expect(scanRepos).toHaveBeenCalledTimes(2)
+    expect($reposScanning.get()).toBe(true)
+
+    newer.resolve([])
+    await newerRun
+    expect($reposScanning.get()).toBe(false)
   })
 
   it('records repos under the profile the scan started with, not one focused mid-scan', async () => {
@@ -1293,5 +1533,22 @@ describe('tombstone pruning', () => {
     await refreshProjectTree()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
+  })
+
+  it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {
+    const { isDeltaTargetCurrent, nextDeltaFenceTick } = await import('@/store/delta-refresh-watermarks')
+    const { resetLiveSync } = await import('@/store/live-sync')
+    resetLiveSync()
+    $activeGatewayProfile.set('default')
+    const olderDeltaTick = nextDeltaFenceTick()
+
+    openGatewayReturning(['sess-tree-1'])
+    await refreshProjectTree()
+
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(false)
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: 'homelab', profile: 'default' }, olderDeltaTick)).toBe(
+      true
+    )
+    expect(isDeltaTargetCurrent('recents', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(true)
   })
 })

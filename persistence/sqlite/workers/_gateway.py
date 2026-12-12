@@ -11,6 +11,7 @@ import json
 import math
 import secrets
 import time
+from typing import Any, Callable
 
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_COMPLETION_STATUSES, DELEGATION_EVENT_KEYS,
@@ -334,7 +335,7 @@ def worker_delegation_handlers(execution_id, worker_pid, worker_birth, owner_sta
     if type(worker_pid) is not int or worker_pid <= 0:
         raise AuthorityRefusal('invalid_params')
     _number(worker_birth)
-    handlers = {name: partial(fn, execution_id=execution_id) for name, fn in {
+    handlers: dict[str, Callable[..., Any]] = {name: partial(fn, execution_id=execution_id) for name, fn in {
         'complete': _complete, 'child': _child, 'read': _read, 'claim': _claim,
         'unscheduled': _unscheduled}.items()}
     handlers['dispatch'] = partial(_dispatch, execution_id=execution_id, worker_pid=worker_pid,

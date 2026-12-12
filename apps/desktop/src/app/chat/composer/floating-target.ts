@@ -17,7 +17,12 @@ let pointerDownTarget: Element | null = null
 let keyboardNavigation = false
 let floatingLayerFocused = false
 let reconcileQueued = false
-
+// Guard against layout-shift ping-pong: if a hover focus switch causes a side panel to shift a
+// split divider back under a near-stationary pointer, ignore immediate bounce-back pointermoves
+// until the user either clicks or moves deliberately (>= 24px) into the other pane.
+const HOVER_BOUNCE_WINDOW_MS = 350
+const HOVER_BOUNCE_DISTANCE_PX = 24
+let lastHoverSwitch: { at: number; from: string; to: string; x: number; y: number } | null = null
 /** The inline message edit lives in the transcript, outside every composer
  * host, and takes focus programmatically when a bubble is clicked. That focus
  * is the user's choice, not a delayed callback to redirect: stealing it hands
@@ -147,12 +152,51 @@ function surfaceAt(target: Element): string | undefined {
   return [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
 }
 
+function isLayoutShiftHoverBounce(targetId: string, event: PointerEvent): boolean {
+  if (!lastHoverSwitch || targetId !== lastHoverSwitch.from) {
+    return false
+  }
+
+  const elapsed = Date.now() - lastHoverSwitch.at
+
+  if (elapsed >= HOVER_BOUNCE_WINDOW_MS) {
+    lastHoverSwitch = null
+
+    return false
+  }
+
+  const moved = Math.hypot(event.clientX - lastHoverSwitch.x, event.clientY - lastHoverSwitch.y)
+
+  return moved < HOVER_BOUNCE_DISTANCE_PX
+}
+
+function commitPointerSurface(id: string, event: PointerEvent): boolean {
+  const prevId = $floatingComposerOwner.get()?.id
+
+  if (prevId === id) {
+    return true
+  }
+
+  if (event.type === 'pointermove' && isLayoutShiftHoverBounce(id, event)) {
+    return false
+  }
+
+  if (event.type === 'pointermove' && prevId) {
+    lastHoverSwitch = { at: Date.now(), from: prevId, to: id, x: event.clientX, y: event.clientY }
+  }
+
+  flushSync(() => selectSurface(id))
+
+  return true
+}
+
 function trackPointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
 
   if (event.type === 'pointerdown') {
     pointerDownTarget = target
     keyboardNavigation = false
+    lastHoverSwitch = null
   } else {
     if (pointer?.x === event.clientX && pointer.y === event.clientY) {
       return
@@ -169,17 +213,8 @@ function trackPointer(event: PointerEvent) {
 
   const id = surfaceAt(target)
 
-  if (!id) {
+  if (!id || !commitPointerSurface(id, event)) {
     return
-  }
-
-  // Commit the recipient and expose its existing editor before the very next
-  // key event. Pointerover can fire on layout changes with a stationary mouse;
-  // only actual movement or a click is user intent.
-  const changed = $floatingComposerOwner.get()?.id !== id
-
-  if (changed) {
-    flushSync(() => selectSurface(id))
   }
 
   const active = document.activeElement
@@ -193,7 +228,6 @@ function trackPointer(event: PointerEvent) {
     focusSelectedComposer()
   }
 }
-
 function trackKey(event: KeyboardEvent) {
   keyboardNavigation = event.type === 'keydown' && event.key === 'Tab' && !event.ctrlKey && !event.metaKey
 }
@@ -309,6 +343,7 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       pointerDownTarget = null
       keyboardNavigation = false
       floatingLayerFocused = false
+      lastHoverSwitch = null
     }
   }
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The cross-connection bot relay — the Desktop-as-router loops that let a bot
  * on one gateway reach a bot on another (Aug 2026 ruling: connections ARE the
@@ -741,8 +742,8 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     [{ registry: true }, 'This Mac'],
     [{ registry: false }, 'a']
   ])('names the machine by its registry label (%o -> %s)', async ({ registry }, expected) => {
-    // tools/bot_mode_probe.py injects "@handle on <connection_label or connection_id>" into every
-    // bot's roster, and tools/bot_relay.py names the machine the same way when it refuses a target
+    // bots/roster_probe.py injects "@handle on <connection_label or connection_id>" into every
+    // bot's roster, and bots/relay.py names the machine the same way when it refuses a target
     // as offline. The route carries identity only, so the label has to come from the registry —
     // without it every peer bot addresses its teammates by raw connection id. A Desktop build with
     // no registry rejects the call, and the id stays.
@@ -1376,5 +1377,51 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
     ])
 
     stopBotRelay()
+  })
+
+  it('does not start the cross-connection relay inside a relayed browser pop-out window', async () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).not.toHaveBeenCalled()
+      expect(hostMock.requestProfile).not.toHaveBeenCalled()
+      expect(hostMock.onEvent).not.toHaveBeenCalled()
+      stopBotRelay()
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('keeps the cross-connection relay running in native Electron secondary session windows', async () => {
+    delete document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).toHaveBeenCalled()
+      expect(hostMock.onEvent).toHaveBeenCalledWith('bot_relay.outbox.pending', expect.any(Function))
+      stopBotRelay()
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
   })
 })

@@ -123,9 +123,9 @@ class TestBuildSessionContextPrompt:
         ss.set_multiplex_active(True)
         token = ss.set_secret_scope(_ExplodingScope())
         try:
-            with patch("tools.mcp_tool_discovery.get_registered_mcp_server_names", return_value=[]), \
+            with patch("tools.mcp.manager.get_registered_mcp_server_names", return_value=[]), \
                     patch("hermes_cli.config.load_config", return_value={}), \
-                    patch("hermes_cli.tools_config._get_platform_tools", return_value=["slack"]):
+                    patch("tools.toolsets._get_platform_tools", return_value=["slack"]):
                 assert _slack_tools_loaded() is False
         finally:
             ss.reset_secret_scope(token)
@@ -135,13 +135,13 @@ class TestBuildSessionContextPrompt:
         """Regression (review of #63234): a connected MCP server whose tools
         are ACTUALLY registered in the live registry must be detected as
         Slack capability, without mocking _slack_tools_loaded itself -- this
-        exercises the real tools.mcp_tool registration signal the earlier
+        exercises the real tools.mcp.client registration signal the earlier
         (mocked-wholesale) tests didn't reach. Native SLACK_BOT_TOKEN/toolset
         config is intentionally left unset so only the MCP path can pass."""
         import os as _os
         from unittest.mock import patch
         from gateway.session import _slack_tools_loaded
-        from tools import mcp_tool_registration as _mcp_registration
+        from tools.mcp import handlers as _mcp_registration
 
         # No native slack toolset / token configured.
         with patch.dict(_os.environ, {}, clear=False):
@@ -149,7 +149,7 @@ class TestBuildSessionContextPrompt:
 
             # Simulate a connected MCP server ("company-slack") that has
             # registered a real tool, via the actual tracking function used
-            # by the live registration path (tools/mcp_tool.py:_track_mcp_tool_server),
+            # by the live registration path (tools/mcp/client.py:_track_mcp_tool_server),
             # not a mock of the capability check.
             _mcp_registration._track_mcp_tool_server("mcp-company-slack_post_message", "company-slack")
             try:
@@ -365,7 +365,7 @@ class TestSessionStoreSwitchSession:
         store._loaded = True
 
         source = SessionSource(
-            platform=Platform.FEISHU,
+            platform=Platform.MATTERMOST,
             chat_id="chat-1",
             chat_type="dm",
             user_id="user-1",
@@ -375,7 +375,7 @@ class TestSessionStoreSwitchSession:
         current_session_id = current_entry.session_id
 
         target_session_id = "old_session_abc"
-        seed_session(db, target_session_id, "feishu", user_id="user-1")
+        seed_session(db, target_session_id, "mattermost", user_id="user-1")
         db.sessions.end(target_session_id, "user_exit")
         assert session_row(db, target_session_id)["ended_at"] is not None
 
@@ -395,7 +395,7 @@ class TestSessionStoreSwitchSession:
         with patch("gateway.session.SessionStore._ensure_loaded"):
             store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
         store._loaded = True
-        source = SessionSource(platform=Platform.FEISHU, chat_id="chat-2", chat_type="dm", user_id="user-2")
+        source = SessionSource(platform=Platform.MATTERMOST, chat_id="chat-2", chat_type="dm", user_id="user-2")
         entry = store.get_or_create_session(source)
 
         assert store.switch_session(entry.session_key, "target", expected_session_id="someone-else") is None

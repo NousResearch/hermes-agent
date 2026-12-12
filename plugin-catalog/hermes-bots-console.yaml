@@ -1,0 +1,22 @@
+name: hermes-bots-console
+repo: https://github.com/vellxw/hermes-bots-console
+sha: b694f840afe80bc8a9495d95fecae0299ac64ed0
+description: "Hermes Bot Command: dashboard plugin for managing bot profiles, native groups, advisory Turbo preferences, and live profile-scoped desktop viewers. Adds a Bots tab to the Hermes Dashboard with per-bot chat, roster, groups, and isolated desktop control via noVNC/RFB. Profile-isolated displays with lazy lifecycle and human lease hand-back. Disclosure — while a bot is busy, the Bots tab's steer-or-queue router sends each new message you type, with the active task's status, to your configured auxiliary model to decide whether it steers the running task or queues next."
+maintainer: vellxw
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/vellxw/hermes-bots-console#readme
+version: "0.5.0-rc.1"
+image: https://raw.githubusercontent.com/vellxw/hermes-bots-console/b694f840afe80bc8a9495d95fecae0299ac64ed0/docs/demo.svg
+platforms: []
+capabilities:
+  provides_tools:
+    - dashboard_roster
+    - bot_chat
+    - native_groups
+    - profile_scoped_turbo
+    - isolated_desktop_viewer
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

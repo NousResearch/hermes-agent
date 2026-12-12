@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Protocol, runtime_checkable
@@ -343,6 +343,10 @@ class SessionBindingRepository(Protocol):
 
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         """The stored import-binding text of ``session_id`` exactly as written (compact JSON ``[profile_id, subject]``), or None."""
+        ...
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        """``history_binding`` of every id in ``session_ids`` in one read: each id is a key, None when unbound."""
         ...
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:

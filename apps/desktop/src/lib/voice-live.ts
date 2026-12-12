@@ -494,7 +494,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private talkOverTap: null | TalkOverTap = null
   /** The voice muted in place (locally: GPT-Live's own cut still truncates its reply) the moment
    *  the user talks over it. Their words transcribed confirm it; it lifts once the remote track
-   *  goes quiet, or after TALK_OVER_CONFIRM_MS with no words (a cough). */
+   *  goes quiet, after TALK_OVER_CONFIRM_MS with no words (a cough), or at the latest 3 s after
+   *  words GPT-Live kept talking through (a backchannel). */
   private readonly talkOver = new TalkOverHold(silenced => {
     this.audio.muted = silenced
   })

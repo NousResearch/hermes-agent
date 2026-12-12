@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 
 import { GeminiLiveSession } from './gemini-live'
+import { GeminiCaptionFilter } from './gemini-live-captions'
 import { float32ToPcm16, resampleLinear } from './live-pcm'
 import type { VoiceLiveHandlers } from './voice-live'
 
@@ -736,6 +737,76 @@ describe('Gemini Live captions', () => {
     ws.receive({ serverContent: { outputTranscription: { text: ' One moment.' } } })
 
     expect(said()).toBe("I'll check the current weather conditions in Tokyo for you. One moment.")
+    session.close()
+  })
+})
+
+describe('Gemini Live caption filter', () => {
+  const said = (filter: GeminiCaptionFilter, chunks: Array<[string, boolean]>) =>
+    chunks.map(([chunk, withAudio]) => filter.push(chunk, withAudio)).join('') + filter.end()
+
+  it('a leak split before its brace never reaches a caption', () => {
+    const filter = new GeminiCaptionFilter()
+
+    expect(
+      said(filter, [
+        ['conditions in Tokyo for you.\u09be\u09ac\u09be\u09a6call', false],
+        [':ask_hermes{request:What', false],
+        ["'s the weather}", false],
+        [' One moment.', true]
+      ])
+    ).toBe('conditions in Tokyo for you. One moment.')
+  })
+
+  it('a leak that never closes ends at the next chunk spoken with audio, or after 200 characters', () => {
+    expect(
+      said(new GeminiCaptionFilter(), [
+        ["call:ask_hermes{request:What's the weather", false],
+        [" I'll check that for you.", true]
+      ])
+    ).toBe(" I'll check that for you.")
+
+    expect(
+      said(new GeminiCaptionFilter(), [
+        ['call:ask_hermes{request:', false],
+        ['x'.repeat(210), false],
+        [' Here it is.', false]
+      ])
+    ).toBe(' Here it is.')
+  })
+
+  it('a word that only looks like the start of a call is spoken, one chunk later', () => {
+    expect(said(new GeminiCaptionFilter(), [['I will call', true], [' you back.', true]])).toBe('I will call you back.')
+    expect(said(new GeminiCaptionFilter(), [['Give them a call', true]])).toBe('Give them a call')
+  })
+})
+
+describe('Gemini Live captions across a reconnect', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    makeFakeMic()
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  it('a connection dropped inside an unfinished leak does not hide the next reply', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+    ws.receive({ serverContent: { outputTranscription: { text: "call:ask_hermes{request:What's the weather" } } })
+    ws.drop()
+    await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1))
+    const next = FakeWebSocket.instances.at(-1)!
+    next.openAndSetup()
+    await vi.waitFor(() => expect(session.connected).toBe(true))
+    next.receive({ serverContent: { outputTranscription: { text: 'Sorry, where were we?' } } })
+
+    const assistant = handlers.onTranscript.mock.calls.map(([fragment]) => fragment).filter(f => f.speaker === 'assistant')
+    expect(assistant.map(fragment => fragment.text).join('')).toBe('Sorry, where were we?')
     session.close()
   })
 })

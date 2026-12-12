@@ -192,6 +192,25 @@ describe('GPT-Live talk-over', () => {
     session.close()
   })
 
+  it('a backchannel GPT-Live talks through ("mm-hmm") is heard again within 3 s, not muted to the end', async () => {
+    const { session, step, userSaid } = await playingCall(0)
+
+    step(0, 0.2)
+    step(0, 0.2)
+    userSaid('mm-hmm')
+
+    // The reply keeps coming (the vendor did not cut it).
+    for (let frame = 0; frame < 29; frame += 1) {
+      step(0, 0)
+    }
+
+    expect(session.audio.muted).toBe(true)
+    step(0, 0)
+    step(0, 0)
+    expect(session.audio.muted).toBe(false)
+    session.close()
+  })
+
   it("over speakers the reply's echo on the twin never mutes it", async () => {
     const { session, step } = await playingCall(0.1)
 

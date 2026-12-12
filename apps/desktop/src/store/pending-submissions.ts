@@ -36,6 +36,11 @@ export interface PendingSnapshotFence {
   sequence: number
 }
 
+// Records a failed write could not persist, per journal key. Every read merges them over storage, so
+// the next reconciliation in this window still sees the status and fence they record; the next
+// successful write of the key persists them and lets them go.
+const unpersisted = new Map<string, Record<string, PendingSubmission>>()
+
 const entryKey = (session: string, id: string) => `${ENTRY_PREFIX}${JSON.stringify([session, id])}`
 
 const parse = <T>(raw: null | string, fallback: T): T => {
@@ -60,6 +65,10 @@ export function readPendingSubmissions(session: string): Record<string, PendingS
     if (owner === session && typeof id === 'string' && entry) { entries[id] = entry }
   }
 
+  for (const [id, entry] of Object.entries(unpersisted.get(session) ?? {})) {
+    entries[id] = mergeReceipt(entries[id], entry)
+  }
+
   return entries
 }
 
@@ -82,34 +91,82 @@ export function journaledPendingSessions(): string[] {
     if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(window.localStorage.getItem(key), null))) { sessions.add(owner) }
   }
 
+  for (const [session, entries] of unpersisted) {
+    if (Object.values(entries).some(unsettled)) { sessions.add(session) }
+  }
+
   return [...sessions]
 }
 
 /** One admission's record without enumerating the journal: its v2 key, else the legacy blob. */
 function readPendingSubmission(session: string, id: string): PendingSubmission | undefined {
-  return parse<null | PendingSubmission>(window.localStorage.getItem(entryKey(session, id)), null) ??
+  const stored = parse<null | PendingSubmission>(window.localStorage.getItem(entryKey(session, id)), null) ??
     parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
+
+  const held = unpersisted.get(session)?.[id]
+
+  return held ? mergeReceipt(stored, held) : stored
 }
 
-function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
-  for (const id of Object.keys(before)) {
-    if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
+/** Best-effort: a write that runs out of quota must never abort the queue projection or a send.
+ *  What it could not persist is held in memory (`settleWrite`) until a later write can. */
+function journalWrite(write: () => void): boolean {
+  try {
+    write()
+
+    return true
+  } catch (error) {
+    console.warn('[pending-submissions] journal write failed', error)
+
+    return false
+  }
+}
+
+/** Hold what a failed write left unpersisted; release what a successful one persisted. A record
+ *  dropped on purpose (a pruned retirement, an adopted stray) is released either way. */
+function settleWrite(session: string, written: Record<string, PendingSubmission>, dropped: string[], persisted: boolean): void {
+  const held = { ...unpersisted.get(session) }
+
+  for (const id of dropped) { delete held[id] }
+
+  for (const [id, entry] of Object.entries(written)) {
+    if (persisted) { delete held[id] } else { held[id] = entry }
   }
 
-  for (const [id, entry] of Object.entries(after)) {
-    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
-  }
+  if (Object.keys(held).length) { unpersisted.set(session, held) } else { unpersisted.delete(session) }
+}
 
-  // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
-  const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
+/** Make storage hold `after`; `before` is the session's merged read it replaces. */
+function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): boolean {
+  const dropped = Object.keys(before).filter(id => !(id in after))
 
-  if (session in legacy) {
-    for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
-    delete legacy[session]
+  const persisted = journalWrite(() => {
+    // Remove first: under a full quota, the space this frees can let the writes succeed.
+    for (const id of dropped) { window.localStorage.removeItem(entryKey(session, id)) }
 
-    if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
-    else { window.localStorage.removeItem(LEGACY_KEY) }
-  }
+    // Compared with storage, not `before`: a held record reads as unchanged but was never written.
+    for (const [id, entry] of Object.entries(after)) {
+      const raw = JSON.stringify(entry)
+
+      if (window.localStorage.getItem(entryKey(session, id)) !== raw) { window.localStorage.setItem(entryKey(session, id), raw) }
+    }
+
+    // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
+    // A failure above keeps the slice, so no record is lost to a half-done upgrade.
+    const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
+
+    if (session in legacy) {
+      for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+      delete legacy[session]
+
+      if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
+      else { window.localStorage.removeItem(LEGACY_KEY) }
+    }
+  })
+
+  settleWrite(session, after, dropped, persisted)
+
+  return persisted
 }
 
 // An admission only moves forward: queued -> started -> (unknown after an owner restart) ->
@@ -154,11 +211,11 @@ function mergeReceipt(held: PendingSubmission | undefined, next: PendingSubmissi
 
 /** Fold a journal kept under `from` into `to` once `from` resolves there (a tip journaled before
  *  its lineage row loaded), so its status, display text and fences keep guarding the card. */
-function adoptJournal(from: string, to: string): void {
+function adoptJournal(from: string, to: string): boolean {
   const stray = from === to ? {} : readPendingSubmissions(from)
 
   if (!Object.keys(stray).length) {
-    return
+    return true
   }
 
   const before = readPendingSubmissions(to)
@@ -168,8 +225,7 @@ function adoptJournal(from: string, to: string): void {
     merged[id] = mergeReceipt(merged[id], entry)
   }
 
-  writeEntries(to, before, merged)
-  writeEntries(from, stray, {})
+  return writeEntries(to, before, merged) && writeEntries(from, stray, {})
 }
 
 // Tip->root lineages whose tip journal tracking already folded. Adoption enumerates the journal,
@@ -182,13 +238,13 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   const key = journalKey(storedId)
   const lineage = JSON.stringify([storedId, key])
 
-  if (storedId !== key && !adoptedLineages.has(lineage)) {
-    adoptJournal(storedId, key)
+  if (storedId !== key && !adoptedLineages.has(lineage) && adoptJournal(storedId, key)) {
     adoptedLineages.add(lineage)
   }
 
-  const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  const next = mergeReceipt(readPendingSubmission(key, entry.id), entry)
+  const persisted = journalWrite(() => window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(next)))
+  settleWrite(key, { [entry.id]: next }, [], persisted)
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.

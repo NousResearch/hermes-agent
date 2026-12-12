@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -22,8 +22,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::state::AppState;
-use crate::widgets::{ModalView, UiView};
+use crate::state::{AppState, UiAction};
 
 /// Boxed, object-safe future returned by [`TuiDriver`] methods.
 pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = HermesResult<T>> + Send + 'a>>;
@@ -131,17 +130,24 @@ impl Drop for TerminalGuard {
 ///
 /// Returns I/O errors from terminal setup, drawing, input polling, or terminal
 /// restoration, as well as driver errors produced while forwarding an action.
-pub async fn run_interactive_tui(state: AppState, driver: Arc<dyn TuiDriver>) -> HermesResult<()> {
+pub async fn run_interactive_tui(
+    mut state: AppState,
+    driver: Arc<dyn TuiDriver>,
+) -> HermesResult<()> {
     let mut guard = TerminalGuard::new()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut events = driver.subscribe_events().await?;
 
     loop {
+        while let Ok(event) = events.try_recv() {
+            state.apply_agent_event(event);
+        }
+        state.tick_spinner();
         terminal.draw(|frame| crate::render::render(frame, &state))?;
 
-        while let Ok(event) = events.try_recv() {
-            tracing::debug!(?event, "hermes-tui driver event");
+        if state.should_quit {
+            break;
         }
 
         if !event::poll(Duration::from_millis(50))? {
@@ -154,52 +160,34 @@ pub async fn run_interactive_tui(state: AppState, driver: Arc<dyn TuiDriver>) ->
             continue;
         }
 
-        let view = UiView::from_state(&state);
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-
-        if control && matches!(key.code, KeyCode::Char('c')) {
-            let _ = driver.cancel().await;
-            break;
-        }
-        if control && matches!(key.code, KeyCode::Char('d')) {
-            break;
-        }
-
-        match key.code {
-            KeyCode::Esc => {
-                driver.cancel().await?;
-            }
-            KeyCode::Char('1') | KeyCode::Enter if view.modal == Some(ModalView::Approval) => {
-                driver.respond_approval(ApprovalChoice::ApproveOnce).await?;
-            }
-            KeyCode::Char('2') if view.modal == Some(ModalView::Approval) => {
-                driver
-                    .respond_approval(ApprovalChoice::ApproveSession)
-                    .await?;
-            }
-            KeyCode::Char('3') if view.modal == Some(ModalView::Approval) => {
-                driver.respond_approval(ApprovalChoice::Deny).await?;
-            }
-            KeyCode::Enter => {
-                let prompt = view.input.trim().to_owned();
-                if !prompt.is_empty() {
+        if let Some(action) = state.handle_key(key) {
+            match action {
+                UiAction::SubmitPrompt(prompt) => {
                     driver.submit_prompt(prompt).await?;
                 }
-            }
-            KeyCode::Char('n') if control => {
-                driver.new_session().await?;
-            }
-            KeyCode::Char('s') if control => {
-                if !view.sessions.is_empty() {
-                    let index = view.session_selected.min(view.sessions.len() - 1);
-                    if let Some(session) = view.sessions.get(index) {
-                        driver.switch_session(session.id.clone()).await?;
-                    }
+                UiAction::Steer(prompt) => {
+                    driver.steer(prompt).await?;
+                }
+                UiAction::CancelTurn => {
+                    driver.cancel().await?;
+                }
+                UiAction::NewSession => {
+                    driver.new_session().await?;
+                }
+                UiAction::SwitchSession(session_id) => {
+                    driver.switch_session(session_id.0).await?;
+                }
+                UiAction::ApprovalDecision { choice, .. } => {
+                    driver.respond_approval(choice).await?;
+                }
+                UiAction::ChangeTheme(_) => {
+                    // Theme mutation is already reflected in `state.theme` / `state.palette`.
+                }
+                UiAction::Quit => {
+                    let _ = driver.cancel().await;
+                    break;
                 }
             }
-            // Ctrl+K/T/B are handled by the state controller; swallow here.
-            KeyCode::Char('k' | 't' | 'b') if control => {}
-            _ => {}
         }
     }
 

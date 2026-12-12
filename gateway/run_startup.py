@@ -841,6 +841,14 @@ class GatewayStartupMixin:
 
     async def _hosted_room_worker_watcher(self, interval: float = 1.0) -> None:
         """Keep the room worker alive for the messaging gateway lifetime."""
+        # Loop-lag probe (board row G-229 / plan D'). `shutdown_watchdog` yields ONE sample at death - a
+        # position and a duration with no mechanism, and the frame it names costs ~0.5 ms warm, so it cannot
+        # account for the stall. This records the TIME SERIES instead. Started here because the probe's own
+        # start is idempotent and this watcher is long-lived; wrapped like `_start_loop_heartbeat_task` so a
+        # missing or broken probe can never take the gateway down with it. `HERMES_LOOP_LAG_PROBE=0` disables.
+        with _log_suppressed(logging.DEBUG, "Failed to start loop-lag probe", exc_info=True):
+            from gateway.loop_lag_probe import start_loop_lag_probe
+            start_loop_lag_probe(asyncio.get_running_loop())
         while self._running:
             await self._ensure_hosted_room_worker()
             await asyncio.sleep(interval)

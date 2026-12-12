@@ -10,12 +10,13 @@
  *   filed, however the voice rephrased it. Handed something mid-sentence, the voice finishes its
  *   own sentence first.
  * - A backchannel ("Uh-huh", "Sounds great!" while the user is still talking) is not a line: a
- *   voice line that began inside an utterance the user then went on talking in is dropped, and so
- *   is a short exclamation the voice had just finished when the user talks on ("Mm-hm." before its
- *   "I'll compare the forecasts."); words it is still in the middle of are its reply.
+ *   voice line that began inside an utterance the user then went on talking in is dropped; if it is
+ *   a short finished exclamation ("Mm-hm.") only that is, and what the voice says next ("I'll
+ *   compare the forecasts.") is its own line. A short reply to words the user had finished stays.
  * - A reply the user cut off keeps only the words they heard (`voiceCut`).
  * - Each line is bound to the chat on screen, and to where that chat stood, when it starts
- *   (`begin`), and filed once over, in the order the lines were said.
+ *   (`begin`), and filed once over and the voice is quiet (a cut can still trim it), never ahead of
+ *   a line said before it that is still open.
  * - Small talk: what the user says waits, with the voice's replies to it, until the voice has
  *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
  *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
@@ -44,8 +45,9 @@ interface Line {
   /** The voice is reading what it was handed: never filed. */
   relayed: boolean
   show: null | VoiceSpokenLineSink
-  /** When the line began, on the call's clock (`LiveTranscriptFragment.startMs`). */
+  /** When the line began, and its latest words ended, on the call's clock (`LiveTranscriptFragment`). */
   startMs: number
+  endMs: number
   text: string
 }
 
@@ -61,6 +63,8 @@ const SAID_SETTLE_MS = 1_200
 const HEARD_SETTLE_MS = 1_600
 /** A finished exclamation of at most this many words before the user talks on is an interjection. */
 const BACKCHANNEL_WORDS = 3
+/** A pause in the voice's speech longer than this after a reading ends it: what follows is its own. */
+const RELAY_GAP_MS = 500
 
 const WORD_RE = /[\p{L}\p{N}]/u
 const SENTENCE_END_RE = /[.!?。！？]["'”’)\]]*(?:\s|$)/u
@@ -106,7 +110,7 @@ export class LiveVoiceCaptions {
     if (WORD_RE.test(fragment.text)) {
       const said = this.said
 
-      if (said && !said.relayed && fragment.startMs > said.startMs && isInterjection(said.text)) {
+      if (said?.overlaps === key && !said.relayed && fragment.startMs > said.startMs && isInterjection(said.text)) {
         this.clearTimer('saidTimer')
         this.said = null
       }
@@ -118,8 +122,17 @@ export class LiveVoiceCaptions {
       }
     }
 
-    this.heard ??= { key, kind: 'heard', relayed: false, show: this.options.begin(), startMs: fragment.startMs, text: '' }
+    this.heard ??= {
+      endMs: fragment.endMs,
+      key,
+      kind: 'heard',
+      relayed: false,
+      show: this.options.begin(),
+      startMs: fragment.startMs,
+      text: ''
+    }
     this.heard.text += fragment.text
+    this.heard.endMs = fragment.endMs
     this.restart('heardTimer', () => this.closeHeard(), HEARD_SETTLE_MS)
     this.clearTimer('releaseTimer')
   }
@@ -133,7 +146,11 @@ export class LiveVoiceCaptions {
       return
     }
 
-    if (this.said?.key !== undefined && fragment.item && fragment.item !== this.said.key) {
+    const newItem = this.said?.key !== undefined && fragment.item && fragment.item !== this.said.key
+    // After a pause, the voice's own words end a reading (it answers a question asked over it).
+    const readingOver = this.said?.relayed && !relayed && fragment.startMs - this.said.endMs > RELAY_GAP_MS
+
+    if (newItem || readingOver) {
       this.closeSaid()
     }
 
@@ -153,6 +170,7 @@ export class LiveVoiceCaptions {
     }
 
     this.said ??= {
+      endMs: fragment.endMs,
       key: fragment.item,
       kind: 'said',
       ...(this.heard ? { overlaps: this.heard.key } : {}),
@@ -162,6 +180,7 @@ export class LiveVoiceCaptions {
       text: ''
     }
     this.appendSaid(text)
+    this.said.endMs = fragment.endMs
   }
 
   /** The user cut the voice off: of item `item`'s words, only `heard` were played. */
@@ -185,7 +204,7 @@ export class LiveVoiceCaptions {
   flush(): void {
     this.closeSaid()
     this.closeHeard()
-    this.release()
+    this.release(true)
   }
 
   dispose(): void {
@@ -250,14 +269,23 @@ export class LiveVoiceCaptions {
     this.restart('releaseTimer', () => this.release(), replied ? REPLY_GRACE_MS : UNANSWERED_HOLD_MS)
   }
 
-  /** File every queued line in the order it was said: the user's words as "You said". */
-  private release() {
+  /** File the queued lines in the order they were said (the user's words as "You said"): once the
+   *  voice is quiet, and only those said before a voice line still open. */
+  private release(now = false) {
     if (this.heard) {
       return
     }
 
-    const lines = this.queue.sort((a, b) => a.startMs - b.startMs)
-    this.queue = []
+    if (!now && this.options.isSpeaking()) {
+      this.restart('releaseTimer', () => this.release(), SAID_SETTLE_MS)
+
+      return
+    }
+
+    const open = this.said?.startMs ?? Infinity
+    const sorted = this.queue.sort((a, b) => a.startMs - b.startMs)
+    const lines = sorted.filter(line => line.startMs < open)
+    this.queue = sorted.filter(line => line.startMs >= open)
     this.clearTimer('releaseTimer')
 
     for (const { backchannel, kind, relayed, show, text } of lines) {

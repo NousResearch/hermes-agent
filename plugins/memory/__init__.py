@@ -577,7 +577,7 @@ def active_memory_provider_commands() -> set[str]:
     Never raises (config read errors count as no provider)."""
     name = _get_active_memory_provider()
     provider_dir = find_provider_dir(name) if name else None
-    return {name} if provider_dir is not None and (provider_dir / "cli.py").exists() else set()
+    return {name} if name and provider_dir is not None and (provider_dir / "cli.py").exists() else set()
 
 
 def parked_provider_notice(name: str) -> Optional[str]:

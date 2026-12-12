@@ -218,7 +218,8 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
             # One step: SQLite restarts a multi-step backup whenever another connection writes the
             # source, and a WAL reader never blocks a writer however long the copy takes.
             # Run off the main thread so a SIGTERM is serviced during the copy (_OffThreadCopy).
-            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, backup_conn, _check_backup_progress))
+            wal_dst = backup_conn
+            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, wal_dst, _check_backup_progress))
             copier.run()
         else:
             _stepped_rollback_journal_copy(conn, backup_conn, _check_backup_progress)

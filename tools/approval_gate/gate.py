@@ -77,7 +77,7 @@ class _Scope:
 def _backend_readlink(paths: list[str], task_id: str) -> list[str]:
     """``readlink -f`` for each path on the active SSH / container backend, where the file tools
     write (``_atomic_write`` follows a link there); ``""`` for a path it cannot resolve."""
-    from tools.file_tools import _get_file_ops  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
+    from tools.builtin.files.tool import _get_file_ops  # health: allow PLC0415 -- tools.builtin.files.tool imports this package, so a top-level import is a cycle
     script = "; ".join(f"readlink -f {quote(path)} 2>/dev/null || realpath {quote(path)} 2>/dev/null || echo"
                        for path in paths)
     try:
@@ -138,7 +138,7 @@ def _path_scope(tool_name: str, paths: list[str], task_id: str, preview=None) ->
 def _patch_paths(args: dict) -> list[str]:
     paths = [args["path"]] if isinstance(args.get("path"), str) and args["path"] else []
     if args.get("mode") == "patch" and isinstance(args.get("patch"), str):
-        from tools.file_tools import _collect_v4a_header_paths  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
+        from tools.builtin.files.tool import _collect_v4a_header_paths  # health: allow PLC0415 -- tools.builtin.files.tool imports this package, so a top-level import is a cycle
         collected = _collect_v4a_header_paths(args["patch"])
         if not isinstance(collected, str):  # a rejected header fails in the tool itself
             paths += collected[0]
@@ -361,11 +361,14 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
     title = t("approval.command_title") if tool_name == "terminal" else t("approval.tool_title", tool=tool_name)
     blocked = f"BLOCKED: {tool_name} was not approved ({scope.grant})."
     subject = f"Tool '{tool_name}' requires approval ({scope.grant})"
+    deny_messages = _unattended_deny_messages(subject)
     result = approval._run_approval_gate(
         pattern_key=pattern_key, description=description,
         display_target=scope.target if prior is not None else scope.shown(),
         subject=subject, autoapprove_log_prefix=f"tool call '{tool_name}'", fail_closed_when_no_human=True,
-        no_human_block_message=blocked, title=title, **_unattended_deny_messages(subject),
+        no_human_block_message=blocked, title=title,
+        single_query_deny_message=deny_messages.single_query, cron_deny_message=deny_messages.cron,
+        unattended_deny_message=deny_messages.unattended,
     )
     if not result.get("approved"):
         forget_plan(args)
@@ -381,18 +384,25 @@ def _evaluate(tool_name: str, args: dict, task_id: str, tool_call_id: str) -> Op
     return None
 
 
-def _unattended_deny_messages(subject: str) -> dict[str, str]:
+@dataclass(frozen=True)
+class _DenyMessages:
+    single_query: str
+    cron: str
+    unattended: str
+
+
+def _unattended_deny_messages(subject: str) -> _DenyMessages:
     """This call is reserved for a person, so when nobody can answer, the block offers neither
     another route nor the ``approvals.<ctx>_mode: approve`` switch the agent could flip itself; it
     sends the agent to the user, as the plugin escalation does (#132507)."""
     def deny(clause: str) -> str:
         return (f"BLOCKED: {subject} but {clause}. This call needs a human decision, so the block stands. "
                 "Do not retry it by another route; ask the user how to proceed when they are available.")
-    return {
-        "single_query_deny_message": deny(approval._SINGLE_QUERY_CTX.clause),
-        "cron_deny_message": deny(approval._CRON_CTX.clause),
-        "unattended_deny_message": deny(approval._unattended_platform_clause()),
-    }
+    return _DenyMessages(
+        single_query=deny(approval._SINGLE_QUERY_CTX.clause),
+        cron=deny(approval._CRON_CTX.clause),
+        unattended=deny(approval._unattended_clause()),
+    )
 
 
 def evaluate_tool_gate(tool_name: str, args: Any, task_id: str = "", tool_call_id: str = "") -> Optional[str]:

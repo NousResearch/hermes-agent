@@ -28,6 +28,7 @@ def _pause_prepared(monkeypatch):
 @pytest.mark.parametrize('race', ['attach', 'close', 'retire', 'adapter', 'route', 'activity'])
 async def test_suspended_prepare_rechecks_live_state(tmp_path, monkeypatch, race):
     from gateway.config import Platform
+    from gateway import session_viewer_close as viewer_close
     from gateway.session_local_startup import recover_local_sessions_async
     from gateway.session_viewer_close import _PendingClose, _persist_close
     from gateway.session_runtime_workers import mutation_tasks
@@ -46,6 +47,8 @@ async def test_suspended_prepare_rechecks_live_state(tmp_path, monkeypatch, race
     entered, release = _pause_prepared(monkeypatch)
     scheduled = []
     monkeypatch.setattr(authority, '_schedule', lambda ref: scheduled.append(ref.session_id))
+    # A restored close with nothing queued goes to the close worker instead of a drain.
+    monkeypatch.setattr(viewer_close, 'queue_close', lambda _authority, session_id, *_: scheduled.append(session_id))
     task = asyncio.create_task(recover_local_sessions_async(authority, schedule=True))
     viewer = None
     try:

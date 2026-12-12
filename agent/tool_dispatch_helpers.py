@@ -20,7 +20,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_approval, stamp_data_use, stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.approval_gate import pop_record as pop_approval_record
-from tools.patch_parser import PatchShape, patch_shape
+from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -128,7 +128,7 @@ def _requires_extended_tool_deadline(tool_name: str) -> bool:
 def _is_mcp_tool_parallel_safe(tool_name: str) -> bool:
     """Whether an MCP tool's server opted into parallel calls; False if MCP is unavailable."""
     try:
-        from tools.mcp.discovery import is_mcp_tool_parallel_safe
+        from tools.mcp.manager import is_mcp_tool_parallel_safe
         return is_mcp_tool_parallel_safe(tool_name)
     except Exception:
         return False

@@ -18,7 +18,7 @@
     "audit:fix:tui": "pnpm audit --fix --filter hermes-tui",
     "check": "pnpm -r check",
     "fix": "pnpm -r fix",
-    "prepare": "node -e \"const {existsSync}=require('fs');const {spawnSync}=require('child_process');if(existsSync('.git'))spawnSync('lefthook',['install'],{stdio:'inherit',shell:true})\""
+    "prepare": "node -e \"const {existsSync}=require('fs');const {spawnSync}=require('child_process');const ci=process.env.CI;if(ci&&ci!=='0'&&ci!=='false')process.exit(0);if(existsSync('.git'))spawnSync('lefthook',['install'],{stdio:'inherit',shell:true})\""
   },
   "repository": {
     "type": "git",
@@ -30,15 +30,14 @@
   },
   "homepage": "https://github.com/NousResearch/Hermes-Agent#readme",
   "devDependencies": {
-    "@eslint/js": "9.39.5",
-    "eslint": "10.12.0",
     "eslint-plugin-perfectionist": "5.12.1",
-    "eslint-plugin-react-hooks": "7.1.1",
     "eslint-plugin-unused-imports": "4.4.1",
-    "globals": "17.13.0",
     "lefthook": "2.2.1",
-    "typescript": "6.0.3",
-    "typescript-eslint": "8.71.1"
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
+    "oxlint-tsgolint": "7.0.2007",
+    "tsrs": "7.1.0-beta.tsrs2",
+    "typescript": "6.0.3"
   },
   "engines": {
     "node": ">=26",

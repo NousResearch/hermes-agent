@@ -10,6 +10,7 @@ import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
+import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
@@ -44,6 +45,7 @@ import type { OAuthProvider } from '@/types/hermes'
 
 import { DocsLink, FlowPanel, Status } from './flow'
 import { FreeTierSetupNotice } from './free-tier-setup-notice'
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel } from './glyph'
 import { SetupGuide, SetupGuideOffer } from './guide'
 import {
@@ -169,7 +171,7 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
     for (const row of rows) {
       // Only api_key providers can be activated with a pasted key. Skip OAuth /
       // external / managed flows and anything missing an env var to write to.
-      if (row.auth_type && row.auth_type !== 'api_key') {
+      if (!connectsWithApiKey(row)) {
         continue
       }
 
@@ -434,7 +436,11 @@ export function DesktopOnboardingOverlay({
         {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
         {ready ? (
           freeTierIntro ? (
-            <FreeTierReadyPanel leaving={leaving} onDismiss={dismissFreeTierIntro} />
+            <FreeTierReadyPanel
+              connectionId={ctx.scope?.connectionId}
+              leaving={leaving}
+              onDismiss={dismissFreeTierIntro}
+            />
           ) : showPicker ? (
             <Picker ctx={ctx} />
           ) : (
@@ -455,15 +461,18 @@ export function DesktopOnboardingOverlay({
  * and offers the two ways out of it (a real account, or a provider of their
  * own) without making either the default.
  */
-function FreeTierReadyPanel({
+export function FreeTierReadyPanel({
+  connectionId,
   leaving,
   onDismiss
 }: {
+  connectionId?: null | string
   leaving: boolean
   onDismiss: (after?: () => void) => Promise<void>
 }) {
   const { t } = useI18n()
   const copy = t.freeTier
+  const autostart = useGatewayAutostartOffer(connectionId)
 
   return (
     <div className="grid place-items-center gap-7 py-6 text-center">
@@ -493,20 +502,40 @@ function FreeTierReadyPanel({
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
-        <Button onClick={() => void onDismiss()} type="button">
+        <Button onClick={() => void onDismiss(() => void autostart.apply())} type="button">
           {copy.begin}
         </Button>
-        <Button onClick={() => void onDismiss(() => openFreeTierSignIn())} size="xs" type="button" variant="text">
-          {copy.signInInstead}
-        </Button>
-        <Button
-          onClick={() => void onDismiss(() => startManualOnboarding(null))}
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {copy.otherProviders}
-        </Button>
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            className="mt-4"
+            disabled={leaving}
+            onChange={autostart.setKeepRunning}
+          />
+        )}
+        <div className="mt-2 grid justify-items-center gap-1">
+          <Button
+            onClick={() =>
+              void onDismiss(() => {
+                void autostart.apply()
+                openFreeTierSignIn()
+              })
+            }
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.signInInstead}
+          </Button>
+          <Button
+            onClick={() => void onDismiss(() => startManualOnboarding(null))}
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.otherProviders}
+          </Button>
+        </div>
       </div>
     </div>
   )

@@ -8,7 +8,7 @@ import random
 import re
 import threading
 import time
-from datetime import datetime, timezone, UTC
+from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
@@ -68,12 +68,24 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
 # conversation loop's error context and the credential pool's cooldown agree on the same wait.
 _QUOTA_RESET_DELAY_RE = re.compile(r"quotaResetDelay[:\s\"]+(\d+(?:\.\d+)?)(ms|s)", re.IGNORECASE)
 # "Resets in 4hr 5min" (weekly usage limits), "resets in 2 hours 5 minutes", "resets in 30s";
-# proxies word the same window "(reset after 2m)" (#42167).
+# proxies word the same window "(reset after 2m)" (#42167); OpenAI says "Please try again in 6m0s" /
+# "in 20ms", Gemini "Please retry in 33.4s", weekly caps "resets in 6 days 4 hours" (#18697).
+# A unit must not run into a letter ("20ms" is not 20 minutes), but may run into the next number ("6m0s").
+_UNIT_END = r"(?![a-z])"
 _RESETS_IN_RE = re.compile(
-    r"resets?\s+(?:in|after)\s+"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b\s*)?"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b\s*)?"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b)?", re.IGNORECASE,
+    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:in|after)\s+"
+    rf"(?:(\d+(?:\.\d+)?)\s*(?:d|day|days){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
+    rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
+)
+# "resets at 3:00 PM", "try again at 15:00 UTC", "resets at 2026-12-04T03:00:00Z": a stated instant.
+_RESETS_AT_RE = re.compile(
+    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on)\s+"
+    r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?)"
+    r"|(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
+    re.IGNORECASE,
 )
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
@@ -88,7 +100,37 @@ def _quota_reset_seconds(m: re.Match[str]) -> float:
 def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     if not any(m.groups()):  # "resets in" with no unit-bearing number: not this grammar
         return None
-    return float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+    days, hours, minutes, seconds, millis = (float(g or 0) for g in m.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds + millis / 1000.0
+
+
+def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
+    """Seconds until the instant a "resets at ..." names. A bare clock time is its next occurrence
+    (UTC when the text says so, else this host's local time); one with no am/pm or minutes is a bare
+    number ("resets at 5 requests") and not a time."""
+    iso, hour, minute, meridiem, utc = m.groups()
+    now = datetime.now(UTC)
+    if iso:
+        try:
+            when = datetime.fromisoformat(iso.upper().replace(" ", "T"))
+        except ValueError:
+            return None
+        when = when if when.tzinfo else when.astimezone()
+        return max(0.0, (when - now).total_seconds())
+    if minute is None and meridiem is None:
+        return None
+    hour_value = int(hour)
+    if meridiem:
+        if not 1 <= hour_value <= 12:
+            return None
+        hour_value = hour_value % 12 + (12 if meridiem.lower().startswith("p") else 0)
+    if hour_value > 23 or int(minute or 0) > 59:
+        return None
+    local_now = now if utc else now.astimezone()
+    when = local_now.replace(hour=hour_value, minute=int(minute or 0), second=0, microsecond=0)
+    if when <= local_now:
+        when += timedelta(days=1)
+    return (when - local_now).total_seconds()
 
 
 # An explicit "retry after N s" wins over "resets in ..." (the credential pool's precedence):
@@ -99,6 +141,7 @@ RETRY_DELAY_PATTERNS = (
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_RE, _resets_in_seconds),
+    (_RESETS_AT_RE, _resets_at_seconds),
 )
 
 
@@ -113,9 +156,10 @@ def reset_delay_from_message(message: str) -> Optional[float]:
     if not message:
         return None
     for pattern, to_seconds in RETRY_DELAY_PATTERNS:
-        m = pattern.search(message)
-        if m and (seconds := to_seconds(m)) is not None:
-            return seconds
+        # finditer: "try again in a moment ... resets in 8 hours" names its window in the second match.
+        for m in pattern.finditer(message):
+            if (seconds := to_seconds(m)) is not None:
+                return seconds
     return None
 
 

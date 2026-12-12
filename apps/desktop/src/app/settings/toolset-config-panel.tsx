@@ -9,14 +9,12 @@ import {
   getActionStatus,
   getToolsetConfig,
   getToolsetModels,
-  pollOAuthSession,
   type ProfileScope,
   revealEnvVar,
   runToolsetPostSetup,
   selectToolsetModel,
   selectToolsetProvider,
-  setEnvVar,
-  startOAuthLogin
+  setEnvVar
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, Loader2, Save, Terminal } from '@/lib/icons'
@@ -37,6 +35,7 @@ import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './en
 import { prettyName } from './helpers'
 import { Pill } from './primitives'
 import { type SettingsOwner, useSettingsOwner } from './profile-scope'
+import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 import { VoiceProviderFields } from './voice-provider-fields'
 
 interface ToolsetConfigPanelProps {
@@ -64,6 +63,7 @@ const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
  */
 function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useNavigate()
   } catch {
     return null
@@ -138,14 +138,16 @@ interface EnvVarFieldProps {
   onSaved: (key: string) => void
   onCleared: (key: string) => void
   profile?: ProfileScope
+  /** Open the key input straight away (a provider the user just picked that still needs it). */
+  defaultEditing?: boolean
 }
 
-function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarFieldProps) {
+export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaultEditing = false }: EnvVarFieldProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const navigate = useOptionalNavigate()
   const owner = useSettingsOwner()
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(defaultEditing)
   const [value, setValue] = useState('')
   const [revealed, setRevealed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -300,7 +302,13 @@ interface PostSetupRunnerProps {
  * "Installed" pill plus a small "Re-run setup" text button, so clicking
  * around the panel doesn't look like it keeps reinstalling.
  */
-function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete, profile }: PostSetupRunnerProps) {
+export function PostSetupRunner({
+  toolset,
+  postSetupKey,
+  installed = false,
+  onComplete,
+  profile
+}: PostSetupRunnerProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const [running, setRunning] = useState(false)
@@ -308,7 +316,7 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   // Guard against overlapping polls / state updates after unmount.
   const activeRef = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     return () => {
       activeRef.current = false
@@ -571,18 +579,6 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // Default-provider selection and a user click race just after config arrives:
   // a stale initialization effect must never replace an explicit choice.
   const providerChoiceClaimedRef = useRef(false)
-  // Guard the Nous Portal sign-in poll loop against unmount/state updates.
-  const mountedRef = useRef(true)
-
-  // eslint-disable-next-line no-restricted-syntax -- mount flag guarding an async poll loop, not an atom mirror
-  useEffect(() => {
-    mountedRef.current = true
-
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
   const refresh = useCallback(async () => {
     setLoading(true)
 
@@ -605,6 +601,18 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     }
   }, [copy.failedLoad, toolset, profile])
 
+  const handleOAuthApproved = useCallback(async () => {
+    await refresh()
+    onConfiguredChange?.()
+  }, [onConfiguredChange, refresh])
+
+  const { oauthPending, signInWithOAuth } = useToolsetOAuth({
+    copy,
+    onApproved: handleOAuthApproved,
+    profile,
+    toolset
+  })
+
   useEffect(() => {
     void refresh()
   }, [refresh])
@@ -616,7 +624,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // first fully-configured provider, else the first provider. Without this the
   // panel highlighted the first keyless provider (e.g. Nous Portal) even when
   // the user had already selected another (e.g. DuckDuckGo).
-  // eslint-disable-next-line no-restricted-syntax -- one-shot provider-choice claim flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot provider-choice claim flag, not an atom mirror
   useEffect(() => {
     if (providerChoiceClaimedRef.current || expandedProvider || providers.length === 0) {
       return
@@ -667,7 +675,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           kind: 'warning',
           title: copy.nousAuthNeededTitle,
           message: copy.nousAuthNeededMessage(provider.name),
-          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
         })
 
         return
@@ -680,74 +688,6 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     } finally {
       setSelecting(null)
     }
-  }
-
-  // Drive the existing Nous Portal OAuth device-code flow (the same session
-  // machinery onboarding uses: start → open verification URL → poll), then
-  // refetch the toolset config so is_active / status flip once entitled.
-  async function signInToNousPortal() {
-    try {
-      const start = await startOAuthLogin('nous', profile)
-
-      if (start.flow !== 'device_code') {
-        notifyNousAuthFailed(`unexpected flow: ${start.flow}`)
-
-        return
-      }
-
-      const url = start.verification_url
-
-      if (window.hermesDesktop?.openExternal) {
-        try {
-          await window.hermesDesktop.openExternal(url)
-        } catch {
-          window.open(url, '_blank', 'noopener,noreferrer')
-        }
-      } else {
-        window.open(url, '_blank', 'noopener,noreferrer')
-      }
-
-      // Poll until the device-code session resolves (~5s cadence, bounded).
-      for (let attempt = 0; attempt < 120 && mountedRef.current; attempt += 1) {
-        await new Promise(resolve => window.setTimeout(resolve, 5000))
-
-        if (!mountedRef.current) {
-          return
-        }
-
-        const polled = await pollOAuthSession('nous', start.session_id, profile)
-
-        if (polled.status === 'approved') {
-          notify({ kind: 'success', title: copy.nousAuthDoneTitle, message: copy.nousAuthDoneMessage })
-          await refresh()
-          onConfiguredChange?.()
-
-          return
-        }
-
-        if (polled.status !== 'pending') {
-          notifyNousAuthFailed(polled.error_message || `Sign-in ${polled.status}`)
-
-          return
-        }
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        notifyNousAuthFailed(err instanceof Error ? err.message : String(err))
-      }
-    }
-  }
-
-  // Plain failure copy with the raw poll status under Details and a one-click
-  // retry of the same sign-in flow (desktop-26).
-  function notifyNousAuthFailed(detail: string) {
-    notify({
-      kind: 'error',
-      title: copy.nousAuthFailed,
-      message: copy.nousAuthFailedMessage,
-      detail,
-      action: { label: copy.nousAuthTryAgain, onClick: () => void signInToNousPortal() }
-    })
   }
 
   function patchEnv(key: string, isSet: boolean) {
@@ -766,7 +706,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           kind: 'warning',
           title: copy.nousAuthNeededTitle,
           message: copy.nousAuthNeededMessage(provider.name),
-          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
         })
         await refresh()
 
@@ -950,12 +890,22 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                   ))
                 )}
                 {provider.post_setup && (
-                  <PostSetupRunner
-                    installed={provider.status === 'ready'}
-                    onComplete={() => void refresh()}
+                  <ToolsetPostSetupAction
+                    fallback={
+                      <PostSetupRunner
+                        installed={provider.status === 'ready'}
+                        onComplete={() => void refresh()}
+                        postSetupKey={provider.post_setup}
+                        profile={profile}
+                        toolset={toolset}
+                      />
+                    }
+                    oauthPending={oauthPending}
+                    onSignIn={(oauthProvider, label) => void signInWithOAuth(oauthProvider, label)}
                     postSetupKey={provider.post_setup}
-                    profile={profile}
-                    toolset={toolset}
+                    providerName={provider.name}
+                    providerStatus={status}
+                    signInLabel={copy.nousAuthSignIn}
                   />
                 )}
                 {toolset === 'tts' && provider.tts_provider && (

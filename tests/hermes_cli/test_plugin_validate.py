@@ -157,6 +157,22 @@ class TestCapabilityProbe:
         assert report.ok  # warn, not fail
         assert any("phantom_tool" in w for w in report.warnings)
 
+    def test_memory_provider_schema_tools_satisfy_provides_tools(self, tmp_path):
+        """A memory provider exposes its tools through get_tool_schemas(), never ctx.register_tool."""
+        manifest = dict(BASE_MANIFEST, provides_tools=["recall_search", "phantom_tool"])
+        init = (
+            "class Provider:\n"
+            "    def get_tool_schemas(self):\n"
+            "        return [{'name': 'recall_search', 'description': 'x', 'parameters': {}}]\n"
+            "def register(ctx):\n"
+            "    ctx.register_memory_provider(Provider())\n"
+        )
+        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        [warning] = [w for w in report.warnings if "did not register" in w]
+        assert "phantom_tool" in warning and "recall_search" not in warning
+
     def test_undeclared_hook_registration_fails(self, tmp_path):
         init = (
             "def register(ctx):\n"
@@ -192,6 +208,26 @@ class TestCapabilityProbe:
         joined = " ".join(report.failures)
         assert "terminal" in joined
         assert "built-in" in joined
+
+    def test_loaded_plugin_tools_are_not_builtin_collisions(self):
+        """Tools an installed plugin already registered in this process are not built-ins, so a
+        plugin declaring its own (or another plugin's) tools must not collide with them."""
+        from hermes_cli.plugin_validate import ValidationReport, _check_builtin_collisions
+        import types
+
+        from tools.registry import discover_builtin_tools, registry
+
+        discover_builtin_tools()
+        handler = types.FunctionType((lambda args: "").__code__, {"__name__": "hermes_plugins.fixture_loaded"})
+        registry.register("fixture_loaded_tool", "fixture_loaded", {}, handler)
+        try:
+            report = ValidationReport()
+            manifest = dict(BASE_MANIFEST, provides_tools=["fixture_loaded_tool", "terminal"])
+            _check_builtin_collisions(report, manifest, None)
+        finally:
+            registry.deregister("fixture_loaded_tool")
+        assert any("terminal" in f for f in report.failures)
+        assert not any("fixture_loaded_tool" in f for f in report.failures), report.failures
 
     # Discord is a platform core bundles whose ``hermes-discord`` toolset carries its own extras.
     _DISCORD_TOOLS = ["discord", "discord_admin"]
@@ -272,6 +308,25 @@ class TestCapabilityProbe:
         report = validate_plugin_dir(d)
         assert report.ok, report.failures
 
+
+    def test_probe_registrars_return_handles_like_the_real_context(self, tmp_path):
+        """Real registrars return a PluginRegistration (None = refused); a plugin that refuses to
+        load on a None handle must validate clean, not fail as a "refused registration"."""
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "provides_tools": ["t"], "provides_hooks": ["on_session_start"]},
+            init_py=(
+                "def register(ctx):\n"
+                "    handles = [ctx.register_tool('t', schema={}, handler=lambda **kw: None),\n"
+                "               ctx.register_hook('on_session_start', lambda **kw: None),\n"
+                "               ctx.register_skill('s', 'SKILL.md'), ctx.on_unload(lambda: None),\n"
+                "               *ctx.register_locale_dir('locales')]\n"
+                "    if not all(h is not None and h.active for h in handles):\n"
+                "        raise RuntimeError('refused registration')\n"
+                "    handles[0].dispose()\n"),
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
 
     def test_probe_state_matches_plugin_state_shape(self, tmp_path):
         """``ctx.state`` in register() behaves like PluginState: real Path values and get() defaults,

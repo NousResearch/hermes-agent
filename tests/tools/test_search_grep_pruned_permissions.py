@@ -15,8 +15,8 @@ import os
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import (
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import (
     _extract_unreadable_paths,
     _is_permission_only_error,
     _split_tool_diagnostics,
@@ -42,7 +42,7 @@ def _grep_only_ops(root, monkeypatch):
     ops = ShellFileOperations(LocalEnvironment(str(root)), cwd=str(root))
     # rg absent, grep present: forces the grep lane, and a hidden root forces
     # its pruned (find ... -exec grep) variant.
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
     return ops
 
 

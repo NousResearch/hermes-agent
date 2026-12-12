@@ -1,17 +1,21 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { recordFreePlanLimitShown, recordFreePlanPlansClick } from '@/lib/free-plan-upgrade'
 import { pageStorage } from '@/test/page-storage'
 
 import {
+  appearanceModeState,
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   closeOnboardingStep,
   completeFlow,
   configPatchKeys,
   DESKTOP_METRICS_STATE_KEY,
+  interfaceModeState,
   noteAreaClosed,
   noteBackendDrop,
   noteBackendExited,
@@ -103,6 +107,8 @@ function exerciseEverything() {
   trackArea('file_pane', true)
   trackArea('file_pane', false)
   recordFriction('error_toast', 'timeout')
+  recordFreePlanLimitShown({ code: 'free_plan_limit', layer: 'provider', retryable: true })
+  recordFreePlanPlansClick()
   recordFriction('slow_frame', '250ms_to_1s')
   recordOnboarding('provider_setup', 'reached')
   recordAction('composer.send', 'click')
@@ -203,7 +209,91 @@ describe('feature use', () => {
   })
 })
 
+describe('appearance and interface mode footprints', () => {
+  it('buckets the color mode and the shell mode onto closed daily areas', () => {
+    expect(appearanceModeState('system')).toBe('appearance_mode_auto')
+    expect(appearanceModeState('light')).toBe('appearance_mode_light')
+    expect(appearanceModeState('dark')).toBe('appearance_mode_dark')
+    expect(interfaceModeState('simple')).toBe('interface_mode_simple')
+    expect(interfaceModeState('advanced')).toBe('interface_mode_advanced')
+  })
+
+  it('reports each active state once per UTC day, however often the window samples it', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('dark'))
+      recordFeatureUse('appearance_art_custom')
+      recordFeatureUse(interfaceModeState('simple'))
+    }
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, p]) => p.area)).toEqual([
+      'appearance_mode_dark',
+      'appearance_art_custom',
+      'interface_mode_simple'
+    ])
+
+    vi.setSystemTime(DAY2)
+    recordFeatureUse(appearanceModeState('dark'))
+    recordFeatureUse('appearance_art_custom')
+    recordFeatureUse(interfaceModeState('simple'))
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toHaveLength(6)
+  })
+
+  it('reports nothing while the profile has not opted in', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('light'))
+      recordFeatureUse('appearance_art_none')
+      recordFeatureUse(interfaceModeState('advanced'))
+    }
+    await flush()
+
+    expect(calls).toEqual([])
+    expect(stored()).toBeNull()
+  })
+})
+
 describe('friction', () => {
+  it('counts one impression for the same failed turn and both portal clicks without its account URL', async () => {
+    const { calls, request } = requester()
+
+    const surface = {
+      billingUrl: 'https://portal.example/manage-subscription?org_id=private',
+      code: 'free_plan_limit',
+      layer: 'provider' as const,
+      retryable: true
+    }
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordFreePlanLimitShown(surface)
+    recordFreePlanLimitShown(surface)
+    recordFreePlanPlansClick()
+    recordFreePlanPlansClick()
+    await flush()
+    vi.setSystemTime(DAY2)
+    tickDesktopMetrics()
+    await flush()
+
+    expect(calls.filter(([m]) => m === 'shared_metrics.desktop_friction')).toEqual([
+      ['shared_metrics.desktop_friction', { kind: 'limit_card_shown', detail: 'free_plan_limit' }]
+    ])
+    expect(calls.find(([m]) => m === 'shared_metrics.desktop_daily')?.[1].actions).toEqual([
+      { action: 'view_plans', via: 'click', count: 2 }
+    ])
+  })
+
   it('buckets slow frames and caps them per day', async () => {
     const { calls, request } = requester()
 

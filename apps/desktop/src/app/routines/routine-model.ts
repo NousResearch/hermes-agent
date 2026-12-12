@@ -237,6 +237,51 @@ export function runLimit(job: Pick<CronJob, 'repeat'> | null | undefined): null 
   return typeof times === 'number' && times > 0 ? times : null
 }
 
+// ── Results worth announcing ─────────────────────────────────────────────────────────────────────
+
+export interface RoutineResult {
+  job: CronJob
+  /** This exact run: a newer run of any routine is news again, the same run is not. */
+  revision: string
+}
+
+/**
+ * The newest routine run that produced a result: its latest execution finished, the run was not
+ * silent, and its result did not fail to reach its destination (the Routines attention dot already
+ * covers that). A silent tick ([SILENT], monitor `no_change`, empty/gated script) is bookkeeping
+ * only. Runs recorded before `last_run_silent` existed cannot be judged and are left out.
+ */
+export function latestRoutineResult(jobs: readonly CronJob[]): null | RoutineResult {
+  let newest: null | { job: CronJob; runAt: number } = null
+
+  for (const job of jobs) {
+    const execution = job.latest_execution
+
+    if (!execution || execution.status !== 'completed' || job.last_run_silent !== false) {
+      continue
+    }
+
+    if (execution.delivery_outcome === 'failed' || job.last_status === 'delivery_failed') {
+      continue
+    }
+
+    const runAt = Date.parse(job.last_run_at ?? '') || 0
+
+    if (!newest || runAt > newest.runAt || (runAt === newest.runAt && compareRoutines(job, newest.job) < 0)) {
+      newest = { job, runAt }
+    }
+  }
+
+  if (!newest) {
+    return null
+  }
+
+  return {
+    job: newest.job,
+    revision: `${newest.job.profile ?? ''}\u0000${newest.job.id}\u0000${newest.job.latest_execution?.id ?? ''}`
+  }
+}
+
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────
 
 export type RunChip = 'delivery' | 'failed' | 'missed' | 'running' | 'stopped' | 'succeeded'

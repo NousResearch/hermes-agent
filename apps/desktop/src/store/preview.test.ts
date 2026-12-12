@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { group } from '@/components/pane-shell/tree/model'
@@ -28,6 +29,7 @@ import {
   newBrowserTab,
   noteBrowserPage,
   openPreview,
+  openUrlInNewBrowserTab,
   previewTabId,
   previewTabIdsVisibleTo,
   previewTabsFor,
@@ -111,6 +113,21 @@ describe('preview store', () => {
     expect(urlTabs).toHaveLength(1)
     expect(urlTabs[0].target.url).toBe('https://www.reddit.com')
     expect($rightRailActiveTabId.get()).toBe(urlTabs[0].id)
+  })
+
+  // A link's "Open in in-app browser" asks for ANOTHER tab: it used to send
+  // the link into the Browser already open, replacing that page.
+  it('opens a link from its menu in a new Browser tab, keeping the open page', () => {
+    openPreview(urlTarget('https://news.ycombinator.com'))
+    const [existing] = $previewTabs.get()
+
+    openUrlInNewBrowserTab('https://www.reddit.com', 'reddit.com')
+
+    const urlTabs = $previewTabs.get().filter(tab => tab.target.kind === 'url')
+
+    expect(urlTabs.map(tab => tab.target.url)).toEqual(['https://news.ycombinator.com', 'https://www.reddit.com'])
+    expect(urlTabs[0].id).toBe(existing.id)
+    expect($rightRailActiveTabId.get()).toBe(urlTabs[1].id)
   })
 
   it('commits the live page onto a Browser tab without changing its id', () => {

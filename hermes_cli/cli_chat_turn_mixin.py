@@ -460,10 +460,8 @@ class CLIChatTurnMixin:
                 self._voice_last_tts_text = (self._voice_last_tts_text or "") + delta
             turn.stream_callback = stream_callback
 
-        # API-call-local only — run_conversation persists the original clean user message.
-        if voice_input and isinstance(message, str):
-            turn.voice_prefix = ("[Voice input — respond concisely and conversationally, "
-                                 "2-3 sentences max. No code blocks or markdown.] ")
+        # A spoken turn: auxiliary.voice_chat route + the brief-reply note (agent/voice_turn_route.py).
+        turn.voice_input = bool(voice_input and isinstance(message, str))
 
     def _chat_run_agent(self, turn, message):
         """Agent-thread body: bind per-thread callbacks/approval key, prepend one-shot notes, run the turn."""
@@ -487,8 +485,8 @@ class CLIChatTurnMixin:
         except Exception:
             reset_current_session_key = None  # type: ignore[assignment]
             _approval_session_token = None
-        agent_message = turn.voice_prefix + message if turn.voice_prefix else message
-        self.agent._voice_turn_pending = bool(turn.voice_prefix)  # auxiliary.voice_chat route
+        agent_message = message
+        self.agent._voice_turn_pending = turn.voice_input
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
@@ -504,9 +502,9 @@ class CLIChatTurnMixin:
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
         _moa_cfg = getattr(self, "_pending_moa_config", None)
         self._pending_moa_config = None
-        # Notes and voice prefix are API-local: the staged input stays the durable transcript
+        # Notes are API-local: the staged input stays the durable transcript
         # value so a close-path marker follows the same dict instead of a second user row.
-        _persist_clean_user_message = message if (turn.voice_prefix or agent_message != message) else None
+        _persist_clean_user_message = message if agent_message != message else None
         _one_turn_model_restore = getattr(self, "_pending_one_turn_model_restore", None)
         self._pending_one_turn_model_restore = None
         # Set only by a dispatcher-spawned `-q` run; a human turn keeps today's call shape.
@@ -726,6 +724,7 @@ class CLIChatTurnMixin:
             pending, _ = self._chat_resolve_interrupt(turn, agent_thread, interrupt_msg, response)
             if pending:
                 self._pending_input.put(pending)
+            deliver_leftover_steer(self, turn)  # muting hides the reply, never the user's /steer
             return None
         # "failed"/"partial" with an empty final_response: no usable answer.
         if turn.result and (turn.result.get("failed") or turn.result.get("partial")) and not response:
@@ -751,6 +750,8 @@ class CLIChatTurnMixin:
         if _show_interrupt_marker:
             with _suspend_output_history():
                 _cprint(f"\n{_DIM}{t('cli.chat.interrupted_marker')}{_RST}")
+        if turn.result and turn.result.get("storage_warning"):
+            _cprint(f"\n⚠ {turn.result['storage_warning']}")
         # Focus view: "⋯ N tool lines hidden" after the answer; resets the counter.
         try:
             self._emit_focus_recovery_line()
@@ -965,8 +966,23 @@ def print_reply_box(cli, response, *, mode=None):
     if getattr(cli, "_modern_layout", False):
         from hermes_cli.cli_modern_layout import answer_label, closing_separator
         _cprint(answer_label())
-        ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                            style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+        # soft_wrap leaves the row to the terminal (clean copy, ragged edge). With
+        # display.answer_wrap: word, prose is broken on word boundaries — raw/strip text
+        # through the same selective wrapper as the stream (rich would wrap fenced code
+        # and split URLs too), and rendered markdown by rich itself.
+        _word = getattr(cli, "_answer_wrap_word", False)
+        if _word and mode in ("raw", "strip"):
+            from cli import _terminal_width_for_streaming, realign_markdown_tables
+            from hermes_cli.cli_modern_layout import wrap_answer_rows
+            _strip = mode == "strip"
+            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            if _strip:  # the strip path always re-padded tables; keep that
+                _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
+            ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),
+                                style=_resp_text, soft_wrap=True)
+        else:
+            ChatConsole().print(_render_final_assistant_content(response, mode=mode),
+                                style=_resp_text, soft_wrap=not _word)
         _cprint(closing_separator(True))
         return
     ChatConsole().print(Panel(

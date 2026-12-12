@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 from agent.browser_provider import BrowserProvider
 from hermes_constants import get_hermes_home_override, hermes_home_key
 from tools.tool_backend_helpers import normalize_browser_cloud_provider
-from utils import is_truthy_value
+from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +79,6 @@ def reset_caches(home_key: Optional[str] = None) -> None:
             _cached_providers.pop(key, None)
 
 
-def _truthy(value) -> bool:
-    return is_truthy_value(value, default=False)
-
-
 def command_timeout() -> int:
     """``browser.command_timeout`` (floored at 5 s): the floor of the Chromium launch timeout."""
     return _memo("command_timeout", lambda: browser_cfg(
@@ -138,7 +134,7 @@ def get_browser_engine() -> str:
 
 def is_headed_mode() -> bool:
     """``browser.headed``: launch a visible window (Linux: only when a display exists)."""
-    return _memo("headed", lambda: browser_cfg("headed", False, _truthy))
+    return _memo("headed", lambda: browser_cfg("headed", False, is_truthy_value))
 
 
 def auto_local_for_private_urls() -> bool:
@@ -155,7 +151,7 @@ def use_real_profile() -> bool:
 
 def allow_private_urls() -> bool:
     """Whether the browser may navigate to private/internal addresses (default False: SSRF guard on)."""
-    return _memo("allow_private_urls", lambda: browser_cfg("allow_private_urls", False, _truthy))
+    return _memo("allow_private_urls", lambda: browser_cfg("allow_private_urls", False, is_truthy_value))
 
 
 # ── Cloud provider ───────────────────────────────────────────────────────────────────────────────────

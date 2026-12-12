@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value
+from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -71,6 +71,12 @@ def _warn_once(flag_name: str, message: str, *args: Any) -> None:
     if not globals()[flag_name]:
         globals()[flag_name] = True
         logger.warning(message, *args)
+
+def _get_max_iterations() -> int:
+    """delegation.max_iterations, parsed exactly like agent.max_turns: unset/null/0/-1/"unlimited" mean no cap
+    (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
+    mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
+    return resolve_turn_limit(_load_config().get("max_iterations"))
 
 def _get_oneshot_max_children() -> int:
     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""
@@ -517,24 +523,15 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
 def _load_config() -> dict:
-    """The ``delegation`` config section (read-only — do NOT mutate). Prefers the shared ``load_config_readonly()``
-    (follows HERMES_HOME/profile; no deepcopy, since this runs on every get_definitions() rebuild) over the legacy
-    ``cli.CLI_CONFIG``, which can hide user-set keys — except that ``HERMES_IGNORE_USER_CONFIG=1`` is only honored
-    by the legacy loader, so it stays authoritative when that flag is set."""
-    if os.environ.get("HERMES_IGNORE_USER_CONFIG") != "1":
-        try:
-            from hermes_cli.config import load_config_readonly
-            cfg = load_config_readonly().get("delegation") or {}
-            if isinstance(cfg, dict):
-                return cfg
-        except Exception:
-            pass
+    """The ``delegation`` config section (read-only — do NOT mutate; no deepcopy, since this runs on
+    every get_definitions() rebuild)."""
     try:
-        from cli import CLI_CONFIG
-        cfg = CLI_CONFIG.get("delegation") or {}
-        return cfg if isinstance(cfg, dict) else {}
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly().get("delegation") or {}
     except Exception:
+        logger.debug("delegation config unreadable; using its defaults", exc_info=True)
         return {}
+    return cfg if isinstance(cfg, dict) else {}
 
 # OpenRouter routing filters: inherited from the parent, but reset to these defaults under a pinned provider — parent
 # filters (e.g. only=["Anthropic"]) would silently force the child back onto the parent's provider.

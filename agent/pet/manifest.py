@@ -97,7 +97,7 @@ class ManifestError(RuntimeError):
 def fetch_manifest(*, timeout: float = _DEFAULT_TIMEOUT, force: bool = False) -> list[ManifestEntry]:
     """Every approved pet from the public manifest; cached for ``_MANIFEST_TTL`` s unless *force*. Raises :class:`ManifestError`."""
     global _cache
-    if not force and _cache_is_warm():
+    if not force and _cache_is_warm() and _cache is not None:
         return _cache[1]
     try:
         import httpx

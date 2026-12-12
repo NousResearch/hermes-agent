@@ -9,11 +9,11 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 import zipfile
 
 import hermes_yaml
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from hermes_cli.release_channels import canonical_json
 from scripts.releases import channel_publish, desktop_targets, handoff, r2
@@ -21,7 +21,7 @@ from scripts.releases.channels import preview_identity
 from scripts.releases.versioning import tag_record
 from tests.ci.desktop_release_roles import (
     DOWNLOADABLE_DISPATCHES, admitted, channel_publisher, commit_summary, gate, native_builds, needs_of, stage_step,
-    universal_assembler,
+    universal_assembler, workflow_jobs,
 )
 from tests.ci.test_desktop_release_tag_admission import _seed_repo, _git, _workflow
 from tests.scripts.test_release_r2 import r2_server
@@ -104,7 +104,7 @@ def test_channel_handoff_binds_full_request_and_feed_bytes(tmp_path, r2_server, 
     needs = {name: {"result": "success"} for name in channel_publish.REQUIRED_JOBS}
     manifest, feeds = channel_publish.assemble(request, fetched, needs=needs)
     assert {(p["platform"], p["arch"]) for p in manifest["packages"]} == set(desktop_targets.TARGETS)
-    xml = ET.parse(next(p for p in feeds if p.suffix == ".appinstaller")).getroot()
+    xml = SafeET.parse(next(p for p in feeds if p.suffix == ".appinstaller")).getroot()
     assert xml.find("{*}UpdateSettings") is None
     assert xml.find("{*}MainBundle").get("Name") == request["identity"]["msixAppIdWithOrg"]
     feed = hermes_yaml.safe_load(next(p for p in feeds if p.suffix == ".yml").read_text(encoding="utf-8"))
@@ -229,7 +229,7 @@ def test_real_workflow_admission_and_public_smoke_fetch(tmp_path, r2_server, sta
     r2_server.store.pop(prefix + "handoff-win32-x64.json")
     r2_server.store.pop(prefix + filename)
     handoff.stage_channel_build(request, "win32-x64", package_root, [filename])
-    fetch = workflow_step("desktop-bundle-smoke.yml", "windows", "Fetch one exact downloadable artifact")
+    fetch = workflow_step("desktop-bundle-smoke.yml", "smoke", "Fetch one exact downloadable artifact")
     smoke = tmp_path / "smoke"
     env.update(SMOKE_ROOT=str(smoke), PUBLIC_BASE=request["publicBase"], RELEASE_TAG="", RELEASE_COMMIT=request["commit"],
                COMMIT_BUILD="false", PLATFORM="win32", ARCH="x64", FORMAT="msix")
@@ -312,7 +312,7 @@ def test_real_publication_cas_and_manifest_summary(tmp_path, r2_server, staged_c
         smoke_env = {**env, "SMOKE_ROOT": str(tmp_path / "scoped-smoke"), "PUBLIC_BASE": request["publicBase"],
                      "RELEASE_TAG": "", "RELEASE_COMMIT": request["commit"], "COMMIT_BUILD": "false",
                      "PLATFORM": "win32", "ARCH": "x64", "FORMAT": "msix", "GITHUB_OUTPUT": str(tmp_path / "smoke-output")}
-        fetch = workflow_step("desktop-bundle-smoke.yml", "windows", "Fetch one exact downloadable artifact")
+        fetch = workflow_step("desktop-bundle-smoke.yml", "smoke", "Fetch one exact downloadable artifact")
         result = run_shell(tmp_path, r2_server, fetch, smoke_env)
         assert result.returncode == 0, result.stdout + result.stderr
         evidence = json.loads((tmp_path / "scoped-smoke/out/download.json").read_text())
@@ -387,7 +387,7 @@ def test_channel_windows_record_stage_and_assembly_handoff_shell(tmp_path, r2_se
     result = run_shell(tmp_path, r2_server, script, env)
     assert result.returncode != 0 and "provenance" in result.stderr
     assert dict(r2_server.store) == before
-    gate = workflow_step("desktop-bundle-smoke.yml", "validate", "Reject empty or unsupported native smoke jobs")
+    gate = workflow_step("desktop-bundle-smoke.yml", "smoke", "Reject empty or unsupported native smoke jobs")
     for target, expected in (("darwin/arm64/dmg", 0), ("win32/x64/msixbundle", 0), ("//", 1), ("linux/x64/zip", 1)):
         result = run_shell(tmp_path, r2_server, gate, {"TARGET": target})
         assert result.returncode == expected
@@ -481,7 +481,7 @@ def test_pinned_xml_retains_legacy_automatic_policy(tmp_path):
         write_appinstaller(out, identity="Fixture.App", publisher="CN=Fixture", version="0.0.7.0",
                            self_uri="https://archive.example/build/stable.appinstaller",
                            artifact_uri="https://archive.example/build/app.msixbundle", update_policy=policy)
-        xml = ET.parse(out).getroot()
+        xml = SafeET.parse(out).getroot()
         assert (xml.find("{*}UpdateSettings/{*}OnLaunch") is not None) == (policy == "automatic")
         assert xml.find("{*}UpdateSettings/{*}ForceUpdateFromAnyVersion") is None
 

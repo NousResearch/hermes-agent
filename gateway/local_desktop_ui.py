@@ -36,6 +36,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ _TOUR_BRIDGE_UNAVAILABLE = json.dumps({
 
 _lock = threading.Lock()
 # turn key (the turn's bound HERMES_SESSION_ID) -> publish(event_type, payload) of the live turn
-_turns: dict[str, object] = {}
+_turns: dict[str, Callable[[str, dict[str, Any]], None]] = {}
 # canonical session id -> {"state": "answered"|"unanswered", "retry_at": monotonic}
 _preview_bridge: dict[str, dict] = {}
 # canonical session id -> "answered" | "unanswered" (main: the session record's ``tour_bridge``)
@@ -149,7 +150,7 @@ def _install_connection_hook() -> None:
         with _lock:
             route = _process_routes.get(operation.session_key)
         live = route[0].sessions.get(route[1]) if route is not None else None
-        if live is None or hermes_home_key(route[0].profile_id) != operation.profile_key:
+        if route is None or live is None or hermes_home_key(route[0].profile_id) != operation.profile_key:
             if previous is not None:
                 previous(operation, change, snapshot)
             return

@@ -120,9 +120,11 @@ def copilot_in_use(home: Path, *, process_env: bool = False) -> bool:
     return bool(providers_selected(home, _COPILOT_API + _COPILOT_ACP, process_env=process_env))
 
 
-# Google (Gemini AI Studio + Solstice OAuth): ids and every alias their profiles declare.
-# Prepared ahead of cutover; appended to ``LEFT_CORE`` when ``plugins/model-providers/google/`` leaves core.
-_GOOGLE_PROVIDERS = ("gemini", "google", "google-gemini", "google-ai-studio", "solstice", "solstice-oauth")
+# Google (Gemini API key + Google AI Ultra plan): ids and every alias their profiles declare.
+_GOOGLE_PROVIDERS = (
+    "gemini", "google", "google-gemini", "google-ai-studio",
+    "google-ai-ultra", "google-account", "solstice", "solstice-oauth",
+)
 _GOOGLE_PREEMPTING_ENV_KEYS = ("OPENROUTER_API_KEY", "OPENAI_API_KEY")
 
 

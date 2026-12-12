@@ -1,7 +1,7 @@
 import './catalog-discovery.css'
 
 import { featuredPicks, groupCatalogPlugins, isOfficialSkillSource, PLUGIN_CATEGORIES } from '@hermes/shared'
-import { type ReactNode, useState } from 'react'
+import { memo, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -44,12 +44,14 @@ function skillSections(entries: CatalogEntry[]): [string, string, CatalogEntry[]
 /** Plugin tiers in page order; community keeps its category shelves. */
 const PLUGIN_TIERS: Exclude<PluginTier, 'community'>[] = ['official', 'verified']
 
-/** Category shelves shown at first, and how many more each "Show more" adds. */
-const CATEGORY_PAGE = 8
+/** Category shelves shown at first, and how many more each viewport batch / "Show more" adds. */
+const CATEGORY_PAGE = 3
+
+/** Initial rows rendered for large tiered shelves (Official / Verified) before "Show more". */
+const TIER_ROWS_PAGE = 4
 
 /** Rows of the mixed "More to explore" shelf shown at first, and per "Show more". */
-const LOOSE_ROWS_PAGE = 3
-
+const LOOSE_ROWS_PAGE = 2
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 /** The featured rotation's clock: it turns weekly, so the shelves below re-derive at most weekly. */
@@ -101,7 +103,7 @@ const discoveryShelves = memoArgs(
   }
 )
 
-export function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
+export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
@@ -115,8 +117,9 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const { t } = useI18n()
   const [categoryLimit, setCategoryLimit] = useState(CATEGORY_PAGE)
   const [looseRows, setLooseRows] = useState(LOOSE_ROWS_PAGE)
+  const [tierRows, setTierRows] = useState<Record<string, number>>({})
+  const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
-
   const { featured, tiers, sections } = discoveryShelves(entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek())
   const tiered = tiers.map(({ tier, items }) => ({ tier, ...t.catalog.tiers[tier], items }))
 
@@ -126,59 +129,142 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const minShelf = byCategory ? 1 : MIN_SHELF
   const shelves = sections.filter(([, , items]) => items.length >= minShelf)
   const loose = sections.filter(([, , items]) => items.length < minShelf).flatMap(([, , items]) => items)
+  const hasMoreShelves = shelves.length > categoryLimit
 
-  const bento = (items: CatalogEntry[], rows?: number, flip = false) => (
+  // Incrementally reveal the next batch of category shelves as the user approaches the bottom.
+  useEffect(() => {
+    const sentinel = moreShelvesRef.current
+
+    if (!hasMoreShelves || !sentinel || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      observed => {
+        if (observed.some(entry => entry.isIntersecting)) {
+          setCategoryLimit(value => value + CATEGORY_PAGE)
+        }
+      },
+      { rootMargin: '600px 0px' }
+    )
+
+    observer.observe(sentinel)
+
+    return () => observer.disconnect()
+  }, [hasMoreShelves, categoryLimit])
+  const renderPacked = (packed: ReturnType<typeof packBento>) => (
     <div className="catalog-bento" data-catalog-hover-group>
-      {packBento(items, BENTO_COLUMNS, rows, flip).map(tile => card(tile.entry, tile.row, tile.variant, {
-        '--bento-x': tile.column + 1,
-        '--bento-y': tile.row + 1,
-        '--bento-w': tile.w,
-        '--bento-h': tile.h
-      } as React.CSSProperties))}
+      {packed.map(tile =>
+        card(tile.entry, tile.row, tile.variant, {
+          '--bento-x': tile.column + 1,
+          '--bento-y': tile.row + 1,
+          '--bento-w': tile.w,
+          '--bento-h': tile.h
+        } as React.CSSProperties)
+      )}
     </div>
   )
 
   return (
     <div className="catalog-discovery">
-      {featured.length > 0 && <section data-catalog-section="featured">
-        <header className="catalog-section-heading"><h2>{t.catalog.discoverKind(title)}</h2></header>
-        <CatalogFeaturedSlider slides={featured.map((entry, index) => card(entry, index, 'hero'))} />
-      </section>}
-      {tiered.map(({ tier, title: tierTitle, blurb, items }, index) => (
-        <section data-catalog-section={tier} data-catalog-tier={tier} key={tier}>
+      {featured.length > 0 && (
+        <section data-catalog-section="featured">
           <header className="catalog-section-heading">
-            <div>
-              <h2>{tierTitle}</h2>
-              <p>{blurb}</p>
-            </div>
+            <h2>{t.catalog.discoverKind(title)}</h2>
           </header>
-          {bento(items, Math.ceil(items.length / BENTO_COLUMNS) + 1, index % 2 === 1)}
+          <CatalogFeaturedSlider slides={featured.map((entry, index) => card(entry, index, 'hero'))} />
         </section>
-      ))}
-      {shelves.slice(0, categoryLimit).map(([category, label, items], index) => {
-        return <section data-catalog-section={category} key={category}>
-          <header className="catalog-section-heading">
-            <div>
-              <h2><Button className="text-[length:inherit] font-[inherit] text-(--ui-text-primary) hover:text-(--ui-text-primary)" onClick={() => onCategory(category)} size="inline" variant="text">{catalogLabel(label)}</Button></h2>
-              <p>{kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
-            </div>
-            {items.length > packBento(items).length && <Button onClick={() => onCategory(category)} size="inline" variant="text">{t.catalog.seeAll}<Codicon name="arrow-right" /></Button>}
-          </header>
-          {bento(items, undefined, index % 2 === 1)}
-        </section>
+      )}
+      {tiered.map(({ tier, title: tierTitle, blurb, items }, index) => {
+        const rows = tierRows[tier] ?? TIER_ROWS_PAGE
+        const packed = packBento(items, BENTO_COLUMNS, rows, index % 2 === 1)
+
+        return (
+          <section data-catalog-section={tier} data-catalog-tier={tier} key={tier}>
+            <header className="catalog-section-heading">
+              <div>
+                <h2>{tierTitle}</h2>
+                <p>{blurb}</p>
+              </div>
+            </header>
+            {renderPacked(packed)}
+            {items.length > packed.length && (
+              <Button
+                className="mt-4"
+                onClick={() =>
+                  setTierRows(current => ({ ...current, [tier]: (current[tier] ?? TIER_ROWS_PAGE) + TIER_ROWS_PAGE }))
+                }
+                size="sm"
+                variant="text"
+              >
+                {t.catalog.more}
+              </Button>
+            )}
+          </section>
+        )
       })}
-      {shelves.length > categoryLimit && <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">{t.catalog.more}</Button>}
-      {loose.length > 0 && shelves.length <= categoryLimit && <section data-catalog-section="more">
-        <header className="catalog-section-heading">
-          <div>
-            <h2>{t.catalog.moreToExplore}</h2>
-            <p>{t.catalog.moreToExploreBlurb}</p>
-          </div>
-        </header>
-        {bento(loose, looseRows)}
-        {loose.length > packBento(loose, BENTO_COLUMNS, looseRows).length && <Button className="mt-4" onClick={() => setLooseRows(value => value + LOOSE_ROWS_PAGE)} size="sm" variant="text">{t.catalog.more}</Button>}
-      </section>}
+      {shelves.slice(0, categoryLimit).map(([category, label, items], index) => {
+        const packed = packBento(items, BENTO_COLUMNS, undefined, index % 2 === 1)
+
+        return (
+          <section data-catalog-section={category} key={category}>
+            <header className="catalog-section-heading">
+              <div>
+                <h2>
+                  <Button
+                    className="text-[length:inherit] font-[inherit] text-(--ui-text-primary) hover:text-(--ui-text-primary)"
+                    onClick={() => onCategory(category)}
+                    size="inline"
+                    variant="text"
+                  >
+                    {catalogLabel(label)}
+                  </Button>
+                </h2>
+                <p>{kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
+              </div>
+              {items.length > packed.length && (
+                <Button onClick={() => onCategory(category)} size="inline" variant="text">
+                  {t.catalog.seeAll}
+                  <Codicon name="arrow-right" />
+                </Button>
+              )}
+            </header>
+            {renderPacked(packed)}
+          </section>
+        )
+      })}
+      {hasMoreShelves && (
+        <div ref={moreShelvesRef}>
+          <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">
+            {t.catalog.more}
+          </Button>
+        </div>
+      )}
+      {loose.length > 0 && shelves.length <= categoryLimit && (
+        <section data-catalog-section="more">
+          <header className="catalog-section-heading">
+            <div>
+              <h2>{t.catalog.moreToExplore}</h2>
+              <p>{t.catalog.moreToExploreBlurb}</p>
+            </div>
+          </header>
+          {(() => {
+            const packedLoose = packBento(loose, BENTO_COLUMNS, looseRows)
+
+            return (
+              <>
+                {renderPacked(packedLoose)}
+                {loose.length > packedLoose.length && (
+                  <Button className="mt-4" onClick={() => setLooseRows(value => value + LOOSE_ROWS_PAGE)} size="sm" variant="text">
+                    {t.catalog.more}
+                  </Button>
+                )}
+              </>
+            )
+          })()}
+        </section>
+      )}
       <CatalogDeveloper actions={actions} kind={kind} />
     </div>
   )
-}
+})

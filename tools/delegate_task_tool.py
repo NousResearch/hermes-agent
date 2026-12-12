@@ -119,7 +119,7 @@ def _build_dynamic_schema_overrides() -> dict:
 def _p(type_: str, description: str, **extra) -> dict:
     return {"type": type_, **extra, "description": description}
 
-DELEGATE_TASK_SCHEMA = {
+DELEGATE_TASK_SCHEMA: dict[str, Any] = {
     "name": "delegate_task",
     # description is a placeholder: the real text, and tasks.maxItems, are built per get_definitions() call by
     # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.

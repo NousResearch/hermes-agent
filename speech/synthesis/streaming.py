@@ -20,6 +20,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from agent.think_scrubber import THINK_TAG_NAMES
 from tools.tool_backend_helpers import resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
+from speech.synthesis.openai_compatible import (
+    DEFAULT_OPENAI_MODEL, _openai_extra_body, default_openai_voice, openai_tts_instructions)
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
 from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
 
@@ -298,13 +300,15 @@ class OpenAIStreamer(StreamingTTSProvider):
     def stream(self, text: str) -> Iterator[bytes]:
         from openai import OpenAI
         from hermes_cli.config import get_env_value
+        base_url = self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None
         client = OpenAI(
-            api_key=(self.section.get("api_key") or resolve_openai_audio_api_key()),
-            base_url=(self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None))
-        from speech.synthesis.openai_compatible import _openai_extra_body
-        extra = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
+            api_key=(self.section.get("api_key") or resolve_openai_audio_api_key()), base_url=base_url)
+        model = self.section.get("model", DEFAULT_OPENAI_MODEL)
+        extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
+        if instructions := openai_tts_instructions(self.section, model):
+            extra["instructions"] = instructions
         with client.audio.speech.with_streaming_response.create(
-            model=self.section.get("model", "gpt-4o-mini-tts"), voice=self.section.get("voice", "alloy"),
+            model=model, voice=self.section.get("voice") or default_openai_voice(model, base_url),
             input=text, response_format="pcm", **extra,
         ) as response:
             # Runs on the first next(), before any audio is yielded, so consumers reading

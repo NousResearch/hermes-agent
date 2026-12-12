@@ -288,11 +288,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/mcp_catalog.py",
-    "symbol": "_do_git_install",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/profiles.py",
     "symbol": "create_wrapper_script",
     "kind": "bare_which"
@@ -415,11 +410,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "pm/workspace.py",
-    "symbol": "install_node_sidecar",
-    "kind": "bare_which"
-  },
-  {
     "path": "tools/bot_relay.py",
     "symbol": "_hermes_cli",
     "kind": "bare_which"
@@ -515,7 +505,7 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/read_extract.py",
+    "path": "tools/builtin/files/extract.py",
     "symbol": "_pdf_page_texts",
     "kind": "bare_which"
   },
@@ -616,7 +606,7 @@
   },
   {
     "path": "tools/file_operations_lint.py",
-    "symbol": "LintMixin._run_managed_node_linter",
+    "symbol": "Linter._run_managed_node_linter",
     "kind": "bare_which"
   },
   {

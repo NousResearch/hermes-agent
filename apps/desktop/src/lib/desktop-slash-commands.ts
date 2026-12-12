@@ -773,6 +773,29 @@ export function isSideTaskSlashCommand(text: string): boolean {
   return surface?.kind === 'action' && SIDE_TASK_ACTIONS.has(surface.action)
 }
 
+const typedAction = (text: string): DesktopActionId | null => {
+  const trimmed = text.trim()
+  const surface = trimmed.startsWith('/') ? resolveDesktopCommand(trimmed)?.surface : undefined
+
+  return surface?.kind === 'action' ? surface.action : null
+}
+
+/**
+ * The prompt of a typed `/queue <prompt>` (or `/q`), null for anything else. With attachments it is
+ * the queue action on that prompt: the attachments ride the composer queue with it.
+ */
+export function queueSlashPrompt(text: string): null | string {
+  return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
+}
+
+/** Why a slash command with attachments was not sent: a steer enters the running turn, which takes no files. */
+export function slashWithAttachmentsRefusal(
+  text: string,
+  copy: { slashCommandIgnoredBody: string; steerAttachmentsIgnoredBody: string }
+): string {
+  return typedAction(text) === 'steer' ? copy.steerAttachmentsIgnoredBody : copy.slashCommandIgnoredBody
+}
+
 function isKnownHermesSlashCommand(command: string): boolean {
   const normalized = normalizeCommand(command)
 

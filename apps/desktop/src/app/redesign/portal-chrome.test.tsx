@@ -58,10 +58,11 @@ it('opens the viewed tile’s agent settings, never the ambient agent', () => {
   render(
     <MemoryRouter>
       <PortalConversationHeader paneId="session-tile:remote-chat" />
+      <PortalAgentSettingsButton paneId="session-tile:remote-chat" />
       <Location />
     </MemoryRouter>
   )
-  // The session title belongs to the titlebar pill; the stage row never repeats it.
+  // The session title belongs to the tab strip; the conversation header never repeats it.
   expect(screen.queryByRole('heading')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Agent settings' }))
   expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=remote')
@@ -97,7 +98,7 @@ it('keeps a profile-only primary conversation on its source when another machine
   expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=local')
 })
 
-it('carries the main chat’s Agent settings in the band, never in its stage header, and drops it on a page', () => {
+it('drops the conversation header on a page and keeps PortalBandAgentSettings as a no-op', () => {
   $sessions.set([makeSessionInfo({ id: 'main-chat', connection_id: 'local', profile: 'research' })])
   $selectedStoredSessionId.set('main-chat')
   render(
@@ -107,10 +108,10 @@ it('carries the main chat’s Agent settings in the band, never in its stage hea
       <Location />
     </MemoryRouter>
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Agent settings' }))
-  expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=local')
-  act(() => $workspaceIsPage.set(true))
+  expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Agent settings' })).toBeNull()
+  act(() => $workspaceIsPage.set(true))
+  expect(screen.queryByRole('button', { name: 'Show right sidebar' })).toBeNull()
 })
 
 it('only replaces conversation chrome in Portal, leaving settings and tools alone', () => {
@@ -192,7 +193,7 @@ it('keeps an unlisted tile’s explicit owner alias when opening its settings', 
   ])
   render(
     <MemoryRouter>
-      <PortalConversationHeader paneId="session-tile:hidden-chat" />
+      <PortalAgentSettingsButton paneId="session-tile:hidden-chat" />
       <Location />
     </MemoryRouter>
   )

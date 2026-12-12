@@ -284,6 +284,9 @@ def test_recovery_never_starts_gateways_under_an_update_that_took_the_checkout(t
 ])
 def test_startup_recovery_follows_the_parsed_command_not_raw_argv(tmp_path, argv, recovers):
     _orphan(tmp_path, {})  # nothing to start: a recovering launch just retires it
+    # ``--version`` runs the passive update check, which asks the real git remote (2-40 s, and off
+    # this machine); the check's own opt-out keeps the child local.
+    (tmp_path / "config.yaml").write_text("updates:\n  check: false\n", encoding="utf-8")
     cli = _child("""
         import sys
         from hermes_cli.main import main
@@ -383,7 +386,11 @@ def _record_files(tmp_path: Path) -> list[str]:
 @pytest.mark.live_system_guard_bypass
 def test_a_claim_in_transfer_cannot_be_taken_by_a_second_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(pause_record, "_MUTEX_WAIT_S", 0.5)
+    # Each rival waits out the paused child's record mutex. ``_mutex`` binds its 10 s default at import,
+    # so patching ``_MUTEX_WAIT_S`` never reached it: shorten only the default, so callers passing their
+    # own wait (positionally, as gateway/status.py does) keep it.
+    real_mutex = pause_record._mutex
+    monkeypatch.setattr(pause_record, "_mutex", lambda wait_s=0.5: real_mutex(wait_s))
     _orphan(tmp_path, {"default": 4242})
     src = pause_record.record_path()
     flag = tmp_path / "go"

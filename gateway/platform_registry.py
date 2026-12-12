@@ -335,11 +335,16 @@ class PlatformRegistry:
             if entry is not current[0] or loader is not current[1]:
                 return False
             load_key = (scope, name)
-            for mapping, value in zip(self._scope_maps(scope), previous):
-                if value is None:
-                    mapping.pop(name, None)
-                else:
-                    mapping[name] = value
+            entries_map, deferred_map = self._scope_maps(scope)
+            prev_entry, prev_loader = previous
+            if prev_entry is None:
+                entries_map.pop(name, None)
+            else:
+                entries_map[name] = prev_entry
+            if prev_loader is None:
+                deferred_map.pop(name, None)
+            else:
+                deferred_map[name] = prev_loader
             if load_key in self._inflight:
                 self._cancelled_inflight.add(load_key)
             self._consumed_loaders.pop(load_key, None)
@@ -384,6 +389,7 @@ class PlatformRegistry:
             # we waited for; resolve that predecessor instead of a one-shot false negative.
             self._resolve(name, active_scope)
             return
+        assert loader is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
             loader()
@@ -396,7 +402,7 @@ class PlatformRegistry:
                 entries, deferred = self._scope_maps(load_key[0])
                 if name not in entries:
                     self._failed_loads.add(load_key)
-                if not was_cancelled and name not in entries and name not in deferred:
+                if not was_cancelled and loader is not None and name not in entries and name not in deferred:
                     self._consumed_loaders[load_key] = loader
                 self._inflight.pop(load_key, None)
                 self._inflight_loaders.pop(load_key, None)

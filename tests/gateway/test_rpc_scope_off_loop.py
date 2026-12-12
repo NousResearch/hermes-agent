@@ -114,12 +114,15 @@ def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
 
 @pytest.mark.asyncio
 async def test_ancillary_polls_take_the_event_lock_off_the_loop(monkeypatch):
-    """The projection takes the session's event lock (held by every streamed token) and reads state.db:
-    it must do both in a worker, not on the event loop."""
-    session_ancillary, connection, ref, lock = _ancillary_fixture(monkeypatch)
+    """Persisted control polls read state.db in a worker without taking the event lock at all; live
+    projections take the session's event lock in a worker, not on the event loop."""
+    threads = []
+    session_ancillary, connection, ref, lock = _ancillary_fixture(
+        monkeypatch, snapshot=lambda authority, ref: (threads.append(threading.get_ident()), {"revision": "r1"})[1])
     result = await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
     assert result == {"control": {"revision": "r1"}}
-    assert lock.threads and threading.get_ident() not in lock.threads, "the event lock was taken on the loop"
+    assert threads and threading.get_ident() not in threads, "control_snapshot ran on the event loop"
+    assert not lock.threads, "control_snapshot reads storage and must not hold event_stream.lock"
 
 
 @pytest.mark.asyncio

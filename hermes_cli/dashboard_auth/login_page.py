@@ -398,10 +398,22 @@ _PRIVATE_LAUNCH_HTML = _render_notice_html(
     ),
 )
 
+# The same rule on the standalone loopback dashboard, whose links come from ``hermes dashboard``.
+_PRIVATE_DASHBOARD_LAUNCH_HTML = _render_notice_html(
+    title="Launch-link sign-in — Hermes Agent",
+    heading="Open with hermes dashboard",
+    body=(
+        "<p>This local dashboard opens through a one-use launch link,\n"
+        "not browser sign-in cookies.</p>\n"
+        "<p>Run <code>hermes dashboard</code> in a terminal on this computer\n"
+        "for a link that signs this browser in.</p>"
+    ),
+)
 
-def render_private_launch_html() -> str:
-    """Return the notice-only HTML for ``GET /login`` on a loopback Webapp."""
-    return _PRIVATE_LAUNCH_HTML
+
+def render_private_launch_html(surface: str = "webapp") -> str:
+    """Return the notice-only HTML for ``GET /login`` on a loopback Webapp or dashboard."""
+    return _PRIVATE_DASHBOARD_LAUNCH_HTML if surface == "dashboard" else _PRIVATE_LAUNCH_HTML
 
 
 # A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the browser

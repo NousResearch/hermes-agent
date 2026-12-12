@@ -285,3 +285,38 @@ test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent
     vi.unstubAllGlobals()
   }
 })
+
+test('warm session.activate forwards omit_messages onto canonical session.resume and preserves messages_omitted', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  const omitTrue = protocol.prepare('session.activate', {
+    session_id: 'warm-1',
+    cols: 96,
+    omit_messages: true,
+    profile: 'work'
+  })
+  expect(protocol.wire('session.activate', omitTrue)).toBe('session.resume')
+  expect(omitTrue).toEqual({ session_id: 'warm-1', source: 'desktop', omit_messages: true, profile: 'work' })
+
+  const omitFalse = protocol.prepare('session.activate', { session_id: 'warm-1', omit_messages: false })
+  expect(omitFalse).toEqual({ session_id: 'warm-1', source: 'desktop', omit_messages: false })
+
+  const omitted = protocol.prepare('session.activate', { session_id: 'warm-1' })
+  expect(omitted).toEqual({ session_id: 'warm-1', source: 'desktop' })
+  expect('omit_messages' in omitted).toBe(false)
+
+  const snapshot = protocol.result('session.activate', omitTrue, {
+    session_id: 'warm-1',
+    stored_session_id: 'warm-1',
+    messages: [],
+    messages_omitted: true,
+    message_count: 140,
+    running: false,
+    revision: 5,
+    execution_generation: 2,
+    prompts: [],
+    info: {}
+  })
+  expect(snapshot.messages).toEqual([])
+  expect(snapshot.messages_omitted).toBe(true)
+  expect(snapshot.message_count).toBe(140)
+})

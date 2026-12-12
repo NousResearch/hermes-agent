@@ -45,9 +45,19 @@ interface RemoteConnectionDescriptor {
   mode?: null | string
 }
 
+export interface RemoteRevalidateOptions {
+  connectionId?: null | string
+  force?: boolean
+  primary?: boolean
+}
+
 export interface RevalidateRemoteConnectionOptions<TConnection extends RemoteConnectionDescriptor> {
   connectionPromise: Promise<TConnection>
   currentConnectionPromise: () => null | Promise<TConnection>
+  /** Explicit auth-failure recovery: drop the cached remote descriptor without trusting public /api/status. */
+  force?: boolean
+  /** With `force`: false when the cached primary belongs to a different machine than the one being recovered. */
+  matchesForcedTarget?: (connection: TConnection) => boolean
   log: (message: string) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   resetConnection: () => void
@@ -418,9 +428,13 @@ export interface PooledRemoteEntry<TConnection extends RemoteConnectionDescripto
 
 export interface RevalidatePooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
   entries: Iterable<[string, PooledRemoteEntry<TConnection>]>
+  /** Explicit auth-failure recovery: drop matching remote pooled descriptors without trusting public /api/status. */
+  force?: boolean
   log: (message: string) => void
+  /** Optional filter limiting which pooled keys are targeted when `force` is true. */
+  matchKey?: (poolKey: string) => boolean
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
-  stopBackend: (profile: string) => void
+  stopBackend: (profile: string) => Promise<void> | void
   tracker: RemoteLivenessTracker
 }
 
@@ -436,17 +450,30 @@ export interface RevalidatePooledRemoteBackendsOptions<TConnection extends Remot
  */
 export async function revalidatePooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
+  force = false,
   log,
+  matchKey,
   probe,
   stopBackend,
   tracker
 }: RevalidatePooledRemoteBackendsOptions<TConnection>): Promise<{ dropped: string[] }> {
-  const remotes = [...entries].filter(([, entry]) => !entry.process && entry.remoteBaseUrl)
+  const remotes = [...entries].filter(
+    ([profile, entry]) => !entry.process && entry.remoteBaseUrl && (!force || !matchKey || matchKey(profile))
+  )
   const dropped: string[] = []
 
   await Promise.all(
     remotes.map(async ([profile, entry]) => {
       const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+
+      if (force) {
+        log(`Forced revalidation for pooled remote backend "${profile}"; dropping cached descriptor.`)
+        tracker.recordSuccess(baseUrl)
+        await stopBackend(profile)
+        dropped.push(profile)
+
+        return
+      }
 
       try {
         if (!entry.connectionPromise) {
@@ -468,7 +495,7 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
         }
 
         log(`Pooled remote backend for profile "${profile}" failed liveness probe; dropping stale descriptor.`)
-        stopBackend(profile)
+        await stopBackend(profile)
         dropped.push(profile)
       }
     })
@@ -638,6 +665,8 @@ export function attachPowerResumeRemoteRevalidation({
 export async function revalidateRemoteConnection<TConnection extends RemoteConnectionDescriptor>({
   connectionPromise,
   currentConnectionPromise,
+  force = false,
+  matchesForcedTarget,
   log,
   probe,
   resetConnection,
@@ -661,6 +690,18 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   }
 
   const baseUrl = connection.baseUrl.replace(/\/+$/, '')
+
+  if (force) {
+    if (matchesForcedTarget && !matchesForcedTarget(connection)) {
+      return { ok: true, rebuilt: false }
+    }
+
+    log('Forced remote Hermes backend revalidation; dropping cached connection.')
+    tracker.recordSuccess(baseUrl)
+    resetConnection()
+
+    return { ok: true, rebuilt: true }
+  }
 
   try {
     await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })

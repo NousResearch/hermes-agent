@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesGateway } from '@/hermes'
 import { initialGatewayProfile } from '@/lib/platform'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
@@ -19,6 +20,8 @@ import type { Secondary } from '@/store/gateway-socket-entry'
 export interface GatewayRegistryState {
   config: RegistryConfig | null
   primaryGateway: HermesGateway | null
+  /** The connection the primary gateway dials for (setPrimaryGatewayConnection). */
+  primaryDialTarget: GatewayDialTarget | null
   primaryProfile: string
   activeKey: string
   secondaries: Map<string, Secondary>
@@ -45,6 +48,7 @@ function createRegistryState(): GatewayRegistryState {
   return {
     config: null,
     primaryGateway: null,
+    primaryDialTarget: null,
     primaryProfile: initialGatewayProfile(),
     activeKey: initialGatewayProfile(),
     secondaries: new Map<string, Secondary>(),
@@ -75,6 +79,8 @@ function createRegistryState(): GatewayRegistryState {
 // entire globalThis branch and prod uses a plain module-local singleton — no
 // globalThis, no Symbol.for. Both realms load the module once, so the container's
 // shape and lifetime are identical either way.
+let productionState: GatewayRegistryState | null = null
+
 export function gatewayState(): GatewayRegistryState {
   if (import.meta.hot) {
     const store = globalThis as unknown as { [STATE_KEY]?: GatewayRegistryState }
@@ -89,5 +95,8 @@ export function gatewayState(): GatewayRegistryState {
     return store[STATE_KEY]
   }
 
-  return createRegistryState()
+  return (productionState ??= createRegistryState())
 }
+
+/** The primary gateway's dial target: HMR-stable, so a hot-reload-adopted gateway reads the current one. */
+export const primaryDialTarget = (): GatewayDialTarget | null => gatewayState().primaryDialTarget

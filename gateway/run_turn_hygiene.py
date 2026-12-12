@@ -347,7 +347,7 @@ class GatewayTurnHygieneMixin:
         )
         _record_hygiene_cooldown(self, session_id, _hyg_cooldown, reason)
 
-    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source):
+    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source, exc):
         """``except HygieneTurnHoldExceeded`` body: keep or cancel the worker's commit admission,
         notify the user, and re-raise; returns the compressed transcript only when the worker
         was already committing.
@@ -427,9 +427,9 @@ class GatewayTurnHygieneMixin:
         await self._hmwa_hygiene_notify(
             source, attempt.meta, t("gateway.compress.turnhold_deferred"), "compression-turnhold notice",
         )
-        raise
+        raise exc
 
-    async def _hmwa_hygiene_on_timeout(self, attempt, hs, session_entry, session_key, source):
+    async def _hmwa_hygiene_on_timeout(self, attempt, hs, session_entry, session_key, source, exc):
         """``except asyncio.TimeoutError`` body: cancel at the commit fence, record the failure
         cooldown, warn the user, and re-raise; returns the compressed transcript only when the
         worker crossed the commit boundary first."""
@@ -464,7 +464,7 @@ class GatewayTurnHygieneMixin:
                 "Session hygiene compression for session %s was cancelled at the "
                 "commit fence; continuing without compression", session_entry.session_id,
             )
-            raise
+            raise exc
         _hyg_elapsed = time.monotonic() - attempt.wait_started
         if _hyg_total_exhausted:
             logger.warning(
@@ -486,7 +486,7 @@ class GatewayTurnHygieneMixin:
             ),
             "compression-timeout warning",
         )
-        raise
+        raise exc
 
     def _hmwa_hygiene_on_unwind(self, attempt, hs, session_entry, session_key):
         """``except BaseException`` body (caller re-raises): revoke commit admission BEFORE the host
@@ -762,10 +762,10 @@ class GatewayTurnHygieneMixin:
             attempt.wait_started = time.monotonic()
             try:
                 _compressed = await self._hmwa_hygiene_wait_for_summary(attempt, hs, session_entry)
-            except HygieneTurnHoldExceeded:
-                _compressed = await self._hmwa_hygiene_on_turn_hold(attempt, hs, session_entry, session_key, source)
-            except TimeoutError:
-                _compressed = await self._hmwa_hygiene_on_timeout(attempt, hs, session_entry, session_key, source)
+            except HygieneTurnHoldExceeded as exc:
+                _compressed = await self._hmwa_hygiene_on_turn_hold(attempt, hs, session_entry, session_key, source, exc)
+            except TimeoutError as exc:
+                _compressed = await self._hmwa_hygiene_on_timeout(attempt, hs, session_entry, session_key, source, exc)
             except BaseException:
                 self._hmwa_hygiene_on_unwind(attempt, hs, session_entry, session_key)
                 raise

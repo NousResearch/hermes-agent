@@ -7,6 +7,7 @@ import type { GatewayEventContext } from './types'
 
 vi.mock('@/app/right-sidebar/terminal/agent-terminal-stream', () => ({ writeAgentTerminalChunk: vi.fn() }))
 vi.mock('@/app/right-sidebar/terminal/terminals', () => ({ closeAgentTerminalByProc: vi.fn() }))
+vi.mock('@/store/composer-status', () => ({ ensureBackgroundProcessListed: vi.fn() }))
 vi.mock('@/store/pane-focus', () => ({ applyDesktopLayoutPreset: vi.fn(), revealDesktopPane: vi.fn() }))
 vi.mock('@/store/reactions-local', () => ({ recordAgentReaction: vi.fn() }))
 vi.mock('@/store/session', () => ({ setMessages: vi.fn() }))

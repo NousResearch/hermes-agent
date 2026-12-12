@@ -8,6 +8,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from defusedxml import ElementTree as SafeET
 from PIL import Image
 
 
@@ -31,10 +32,10 @@ def test_svg_readers_accept_bom_without_rewriting_assets(tmp_path, monkeypatch, 
     art = SimpleNamespace(girls={"black": path}, paths={}, backgrounds=tmp_path, colors=None)
     assert module.girl_path(art, "black") == element
     inner, width, height = module.background_inner(art, path.name)
-    composed = ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>')
+    composed = SafeET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>')
     assert (width, height) == (20, 30)
     assert [ET.tostring(child) for child in composed] == [
-        ET.tostring(child) for child in ET.fromstring(document)
+        ET.tostring(child) for child in SafeET.fromstring(document)
     ]
     assert path.read_bytes() == raw
     path.write_bytes(bom + b"<svg/>")
@@ -109,8 +110,8 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     )
     name = f"squircle-{platform}{appearance}.svg"
     ns = {"svg": "http://www.w3.org/2000/svg"}
-    original = ET.parse(art.backgrounds / name).find("svg:rect", ns)
-    result = ET.fromstring(module.compose_svg(art, girl, name))
+    original = SafeET.parse(art.backgrounds / name).find("svg:rect", ns)
+    result = SafeET.fromstring(module.compose_svg(art, girl, name))
     tile = result.find("svg:rect", ns)
     assert original is not None and tile is not None
     geometry = tuple(float(original.attrib[key]) for key in ("x", "y", "width", "height", "rx"))
@@ -152,9 +153,75 @@ def test_bottom_node_drag_preserves_upper_geometry_and_path_transform(monkeypatc
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    path = ET.fromstring('<path transform="matrix(2,0,0,2,10,-100)" d="M 0 0 C 0 90 10 98 20 100 L 0 100 z"/>')
+    path = SafeET.fromstring('<path transform="matrix(2,0,0,2,10,-100)" d="M 0 0 C 0 90 10 98 20 100 L 0 100 z"/>')
     module.drag_bottom_nodes(path, cutoff=80, band=20, distance=10)
     assert path.get("transform") == "matrix(2,0,0,2,10,-100)"
     assert path.get("d") == "M 0 0 C 0 90 10 102.48 20 105 L 0 105 z"
     with pytest.raises(ValueError, match="absolute M/L/C"):
-        module.drag_bottom_nodes(ET.fromstring('<path d="m 0 0 l 1 1"/>'), cutoff=0, band=1, distance=1)
+        module.drag_bottom_nodes(SafeET.fromstring('<path d="m 0 0 l 1 1"/>'), cutoff=0, band=1, distance=1)
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "ICO"])
+def test_rewrite_keeps_committed_bytes_when_only_the_encoding_differs(tmp_path, monkeypatch, fmt):
+    # Pillow's deflate may encode the same pixels as a different stream on another run;
+    # the committed file must survive that, and still be replaced when the image changes.
+    monkeypatch.setitem(sys.modules, "resvg_py", ModuleType("resvg_py"))
+    script = Path(__file__).resolve().parents[2] / "scripts" / "generate_icons.py"
+    spec = importlib.util.spec_from_file_location("icon_rewrite_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "IconArt", lambda root: root)
+    monkeypatch.setattr(sys, "argv", [str(script), "--source", str(tmp_path), "--out", str(tmp_path)])
+
+    def encode(color, level):
+        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        image.paste(color, (8, 8, 56, 56))
+        buf = io.BytesIO()
+        extra = {"sizes": [(16, 16), (64, 64)]} if fmt == "ICO" else {}
+        image.save(buf, fmt, compress_level=level, **extra)
+        return buf.getvalue()
+
+    committed, reencoded = encode((200, 10, 10, 255), 9), encode((200, 10, 10, 255), 1)
+    changed = encode((10, 200, 10, 255), 1)
+    assert committed != reencoded
+    rel = f"icon.{fmt.lower()}"
+    (tmp_path / rel).write_bytes(committed)
+    produced = {"data": reencoded}
+    monkeypatch.setattr(module, "TARGETS", [(rel, "png", None)])
+    monkeypatch.setattr(module, "target_bytes", lambda art, kind, arg: produced["data"])
+    with pytest.raises(SystemExit) as stopped:
+        module.main()
+    assert stopped.value.code == 0
+    assert (tmp_path / rel).read_bytes() == committed
+    produced["data"] = changed
+    with pytest.raises(SystemExit):
+        module.main()
+    assert (tmp_path / rel).read_bytes() == changed
+
+
+@pytest.mark.parametrize("fmt", ["ICO", "ICNS"])
+def test_rewrite_replaces_a_container_whose_smaller_frame_changed(tmp_path, monkeypatch, fmt):
+    monkeypatch.setitem(sys.modules, "resvg_py", ModuleType("resvg_py"))
+    script = Path(__file__).resolve().parents[2] / "scripts" / "generate_icons.py"
+    spec = importlib.util.spec_from_file_location("icon_frames_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def encode(small_color):
+        large = Image.new("RGBA", (64, 64), (200, 10, 10, 255))
+        buf = io.BytesIO()
+        if fmt == "ICO":
+            small = Image.new("RGBA", (16, 16), small_color)
+            large.save(buf, "ICO", sizes=[(16, 16), (64, 64)], append_images=[small])
+        else:
+            # ICNS takes an appended image for the entry of the same pixel size (16@2x).
+            large.save(buf, "ICNS", append_images=[Image.new("RGBA", (32, 32), small_color)])
+        return buf.getvalue()
+
+    committed, changed = encode((200, 10, 10, 255)), encode((10, 200, 10, 255))
+    assert module.decoded_frames(committed)[-1] == module.decoded_frames(changed)[-1]
+    assert committed != changed
+    path = tmp_path / f"icon.{fmt.lower()}"
+    path.write_bytes(committed)
+    module.write_target(path, fmt.lower(), changed)
+    assert path.read_bytes() == changed

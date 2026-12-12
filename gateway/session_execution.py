@@ -13,14 +13,21 @@ from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ruamel.yaml.error import YAMLError
+
 from agent.interrupt_compat import _accepts_keyword
+from agent.native_compaction import apply_live_compaction_settings
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
+from gateway.session_policy import active_policy
 from gateway.turn_context import TurnContext
+from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import load_user_config_effective
+from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -28,6 +35,26 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+def _refresh_local_compaction(agent: Any) -> None:
+    # Local sessions sign the cache with frozen launch config. A fresh agent reads the owning
+    # profile's current compression settings; a reused one must see the same opt-out next turn.
+    policy = active_policy()
+    if policy is None or policy.ignore_user_config or policy.source not in ("cli", "tui", "gui"):
+        return
+    # The turn can restore a Responses primary or move onto a fallback after this cache hit.
+    if agent.api_mode != "codex_responses" and not (
+        getattr(agent, "_fallback_activated", False) or getattr(agent, "_fallback_chain", None)
+    ):
+        return
+    try:
+        section = load_user_config_effective(fail_closed=True).get("compression", {})
+    except (OSError, ValueError, TypeError, YAMLError):
+        logger.debug("Unreadable compression settings; keeping the last known policy")
+        return
+    if isinstance(section, dict):
+        apply_live_compaction_settings(agent, section)
 
 
 class GatewaySessionAgentMixin:
@@ -164,7 +191,7 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
-        return ctx.AIAgent(
+        agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
             enabled_toolsets=ctx.enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
@@ -192,6 +219,12 @@ class GatewaySessionAgentMixin:
             # None leaves the agent reading the owner's config, as before.
             run_budget_seconds=policy.run_budget_seconds if policy else None,
         )
+        if policy is not None and policy.credential_ref is not None:
+            from gateway.session_policy import launch_key
+            from persistence.core.errors import AuthorityRefusal
+            with suppress(AuthorityRefusal):  # revoked by restart: the route no longer runs on it
+                agent._launch_api_key = launch_key(active_authority(runner), policy)
+        return agent
 
     def _resolve_turn_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr):
         """Reuse this session's cached AIAgent (frozen system prompt + tool schemas → prompt cache
@@ -199,9 +232,15 @@ class GatewaySessionAgentMixin:
         ctx = self._ctx
         runner = self._runner
         skip_context_files = self._skip_context_files(platform_key)
+        # The session's user computer (gateway/user_device_bridge.py): its tools and prompt block are
+        # built into the agent, so turning it on/off or another device attaching rebuilds it.
+        device = turn_device(self)
+        cache_keys = runner._extract_cache_busting_config(ctx.user_config)
+        if device:
+            cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
-            cache_keys=runner._extract_cache_busting_config(ctx.user_config),
+            cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
@@ -223,6 +262,8 @@ class GatewaySessionAgentMixin:
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
+            _refresh_local_compaction(agent)
+        self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
         if agent is None:
@@ -232,7 +273,7 @@ class GatewaySessionAgentMixin:
             # read once, by the agent's first tool build, then carried by its delegate_task schema and pin.
             inline = gateway_delegation_inline(
                 ctx.user_config, platform_key, interim_enabled=ctx.interim_assistant_messages_enabled)
-            with gateway_delegation_inline_scope(inline):
+            with gateway_delegation_inline_scope(inline), user_device_build_scope(device):
                 agent = self._build_fresh_agent(
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,

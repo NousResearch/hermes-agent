@@ -182,11 +182,8 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
     />
   )
 
-// The row no longer takes its running state as a prop, so this drives the real
-// store the way the app does. $workingSessionIds is the actual computed here
-// (the mock above only overrides its siblings), which is what makes this cover
-// the wiring rather than the predicate — the arc has gone missing before.
-describe('SidebarSessionRow running arc', () => {
+// HADESK-284 removes the `.arc-border.arc-row` border sweep from sidebar rows everywhere.
+describe('SidebarSessionRow running indicator', () => {
   afterEach(() => {
     clearAllSessionStates()
   })
@@ -199,12 +196,12 @@ describe('SidebarSessionRow running arc', () => {
     expect(arc(container)).toBeNull()
   })
 
-  it('paints the arc while the session is running', () => {
+  it('paints no arc even while the session is running', () => {
     publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
 
     const { container } = renderRow(makeSession({ title: 'Running' }))
 
-    expect(arc(container)).toBeTruthy()
+    expect(arc(container)).toBeNull()
   })
 })
 

@@ -27,14 +27,14 @@ def _agent():
     return agent
 
 
-def _mint(tool_calls):
+def _mint(tool_calls, messages=None):
     """Run the real mint path and return the rows that would be stored and replayed."""
     from agent.turn_tool_validation import validate_tool_calls
 
     agent = _agent()
     verdict = validate_tool_calls(
         agent, SimpleNamespace(content="", tool_calls=tool_calls), "tool_calls",
-        messages=[], conversation_history=[], api_call_count=1, effective_task_id="t1",
+        messages=messages or [], conversation_history=[], api_call_count=1, effective_task_id="t1",
     )
     assert verdict.action == "ok"
     stored = [_assistant_tool_call_dict(agent, tc, i) for i, tc in enumerate(tool_calls)]
@@ -58,6 +58,16 @@ def test_parallel_provider_ids_are_rewritten_stably():
     assert len(set(ids)) == 2
     # Byte-stable across a re-mint of the same turn.
     assert [row["id"] for row in _mint([_tool_call(i, n) for n, i in enumerate(raw)])] == ids
+
+
+def test_reused_provider_ids_are_uniquified_after_normalization():
+    raw = ["chatcmpl-tool-aaa", "chatcmpl-tool-bbb"]
+    first = _mint([_tool_call(i, n) for n, i in enumerate(raw)])
+    history = [{"role": "assistant", "content": "", "tool_calls": first}]
+
+    second = _mint([_tool_call(i, n) for n, i in enumerate(raw)], messages=history)
+
+    assert [row["id"] for row in second] == [f"{row['id']}_d2" for row in first]
 
 
 @pytest.mark.parametrize("raw", [
@@ -164,6 +174,80 @@ def test_real_transport_tool_calls_normalize_without_crashing(api):
     if api == "responses":
         assert [r["response_item_id"] for r in rows] == ["fc_0", "fc_1"]
         assert [tc.call_id for tc in message.tool_calls] == [r["id"] for r in rows]
+
+
+@pytest.mark.parametrize("mint_site", ["validation", "post_filter"])
+def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
+    mint_site, monkeypatch, caplog,
+):
+    import logging
+
+    import agent.turn_tool_round as round_module
+    from agent.transports.codex import ResponsesApiTransport
+    from agent.transports.types import ToolCall
+    from agent.turn_tool_validation import validate_tool_calls
+
+    def response_message():
+        response = SimpleNamespace(status="completed", output=[
+            SimpleNamespace(type="function_call", id=f"fc_{n}", call_id=f"chatcmpl-tool-{n}",
+                            name="read_file", arguments=f'{{"path": "{n}"}}')
+            for n in range(2)
+        ])
+        return ResponsesApiTransport().normalize_response(response)
+
+    agent = _agent()
+    first_message = response_message()
+    first_verdict = validate_tool_calls(
+        agent, first_message, "tool_calls", messages=[], conversation_history=[],
+        api_call_count=1, effective_task_id="t",
+    )
+    assert first_verdict.action == "ok"
+    first_rows = [_assistant_tool_call_dict(agent, tc, i)
+                  for i, tc in enumerate(first_message.tool_calls)]
+    history = [{"role": "assistant", "content": "", "tool_calls": first_rows}]
+    caplog.clear()
+    caplog.set_level(logging.WARNING)
+
+    second_message = response_message()
+    if mint_site == "validation":
+        verdict = validate_tool_calls(
+            agent, second_message, "tool_calls", messages=history, conversation_history=[],
+            api_call_count=2, effective_task_id="t",
+        )
+        assert verdict.action == "ok"
+    else:
+        # Keep validation's batch mixed, then let post-validation dedup expose an
+        # all-provider batch for turn_tool_round's second normalization site.
+        second_message.tool_calls.append(ToolCall(
+            id="call_ordinary", name="read_file",
+            arguments=second_message.tool_calls[0].arguments,
+        ))
+
+        class _Staged(Exception):
+            pass
+
+        def capture_staged(agent, *, assistant_message, **kwargs):
+            raise _Staged
+
+        monkeypatch.setattr(round_module, "stage_tool_call_message", capture_staged)
+        agent.quiet_mode, agent.verbose_logging = True, False
+        with pytest.raises(_Staged):
+            round_module.run_tool_round(
+                agent, assistant_message=second_message, finish_reason="tool_calls",
+                messages=history, conversation_history=[], api_call_count=2,
+                effective_task_id="t", user_message="read", system_message="",
+                active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
+                final_response=None, failed=False, _turn_exit_reason=None,
+                truncated_tool_call_retries=0, current_turn_user_idx=0,
+            )
+
+    second_rows = [_assistant_tool_call_dict(agent, tc, i)
+                   for i, tc in enumerate(second_message.tool_calls)]
+    assert [row["id"] for row in second_rows] == [f"{row['id']}_d2" for row in first_rows]
+    assert [row["response_item_id"] for row in second_rows] == ["fc_0", "fc_1"]
+    assert [tc.call_id for tc in second_message.tool_calls] == [row["id"] for row in second_rows]
+    assert not [record for record in caplog.records
+                if "Could not uniquify duplicate tool call id" in record.getMessage()]
 
 
 def test_unencodable_provider_ids_do_not_crash_and_stay_distinct():

@@ -79,8 +79,8 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Se connecter avec ${provider}`,
   openedBrowser: provider => `Nous avons ouvert ${provider} dans votre navigateur.`,
   authorizeThere: 'Autorisez Hermes là-bas.',
-  copyAuthCode: "Copiez le code d'autorisation et collez-le ci-dessous.",
-  pasteAuthCode: "Coller le code d'autorisation",
+  copyAuthCode: "Si le navigateur ne revient pas ici automatiquement, copiez le code d'autorisation ou l'URL de rappel complète depuis la barre d'adresse du navigateur et collez-la ci-dessous.",
+  pasteAuthCode: "Coller le code d'autorisation ou l'URL de rappel",
   reopenAuthPage: "Rouvrir la page d'autorisation",
   waitingAuthorize: 'En attente de votre autorisation...',
   externalPending: provider =>

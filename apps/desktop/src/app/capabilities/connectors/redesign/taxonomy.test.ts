@@ -38,23 +38,19 @@ interface CardOptions {
 function card(slug: string, options: CardOptions = {}): ConnectorCardModel {
   const name = options.name ?? slug
 
-  if (options.local === true) {
-    const installed = options.installed ?? true
-    const state = installed ? 'connected' : 'available'
-
+  if (options.local) {
     return {
-      inCatalog: true,
+      inCatalog: false,
       name,
       residency: 'local',
       slug,
-      state,
-      stateWord: installed ? 'serverOn' : 'available',
+      state: 'connected',
+      stateWord: 'serverOn',
       ways: {
         hosted: null,
         local: {
           authType: options.authType,
-          installed,
-          state
+          state: 'connected'
         }
       }
     }
@@ -62,10 +58,6 @@ function card(slug: string, options: CardOptions = {}): ConnectorCardModel {
 
   const connected = options.connected ?? false
   const state = connected ? 'connected' : 'available'
-  const bundled =
-    options.bundledAuthType === undefined
-      ? null
-      : { authType: options.bundledAuthType, installed: false, state: 'available' as const }
 
   return {
     inCatalog: true,
@@ -81,7 +73,7 @@ function card(slug: string, options: CardOptions = {}): ConnectorCardModel {
         retiredAccounts: [],
         state
       },
-      local: bundled
+      local: null
     }
   }
 }
@@ -97,6 +89,8 @@ function allCards(connectedSlugs: readonly string[] = []): ConnectorCardModel[] 
 }
 
 const CATEGORY_COUNTS = {
+  google: 7,
+  'model-providers': 1,
   'customers-growth': 16,
   'data-analytics': 8,
   'design-content': 10,
@@ -111,9 +105,9 @@ const section = (sections: readonly ConnectionCardSection[], id: string) =>
   sections.find(candidate => candidate.id === id)
 
 describe('connection taxonomy', () => {
-  it('covers all eight categories with the Figma app counts', () => {
+  it('covers every category with its app counts', () => {
     expect(CONNECTION_TAXONOMY.map(category => category.id)).toEqual([...SIMPLE_CATEGORY_ORDER])
-    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(99)
+    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(107)
 
     for (const category of CONNECTION_TAXONOMY) {
       expect(category.subgroups.flatMap(subgroup => subgroup.apps)).toHaveLength(CATEGORY_COUNTS[category.id])
@@ -171,8 +165,9 @@ describe('connection taxonomy', () => {
   it('orders categories differently for Simple and Advanced', () => {
     expect(categoryOrderForMode('simple')).toEqual(SIMPLE_CATEGORY_ORDER)
     expect(categoryOrderForMode('advanced')).toEqual(ADVANCED_CATEGORY_ORDER)
-    expect(SIMPLE_CATEGORY_ORDER[0]).toBe('work-productivity')
-    expect(ADVANCED_CATEGORY_ORDER[0]).toBe('engineering')
+    // Google, then Model providers, lead both orders (product ruling); the Figma orders follow.
+    expect(SIMPLE_CATEGORY_ORDER.slice(0, 3)).toEqual(['google', 'model-providers', 'work-productivity'])
+    expect(ADVANCED_CATEGORY_ORDER.slice(0, 3)).toEqual(['google', 'model-providers', 'engineering'])
     expect(ADVANCED_CATEGORY_ORDER.at(-1)).toBe('travel-fitness')
   })
 
@@ -262,8 +257,6 @@ describe('connection call to action', () => {
     expect(cardCtaKind(card('notion'))).toBe('connect')
     expect(cardCtaKind(card('kiwi'))).toBe('add')
     expect(cardCtaKind(card('trivago'))).toBe('add')
-    expect(cardCtaKind(card('notion', { bundledAuthType: 'none' }))).toBe('add')
-    expect(cardCtaKind(card('notion', { bundledAuthType: 'oauth' }))).toBe('connect')
   })
 })
 
@@ -304,7 +297,7 @@ describe('suggested cards', () => {
 })
 
 describe('main page grouping', () => {
-  it('puts Connected first, then Suggested, then capped category previews', () => {
+  it('puts Connected first, then Google, then Suggested, then capped category previews', () => {
     const sections = groupCardsForMainPage(
       allCards(['notion', 'linear', 'cloudflare']),
       'simple',
@@ -313,7 +306,9 @@ describe('main page grouping', () => {
 
     expect(sections.map(entry => entry.id)).toEqual([
       'connected',
+      'google',
       'suggested',
+      'model-providers',
       'work-productivity',
       'design-content',
       'money',
@@ -393,7 +388,12 @@ describe('main page grouping', () => {
       'supabase',
       'notion'
     ])
-    expect(sections.slice(2).map(entry => entry.id)).toEqual([...ADVANCED_CATEGORY_ORDER])
+    expect(sections.map(entry => entry.id)).toEqual([
+      'connected',
+      'google',
+      'suggested',
+      ...ADVANCED_CATEGORY_ORDER.filter(category => category !== 'google')
+    ])
   })
 
   it('drops Suggested and preview caps when filtering', () => {
@@ -458,8 +458,8 @@ describe('main page grouping', () => {
     expect(section(searched, 'work-productivity')?.cards.map(entry => entry.slug)).toEqual(['linear'])
   })
 
-  it('places unmapped local servers in an Other section', () => {
-    const custom = card('my-private-server', { installed: false, local: true, name: 'My Private Server' })
+  it('places unmapped unconnected connectors in an Other section', () => {
+    const custom = card('my-private-server', { name: 'My Private Server' })
     const sections = groupCardsForMainPage([card('stripe'), custom], 'simple', EMPTY_CONNECTIONS_FILTER)
 
     expect(isConnectedCard(custom)).toBe(false)

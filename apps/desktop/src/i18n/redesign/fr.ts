@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // French wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const frRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Quand une routine se termine, son résultat arrive ici.',
+    emptyDesc:
+      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de machines de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
     sending:
       'Si vous partagez, Hermes envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire propre à cet agent. Hormis une note unique indiquant que Hermes a été installé, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
     sendDesc:
@@ -39,7 +42,6 @@ export const frRedesign: RedesignOverlay = {
       disconnectBody:
         'Ce compte sera déconnecté pour tous les agents utilisant le même compte Nous, pas seulement pour cet agent. Vous pourrez le reconnecter à tout moment.',
       appSwitch: (name: string) => `L’agent peut utiliser ${name}`,
-      bothOn: (name: string) => `Les deux sont activés : l’agent voit donc chaque outil ${name} en double.`,
       nousLine: 'Les applications Nous suivent votre compte, pas l’agent.',
       rulesSignIn: 'Connectez-vous pour modifier ce que l’agent peut faire ici.'
     },
@@ -254,8 +256,9 @@ export const frRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de mise à jour de la machine',
         heldBody: (v: string) =>
-          `Cette version est plus récente que la version stable ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version stable.`
+          `Cette version est plus récente que la version ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version.`
       }
     },
     connections: {
@@ -320,10 +323,6 @@ export const frRedesign: RedesignOverlay = {
       remoteTitle: 'Machine distante',
       remoteAuthHint:
         'Les machines hébergées utilisent OAuth ou un nom d’utilisateur et un mot de passe ; les machines auto-hébergées peuvent utiliser un jeton de session.',
-      cloudSavedTitle: 'Machines Cloud enregistrées',
-      cloudSavedDesc:
-        'Utilisez une machine enregistrée sans modifier celle par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser la machine',
       probing: 'Vérification de la méthode d’authentification de cette machine…',
       probeError:
         "Impossible d'atteindre cet ordinateur pour le moment. Vérifiez l'URL — la méthode d'authentification apparaîtra une fois qu'il répondra.",
@@ -489,7 +488,7 @@ export const frRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'État de la machine, journaux, redémarrage/mise à jour'
+        detail: 'État de la machine, journaux et diagnostics'
       },
       sessions: {
         title: 'Panneau des discussions',
@@ -744,6 +743,8 @@ export const frRedesign: RedesignOverlay = {
     placeholderReconnecting: 'Reconnexion à l’agent…',
     voiceEngineChained: 'Reconnaissance vocale + voix de l’agent',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à l’agent)',
     commandDescs: {
       '/export': 'Exporter un agent (configuration, skills, thème) dans une archive partageable',
       '/import': 'Importer une archive d’agent partagée comme nouvel agent',
@@ -776,7 +777,8 @@ export const frRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'Cette entrée d’arrière-plan a été abandonnée car sa discussion n’a pas pu être reprise après plusieurs tentatives. Le reste de la file d’attente est inchangé.',
-    browseAllSessions: 'Parcourir toutes les discussions…'
+    browseAllSessions: 'Parcourir toutes les discussions…',
+    sessionControls: 'Commandes de discussion'
   },
   statusStack: {
     coding: {
@@ -847,7 +849,11 @@ export const frRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'La machine sur laquelle ce terminal tournait a été supprimée ; le terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
-      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.'
+      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody:
+      'Le Hermes de cette machine est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody:
+      'Desktop n’a pas pu charger ses machines enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.'
   },
   preview: {
     saveScopeChanged: 'Revenez à la connexion et à l’agent d’origine pour enregistrer ce brouillon.',

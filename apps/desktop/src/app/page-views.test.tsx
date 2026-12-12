@@ -9,6 +9,7 @@ import {
   CapabilitiesView,
   ConnectionsView,
   CronView,
+  preloadRailPage,
   preloadRailPagesInRedesign,
   preloadRailPagesWhenIdle,
   ProfilesView,
@@ -20,7 +21,8 @@ const nested = vi.hoisted(() => ({
   agentSettings: vi.fn(async () => undefined),
   agentOverview: vi.fn(async () => undefined),
   capabilities: vi.fn(async () => undefined),
-  artifacts: vi.fn(async () => undefined)
+  artifacts: vi.fn(async () => undefined),
+  routineDeletes: vi.fn(async () => undefined)
 }))
 
 const page = (name: string) => () => <h1>{name}</h1>
@@ -31,6 +33,7 @@ vi.mock('./capabilities', () => ({
 }))
 vi.mock('./artifacts', () => ({ ArtifactsView: page('Library') }))
 vi.mock('./cron', () => ({ CronView: page('Schedules') }))
+vi.mock('./messaging', () => ({ MessagingView: page('Messaging') }))
 vi.mock('./profiles', () => ({ ProfilesView: page('Agents'), preloadAgentDirectory: nested.directory }))
 vi.mock('./agent-settings/entry', () => ({
   SettingsView: page('Settings'),
@@ -39,6 +42,7 @@ vi.mock('./agent-settings/entry', () => ({
 
 vi.mock('./agent-settings/overview-queries', () => ({ prefetchLandingAgentOverview: nested.agentOverview }))
 vi.mock('./capabilities/prefetch', () => ({ prefetchCapabilitiesInventory: nested.capabilities }))
+vi.mock('./routines/routine-held-delete', () => ({ commitAbandonedRoutineDeletes: nested.routineDeletes }))
 vi.mock('@/store/item-index', () => ({ refreshItemIndex: nested.artifacts }))
 
 const idle = new Map<number, () => void>()
@@ -58,11 +62,29 @@ afterEach(() => {
 })
 
 async function drainIdle() {
-  for (let entry = idle.entries().next(); !entry.done; entry = idle.entries().next()) {
-    const [id, task] = entry.value
-    idle.delete(id)
-    await act(async () => task())
+  for (let pass = 0; pass < 40; pass += 1) {
+    if (idle.size === 0) {
+      await act(async () => {
+        await vi.dynamicImportSettled()
+      })
+
+      if (idle.size === 0) {
+        return
+      }
+    }
+
+    const batch = [...idle.entries()]
+    idle.clear()
+
+    for (const [, task] of batch) {
+      await act(async () => {
+        task()
+        await vi.dynamicImportSettled()
+      })
+    }
   }
+
+  throw new Error('drainIdle did not settle within 40 passes')
 }
 
 describe('rail page preloading', () => {
@@ -96,24 +118,39 @@ describe('rail page preloading', () => {
     // And the data those pages lay out from, so they paint final rows instead of placeholders.
     expect(nested.agentOverview).toHaveBeenCalled()
     expect(nested.capabilities).toHaveBeenCalled()
-    expect(nested.artifacts).toHaveBeenCalled()
+    // Library's chunk is warm, but its item index reads chat transcripts: that waits for Library.
+    expect(nested.artifacts).not.toHaveBeenCalled()
   })
 
-  // Classic has no rail: like main, it loads a page and its reads (the artifact index fetches every
-  // recent transcript) only when the page opens.
+  it('warms Library on rail hover or focus without reading its item index', async () => {
+    preloadRailPage('artifacts')
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+
+    render(
+      <Suspense fallback={<p>fallback</p>}>
+        <ArtifactsView />
+      </Suspense>
+    )
+
+    expect(screen.getByRole('heading', { name: 'Library' })).toBeTruthy()
+    expect(nested.artifacts).not.toHaveBeenCalled()
+  })
+
+  // Classic has no rail: like main, it loads a page and its reads only when the page opens.
   it('warms nothing at launch in classic, and starts once the window flips to the redesign', async () => {
     $shellChoice.set(false)
     const stop = preloadRailPagesInRedesign()
     await drainIdle()
 
-    expect(nested.artifacts).not.toHaveBeenCalled()
     expect(nested.directory).not.toHaveBeenCalled()
 
     $shellChoice.set(true)
     await drainIdle()
     stop()
 
-    expect(nested.artifacts).toHaveBeenCalled()
+    expect(nested.directory).toHaveBeenCalled()
   })
 
   it('stops warming when the shell unmounts', async () => {

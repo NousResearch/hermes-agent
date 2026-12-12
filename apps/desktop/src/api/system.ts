@@ -6,12 +6,14 @@ import type {
   AudioTranscriptionResponse,
   AudioTtsLeaseResponse,
   BackendUpdateCheckResponse,
+  CancelUpdateResponse,
   CuratorStatusResponse,
   DebugShareResponse,
   ElevenLabsVoicesResponse,
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
-  MemoryStatusResponse
+  MemoryStatusResponse,
+  UpdateActiveWorkResponse
 } from '@/types/hermes'
 
 import {
@@ -150,28 +152,102 @@ export function restartGateway(profile?: ProfileScope): Promise<ActionResponse> 
   })
 }
 
-export function updateHermes(): Promise<ActionResponse> {
-  return hermesApi<ActionResponse>({
-    ...profileScoped(),
+export function updateHermes(options?: {
+  force?: boolean
+  escalate?: boolean
+  actionId?: string
+  owner?: ResolvedOwner
+}): Promise<ActionResponse> {
+  const body: Record<string, unknown> = {}
+
+  if (options?.force) {
+    body.force = true
+  }
+
+  if (options?.escalate) {
+    body.escalate = true
+  }
+
+  if (options?.actionId) {
+    body.action_id = options.actionId
+  }
+
+  const request = {
     path: '/api/hermes/update',
-    method: 'POST'
-  })
+    method: 'POST' as const,
+    ...(Object.keys(body).length > 0 ? { body } : {})
+  }
+
+  return options?.owner
+    ? hermesApiAs<ActionResponse>(options.owner, request)
+    : hermesApi<ActionResponse>({ ...profileScoped(), ...request })
+}
+
+export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActiveWorkResponse> {
+  const request = { path: '/api/hermes/update/active-work' }
+
+  return owner
+    ? hermesApiAs<UpdateActiveWorkResponse>(owner, request)
+    : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
+}
+
+export function cancelHermesUpdate(
+  options?: { owner?: ResolvedOwner; actionId?: string }
+): Promise<CancelUpdateResponse> {
+  const owner = options?.owner
+  const actionId = options?.actionId
+  const request = {
+    path: '/api/hermes/update/cancel',
+    method: 'POST' as const,
+    ...(actionId ? { body: { action_id: actionId } } : {})
+  }
+
+  return owner
+    ? hermesApiAs<CancelUpdateResponse>(owner, request)
+    : hermesApi<CancelUpdateResponse>({ ...profileScoped(), ...request })
 }
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
  *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false): Promise<BackendUpdateCheckResponse> {
-  return hermesApi<BackendUpdateCheckResponse>({
-    ...profileScoped(),
-    path: `/api/hermes/update/check${force ? '?force=true' : ''}`
-  })
+export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
+  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+
+  return owner
+    ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
+    : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
 }
 
-export function getActionStatus(name: string, lines = 200, profile?: ProfileScope): Promise<ActionStatusResponse> {
+/** Persist the connected source backend's update channel (`stable` | `canary` | `main`)
+ *  in its root config.yaml and return a fresh forced update check against that channel. */
+export function setHermesUpdateChannel(
+  channel: 'stable' | 'canary' | 'main',
+  owner?: ResolvedOwner
+): Promise<BackendUpdateCheckResponse> {
+  const request = { path: '/api/hermes/update/channel', method: 'POST', body: { channel } }
+
+  return owner
+    ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
+    : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
+}
+
+export function getActionStatus(
+  name: string,
+  lines = 200,
+  profile?: ProfileScope,
+  owner?: ResolvedOwner,
+  actionId?: string
+): Promise<ActionStatusResponse> {
+  const actionQuery = actionId ? `&action_id=${encodeURIComponent(actionId)}` : ''
+  const path = `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}${actionQuery}`
+
+  if (owner) {
+    return hermesApiAs<ActionStatusResponse>(owner, { path })
+  }
+
   return window.hermesDesktop.api<ActionStatusResponse>({
     ...capabilityScoped(profile),
-    path: `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}`
+    path
   })
 }
 
@@ -305,9 +381,19 @@ export function runDebugShare(owner: ResolvedOwner): Promise<DebugShareResponse>
   return hermesApiAs<DebugShareResponse>(owner, {
     path: '/api/ops/debug-share',
     method: 'POST',
-    // Only called after the user confirmed the upload; the backend refuses a missing consent.
-    body: { consent: true },
-    // Synchronous upload of the allowlisted summary to the public paste service.
+    // Only called after the user confirmed the Nous-private notice. `nous_consent`, not the old
+    // `consent`: an older backend refuses this body (400) instead of publishing a public paste.
+    body: { nous_consent: true },
+    // Synchronous: collect the full logs and upload them to Nous diagnostics storage.
     timeoutMs: 120_000
   })
+}
+
+// A backend from before the private debug share knows only the public-paste `consent` field, so it
+// refuses `nous_consent` with this 400. Nothing was uploaded; the fix is updating Hermes on that
+// machine, not retrying. The current backend's own refusal names `nous_consent` and is not this.
+export function isPreNousDebugShareRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b400\b/.test(message) && message.includes('(consent: true)') && !message.includes('nous_consent')
 }

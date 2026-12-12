@@ -73,6 +73,7 @@ it("lists exactly main's skins, in main's order, in classic and adds Portal only
     'midnight',
     'ember',
     'mono',
+    'noir',
     'slate',
     'cyberpunk'
   ])

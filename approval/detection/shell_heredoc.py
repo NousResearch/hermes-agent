@@ -209,19 +209,26 @@ def _heredoc_feeds_only_inert_owner(
 
 
 def _find_heredoc_close(
-        command: str, body_start: int, delimiter: str, strip_tabs: bool) -> int | None:
-    """Return the position after an exact shell heredoc terminator line."""
-    cursor = body_start
+        command: str, body_start: int, delimiter: str, strip_tabs: bool, *, joins_continuations: bool = False,
+) -> int | None:
+    """Return the position after an exact shell heredoc terminator line. With *joins_continuations*
+    (an unquoted delimiter), a line ending in an odd run of backslashes is joined to the next one
+    before the comparison, as bash does: `x\\` then `EOF` is the body line `xEOF`."""
+    cursor, line = body_start, ""
     while True:
         newline = command.find("\n", cursor)
         after = len(command) if newline == -1 else newline + 1
-        line = command[cursor:after].removesuffix("\n").removesuffix("\r")
+        line += command[cursor:after].removesuffix("\n").removesuffix("\r")
+        cursor = after
+        if joins_continuations and newline != -1 and (len(line) - len(line.rstrip("\\"))) % 2:
+            line = line[:-1]
+            continue
         candidate = line.lstrip("\t") if strip_tabs else line
         if candidate == delimiter:
             return after
         if newline == -1:
             return None
-        cursor = after
+        line = ""
 
 
 def iter_heredoc_bodies(command: str):
@@ -253,6 +260,27 @@ def iter_heredoc_bodies(command: str):
             body_cursor = close_end
         yield command[owner_start:command_end], "".join(bodies)
         command_start = body_cursor
+
+
+def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
+    """``(start, end)`` of every heredoc body, quoted delimiter or not, without its terminator line.
+    ``None`` when an opener cannot be parsed or a body is unterminated: the caller cannot tell the
+    command's words from body text then."""
+    spans: list[tuple[int, int]] = []
+    command_start = 0 if "<<" in command else len(command)
+    while command_start < len(command):
+        command_end, specs, unknown_operator, _operators, _owner = _scan_heredoc_command_unit(command, command_start)
+        if unknown_operator:
+            return None
+        body_cursor = command_end + 1
+        for delimiter, strip_tabs, quoted, _opener in specs:
+            close_end = _find_heredoc_close(command, body_cursor, delimiter, strip_tabs, joins_continuations=not quoted)
+            if close_end is None:
+                return None
+            spans.append((body_cursor, max(body_cursor, command.rfind("\n", body_cursor, close_end - 1) + 1)))
+            body_cursor = close_end
+        command_start = body_cursor if specs else command_end + 1
+    return spans
 
 
 def _inert_heredoc_body_ranges(

@@ -224,19 +224,19 @@ class TestClarifyTimeoutResolution:
 
 
 
-    def test_cli_defaults_do_not_shadow_agent_clarify_timeout(self):
-        """The classic CLI builds its config from ``cli._cli_config_defaults()``; a seeded
-        legacy ``clarify.timeout`` there wins over the user's ``agent.clarify_timeout`` in
-        the resolver, capping every CLI modal at that value (120 s) while the docs promise
-        90 s / unlimited. The CLI defaults must leave the legacy key unset."""
+    def test_cli_defaults_do_not_shadow_agent_clarify_timeout(self, tmp_path, monkeypatch):
+        """A seeded legacy ``clarify.timeout`` in the classic CLI's config would win over the user's
+        ``agent.clarify_timeout`` in the resolver, capping every CLI modal at that value (120 s)
+        while the docs promise 90 s / unlimited. The CLI config must leave the legacy key unset."""
         import cli
         from approval import clarify_gateway as cm
 
-        defaults = cli._cli_config_defaults()
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        defaults = cli.load_cli_config()
         assert (defaults.get("clarify") or {}).get("timeout") is None
         assert cm.resolve_clarify_timeout(defaults) == 90
-        cli._merge_file_config(defaults, {"agent": {"clarify_timeout": 900}})
-        assert cm.resolve_clarify_timeout(defaults) == 900
+        (tmp_path / "config.yaml").write_text("agent:\n  clarify_timeout: 900\n", encoding="utf-8")
+        assert cm.resolve_clarify_timeout(cli.load_cli_config()) == 900
 
 
     def test_non_positive_preserved_as_unlimited_sentinel(self):

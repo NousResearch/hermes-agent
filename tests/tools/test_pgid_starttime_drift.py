@@ -3,7 +3,7 @@
 The #43044 PID-reuse guards introduced by #131910 compared the spawn-time start-time
 baseline with a later reading using exact ``==``/``!=``:
 ``terminal_backends.local._leader_is_ours`` (terminal group teardown) and
-``tools.mcp.lifecycle._signal_mcp_process`` (stdio MCP orphan reaper).  Same-host
+``tools.mcp.runtime._signal_mcp_process`` (stdio MCP orphan reaper).  Same-host
 readings drift ~1 s on macOS (``kern.boottime`` adjustment, #117505) and
 ``gateway.status`` ships ``start_time_fingerprints_match`` (tolerance 200 ticks ≈ 2 s)
 for exactly that; a drifted reading therefore made the guard refuse to kill a live,
@@ -13,6 +13,8 @@ the shared tolerant comparator, and an unreadable current value for a still-live
 keeps the legacy best-effort kill instead of refusing.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import os
 import signal
 from types import SimpleNamespace
@@ -95,9 +97,9 @@ def test_local_guard_unreadable_start_time_live_leader_is_best_effort(monkeypatc
 # --- stdio MCP orphan reaper ------------------------------------------------
 
 def _reset_mcp_ledgers():
-    from tools.mcp.lifecycle import (
+    from tools.mcp.runtime import (
         _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes)
-    from tools.mcp.client import _lock
+    _lock = _mcp_store.lock
     with _lock:
         _stdio_pids.clear()
         _orphan_stdio_pids.clear()
@@ -107,8 +109,8 @@ def _reset_mcp_ledgers():
 
 
 def _stage_orphan(fake_pid: int):
-    from tools.mcp.lifecycle import _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes
-    from tools.mcp.client import _lock
+    from tools.mcp.runtime import _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes
+    _lock = _mcp_store.lock
     _reset_mcp_ledgers()
     with _lock:
         _orphan_stdio_pids.add(fake_pid)
@@ -120,17 +122,17 @@ def test_mcp_orphan_reaper_survives_start_time_drift(monkeypatch):
     """A live orphaned MCP stdio server whose start-time reading drifted ~1 s since
     spawn (macOS boottime adjustment) must still be signalled, not skipped as
     recycled — the group otherwise leaks past the reaper."""
-    from tools.mcp.lifecycle import _kill_orphaned_mcp_children
+    from tools.mcp.runtime import _kill_orphaned_mcp_children
 
     fake_pid = 484848
     _stage_orphan(fake_pid)
     killpg_calls = []
-    monkeypatch.setattr("tools.mcp.lifecycle._leader_start_time",
+    monkeypatch.setattr("tools.mcp.runtime._leader_start_time",
                         lambda pid: RECORDED + 100)
-    monkeypatch.setattr("tools.mcp.lifecycle.os.killpg",
+    monkeypatch.setattr("tools.mcp.runtime.os.killpg",
                         lambda pgid, sig: killpg_calls.append((pgid, sig)))
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)  # no SIGKILL pass
-    monkeypatch.setattr("tools.mcp.lifecycle.time.sleep", lambda *_: None)
+    monkeypatch.setattr("tools.mcp.runtime.time.sleep", lambda *_: None)
 
     _kill_orphaned_mcp_children()
 
@@ -140,16 +142,16 @@ def test_mcp_orphan_reaper_survives_start_time_drift(monkeypatch):
 def test_mcp_orphan_reaper_unreadable_live_leader_is_best_effort(monkeypatch):
     """An unreadable leader start time on a still-live orphan keeps the legacy
     best-effort signalling rather than skipping the kill."""
-    from tools.mcp.lifecycle import _kill_orphaned_mcp_children
+    from tools.mcp.runtime import _kill_orphaned_mcp_children
 
     fake_pid = 494949
     _stage_orphan(fake_pid)
     killpg_calls = []
-    monkeypatch.setattr("tools.mcp.lifecycle._leader_start_time", lambda pid: None)
-    monkeypatch.setattr("tools.mcp.lifecycle.os.killpg",
+    monkeypatch.setattr("tools.mcp.runtime._leader_start_time", lambda pid: None)
+    monkeypatch.setattr("tools.mcp.runtime.os.killpg",
                         lambda pgid, sig: killpg_calls.append((pgid, sig)))
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: True)
-    monkeypatch.setattr("tools.mcp.lifecycle.time.sleep", lambda *_: None)
+    monkeypatch.setattr("tools.mcp.runtime.time.sleep", lambda *_: None)
 
     _kill_orphaned_mcp_children()
 
@@ -158,17 +160,17 @@ def test_mcp_orphan_reaper_unreadable_live_leader_is_best_effort(monkeypatch):
 
 def test_mcp_orphan_reaper_still_refuses_recycled_pid(monkeypatch):
     """A start time far outside the tolerance is a recycled PID: still skipped (#43044)."""
-    from tools.mcp.lifecycle import _kill_orphaned_mcp_children
+    from tools.mcp.runtime import _kill_orphaned_mcp_children
 
     fake_pid = 505050
     _stage_orphan(fake_pid)
     killpg_calls = []
-    monkeypatch.setattr("tools.mcp.lifecycle._leader_start_time",
+    monkeypatch.setattr("tools.mcp.runtime._leader_start_time",
                         lambda pid: RECORDED + 500000)
-    monkeypatch.setattr("tools.mcp.lifecycle.os.killpg",
+    monkeypatch.setattr("tools.mcp.runtime.os.killpg",
                         lambda pgid, sig: killpg_calls.append((pgid, sig)))
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)
-    monkeypatch.setattr("tools.mcp.lifecycle.time.sleep", lambda *_: None)
+    monkeypatch.setattr("tools.mcp.runtime.time.sleep", lambda *_: None)
 
     _kill_orphaned_mcp_children()
 

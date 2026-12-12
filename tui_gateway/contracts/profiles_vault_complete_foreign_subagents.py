@@ -587,6 +587,26 @@ method("vault.add", params=VaultAddParams, result=VaultAddResult,
        doc="Add a login / payment / address item to the local vault.")
 
 
+class VaultUpdateParams(ProfileParams):
+    """A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the
+    saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field
+    (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result
+    carries only the id."""
+
+    id: str | None = None
+    label: str | None = None
+    origin: str | None = None
+    secret: dict[str, JsonValue] | None = None
+
+
+class VaultUpdateResult(Result):
+    id: str
+
+
+method("vault.update", params=VaultUpdateParams, result=VaultUpdateResult,
+       doc="Edit a local vault item in place (fields left out keep their stored values).")
+
+
 class VaultRemoveParams(ProfileParams):
     id: str | None = None
 
@@ -716,10 +736,20 @@ method("subagent.list", params=SessionParams, result=SubagentListResult,
        doc="Live children owned by this session (other sessions' children never leak).")
 
 
+class SubagentRosterTask(Result):
+    """One live top-level child on ``subagent.roster`` (sidebar hover/focus popover)."""
+
+    subagent_id: str
+    goal: str
+    status: SubagentStatus
+    started_at: float
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
     background: int = 0
+    tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):

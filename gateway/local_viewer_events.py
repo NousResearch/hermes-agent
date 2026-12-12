@@ -67,7 +67,7 @@ def show_reasoning(turn) -> bool:
     owner = getattr(turn, "_approval_owner", None)
     live = owner[0].sessions.get(owner[1]) if owner is not None else None
     flag = getattr(live, "show_reasoning", None)
-    if flag is not None or live is None:
+    if flag is not None or live is None or owner is None:
         return flag is True
     from gateway.session_policy import active_policy
     return launch_shows_reasoning(active_policy(), owner[0])

@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
+import type { MutableRefObject } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -16,6 +17,11 @@ import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ComposerSignUpLink } from '../../discovery/sign-up-link'
 
+import {
+  type CompactControlsSheetState,
+  ComposerCompactControlsSheet,
+  ComposerCompactControlsTrigger
+} from './compact-controls-sheet'
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
 import type { ConversationStatus } from './hooks/use-voice-conversation'
 import { ModelPill } from './model-pill'
@@ -25,6 +31,7 @@ import { StartVoiceButton } from './start-voice-button'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceFan } from './voice-fan'
 import { VoiceMenu } from './voice-menu'
+import { VoiceSpeechFailureNotice } from './voice-speech-failure-notice'
 import { ComposerWorkspaceControls } from './workspace-controls'
 // Re-exported: `context-menu.tsx` and other row neighbours have always reached
 // for these here, and the row is where they read as belonging.
@@ -259,8 +266,12 @@ function ComposerPrimaryAction({
 
 interface ComposerModelRowProps {
   busy?: boolean
+  clearDraft?: () => void
+  compactSheet?: CompactControlsSheetState
   cwd?: null | string
   disabled: boolean
+  draftRef?: MutableRefObject<string>
+  guidedChat?: boolean
   model: ChatBarState['model']
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   profile?: null | string
@@ -269,11 +280,17 @@ interface ComposerModelRowProps {
 }
 
 /** The redesigned composer puts project/approval on the left and model/effort on the right above
- *  the editor. A visitor who must sign up has no model or workspace controls yet. */
+ *  the editor. On compact viewports (< 640px), those four nowrap pills fold into one slim summary
+ *  trigger opening the touch-friendly controls sheet. A visitor who must sign up has no model or
+ *  workspace controls yet. */
 export function ComposerModelRow({
   busy = false,
+  clearDraft,
+  compactSheet,
   cwd,
   disabled,
+  draftRef,
+  guidedChat = false,
   model,
   onChangeCwd,
   profile,
@@ -284,6 +301,37 @@ export function ComposerModelRow({
 
   if (!redesigned) {
     return null
+  }
+
+  if (compactSheet?.enabled && !signUpRequired) {
+    return (
+      <div className="flex min-w-0 items-center" data-slot="composer-model-row">
+        <ComposerCompactControlsTrigger
+          cwd={cwd}
+          disabled={disabled}
+          model={model}
+          onOpen={compactSheet.openSheet}
+          profile={profile}
+        />
+        <ComposerCompactControlsSheet
+          active={compactSheet.enabled}
+          busy={busy}
+          clearDraft={clearDraft}
+          cwd={cwd}
+          disabled={disabled}
+          draftRef={draftRef}
+          guidedChat={guidedChat}
+          model={model}
+          onChangeCwd={onChangeCwd}
+          onCloseAutoFocus={compactSheet.handleCloseAutoFocus}
+          onOpenChange={compactSheet.setOpen}
+          onRequestOpen={compactSheet.openSheet}
+          open={compactSheet.open}
+          profile={profile}
+          sessionId={sessionId}
+        />
+      </div>
+    )
   }
 
   return (
@@ -418,6 +466,7 @@ function ConversationPill({
     >
       {/* Keep the ear visible during voice chat — shown paused, since the
           conversation holds the mic (the one time wake must not listen). */}
+      <VoiceSpeechFailureNotice className="max-w-64" />
       <WakeWordButton disabled={disabled} pausedForVoice />
       <Tip label={muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button

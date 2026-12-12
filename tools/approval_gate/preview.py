@@ -14,8 +14,8 @@ import threading
 from typing import Optional
 
 from approval.context import _approval_tool_call_id
-from tools.file_operations_common import _strip_bom, PatchResult, WriteResult
-from tools.file_tools_write_guards import _check_sensitive_path
+from tools.builtin.files.models import _strip_bom, PatchResult, WriteResult
+from tools.builtin.files.guards import _check_sensitive_path
 
 _MAX_LINES = 40
 _MAX_CHARS = 4000
@@ -107,16 +107,21 @@ def _kept(line_ending: Optional[str], bom: bool) -> str:
 def _backend(path: str, task_id: str):
     """``(file_ops, target, refusal)``: the tool's backend and resolved target, or the hard
     refusal the tool will return first (checked before anything is read)."""
-    from tools.file_tools import _get_file_ops, _resolve_or_none  # health: allow PLC0415 -- tools.file_tools imports this package, so a top-level import is a cycle
+    from tools.builtin.files.tool import _get_file_ops, _resolve_or_none  # health: allow PLC0415 -- tools.builtin.files.tool imports this package, so a top-level import is a cycle
     refusal = _check_sensitive_path(path, task_id)
     if refusal:
         return None, path, refusal
     return _get_file_ops(task_id), _resolve_or_none(path, task_id) or path, None
 
 
+def _str_arg(args: dict, key: str, default: str) -> str:
+    value = args.get(key)
+    return value if isinstance(value, str) else default
+
+
 def write_file_preview(args: dict, task_id: str) -> str:
-    path = args.get("path") if isinstance(args.get("path"), str) else "?"
-    content = args.get("content") if isinstance(args.get("content"), str) else ""
+    path = _str_arg(args, "path", "?")
+    content = _str_arg(args, "content", "")
     file_ops, target, refusal = _backend(path, task_id)
     if refusal:
         return f"write_file {target} — the tool will refuse this:\n{refusal}"
@@ -166,11 +171,11 @@ def take_planned_sha256(path, old_string, new_string, replace_all) -> Optional[s
 
 def patch_preview(args: dict, task_id: str) -> str:
     if args.get("mode") == "patch":
-        patch = args.get("patch") if isinstance(args.get("patch"), str) else ""
+        patch = _str_arg(args, "patch", "")
         return _clip(["patch (V4A, as written by the model)", *patch.splitlines()])
-    path = args.get("path") if isinstance(args.get("path"), str) else "?"
-    old = args.get("old_string") if isinstance(args.get("old_string"), str) else ""
-    new = args.get("new_string") if isinstance(args.get("new_string"), str) else ""
+    path = _str_arg(args, "path", "?")
+    old = _str_arg(args, "old_string", "")
+    new = _str_arg(args, "new_string", "")
     file_ops, target, refusal = _backend(path, task_id)
     if refusal:
         return f"patch {target} — the tool will refuse this:\n{refusal}"

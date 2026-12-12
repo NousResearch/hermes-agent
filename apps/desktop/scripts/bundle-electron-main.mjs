@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -27,19 +27,35 @@ function productIdentity(source, stamp) {
   }).trim()
 }
 
-/** Every file bundleElectronMain writes: the only outputs that bake the install stamp. */
+/** Every fixed file bundleElectronMain writes: the only outputs that bake the install stamp. */
 export const electronOutputs = Object.freeze({
-  main: 'electron-main.mjs', preload: 'electron-preload.js', previewGuestPreload: 'preview-guest-preload.js',
+  main: 'electron-main.mjs',
+  preload: 'electron-preload.js',
+  previewGuestPreload: 'preview-guest-preload.js',
 })
+
+/** Prefix for code-split main chunks emitted alongside electron-main.mjs at dist/ depth. */
+export const ELECTRON_CHUNK_PREFIX = 'electron-chunk-'
+
+const fixedOutputNames = new Set(Object.values(electronOutputs))
+
+/** True for any top-level file in dist/ owned by bundleElectronMain (entries, chunks, sourcemaps). */
+export function isElectronOutput(name) {
+  if (fixedOutputNames.has(name)) return true
+  if (name.endsWith('.map') && fixedOutputNames.has(name.slice(0, -4))) return true
+  return name.startsWith(ELECTRON_CHUNK_PREFIX) && (name.endsWith('.mjs') || name.endsWith('.mjs.map'))
+}
 
 /** Bundle main/preload using only the prepared workspace's compiler. */
 export async function bundleElectronMain({ source, out, stamp, dev = false }) {
   source = resolve(source)
   out = resolve(out)
   const { build } = await import(pathToFileURL(workspaceTool(source, 'apps/desktop', 'esbuild')).href)
-  // Defaults must run before bundled modules resolve paths or onboarding flags.
+  // Defaults must run once before bundled modules resolve paths or onboarding flags.
   // Dev bundles leave the environment alone so source-tree resolution keeps working.
-  const envBanner = dev ? '' : environmentDefaultsBanner(process.env.HERMES_BUNDLE_ENV_JSON || '{}')
+  const envBanner = dev
+    ? ''
+    : `\nif (!globalThis.__hermesBundleEnvApplied) { globalThis.__hermesBundleEnvApplied = true; ${environmentDefaultsBanner(process.env.HERMES_BUNDLE_ENV_JSON || '{}')} }`
   const define = {}
   let bakedStamp = null
   if (!dev) {
@@ -54,12 +70,23 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     define.__HERMES_PRODUCT_IDENTITY__ = productIdentity(source, metadata)
   }
   mkdirSync(out, { recursive: true })
+  if (existsSync(out)) {
+    for (const name of readdirSync(out)) {
+      if (name.startsWith(ELECTRON_CHUNK_PREFIX) && (name.endsWith('.mjs') || name.endsWith('.mjs.map'))) {
+        rmSync(join(out, name), { force: true })
+      }
+    }
+  }
   const common = {
     absWorkingDir: join(source, 'apps/desktop'),
     bundle: true,
     platform: 'node',
     target: 'node20',
     external: ['electron', 'node-pty', 'get-windows', 'fs'],
+    minify: true,
+    keepNames: true,
+    sourcemap: dev ? 'linked' : false,
+    sourcesContent: false,
     define,
     logLevel: 'info',
   }
@@ -67,9 +94,15 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     ...common,
     // entry.ts picks the Linux ozone platform (native Wayland/WSLg) and
     // relaunches before main.ts loads; Electron reads it only from argv.
-    entryPoints: [join(source, 'apps/desktop/electron/entry.ts')],
+    // Code-splitting keeps entry.ts tiny and defers non-boot subsystems until invoked.
+    // Chunks stay at dist/ depth (same as electron-main.mjs) so import.meta.url-relative
+    // lookups (../product-identity.cjs, ../dist/native/*) resolve identically.
+    entryPoints: { 'electron-main': join(source, 'apps/desktop/electron/entry.ts') },
     format: 'esm',
-    outfile: join(out, electronOutputs.main),
+    splitting: true,
+    outdir: out,
+    chunkNames: `${ELECTRON_CHUNK_PREFIX}[name]-[hash]`,
+    outExtension: { '.js': '.mjs' },
     banner: { js: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);" + envBanner },
   })
   await build({

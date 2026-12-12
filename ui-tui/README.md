@@ -423,7 +423,6 @@ ui-tui/
       streamingAssistant.tsx     live streaming assistant row
       streamingMarkdown.tsx      streaming Markdown renderer
       textInput.tsx              custom line editor
-      themed.tsx                 theme-aware wrapper
       thinking.tsx               spinner, reasoning, tool activity
       todoPanel.tsx              todo list panel
 

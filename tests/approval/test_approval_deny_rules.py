@@ -5,6 +5,7 @@ A match blocks unconditionally â€” BEFORE the --yolo / /yolo / mode=off bypass â
 making it the user-editable counterpart to the code-shipped hardline floor.
 """
 
+import os
 import shlex
 
 import pytest
@@ -43,11 +44,16 @@ class TestMatchUserDenyRule:
         monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual"})
         assert mod._match_user_deny_rule("rm -rf build/") is None
 
-    def test_config_load_failure_fails_open(self, monkeypatch):
-        def boom():
+    def test_malformed_approvals_section_fails_closed(self, monkeypatch):
+        """A deny list that could not be read is not an empty one (#165098)."""
+        monkeypatch.setattr(approval_context, "_get_approval_config", list)
+        assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
+
+    def test_config_load_failure_fails_closed(self, monkeypatch):
+        def boom(*_a, **_k):
             raise RuntimeError("config unavailable")
-        monkeypatch.setattr(approval_context, "_get_approval_config", boom)
-        assert mod._match_user_deny_rule("git push --force") is None
+        monkeypatch.setattr("hermes_cli.config.load_config_readonly", boom)
+        assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
 
     def test_quote_obfuscation_still_matches(self, deny_config):
         """Deobfuscation variants from the detector also feed deny matching."""
@@ -168,6 +174,105 @@ def test_deny_projection_preserves_data_and_path_rules(deny_config):
     for unresolved in ('${NAME}', '"${NAME}"', r'"a\cb"', r'a\qb', "'unclosed"):
         assert _split_env_string(unresolved) is None
 
+
+@pytest.mark.parametrize("command", (
+    "eval 'sudo -n id -u'", "eval sudo -n id -u", "eval -- 'sudo -n id -u'",
+    "eval 'true; /usr/bin/sudo -n id -u'", "bash -c \"eval 'sudo -n id -u'\"",
+    "env -S '${SYNTHETIC} sudo -n id -u'", "env -S 'sudo -n id -u ${SYNTHETIC}'",
+    "env -S '${SYNTHETIC}' sudo -n id -u",
+    "env -S '${SYNTHETIC}sudo -n id -u'",
+    "env -S '${SYNTHETIC}${OTHER}sudo -n id -u'",
+    # env ignores a comment word and everything after `\\c`: a bare `$` there does not stop it.
+    "env -S '${SYNTHETIC} sudo -n id -u # $IGNORED'", r"env -S '${SYNTHETIC} sudo -n id -u \c $IGNORED'",
+    "env -S 'su${SYNTHETIC}do -n id -u'",
+    # env reads on past an assignment: the empty expansion after it still leaves sudo as the command.
+    "env -S 'A=${SYNTHETIC} ${OTHER} sudo -n id -u'",
+    'env -S \'"${SYNTHETIC}sudo" -n id -u\'',
+    # zsh and dash run the rest after a missing first command such as `-x`; bash and ksh reject `-x` (sh varies).
+    # With `--`, bash, sh, zsh, ksh and dash all ran the rest in local probes.
+    "eval '-x; sudo -n id -u'", "eval -- '-x; sudo -n id -u'",
+    "env -S '${SYNTHETIC}\"\"sudo -n id -u'",
+    # A literal NUL-digit-NUL in the payload is data: it must not index past the expansions (fail closed, deny).
+    "env -S '${SYNTHETIC} sudo \x009\x00'",
+    pytest.param("env " + "-S '${SYNTHETIC}' " * 8 + "-S 'sudo -n id -u'", id="env-split-eight-options"),
+    # Eight eval levels are still read through a shell carrier.
+    "env -S '${SYNTHETIC} bash -c \"" + "eval " * 8 + "sudo -n id -u\"'",
+))
+@pytest.mark.parametrize("guard", (mod.check_dangerous_command, mod.check_all_command_guards))
+def test_deny_descends_into_eval_and_unresolved_env_split(command, guard, deny_config, clean_env, monkeypatch):
+    """eval code and unresolvable env -S strings still run their command: deny it."""
+    # The full guard chain runs the sudo stdin floor before the deny rules, and that floor fails closed on an
+    # unresolvable env -S near sudo; a configured password keeps it out of the way so the deny rule is what blocks.
+    monkeypatch.setenv("SUDO_PASSWORD", "configured")
+    deny_config(["sudo", "sudo *"], mode="off")
+    assert approval_floors._match_user_deny_rule(command) == "sudo *", command
+    result = guard(command, "local")
+    assert result.get("user_deny") is True, (command, result)
+    assert result["approved"] is False
+
+
+def test_eval_and_dollar_projection_keep_argument_data(deny_config):
+    """Only code eval would run is projected; its arguments' data stays data."""
+    deny_config(["sudo", "sudo *"])
+    for command in ("echo eval sudo -n id", "eval 'printf %s sudo'", "eval echo sudo",
+                    "printf '%s' \"eval 'sudo -n id'\"", '"$HOME/bin/tool" sudo',
+                    r"env -S 'printf %s \${IGNORED} sudo'",
+                    # env -S splits an argv: a separator after an expansion is data.
+                    "env -S 'true ${SYNTHETIC}; sudo -n id'", "env -S '$SYNTHETIC sudo -n id'",
+                    'env -S \'"${SYNTHETIC}" sudo -n id\'',
+                    'env -S \'${SYNTHETIC}"" sudo -n id -u\'', "env -S \"''${SYNTHETIC} sudo -n id -u\"",
+                    "env -S '${SYNTHETIC}\"\"${OTHER} sudo -n id -u'"):
+        assert approval_floors._match_user_deny_rule(command) is None, command
+
+
+@pytest.mark.parametrize("command", (
+    # Nine eval levels behind a shell carrier are past the nesting limit: refuse, never "no rule matched".
+    pytest.param("env -S '${SYNTHETIC} bash -c \"" + "eval " * 9 + "sudo -n id -u\"'", id="eval-nine-levels"),
+    # A chain of unresolvable carriers rescans the whole tail per link: refuse once the work bound is spent.
+    pytest.param("env -S '${SYNTHETIC}' " * 60 + "ls", id="carrier-chain"),
+    # env -S options re-split past the splitter's nesting limit: refuse rather than read `-S` as the command.
+    pytest.param("env " + "-S '${SYNTHETIC}' " * 9 + "-S 'sudo -n id -u'", id="env-split-nine-options"),
+))
+@pytest.mark.parametrize("guard", (mod.check_dangerous_command, mod.check_all_command_guards))
+def test_deny_refuses_a_command_it_could_not_read_through(command, guard, deny_config, clean_env):
+    deny_config(["sudo", "sudo *"], mode="off")
+    assert approval_floors._match_user_deny_rule(command) == "command parser limit exceeded"
+    result = guard(command, "local")
+    assert result.get("user_deny") is True and result["approved"] is False, result
+
+
+def _carriers(depth: int, payload: str) -> str:
+    for _ in range(depth):
+        payload = "bash -c " + shlex.quote(payload)
+    return payload
+
+
+_SCRIPT_LINES = "\n".join(["printf %s " + "x" * 90 + "; true"] * 400)
+
+
+@pytest.mark.parametrize("command", (
+    pytest.param("eval " * 5 + "printf %s " + "x" * 3000, id="five-evals-3kb"),
+    # The hardline scan reads this in full; the deny walk's two reads must not share one budget and refuse it.
+    pytest.param("eval " * 5 + shlex.quote("printf %s " + "x" * 20000 + ";"), id="five-evals-20kb-separator"),
+    pytest.param(_carriers(5, "printf %s " + "x" * 3000), id="five-bash-c-carriers-3kb"),
+))
+@pytest.mark.parametrize("guard", (mod.check_dangerous_command, mod.check_all_command_guards))
+def test_deny_reads_a_benign_nested_command_through(command, guard, deny_config, clean_env):
+    """Each read of the command has its own bound, scaled to supported nesting: long benign payloads are approved."""
+    deny_config(["sudo", "sudo *"], mode="off")
+    assert approval_floors._match_user_deny_rule(command) is None
+    assert not guard(command, "local").get("user_deny")
+
+
+@pytest.mark.parametrize("command", (
+    pytest.param("eval " * 5 + shlex.quote(_SCRIPT_LINES), id="five-evals-40kb-script"),
+    pytest.param("bash <<'EOF'\n" + _SCRIPT_LINES + "\n" + _SCRIPT_LINES[:20000] + "\nEOF", id="heredoc-60kb"),
+))
+def test_deny_reads_a_long_benign_script_through(command, deny_config):
+    deny_config(["sudo", "sudo *"], mode="off")
+    assert approval_floors._match_user_deny_rule(command) is None
+
+
 class TestDenyBeatsYolo:
     def test_deny_blocks_under_yolo_env(self, deny_config, clean_env, monkeypatch):
         deny_config(["git push --force*"])
@@ -262,3 +367,119 @@ class TestDenyOrdering:
         deny_config(["git push --force*"])
         result = mod.check_dangerous_command("ls -la", "local")
         assert result["approved"] is True
+
+
+class TestDenyRulesSurviveUnreadableConfig:
+    """#165098: a config.yaml the loader cannot read or parse, with no last-known-good to fall back
+    to, made the loader serve defaults, so every ``approvals.deny`` rule silently read as absent.
+    Drives the real loader against a real file in a temp HERMES_HOME, under yolo."""
+
+    DENY = 'approvals:\n  deny:\n    - "./scripts/deploy.sh*"\n'
+    TYPO = "model: [unclosed\n"
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch, clean_env):
+        import hermes_cli.config as hc
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", True)
+        hc._LOAD_CONFIG_CACHE.clear()
+        hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+        yield home / "config.yaml"
+        hc._LOAD_CONFIG_CACHE.clear()
+        hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+
+    @staticmethod
+    def _verdict(command):
+        return mod.check_all_command_guards(command, "local"), mod.check_preconfirmed_command_guards(command, "local")
+
+    @pytest.mark.parametrize("command", ("./scripts/deploy.sh production", "ls -la"))
+    def test_unparseable_config_declaring_deny_blocks_every_command(self, config_file, command):
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        for result in self._verdict(command):
+            assert result["approved"] is False and result["user_deny"] is True
+            assert "could not be read" in result["message"]
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
+    def test_unreadable_config_blocks(self, config_file):
+        config_file.write_text(self.DENY, encoding="utf-8")
+        config_file.chmod(0)
+        try:
+            for result in self._verdict("./scripts/deploy.sh production"):
+                assert result["approved"] is False and result["user_deny"] is True
+        finally:
+            config_file.chmod(0o600)
+
+    def test_config_the_loader_cannot_decode_blocks(self, config_file):
+        """UTF-16 (Windows PowerShell 5.1 ``>`` / ``Out-File``) fails the loader's UTF-8 decode, and its
+        raw text spells ``d\\x00e\\x00n\\x00y``, so the key check alone cannot rule the rules out."""
+        config_file.write_bytes(self.DENY.encode("utf-16"))
+        for result in self._verdict("./scripts/deploy.sh production"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    def test_unparseable_config_without_deny_stays_usable(self, config_file):
+        config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    def test_non_file_backend_cannot_rule_out_rules(self, config_file, monkeypatch):
+        """A local file is not the user layer of a non-file backend, so its text proves nothing."""
+        config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
+        backend = type("RemoteBackend", (), {"supports_file_tooling": lambda self: False})()
+        monkeypatch.setattr(approval_context, "get_config_backend", lambda: backend)
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("earlier", ("absent", "", "{}\n", "{}\n, fresh process", "---\n{}\n, fresh process"))
+    def test_absent_or_empty_earlier_file_is_no_last_known_good(self, config_file, earlier):
+        """A process that loaded before the file existed (or while it held no settings) holds only defaults;
+        so does a fresh process whose only good backup is such a file."""
+        import hermes_cli.config as hc
+        text, _, fresh = earlier.partition(", ")
+        if earlier != "absent":
+            config_file.write_text(text, encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None  # the earlier load
+        if fresh:
+            hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()  # only the good backup of that file is left
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        for result in self._verdict("./scripts/deploy.sh production"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("emptied", ("{}\n", ""))
+    def test_emptied_file_replaces_the_last_known_good(self, config_file, emptied):
+        """Settings, then a file with none, then a broken file: the removed settings never come back."""
+        import hermes_cli.config as hc
+        config_file.write_text(self.DENY + "model:\n  default: old-model\n", encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None
+        config_file.write_text(emptied, encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        assert (hc.load_config_readonly().get("model") or {}).get("default") != "old-model"
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    def test_one_config_read_decides(self, config_file, monkeypatch):
+        """The rules and the 'could they be read' verdict come from the same read: a second read that
+        fails (or sees a different file) must not turn the rules into an empty list."""
+        import hermes_cli.config as hc
+        reads = iter([{"approvals": {"deny": ["./scripts/deploy.sh*"]}}])
+
+        def load_once():
+            try:
+                return next(reads)
+            except StopIteration:
+                raise OSError("stat failed") from None
+        monkeypatch.setattr(hc, "load_config_readonly", load_once)
+        monkeypatch.setattr(approval_context, "load_config_readonly", load_once, raising=False)
+        assert mod._match_user_deny_rule("./scripts/deploy.sh production") is not None
+
+    def test_last_known_good_keeps_its_rules_and_stays_usable(self, config_file):
+        config_file.write_text(self.DENY, encoding="utf-8")
+        assert mod._match_user_deny_rule("./scripts/deploy.sh x") is not None  # a good load
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        blocked, _ = self._verdict("./scripts/deploy.sh production")
+        assert blocked["user_deny"] is True and "./scripts/deploy.sh*" in blocked["message"]
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True

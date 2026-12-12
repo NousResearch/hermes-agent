@@ -54,6 +54,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
+        self._transport_installed = False
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
     def _make_rpc(self, server):
@@ -294,7 +295,9 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         return task
 
     def approve(self, *, session_id, request_id, choice):
-        rpc = next((r for r in self.member_rpcs.values() if r.ref.session_id == session_id), None)
+        # A cross-profile owner transport has no ref until create/resume/resolve_exact; skip it.
+        rpc = next((r for r in self.member_rpcs.values()
+                    if getattr(getattr(r, 'ref', None), 'session_id', None) == session_id), None)
         if rpc is None:
             raise AuthorityRefusal('permission_denied')
         return rpc.approve(session_id=session_id, request_id=request_id, choice=choice)

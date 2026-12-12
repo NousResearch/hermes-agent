@@ -6,6 +6,7 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
+import copy
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -62,24 +63,34 @@ def _probe_docker_backend(_cfg) -> tuple:
     because Podman has no ServerVersion field and the agent already probes with
     ``version``.
     """
+    from hermes_constants import is_container
     from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
     from terminal_backends.remote_common import run_capture
 
     docker_exe = find_docker()
-    if not docker_exe:
+    if docker_exe:
+        runtime = docker_runtime_name(docker_exe)
+        try:
+            if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
+                return ("ready", "")
+            if not is_container():
+                return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
+        except subprocess.TimeoutExpired:
+            return ("needs_setup", f"{runtime} not responding (timed out).")
+        except Exception as exc:
+            return ("unavailable", f"{runtime} probe failed: {exc}")
+    elif not is_container():
         return (
             "needs_setup",
             "Docker CLI not found — install Docker Desktop, docker-ce, or Podman.",
         )
-    runtime = docker_runtime_name(docker_exe)
-    try:
-        if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
-            return ("ready", "")
-        return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
-    except subprocess.TimeoutExpired:
-        return ("needs_setup", f"{runtime} not responding (timed out).")
-    except Exception as exc:
-        return ("unavailable", f"{runtime} probe failed: {exc}")
+    # Inside a container (the Docker image, a cloud agent) there is nothing to install or start:
+    # an engine only exists if the host's socket was mounted in when the container was created.
+    return (
+        "unavailable",
+        "Hermes runs inside a container with no Docker engine attached, so it cannot start Docker "
+        "sandboxes. Run the container with the host's Docker socket mounted to use this backend.",
+    )
 
 
 def _probe_ssh_backend(terminal_cfg: dict) -> tuple:
@@ -344,6 +355,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
         web_provider_capabilities)
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
+    from hermes_cli.tools_config_providers import provider_selection_keys
 
     def _read():
         with _profile_scope(profile):
@@ -351,17 +363,20 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
+            visible = _visible_providers(cat, config, force_fresh=True) if cat else []
             active_provider = None
             if cat:
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
-                for prov in _visible_providers(cat, config, force_fresh=True):
-                    env_vars = [
-                        {
-                            "key": e["key"], "prompt": e.get("prompt", e["key"]),
-                            "url": e.get("url"), "default": e.get("default"),
-                            "is_set": bool(get_env_value(e["key"]))}
-                        for e in prov.get("env_vars", [])]
+                for prov in visible:
+                    def _env_rows(entries):
+                        return [
+                            {
+                                "key": e["key"], "prompt": e.get("prompt", e["key"]),
+                                "url": e.get("url"), "default": e.get("default"),
+                                "is_set": bool(get_env_value(e["key"]))}
+                            for e in entries]
+                    env_vars = _env_rows(prov.get("env_vars", []))
                     # Same active-provider determination as the CLI picker, so the
                     # GUI highlights the provider actually written to config.
                     is_active = _is_provider_active(prov, config, force_fresh=True)
@@ -383,19 +398,40 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # post_setup installs).
                         "status": provider_readiness_status(
                             prov, config, features=features, is_active=is_active)}
+                    if prov.get("alt_env_vars"):
+                        # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
+                        row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
+                    if row["managed_nous_feature"] and row["status"] == "needs_auth":
+                        # Signing in cannot fix a plan that does not include the feature, but only a
+                        # lookup that succeeded proves the plan: a refused token or an outage
+                        # (source "error") keeps the sign-in.
+                        account = features.account_info
+                        plan_known = bool(account and account.logged_in and account.source != "error")
+                        row["auth_detail"] = "not_entitled" if plan_known else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.
                         row["web_backend"] = prov["web_backend"]
                         row["capabilities"] = web_provider_capabilities(prov["web_backend"])
-                    if name == "tts" and prov.get("tts_provider"):
-                        # Key written to tts.provider; doubles as the config section
-                        # (tts.<key>.*) holding the provider's voice/model settings.
-                        row["tts_provider"] = prov["tts_provider"]
+                    voice_marker = {"tts": "tts_provider", "stt": "stt_provider"}.get(name)
+                    if voice_marker and prov.get(voice_marker):
+                        # Key written to <tts|stt>.provider (``nous`` for the managed row); doubles
+                        # as the config section (<tts|stt>.<key>.*) holding its voice/model settings.
+                        row[voice_marker] = prov[voice_marker]
                     providers.append(row)
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}
+            if name == "stt":
+                # The provider an unset stt.provider actually runs (the transcriber's resolver, in
+                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
+                from speech.transcription.transcriber import auto_stt_provider
+                payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
+            if cat is not None:
+                # The keys a pick writes through PUT .../provider: the page never saves them through
+                # the plain config save, so a queued or rolled-back draft cannot write a pick back.
+                payload["selection_keys"] = provider_selection_keys(visible, config)
             if name == "web":
                 # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
                 # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway
@@ -506,6 +542,7 @@ async def select_toolset_provider(
     login, so an unentitled selection would write config and never activate.
     """
     from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
@@ -525,6 +562,7 @@ async def select_toolset_provider(
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
+                before = copy.deepcopy(config)
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -550,7 +588,11 @@ async def select_toolset_provider(
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
                 save_config(config)
-                response: dict[str, Any] = {"ok": True, "name": name, "provider": body.provider}
+                # Exactly what this pick wrote (dotted key -> value, None when removed): the page
+                # shows these keys from the backend's answer, never from its own draft.
+                response: dict[str, Any] = {
+                    "ok": True, "name": name, "provider": body.provider,
+                    "written": config_changes(before, config)}
                 if body.capability is not None:
                     response["capability"] = body.capability
 

@@ -126,6 +126,26 @@ def test_a_clone_of_a_named_profile_copies_its_logins_not_the_roots(launch, monk
     assert [e["id"] for e in read_credential_pool("openrouter")] == ["src-key"]
 
 
+def test_a_clone_that_keeps_an_api_key_row_says_it_uses_that_key(launch, monkeypatch):
+    """src has an Anthropic login and an Anthropic API key: the login is not copied, the key is, and the
+    clone reads its own key, not the default profile's login, so the warning says so."""
+    src = _named_source(launch)
+    (src / "auth.json").write_text(
+        '{"version": 1, "providers": {}, "credential_pool": {"anthropic": [{"id": "g", "auth_type": "oauth", '
+        '"refresh_token": "rt-src", "access_token": "at-src"}, {"id": "k", "auth_type": "api_key", '
+        '"access_token": "sk-ant-src"}], "xai-oauth": [{"id": "x", "auth_type": "oauth", "refresh_token": "rt-x", '
+        '"access_token": "at-x"}]}}')
+    (launch / "auth.json").write_text('{"version": 1, "providers": {}, "credential_pool": {"anthropic": [{"id": '
+                                      '"root-login", "auth_type": "oauth", "refresh_token": "rt-root"}]}}')
+    result = provision_profile(ProfileCreateRequest(name="c", clone_from="src", clone_config=True))
+    from hermes_cli.auth import read_credential_pool
+    monkeypatch.setenv("HERMES_HOME", str(result.path))
+    assert [e["id"] for e in read_credential_pool("anthropic")] == ["k"]
+    assert any("(anthropic): the profile uses the credential copied with it" in w for w in result.warnings)
+    assert any("(xai-oauth): the profile uses the default profile's login" in w for w in result.warnings)
+    assert not any("anthropic" in w and "default profile" in w for w in result.warnings)
+
+
 def test_a_clone_of_the_root_still_shares_its_logins(launch, monkeypatch):
     _named_source(launch)
     monkeypatch.setenv("HERMES_HOME", str(launch / "profiles" / "src"))

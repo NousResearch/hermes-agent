@@ -1,9 +1,9 @@
 """What each launch surface of the one web-server stack may do.
 
-The host serving the app records its surface once on ``app.state.ui_surface``; unset, it reads
-as ``gateway`` on the gateway's own listener for native clients (the app has a
-``gateway_runner``, as the lifespan choice reads) and ``dashboard`` elsewhere (the standalone
-``hermes dashboard`` and ``hermes serve``). Every surface-dependent decision reads this table
+The host serving the app records its surface once on ``app.state.ui_surface`` (``hermes serve``
+records ``serve``); unset, it reads as ``gateway`` on the gateway's own listener for native clients
+(the app has a ``gateway_runner``, as the lifespan choice reads) and ``dashboard`` elsewhere (the
+standalone ``hermes dashboard``). Every surface-dependent decision reads this table
 instead of re-deriving it, and :func:`route_on` keeps a route off the surfaces that do not use
 it. ``auth_required`` is decided at runtime by the auth gate, so the private-launch predicate is
 a function over state, not a table field.
@@ -58,15 +58,15 @@ class SurfacePolicy:
 
 POLICIES: dict[str, SurfacePolicy] = {
     "serve": SurfacePolicy(
-        serves_spa=False, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
+        serves_spa=False, html_token=False, host_terminal=True, launch_link=False, gateway_ticket=False,
         own_origin_cookie_writes=False, web_access=False, browser_files=False,
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "dashboard": SurfacePolicy(
-        serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
+        serves_spa=True, html_token=False, host_terminal=False, launch_link=True, gateway_ticket=False,
         own_origin_cookie_writes=False, web_access=False, browser_files=False,
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "gateway": SurfacePolicy(
-        serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
+        serves_spa=True, html_token=True, host_terminal=True, launch_link=False, gateway_ticket=False,
         own_origin_cookie_writes=False, web_access=True, browser_files=False,
         desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
     "webapp": SurfacePolicy(

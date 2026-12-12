@@ -115,7 +115,9 @@ class RunIdempotencyStore:
         self._tighten_permissions()
 
     def _tighten_permissions(self) -> None:
-        for suffix in ("", "-wal", "-shm") if self._db_path else ():
+        if not self._db_path:
+            return
+        for suffix in ("", "-wal", "-shm"):
             candidate = Path(self._db_path + suffix)
             try:
                 if candidate.exists():

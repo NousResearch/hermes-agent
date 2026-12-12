@@ -3,7 +3,8 @@
 A probe authenticates the way the configured route authenticates that exact URL: the caller's
 credential when it supplied one (a failed token source stays keyless, never borrowing a saved
 account), else the key the runtime sends there (``model.base_url``'s credential, then the pool or
-own key of the ``providers:`` entry owning the URL; a ``key_cmd`` token is never minted for a probe),
+own key of the ``providers:`` entry owning the URL; a ``key_cmd`` token is never minted for a probe,
+and no saved key goes beside a live credential source or an Entra ID main endpoint),
 plus the headers configured for it (``model.default_headers`` on the main endpoint, the owning
 entry's ``extra_headers``). A caller that drops the key (pricing in ``hermes insights``, a restored
 session) then no longer sends a keyless probe that a gated endpoint answers with 401 (#75479,
@@ -14,6 +15,7 @@ credentials; never log them.
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from typing import Any
 
@@ -24,6 +26,7 @@ from agent.model_metadata_memo_keys import endpoint_memo_key
 from hermes_cli.config import get_config_path, load_config
 from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
 from hermes_cli.config_providers import get_custom_provider_extra_headers
+from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.runtime_provider_custom import _is_model_base_url, _named_entry_probe_key, _owning_entry, _rp, main_endpoint_probe_selection
 from hermes_constants import get_hermes_home
 
@@ -39,7 +42,7 @@ _resolved: dict[tuple[str, str], tuple[float, Any, str, dict[str, str]]] = {}
 
 def _configured_key(model_cfg: dict[str, Any], base_url: str) -> str:
     own = main_endpoint_probe_selection(model_cfg, base_url)
-    if own is not None:  # "" = the runtime sends no saved key here (keyless row, key_cmd source)
+    if own is not None:  # "" = the runtime sends no saved key here (keyless row, key_cmd or Entra ID source)
         return own
     rp = _rp()
     entry = _owning_entry(rp, base_url)
@@ -76,9 +79,39 @@ def _resolve(base_url: str) -> tuple[str, dict[str, str]]:
     return key, headers
 
 
+def _same_endpoint(a: str, b: str) -> bool:
+    # Canonicalize scheme/host case and default ports (matching httpx/OpenAI.base_url), strip
+    # query/fragment (auxiliary_client moves Azure ?api-version=... into default_query), and allow
+    # an anthropic_messages runtime that dropped the trailing /v1 its config URL carries.
+    def _norm(u: str) -> str:
+        stripped = u.strip().split("#", 1)[0].split("?", 1)[0]
+        return normalize_route_base_url(stripped).rstrip("/").removesuffix("/v1")
+
+    return _norm(a) == _norm(b)
+
+
+def _live_credential_source_serves(base_url: str) -> bool:
+    """True when this context's live main runtime authenticates *base_url* with a credential source
+    (``key_cmd``, Entra ID): it owns that endpoint, so no saved key goes beside it. Read per call,
+    never cached: the runtime is context-local while :data:`_resolved` is process-wide."""
+    mod = sys.modules.get("agent.auxiliary_client")
+    if mod is None:
+        return False
+    try:
+        runtime_main_value = mod._runtime_main_value
+        if not callable(runtime_main_value("api_key")):
+            return False
+        live_url = str(runtime_main_value("base_url") or "")
+    except Exception:
+        logger.debug("Live runtime lookup failed; probing %s without a saved key", base_url, exc_info=True)
+        return True
+    return not live_url or _same_endpoint(live_url, base_url)
+
+
 def probe_api_key(api_key: object, base_url: str) -> object:
-    """*api_key* when the caller supplied a credential (a token source included), else the configured one."""
-    if api_key or not base_url:
+    """*api_key* when the caller supplied a credential (a token source included), else the configured
+    one, unless a live credential source serves *base_url* (then none: a probe never mints a token)."""
+    if api_key or not base_url or _live_credential_source_serves(base_url):
         return api_key
     return _resolve(base_url)[0]
 

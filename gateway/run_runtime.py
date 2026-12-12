@@ -309,6 +309,7 @@ def _withdraw_profile_home(runner, home):
 def _authority_tasks(authority):
     """Snapshot every async task family owned directly by one session authority."""
     tasks = [live.task for live in authority.sessions.values() if live.task is not None]
+    tasks.extend(getattr(authority, '_pending_retry_tasks', ()))
     tasks.extend(getattr(authority, '_bot_receipt_tasks', ()))
     from gateway.session_runtime_workers import mutation_tasks
     tasks.extend(mutation_tasks(authority))
@@ -462,6 +463,7 @@ async def _retire_profile_authority(authority, timeout=None):
     # waiting): release them all. Their rows stay queued for the next owner, so nothing is resent.
     from persistence.core.errors import AuthorityRefusal
     authority.native_waiters.clear()
+    authority.admission_raw.clear()  # the rows stay queued for the successor, which never had them
     for waiter in authority.waiters.values():
         if not waiter.done():
             waiter.set_exception(AuthorityRefusal('runtime_draining'))

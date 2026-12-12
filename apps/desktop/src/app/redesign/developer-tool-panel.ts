@@ -52,6 +52,7 @@ import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
+import { $portalDetachedPreview } from '@/store/portal-detached-preview'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
@@ -112,7 +113,11 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
     }
 
     for (const [paneId, state] of Object.entries($paneStates.get())) {
-      if (isTool(paneId) && state.widthOverride !== undefined) {
+      if (
+        isTool(paneId) &&
+        !(paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) && $portalDetachedPreview.get()) &&
+        state.widthOverride !== undefined
+      ) {
         $developerToolPanelWidth.set(Math.round(state.widthOverride))
         setPaneWidthOverride(paneId, undefined)
       }
@@ -172,7 +177,7 @@ const panelDocked = () => $portalShell.get() && !$narrowViewport.get()
  *  built-in tool standing in the tree, which the next gather turns into that panel. Null in
  *  classic, below wide (where previews are sheets), or before a tree exists. */
 export function portalPreviewHostPane(): null | string {
-  if (!panelDocked()) {
+  if (!panelDocked() || $portalDetachedPreview.get()) {
     return null
   }
 

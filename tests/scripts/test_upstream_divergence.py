@@ -9,6 +9,11 @@ diff carries ledger paths. Git-dependent tests build tiny throwaway repos.
 Card t_327591bb adds the blast-radius direction that parked five PRs: the PR gate
 must judge the PR's OWN side (merge-base diff), so a head whose base predates main's
 tip — folded or not — never inherits main's ledger-path commits.
+
+Card t_f19ab9cf adds the ``house-deleted`` class: the fork deleted .github/workflows/
+and .github/actions/ (Woodpecker is the CI), the ledger rows for those paths carry
+``status: house-deleted``, and the guard must refuse any tree that tracks them again —
+the sabotage suite below is the acceptance proof.
 """
 
 from __future__ import annotations
@@ -131,6 +136,104 @@ def test_drift_flags_both_directions() -> None:
     assert len(problems) == 3
     assert any("no `house: t_deadbeef`" in p for p in problems)
     assert any("no ledger entry" in p for p in problems)
+
+
+# ── house-deleted class: paths the fork deleted on purpose (card t_f19ab9cf) ────
+#
+# The fork deleted .github/workflows/ and .github/actions/ — Woodpecker is the CI and
+# a resurrected Actions file is a zombie-run factory. A `status: house-deleted` row
+# inverts the marker promise: a deleted path carries no marker, so the forward marker
+# demand is lifted for it, and in exchange ANY tree that tracks the path again fails
+# the guard. The dangerous shape is the clean re-add (no text conflict), which no
+# human ever sees — this class is what stops it mechanically.
+
+_DELETED_LEDGER = (
+    "version: 1\n"
+    "entries:\n"
+    "  - path: .github/workflows/\n"
+    "    card: t_deadbeef\n"
+    "    intent: fork runs Woodpecker; Actions must never return\n"
+    "    area: ci-platform\n"
+    "    date: 2026-12-11\n"
+    "    status: house-deleted\n"
+)
+
+
+@pytest.fixture()
+def deleted_sandbox(tmp_path: Path) -> Path:
+    """A committed repo whose ledger house-deletes ``.github/workflows/``, tree clean."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / ".upstream").mkdir()
+    (tmp_path / ".upstream" / "divergence.yaml").write_text(_DELETED_LEDGER, encoding="utf-8")
+    (tmp_path / "free.py").write_text("Y = 2\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base: Actions deleted")
+    return tmp_path
+
+
+def _resurrect_workflow(repo: Path) -> None:
+    """The sabotage: upstream's merge re-adds a workflow, committed (the clean shape)."""
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yaml").write_text("name: zombie\non: push\n",
+                                                            encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "upstream re-adds a workflow")
+
+
+def test_house_deleted_status_parses_and_needs_no_marker() -> None:
+    entries = ud.parse_ledger(_DELETED_LEDGER)
+    assert [e.status for e in entries] == ["house-deleted"]
+    # Forward marker demand lifted: the deleted path has no marker to miss.
+    assert ud.drift_problems(entries, {}) == []
+    # Reverse direction stays unconditional: a stray marker is still unexplained.
+    assert ud.drift_problems(entries, {("stray.py", "t_cafebabe"): [1]}) != []
+
+
+def test_unknown_status_fails_closed() -> None:
+    with pytest.raises(ud.LedgerError, match="status"):
+        ud.parse_ledger(_DELETED_LEDGER.replace("house-deleted", "house-deletd"))
+
+
+def test_deleted_path_guard_clean_tree_and_real_repo(deleted_sandbox: Path) -> None:
+    assert ud.deleted_path_problems(ud.parse_ledger(_DELETED_LEDGER), deleted_sandbox) == []
+    # The PR's own receipt: this tree must carry ZERO tracked files under the real
+    # ledger's house-deleted rows — it is the tree the deletion PR just produced.
+    real = ud.load_ledger(REPO_ROOT)
+    assert real is not None
+    deleted_rows = [e for e in real if e.status == ud.HOUSE_DELETED]
+    assert {e.path for e in deleted_rows} >= {".github/workflows/", ".github/actions/"}
+    assert ud.deleted_path_problems(real, REPO_ROOT) == []
+
+
+def test_deleted_path_guard_reports_resurrection(deleted_sandbox: Path) -> None:
+    _resurrect_workflow(deleted_sandbox)
+    problems = ud.deleted_path_problems(ud.parse_ledger(_DELETED_LEDGER), deleted_sandbox)
+    assert len(problems) == 1
+    line = problems[0]
+    assert ".github/workflows/" in line and "t_deadbeef" in line
+    assert "1 file(s)" in line
+    # The reviewer sees WHY the path may not return, not just that it did.
+    assert "fork runs Woodpecker; Actions must never return" in line
+
+
+def test_deleted_path_guard_fails_closed_when_git_cannot_answer(tmp_path: Path) -> None:
+    # Not a git checkout: "cannot look" must never read as "clean".
+    with pytest.raises(ud.LedgerError, match="ls-files"):
+        ud.deleted_path_problems(ud.parse_ledger(_DELETED_LEDGER), tmp_path)
+
+
+def test_guard_refuses_resurrection_end_to_end(deleted_sandbox: Path) -> None:
+    """The card's acceptance sabotage: ledger row + committed re-add ⇒ the CI guard
+    (run exactly as the Woodpecker divergence-guard step runs it) exits non-zero."""
+    _resurrect_workflow(deleted_sandbox)
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_upstream_divergence.py"),
+         "--drift", "--repo-dir", str(deleted_sandbox)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "house-deleted" in proc.stdout
+    assert ".github/workflows/" in proc.stdout
+    assert "zombie-run factory" not in proc.stdout  # the fixture's intent, not the repo's
 
 
 # ── PR escape hatches ────────────────────────────────────────────────────────────

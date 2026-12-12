@@ -214,6 +214,25 @@ Do not pick a winner between agents.
 our behaviour still present *and* `git diff <old-fork-tip> HEAD -- <file>` shows
 their change still present. If either diff is empty, you deleted a side.
 
+**The one standing exception: `.github/**` resolves KEEP-DELETED — see Step 6a.**
+
+## Step 6a — `.github/**` conflicts resolve KEEP-DELETED
+
+The fork deleted `.github/workflows/` and `.github/actions/` on purpose: house CI
+is Woodpecker, and a resurrected workflow file is a zombie-run factory (card
+`t_f19ab9cf`). So unlike every other path:
+
+* A **merge conflict** anywhere under `.github/**` resolves **KEEP-DELETED** —
+  the delete side wins, always. The fork never restores Actions files.
+* A **clean re-add** (upstream adds workflow/action files back with no text
+  conflict) is *not* a conflict, but it is still forbidden. The divergence
+  ledger's `house-deleted` rows turn the Woodpecker divergence guard red on any
+  tree that tracks `.github/workflows/` or `.github/actions/` again. Resolve it
+  by deleting the resurrected files — never by annotating the row and shipping.
+* The kept `.github/` files (`CODEOWNERS`, `ISSUE_TEMPLATE/`,
+  `PULL_REQUEST_TEMPLATE.md`, `actionlint.yaml`, `blob-size-allowlist.txt`,
+  `dependabot.yml`, `scripts/`) remain upstream-owned; normal rules apply to them.
+
 ## Step 7 — the gate before review
 
 Nothing goes to review on a red gate:

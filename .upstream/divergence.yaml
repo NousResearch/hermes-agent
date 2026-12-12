@@ -228,3 +228,18 @@ entries:
     intent: read-only attach confirms the WAL header and escalates to the bounded read pool under contention, so the serve browse pool's one shared holder per store never serializes concurrent reads
     area: state-db-read-path
     date: 2026-12-11
+
+  # ── house-deleted class (t_f19ab9cf) — paths the fork deleted on purpose. No marker
+  #    (a deleted path holds none); the guard fails any tree that tracks them again.
+  - path: .github/workflows/
+    card: t_f19ab9cf
+    intent: fork runs Woodpecker; Actions files are a zombie-run factory upstream must never resurrect
+    area: ci-platform
+    date: 2026-12-11
+    status: house-deleted
+  - path: .github/actions/
+    card: t_f19ab9cf
+    intent: composite actions exist only to serve the deleted workflows; same zombie class
+    area: ci-platform
+    date: 2026-12-11
+    status: house-deleted

@@ -694,6 +694,8 @@ export const frRedesign: RedesignOverlay = {
       grouping: 'Machine et agent',
       aliasHint: 'Seul le nom d’affichage change ; les noms de la machine et de l’agent restent inchangés.'
     },
+    hidePinnedDetails: 'Masquer l’agent et la machine',
+    showPinnedDetails: 'Afficher l’agent et la machine',
     profileRail: 'Barre des agents',
     nav: {
       cron: 'Routines',

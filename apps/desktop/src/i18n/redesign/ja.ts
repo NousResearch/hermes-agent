@@ -496,6 +496,8 @@ export const jaRedesign: RedesignOverlay = {
       grouping: 'マシンとエージェント',
       aliasHint: '表示名のみ変更します。マシン名とエージェント名は変わりません。'
     },
+    hidePinnedDetails: 'エージェントとマシンを隠す',
+    showPinnedDetails: 'エージェントとマシンを表示',
     profileRail: 'エージェントバー',
     nav: {
       cron: 'ルーティン',

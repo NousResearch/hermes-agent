@@ -560,6 +560,8 @@ export const ruRedesign: RedesignOverlay = {
       grouping: 'Компьютер и агент',
       aliasHint: 'Меняется только отображаемое имя; имена компьютера и агента остаются прежними.'
     },
+    hidePinnedDetails: 'Скрыть агента и компьютер',
+    showPinnedDetails: 'Показать агента и компьютер',
     profileRail: 'Панель агентов',
     nav: {
       cron: 'Регулярные задачи',

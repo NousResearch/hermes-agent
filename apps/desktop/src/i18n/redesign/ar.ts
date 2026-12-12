@@ -482,6 +482,8 @@ export const arRedesign: RedesignOverlay = {
       grouping: 'الجهاز والوكيل',
       aliasHint: 'يتغير اسم العرض فقط؛ تبقى أسماء الجهاز والوكيل دون تغيير.'
     },
+    hidePinnedDetails: 'إخفاء الوكيل والجهاز',
+    showPinnedDetails: 'إظهار الوكيل والجهاز',
     profileRail: 'شريط الوكلاء',
     nav: {
       cron: 'المهام الروتينية',

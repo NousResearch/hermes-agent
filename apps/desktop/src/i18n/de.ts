@@ -524,6 +524,24 @@ export const deOverrides = {
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
       noSpeechDetected: 'Keine Sprache erkannt',
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
+      ackCode: 'Ich bin dran.',
+      ackDefault: 'Einen Moment.',
+      ackSteer: 'Alles klar, nehme ich mit auf.',
+      ackWeb: 'Ich sehe gleich nach.',
+      promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
+      promptChoices: list => `Deine Optionen: ${list}.`,
+      fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
+      progressCode: 'Ich bin noch dran und gehe die Details durch.',
+      progressCodeLater: 'Ich arbeite noch und setze alles zusammen.',
+      progressDefault: 'Ich arbeite noch daran.',
+      progressDefaultLater: 'Ich bin noch dran, das dauert ein bisschen.',
+      progressRead: 'Ich recherchiere noch und lese die Details.',
+      progressReadLater: 'Ich lese noch und ziehe das Wichtigste heraus.',
+      progressSearch: 'Ich recherchiere noch und gehe die Quellen durch.',
+      progressSearchLater: 'Ich recherchiere noch und vergleiche, was ich gefunden habe.',
+      speechFailed: p => `Antworten können nicht gesprochen werden: ${p} ist fehlgeschlagen. Antworten bleiben im Chat; prüfe Einstellungen > Stimme.`,
+      speechKeyRejected: p => `Antworten können nicht gesprochen werden: ${p} hat den Schlüssel abgelehnt. Behebe das unter Einstellungen > Stimme.`,
+      speechProviderUnknown: 'der Sprachanbieter',
       recordingFailed: 'Sprachaufnahme fehlgeschlagen',
       sayStopToEnd: phrase => `Sagen Sie „${phrase}“, um den Sprachchat zu beenden.`,
       transcriptionFailed: 'Sprachtranskription fehlgeschlagen',
@@ -536,7 +554,7 @@ export const deOverrides = {
       liveError: 'Live-Sprache',
       liveDelegationFailed: 'Anfrage konnte nicht an Hermes übergeben werden',
       liveUnavailable: reason =>
-        `GPT-Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
+        `Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
     },
     native: {
       approvalTitle: 'Genehmigung erforderlich',
@@ -1291,12 +1309,27 @@ export const deOverrides = {
         maxSnapshots: 'Checkpoint-Limit'
       },
       voice: {
+        instructions: 'Sprachanweisungen',
+        conciseResponses: 'Kurze gesprochene Antworten',
         maxRecordingSeconds: 'Maximale Aufnahmelänge',
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Sprachchat-Modus',
         gptLive: {
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
+        },
+        greeting: 'Beim Verbinden begrüßen',
+        grokLive: {
+          model: 'Grok Voice-Modell',
+          voice: 'Grok Voice-Stimme',
+          instructions: 'Grok Voice-Persona'
+        },
+        geminiLive: {
+          model: 'Gemini-Live-Modell',
+          voice: 'Gemini-Live-Stimme',
+          instructions: 'Gemini-Live-Persona',
+          googleSearch: 'Gemini-Live Google-Suche',
+          turnDetection: 'Gemini-Live Sprecherkennung'
         }
       },
       stt: {
@@ -1471,6 +1504,8 @@ export const deOverrides = {
         }
       },
       voice: {
+        instructions: 'Wie Hermes in jedem Sprachgespräch mit Ihnen reden soll, in Ihren eigenen Worten (Sprache, Detailgrad, Aussprache). Wird mit jedem gesprochenen Zug gesendet und der GPT-Live-Persona hinzugefügt; getippte Nachrichten sehen sie nie.',
+        conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
           'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
@@ -1478,6 +1513,20 @@ export const deOverrides = {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
+        },
+        greeting: 'Die Live-Stimme sagt ein kurzes Hallo („Hey, was kann ich tun?“), sobald ein Anruf verbunden ist.',
+        grokLive: {
+          model: 'xAI-Echtzeit-Sprachmodell für Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Grok Voice-Modus.',
+          instructions: 'Zusätzliche Sätze für die Grok Voice-Persona (Ton, Tempo, Sprache). Hermes behält seinen eigenen Systemprompt.'
+        },
+        geminiLive: {
+          model: 'Natives Gemini-Live-Audiomodell für den Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Gemini-Live-Modus.',
+          instructions:
+            'Zusätzliche Sätze für die Gemini-Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.',
+          googleSearch: 'Erlaubt Gemini Live, schnelle gesprochene Antworten mit der Google-Suche zu fundieren.',
+          turnDetection: 'Empfindlichkeit der Sprachaktivitätserkennung für Gemini-Live-Beiträge.'
         }
       },
       tts: {
@@ -4017,9 +4066,17 @@ export const deOverrides = {
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
     voiceEngineLiveNeedsKey: 'Benötigt einen OpenAI-API-Schlüssel',
+    voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Benötigt einen Gemini-API-Schlüssel',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automatisch (beste Live-Stimme mit Schlüssel)',
+    voiceEngineAutoPicked: name => `Automatisch — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (Vollduplex, delegiert an Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Benötigt einen xAI-API-Schlüssel',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: 'Sprachdiktat',
     speakReplies: 'Antworten vorlesen',
     stopSpeakingReplies: 'Antworten nicht mehr vorlesen',
@@ -4201,6 +4258,7 @@ export const deOverrides = {
     subagent: 'Subagent',
     goalActive: 'Ziel aktiv',
     goalBlocked: 'Ziel blockiert',
+    goalNeedsYou: 'Ziel wartet auf dich',
     goalDone: 'Ziel erledigt',
     goalPaused: 'Ziel pausiert',
     goalWaiting: 'Ziel wartet',
@@ -4708,6 +4766,7 @@ export const deOverrides = {
     customModel: 'Eigenes Modell',
     addCustomModelAction: 'Eigenes Modell hinzufügen…',
     customModelPlaceholder: 'Modell-ID eingeben, z. B. openai/gpt-5',
+    customModelUse: (model, provider) => `„${model}“ als eigenes Modell bei ${provider} verwenden`,
     today: 'Heute',
     week: 'Woche',
     month: 'Monat',
@@ -5182,6 +5241,7 @@ export const deOverrides = {
       worked: 'Gearbeitet',
       workedFor: duration => `${duration} gearbeitet`,
       turnDuration: duration => `Dieser Turn dauerte ${duration}`,
+      reviewGroup: count => `${count} Selbstverbesserungs-Überprüfungen`,
       today: time => `Heute, ${time}`,
       yesterday: time => `Gestern, ${time}`,
       copy: 'Kopieren',

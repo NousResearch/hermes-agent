@@ -129,7 +129,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
@@ -3152,7 +3152,7 @@ export function useSessionActions({
 
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds)
+      tombstoneSessions(archivedIds, archived ?? profile)
       beginSessionMutation(archivedIds)
       $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
 
@@ -3162,8 +3162,8 @@ export function useSessionActions({
 
       try {
         await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
-        // Archived rows never reach the sidebar, so their persisted unread can
-        // only rot. Dropped after the RPC so a failed archive keeps it.
+        reloadOpenArchivedView()
+        // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
         const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)

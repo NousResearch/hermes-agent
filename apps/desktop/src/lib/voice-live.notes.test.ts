@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { progressInstruction, type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
+import { voiceFinishedNote, voiceProgressNote } from './voice-progress'
+
+// GPT-Live speaks (paraphrases) every `session.commentary.append`; `session.thinking.append` is
+// context it may use later without saying it. A Hermes status note must only ever travel as
+// thinking, worded as a labelled record, and the result's commentary must be the reply alone.
+
+const handlers: VoiceLiveHandlers = {
+  onClosed: () => undefined,
+  onDelegation: () => undefined,
+  onError: () => undefined
+}
+
+async function connected() {
+  const sent: Record<string, unknown>[] = []
+  const listeners: Record<string, (event: { data: string }) => void> = {}
+
+  const channel = {
+    addEventListener: (type: string, listener: (event: { data: string }) => void) => {
+      listeners[type] = listener
+    },
+    readyState: 'open' as const,
+    send: (raw: string) => sent.push(JSON.parse(raw))
+  }
+
+  const PeerConnection = class {
+    addEventListener = () => undefined
+    connectionState = 'new'
+    createDataChannel = () => channel
+    createOffer = async () => ({})
+    iceGatheringState = 'complete'
+    localDescription = { sdp: 'v=0\r\n' }
+    setLocalDescription = async () => undefined
+    setRemoteDescription = async () => undefined
+  }
+
+  Object.defineProperty(globalThis, 'RTCPeerConnection', { configurable: true, value: PeerConnection })
+  Object.defineProperty(window.navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getAudioTracks: () => [] }) }
+  })
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: {
+      api: vi.fn(async () => ({ ok: true, session: { id: 's1' }, transport: { sdp: 'answer', type: 'answer' } }))
+    }
+  })
+
+  const session = new VoiceLiveSession(handlers)
+  await session.start([])
+
+  const userSays = (delta: string) =>
+    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
+
+  return { sent, session, userSays }
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(window, 'hermesDesktop')
+  Reflect.deleteProperty(globalThis, 'RTCPeerConnection')
+  Reflect.deleteProperty(window.navigator, 'mediaDevices')
+})
+
+const NOTE = voiceProgressNote({
+  stepsDone: 4,
+  tool: { args: { query: 'reservable restaurants downtown Austin' }, name: 'web_search' }
+})
+
+const REPLY = 'Here are three solid downtown options: La Condesa, Roaring Fork and Perry’s Steakhouse.'
+
+const thinking = (sent: Record<string, unknown>[]) => sent.filter(frame => frame.type === 'session.thinking.append')
+
+describe('GPT-Live status notes', () => {
+  // Live, GPT-Live answered every thinking append that reached it while idle with an unprompted
+  // line ("Still on it…", "That's done."). Notes wait for the user to speak.
+  it('a note arriving while idle sends nothing; the newest goes out once when the user starts talking', async () => {
+    const { sent, session, userSays } = await connected()
+
+    session.think('d1', 'Status (do not read out): older note.')
+    session.think('d1', NOTE!)
+    expect(sent).toEqual([])
+
+    userSays('how is')
+    userSays(' it going')
+
+    expect(thinking(sent)).toEqual([
+      { content: NOTE, delegation_id: 'd1', event_id: 'think_1', type: 'session.thinking.append' }
+    ])
+  })
+
+  it('the finished note is held the same way and replaces the status note it follows', async () => {
+    const { sent, session, userSays } = await connected()
+    const finished = voiceFinishedNote('Booked a table at La Condesa for 7 PM.')
+
+    session.think('d1', NOTE!)
+    session.think('d1', finished)
+    expect(sent).toEqual([])
+
+    userSays('so')
+
+    expect(thinking(sent).map(frame => frame.content)).toEqual([finished])
+  })
+
+  it('the spoken progress line still goes out at once, as a thinking instruction', async () => {
+    const { sent, session } = await connected()
+
+    session.progress('d1', NOTE)
+
+    expect(sent).toEqual([
+      { content: progressInstruction(NOTE), delegation_id: 'd1', event_id: 'think_1', type: 'session.thinking.append' }
+    ])
+  })
+
+  it('a progress note goes out as a silent thinking item worded as a status record, never as speech', async () => {
+    const { sent, session, userSays } = await connected()
+
+    session.think('d1', NOTE!)
+    userSays('hey')
+    session.progress('d1', NOTE)
+
+    expect(sent[0]).toEqual({
+      content:
+        'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for ' +
+        '"reservable restaurants downtown Austin"; 4 steps taken so far.',
+      delegation_id: 'd1',
+      event_id: 'think_1',
+      type: 'session.thinking.append'
+    })
+    expect(sent[1]).toMatchObject({ delegation_id: 'd1', type: 'session.thinking.append' })
+    expect(sent.filter(frame => frame.type === 'session.commentary.append')).toEqual([])
+  })
+
+  it("the result's spoken frame carries only the reply text, whatever notes went before it", async () => {
+    const { sent, session, userSays } = await connected()
+
+    session.think('d1', NOTE!)
+    userSays('any news')
+    session.progress('d1', NOTE)
+    session.speak('d1', REPLY)
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append')).toEqual([
+      { content: REPLY, delegation_id: 'd1', event_id: 'say_3', type: 'session.commentary.append' }
+    ])
+  })
+})

@@ -97,7 +97,14 @@ import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 import { VoiceDesktopRows } from './voice-desktop-rows'
 
-const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+// One display name per engine, on every surface and in every locale (brand names stay as-is).
+const VOICE_MODE_LABELS = {
+  auto: 'Auto',
+  chained: 'Chained',
+  'gpt-live': 'GPT-Live',
+  'grok-live': 'Grok Voice',
+  'gemini-live': 'Gemini Live'
+}
 
 export function ConfigSettings({
   activeSectionId,
@@ -923,14 +930,13 @@ function ConfigSettingsInner({
           optionLabels={
             key === 'tts.elevenlabs.voice_id'
               ? elevenLabsVoiceLabels
-              : compactAgent && key === 'voice.voice_chat_mode'
+              : key === 'voice.voice_chat_mode'
                 ? VOICE_MODE_LABELS
                 : undefined
           }
           profile={hostScope()}
           schema={field}
           schemaKey={key}
-          segmented={compactAgent && key === 'voice.voice_chat_mode'}
           value={configFieldValue(config, key)}
         />
       )}

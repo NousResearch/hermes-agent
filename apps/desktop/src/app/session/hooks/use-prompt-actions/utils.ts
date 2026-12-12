@@ -538,6 +538,24 @@ export async function readImageForRemoteAttach(
   return contentBase64 ? { contentBase64, filename: imageFilenameFromPath(filePath) } : null
 }
 
+// A path-only local file.attach the gateway could not read (macOS TCC denies a
+// launchd gateway ~/Downloads and ~/Desktop): retry once with Electron-read bytes.
+export function isLocalFilePathReadFallbackError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  const data = err.data as { field?: unknown; reason?: unknown } | undefined
+
+  if (data?.reason === 'permission_denied' && data.field === 'path') {
+    return true
+  }
+
+  // Older gateways (<= v1.0.0) mapped source-file EPERM/PermissionError in
+  // gateway/session_ancillary.py::attach_file to storage_unavailable (#149139).
+  return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
+}
+
 // Read a non-image file as a data URL for upload via file.attach. Returns null
 // when the desktop bridge can't read the file (e.g. it was moved/deleted).
 // Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on

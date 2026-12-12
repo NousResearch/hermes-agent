@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "后台进程"
     last_output: "最近输出：{detail}"
     starting: "正在启动"
+    running: "运行中"
     exit_code: "退出码 {code}"
     verdict_killed: "已终止"
     verdict_lost: "已丢失"
@@ -3957,6 +3958,13 @@ tips:
     p11: "输入 / 浏览命令，或按 Ctrl+P 打开命令面板"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}：已使用 {used}%（剩余 {remaining}%）"
+    reset: "{time} 重置"
+    shares: "各模型用量占比："
+    unavailable: "用量暂不可用"
+
 plan_usage:
   level_free: "免费"
   basis_line: "1× = {model} 的价格"

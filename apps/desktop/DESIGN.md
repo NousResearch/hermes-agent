@@ -1093,6 +1093,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-directory-column-gap` | `clamp(1.5rem, calc(10cqw - 2.5rem), 4rem)` | ″ | Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and 64px from 1040px up (HADESK-605). |
 | `--portal-scrollbar-size` | `0.5rem` | ″ | The app's compact scrollbar (rail, inline code/thinking blocks) vs page-surface scrollbar (Settings, Agent Settings, Routines, Library): page scrollers carry a 14px hit lane with a transparent 3px border so the visual pill stays 8px while staying easy to grab on Wayland. |
 | `--portal-page-scrollbar-size` | `0.875rem` | ″ |  |
+| `--portal-page-scrollbar-gutter` | `var(--portal-page-scrollbar-size)` | ″ | What `scrollbar-gutter: stable` really reserves beside a page scroller: the size above where the browser draws the styled scrollbar, 0 under overlay scrollbars. Measured at boot onto <html> (page-scrollbar-gutter.ts); a page stage gives this back, never the size (portal-pages.css). |
 | `--portal-page-end-space` | `2rem` | ″ |  |
 | `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
@@ -1176,6 +1177,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-slow` | `240ms` | ″ |  |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
 | `--portal-motion-type-in-step` | `32ms` | ″ |  |

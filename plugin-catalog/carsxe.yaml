@@ -17,22 +17,3 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: [CARSXE_API_KEY]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

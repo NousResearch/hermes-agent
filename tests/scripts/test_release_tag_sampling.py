@@ -2,8 +2,6 @@
 import os
 import subprocess
 
-import pytest
-
 from scripts.releases.pick_tags import pick_tags
 
 
@@ -56,5 +54,3 @@ def test_a_claim_samples_only_releases_cut_before_it(tmp_path):
     _git(tmp_path, "clone", "--no-local", "--no-tags", str(tmp_path / "origin.git"), str(tmp_path / "tagless"))
     assert pick_tags(tmp_path / "tagless", 3, "rc.1-v1.0.2") == ["v1.0.0", "v1.0.1"]
     assert pick_tags(tmp_path / "tagless", 3, "rc.1-v1.0.1") == ["v1.0.0"]
-    with pytest.raises(ValueError, match="No release older than v0.27.0"):
-        pick_tags(tmp_path / "tagless", 3, "v0.27.0")

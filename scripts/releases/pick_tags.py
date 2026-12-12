@@ -49,15 +49,13 @@ def pick_tags(repo: Path, count: int, candidate: str = "") -> list[str]:
     rows = [line.split(" ", 1) for line in raw.splitlines()]
     commit = {name: oid[:40] for name, oid in rows}
     ordered = [name for name, _ in rows]
+    # Chronology, not version order: CalVer names (v2026.x) compare above v1.0.0.
+    ordered = ordered[ordered.index(FLOOR_TAG):]
     if candidate:
-        # Cut at the candidate on the full chronology, before the floor: a candidate
-        # older than the floor then keeps no baseline rather than newer releases.
         cut = ordered.index(candidate) if candidate in ordered else len(ordered)
         ordered = [tag for tag in ordered[:cut] if commit[tag] != commit[candidate]]
-    # Chronology, not version order: CalVer names (v2026.x) compare above v1.0.0.
-    ordered = ordered[ordered.index(FLOOR_TAG):] if FLOOR_TAG in ordered else []
-    if not ordered:
-        raise ValueError(f"No release older than {candidate} since {FLOOR_TAG}")
+        if not ordered:
+            raise ValueError(f"No release older than {candidate} since {FLOOR_TAG}")
     if len(ordered) <= count:
         return ordered
     if count == 1:

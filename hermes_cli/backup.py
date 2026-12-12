@@ -1214,10 +1214,8 @@ def _create_quick_snapshot_locked(
 
     manifest: dict[str, int] = {}  # rel_path -> file size
     failed_dbs: list[str] = []  # present *.db that could not be snapshotted
-    # #68805: track protected DB files skipped for size — they are snapshot
-    # incompleteness just like a failed copy, so pruning must be suppressed
-    # to preserve the older complete snapshot that may contain the only
-    # recoverable database.
+    # #68805/#167478: track DBs skipped for size so pruning preserves any older
+    # snapshot holding a copy without letting incomplete snapshots grow unbounded.
     oversized_skipped: list[str] = []
 
     for rel in _QUICK_STATE_FILES:
@@ -1343,31 +1341,17 @@ def _create_quick_snapshot_locked(
     # a published snapshot, so its files must not read back as zeros after a crash).
     publish_private_tree(staging_dir, snap_dir)
 
-    # Auto-prune. Defaults preserve historical manual /snapshot behavior; callers
-    # with known high-churn safety snapshots (for example pre-update) can pass a
-    # smaller keep value so large state.db copies do not accumulate indefinitely.
-    # #68805 review: skip pruning when a present DB failed to capture OR was
-    # skipped for size — either way the snapshot is incomplete and the older
-    # snapshot may contain the only recoverable database.
-    incomplete = failed_dbs or oversized_skipped
-    if not incomplete:
-        _prune_quick_snapshots(root, keep=_QUICK_DEFAULT_KEEP if keep is None else keep)
-    else:
-        if oversized_skipped:
-            print(
-                "  ⚠ Skipping snapshot prune: DB file(s) skipped for size: "
-                + ", ".join(oversized_skipped)
-            )
-            logger.warning(
-                "Quick snapshot skipped oversized DB file(s): %s",
-                ", ".join(oversized_skipped),
-            )
+    # Auto-prune. #68805/#167478: skip pruning when a DB copy failed; for oversized
+    # DBs, prune redundant older snapshots while preserving any older copy holding
+    # a skipped DB (or unreadable manifest) so state-snapshots/ stays bounded.
+    effective_keep = _QUICK_DEFAULT_KEEP if keep is None else keep
+    if failed_dbs:
         logger.warning(
-            "Skipping snapshot prune because %d DB(s) failed to capture "
-            "and/or %d were oversized — preserving older snapshots as "
-            "recovery source",
-            len(failed_dbs), len(oversized_skipped),
+            "Skipping snapshot prune because %d DB(s) failed to capture — preserving older snapshots as recovery source",
+            len(failed_dbs),
         )
+    else:
+        _prune_quick_snapshots(root, keep=effective_keep, preserve_dbs=set(oversized_skipped) or None)
 
     logger.info(
         "quick snapshot phase=copy status=complete id=%s files=%d bytes=%d",
@@ -1856,30 +1840,48 @@ def restore_cron_jobs_all_profiles(
     return restored
 
 
-def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
-    """Remove oldest quick snapshots beyond the keep limit. Returns count deleted."""
-    if not root.exists():
-        return 0
+def _snapshot_manifest_files(snap_dir: Path) -> Optional[set[str]]:
+    """File keys in *snap_dir*/manifest.json, or ``None`` if unreadable/invalid."""
+    try:
+        data = json.loads((snap_dir / "manifest.json").read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    files = data.get("files") if isinstance(data, dict) else None
+    return set(files) if isinstance(files, dict) else None
 
-    dirs = sorted(
-        (
-            d
-            for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith(".") and not d.name.endswith(".partial")
-        ),
-        key=lambda d: d.name,
-        reverse=True,
+
+def _prune_quick_snapshots(
+    root: Path, keep: int = _QUICK_DEFAULT_KEEP, preserve_dbs: Optional[set[str]] = None,
+) -> int:
+    """Remove oldest quick snapshots beyond *keep*, keeping recovery copies for *preserve_dbs*."""
+    dirs = _newest_first(
+        root, lambda d: d.is_dir() and not d.name.startswith(".") and not d.name.endswith(".partial"),
     )
-
-    deleted = 0
-    for d in dirs[keep:]:
-        try:
-            shutil.rmtree(d)
-            deleted += 1
-        except OSError as exc:
-            logger.warning("Failed to prune snapshot %s: %s", d.name, exc)
-
-    return deleted
+    candidates = dirs[keep:]
+    if not candidates or not preserve_dbs:
+        return _prune_oldest(candidates, 0, shutil.rmtree, "snapshot")
+    remaining = set(preserve_dbs)
+    for kept in dirs[:keep]:
+        if (files := _snapshot_manifest_files(kept)) is not None:
+            remaining -= files
+    to_prune, preserved = [], 0
+    for snap_dir in candidates:
+        if not remaining:
+            to_prune.append(snap_dir)
+            continue
+        files = _snapshot_manifest_files(snap_dir)
+        if files is None:
+            preserved += 1  # unreadable/missing manifest: fail safe
+        elif files & remaining:
+            preserved += 1
+            remaining -= files
+        else:
+            to_prune.append(snap_dir)
+    if preserved:
+        names = ", ".join(sorted(preserve_dbs))
+        print(f"  ⚠ Preserving {preserved} older snapshot(s) as recovery source for oversized DB(s): {names}")
+        logger.warning("Preserving %d older snapshot(s) as recovery source for oversized DB(s): %s", preserved, names)
+    return _prune_oldest(to_prune, 0, shutil.rmtree, "snapshot")
 
 
 def prune_quick_snapshots(
@@ -1995,6 +1997,3 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
     logger.info("automatic backup phase=archive status=complete duration_ms=%.1f files=%d bytes=%d",
                 (time.monotonic() - archive_started) * 1000, len(files_to_add), zip_size)
     return out_path
-
-
-# ---------------------------------------------------------------------------

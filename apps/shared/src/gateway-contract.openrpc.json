@@ -53099,7 +53099,7 @@
       },
       "WakeStatusResult": {
         "additionalProperties": false,
-        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``).",
+        "description": "``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``\nmeans armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure.",
         "properties": {
           "listening": {
             "title": "Listening",
@@ -53151,6 +53151,11 @@
           "audio_silent": {
             "title": "Audio Silent",
             "type": "boolean"
+          },
+          "engine_error": {
+            "default": "",
+            "title": "Engine Error",
+            "type": "string"
           },
           "capture": {
             "title": "Capture",

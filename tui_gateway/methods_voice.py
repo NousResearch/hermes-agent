@@ -458,6 +458,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.start")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Arm the wake-word listener for the calling surface ("tui" | "gui"); ``{started: False,
     reason}`` when disabled/owned/not ready. ``persist: true`` (explicit gesture) arms with
@@ -531,6 +532,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.stop")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Stop this surface's listener; ``persist: true`` also writes ``wake_word.enabled: false``."""
     stopped = _release_wake_for_transport(_caller_transport())
@@ -546,6 +548,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.pause")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Release the mic (e.g. while the desktop's browser captures audio)."""
     try:
@@ -559,6 +562,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.resume")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Reclaim the mic after a pause; no-op if the listener isn't armed."""
     resumed = _wake_resume_if_owner(_caller_transport())
@@ -567,10 +571,11 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.status")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     try:
         from speech.wake_word.listener import (
-            audio_is_silent, detector_frame_info, get_input_device_status, is_listening,
+            audio_is_silent, detector_frame_info, engine_error, get_input_device_status, is_listening,
             load_wake_word_config, owns_listener, silent_audio_hint, unheard_phrases)
         cfg = load_wake_word_config()
         probe_capture, reqs = _wake_probe(cfg, params, str(params.get("surface") or "").strip().lower())
@@ -584,6 +589,9 @@ def _(rid, params: dict) -> dict:
             hint = f"Wake-word input device could not be resolved: {input_device['error']}"
         if silent and not hint:
             hint = silent_audio_hint(input_device)
+        failing = engine_error() if listening else ""
+        if failing and not hint:
+            hint = f"The wake engine fails on every frame, so the phrase cannot be detected: {failing}"
         # Effective capture: prefer the *armed* detector over config/auto, else with capture:auto
         # a bare status probe reports "local" and the desktop never reattaches the PCM feeder.
         frame = detector_frame_info()
@@ -599,7 +607,8 @@ def _(rid, params: dict) -> dict:
             "phrase": reqs["phrase"], "provider": reqs["provider"],
             "configured_surface": str(cfg.get("surface") or "auto"),
             "input_device": input_device, "available": reqs["available"], "hint": hint,
-            "enabled": bool(cfg.get("enabled")), "audio_silent": silent, "capture": capture,
+            "enabled": bool(cfg.get("enabled")), "audio_silent": silent, "engine_error": failing,
+            "capture": capture,
             "local_input_available": bool(reqs.get("local_input_available")),
             "unheard": unheard_phrases() if owned_by_caller else [], **_frame_fields(frame)})
     except Exception as e:
@@ -607,6 +616,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("wake.feed")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """Push client-captured PCM (``pcm``/``pcm_b64``: base64 int16 mono LE, 16 kHz only) into the
     armed detector (``capture: "client"``) — mic-less remote backends can run openWakeWord."""
@@ -731,6 +741,7 @@ def _vr_on_status(state):
 
 
 @method("voice.record")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """VAD-bounded push-to-talk. ``start`` emits ``voice.transcript`` when silence stops the
     capture; ``stop`` forces transcription. Three silent captures emit ``no_speech_limit``."""

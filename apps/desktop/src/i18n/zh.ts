@@ -4225,7 +4225,9 @@ export const zhOverrides = {
       smart: '智能',
       smartDescription: '自动评估操作，并在需要时询问',
       off: '关闭',
-      offDescription: '不显示审批提示，直接运行'
+      offDescription: '不显示审批提示，直接运行',
+      unread: '未知',
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
     },
     statusbar: {
       unknown: '未知',

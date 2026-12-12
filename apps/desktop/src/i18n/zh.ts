@@ -4174,6 +4174,7 @@ export const zhOverrides = {
     customModel: '自定义模型',
     addCustomModelAction: '添加自定义模型…',
     customModelPlaceholder: '输入模型 ID，例如 openai/gpt-5',
+    customModelUse: (model, provider) => `将“${model}”用作 ${provider} 上的自定义模型`,
     today: '今日',
     week: '本周',
     month: '本月',

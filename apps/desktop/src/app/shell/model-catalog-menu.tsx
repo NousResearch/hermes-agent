@@ -950,8 +950,7 @@ export function ModelCatalogMenu({
               {...kbRowProps(`custom:${provider.slug}`)}
             >
               <span className="min-w-0 flex-1 truncate">
-                {customSlug}
-                <span className="text-(--ui-text-tertiary)"> {providerDisplayName(provider.name)}</span>
+                {copyPicker.customModelUse(customSlug, providerDisplayName(provider.name))}
               </span>
             </DropdownMenuItem>
           ))}

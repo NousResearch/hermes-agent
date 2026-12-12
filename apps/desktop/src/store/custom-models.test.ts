@@ -33,6 +33,23 @@ describe('custom models', () => {
     expect(customModelCandidate('two words', providers)).toBeNull()
   })
 
+  it('offers no custom id for search text that cannot be one, and keeps every id shape', () => {
+    const providers = [provider('openrouter', ['openai/gpt-5'])]
+
+    for (const text of ['สวัสดี', '模型', '!!!', '-', '/']) {
+      expect(customModelCandidate(text, providers)).toBeNull()
+    }
+
+    for (const id of [
+      '@cf/meta/llama-3-8b',
+      'qwen2.5:7b',
+      'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
+      'gpt-4o@2024'
+    ]) {
+      expect(customModelCandidate(id, providers)).toBe(id)
+    }
+  })
+
   it('appends each remembered id under its own provider and keeps the input when nothing applies', () => {
     const providers = [provider('openrouter', ['openai/gpt-5']), provider('nous', ['hermes-4'])]
 

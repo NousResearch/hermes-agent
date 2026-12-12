@@ -857,7 +857,11 @@ def _sandbox_execution_refusal() -> Optional[str]:
     """
     try:
         from tools.terminal_tool import _get_env_config
-        backend = str(_get_env_config().get("env_type") or "local").strip().lower()
+        config = _get_env_config()
+        raw_backend = config.get("env_type") if isinstance(config, dict) else None
+        if not isinstance(raw_backend, str) or not raw_backend.strip():
+            raise ValueError("terminal backend is missing from the effective configuration")
+        backend = raw_backend.strip().lower()
     except Exception as exc:
         logger.warning("Cannot verify terminal backend before browser_exec: %s", exc)
         return ("browser_exec was refused because Hermes could not verify this profile's terminal backend. "

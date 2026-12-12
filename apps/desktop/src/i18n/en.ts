@@ -518,6 +518,8 @@ export const en: Translations = {
       liveEnded: 'Live voice session ended',
       liveEndedConnectionLost: 'The live voice session lost its connection.',
       liveEndedClosed: 'The live voice session was closed by the service.',
+      liveEndedSessionLimit: 'The live voice call reached the service\'s 10-minute limit.',
+      liveCallAgain: 'Call again',
       liveError: 'Live voice',
       liveDelegationFailed: 'Could not hand the request to Hermes',
       liveUnavailable: reason => `Live voice chat is not available: ${reason}. Using speech-to-text instead.`

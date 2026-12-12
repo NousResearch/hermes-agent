@@ -559,6 +559,8 @@ export const esOverrides = {
       liveEnded: 'Sesión de voz en vivo finalizada',
       liveEndedConnectionLost: 'La sesión de voz en vivo perdió la conexión.',
       liveEndedClosed: 'El servicio cerró la sesión de voz en vivo.',
+      liveEndedSessionLimit: 'La llamada de voz en vivo alcanzó el límite de 10 minutos del servicio.',
+      liveCallAgain: 'Llamar de nuevo',
       liveError: 'Voz en vivo',
       liveDelegationFailed: 'No se pudo pasar la solicitud a Hermes',
       liveUnavailable: reason =>

@@ -25,14 +25,14 @@ import { takeLiveGrant } from './voice-live-grant'
  * `voice-live-grant.ts` so a prewarmed grant is used when there is one. This
  * module owns the transport: the WebSocket (the token rides the subprotocol:
  * browsers cannot set upgrade headers), PCM16 mic frames, 24 kHz PCM16
- * playback with barge-in flush, transcripts, and tool calls turned into
- * Hermes delegations.
+ * playback with barge-in truncation, transcripts, and completed tool calls
+ * turned into Hermes delegations.
  *
- * Hermes' streamed reply is spoken sentence by sentence, one at a time: xAI
- * takes the exact text as a `force_message` (no second model pass); ElevenLabs
- * has no such item, so each sentence is a marked line the model is asked to
- * say word for word. Grok salvaged from #163685 (Jaaneek) and #111940
- * (pswong661-eng).
+ * Hermes' streamed reply is spoken sentence by sentence, one response at a
+ * time. xAI takes the exact text as a `force_message` (no second model pass).
+ * ElevenLabs has no such item, so each sentence goes to the model as
+ * `<system>`-tagged user text asking it to say the line word for word.
+ * Grok salvaged from #163685 (Jaaneek) and #111940 (pswong661-eng).
  */
 
 export type RealtimeSocketEngine = 'elevenlabs-live' | 'grok-live'
@@ -44,35 +44,74 @@ interface RealtimeSocketVendor {
   protocols: (token: string) => string[]
   /** The client events that make the voice say `text` (the reply's next sentence). */
   sayEvents: (text: string) => Array<Record<string, unknown>>
+  /** A quiet note for the model's context, on the channel this vendor's model acts on. */
+  noteItem: (text: string) => Record<string, unknown>
+  /** Send an empty audio append after this long without sending anything (server idle close), or null. */
+  keepAliveMs: null | number
+  /** The server's hard session cap: its close at the cap is a normal end, not a lost connection. */
+  sessionLimitMs: null | number
 }
 
-function systemItem(text: string): Record<string, unknown> {
+function messageItem(role: 'system' | 'user', text: string): Record<string, unknown> {
   return {
-    item: { content: [{ text, type: 'input_text' }], role: 'system', type: 'message' },
+    item: { content: [{ text, type: 'input_text' }], role, type: 'message' },
     type: 'conversation.item.create'
   }
 }
 
+/** Operator text on the user channel, for models that do not act on a mid-call `system` item. */
+export function systemTagged(text: string): string {
+  return `<system>${text.replace(/<(\/?)system>/gi, '<$1system\u200b>')}</system>`
+}
+
 export const REALTIME_SOCKET_VENDORS: Readonly<Record<RealtimeSocketEngine, RealtimeSocketVendor>> = {
-  // https://elevenlabs.io/docs/eleven-agents/guides/openai-realtime-compatibility — the OpenAI
-  // Realtime SDK's browser auth: the secret in an `openai-insecure-api-key.` subprotocol.
+  // Wire: https://elevenlabs.io/docs/eleven-agents/guides/openai-realtime-compatibility ("point your
+  // existing client at ElevenLabs and keep the events you already use"), so client events follow the
+  // OpenAI Realtime GA schema: `conversation.item.create` with a `message` item of role `user` and an
+  // `input_text` part, then `response.create`. Neither the guide nor elevenlabs-python/-js type the
+  // per-response `instructions` override or say a mid-call `system` item is honoured. Spoken text and
+  // notes therefore go as `<system>`-tagged user text: pydantic-ai's live probe of this model found a
+  // `system` note used in 0 of 3 runs and the same note as `<system>`-tagged user text used in 3 of 3
+  // (pydantic-ai@c70e645 profiles/elevenlabs.py L94-96). Idle close after 60 s without a client
+  // message, pings not counted, kept open with an empty append (pydantic-ai realtime/elevenlabs.py
+  // L124, L265-266, L339-342). Session cap: `max_duration_seconds`, closed with code 1000
+  // (elevenlabs-python@b3888d9 types/open_ai_session_config_input.py L28-31); `elevenlabs_live.py`
+  // sets it to 600.
   'elevenlabs-live': {
     inputSampleRate: 24_000,
+    keepAliveMs: 45_000,
     label: 'ElevenLabs',
+    noteItem: text => messageItem('user', systemTagged(text)),
     protocols: token => ['realtime', `openai-insecure-api-key.${token}`],
-    sayEvents: text => [systemItem(`[Say to the user] ${text}`), { type: 'response.create' }]
+    sayEvents: text => [
+      messageItem('user', systemTagged(`Say this to the user now, word for word, then stop: ${text}`)),
+      { type: 'response.create' }
+    ],
+    sessionLimitMs: 600_000
   },
   'grok-live': {
     inputSampleRate: 16_000,
+    keepAliveMs: null,
     label: 'Grok Voice',
+    noteItem: text => messageItem('system', text),
     protocols: token => [`xai-client-secret.${token}`],
     sayEvents: text => [
       {
         item: { content: [{ text, type: 'output_text' }], interruptible: true, role: 'assistant', type: 'force_message' },
         type: 'conversation.item.create'
       }
-    ]
+    ],
+    sessionLimitMs: null
   }
+}
+
+/** Why the server's close ended the call: a normal end at the service's limit, or a lost link. */
+export function closeReason(code: number, elapsedMs: number, sessionLimitMs: null | number): string {
+  if (sessionLimitMs !== null && elapsedMs >= sessionLimitMs - 5_000) {
+    return 'session_limit'
+  }
+
+  return code === 1000 ? 'closed' : 'connection_lost'
 }
 
 interface RealtimeGrant extends Record<string, unknown> {
@@ -81,6 +120,14 @@ interface RealtimeGrant extends Record<string, unknown> {
   session_update?: Record<string, unknown>
   token?: string
   url?: string
+}
+
+interface FunctionCallItem {
+  type?: string
+  status?: string
+  name?: string
+  call_id?: string
+  arguments?: unknown
 }
 
 interface RealtimeServerEvent {
@@ -94,6 +141,11 @@ interface RealtimeServerEvent {
   arguments?: unknown
   error?: unknown
   message?: unknown
+  item_id?: string
+  content_index?: number
+  response_id?: string
+  item?: FunctionCallItem
+  response?: { id?: string; status?: string; output?: FunctionCallItem[] }
 }
 
 const OUTPUT_SAMPLE_RATE = 24_000
@@ -104,8 +156,10 @@ const CONNECT_TIMEOUT_MS = 15_000
 const WS_OPEN = 1
 /** A tool-call response whose transcript has fewer words than this did not acknowledge the hand-off. */
 const SPOKEN_ACK_MIN_WORDS = 2
-// A spoken sentence that never starts (dropped server-side) must not hold the queue.
-const SPOKEN_LINE_START_MS = 2_500
+// A response we asked for that the server never acknowledges (dropped) must not hold the slot.
+const RESPONSE_ACK_MS = 2_500
+// After the user stops talking the server answers them first; deferred work waits this long for it.
+const USER_TURN_SETTLE_MS = 1_500
 
 type ToolAction = NonNullable<VoiceLiveDelegationOptions['action']>
 
@@ -126,6 +180,79 @@ function parseArgs(raw: unknown): Record<string, unknown> {
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
   } catch {
     return {}
+  }
+}
+
+/**
+ * Which function calls may run: only those whose item finished `completed`. A call in a response the
+ * user interrupted ends `cancelled`/`incomplete` and must not start work. The completed item arrives as
+ * `response.output_item.done`; the response's own terminal status settles calls known only from
+ * `response.function_call_arguments.done`. Each call id runs at most once.
+ */
+class CompletedToolCalls {
+  private readonly pending = new Map<string, { call: FunctionCallItem; responseId: string }>()
+  private readonly settled = new Set<string>()
+  private readonly finished = new Map<string, string>()
+  private readonly run: (call: FunctionCallItem) => void
+
+  constructor(run: (call: FunctionCallItem) => void) {
+    this.run = run
+  }
+
+  argumentsDone(call: FunctionCallItem, responseId: string): void {
+    const callId = String(call.call_id ?? '')
+
+    if (!callId || this.settled.has(callId)) {
+      return
+    }
+
+    const status = responseId ? this.finished.get(responseId) : undefined
+
+    if (status) {
+      this.settle(call, status)
+    } else {
+      this.pending.set(callId, { call, responseId })
+    }
+  }
+
+  itemDone(item: FunctionCallItem | undefined): void {
+    if (item?.type === 'function_call' && item.call_id && !this.settled.has(item.call_id)) {
+      const stashed = this.pending.get(item.call_id)?.call
+      this.settle({ ...stashed, ...item }, item.status ?? '')
+    }
+  }
+
+  responseDone(responseId: string, status: string, output: FunctionCallItem[] = []): void {
+    if (responseId) {
+      this.finished.set(responseId, status)
+
+      if (this.finished.size > 64) {
+        this.finished.delete(this.finished.keys().next().value as string)
+      }
+    }
+
+    for (const item of output) {
+      if (item.type === 'function_call' && item.call_id && !this.settled.has(item.call_id)) {
+        this.settle({ ...this.pending.get(item.call_id)?.call, ...item }, item.status ?? status)
+      }
+    }
+
+    for (const [callId, entry] of [...this.pending]) {
+      if (!entry.responseId || entry.responseId === responseId) {
+        this.settle(entry.call, status)
+        this.pending.delete(callId)
+      }
+    }
+  }
+
+  private settle(call: FunctionCallItem, status: string): void {
+    const callId = String(call.call_id ?? '')
+    this.settled.add(callId)
+    this.pending.delete(callId)
+
+    if (status === 'completed') {
+      this.run(call)
+    }
   }
 }
 
@@ -163,11 +290,24 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   /** Assistant transcript of the response in progress (did the model speak before handing off?). */
   private responseTranscript = ''
   private abortHandshake: (() => void) | null = null
-  private responseActive = false
+  /**
+   * The one response the server may run at a time (xAI refuses a second): `requested` from the moment
+   * we send a forced message or `response.create` until the server acknowledges it
+   * (`response.created`), then `active` until that response's own `response.done`.
+   */
+  private slot: 'active' | 'free' | 'requested' = 'free'
+  private activeResponseId = ''
+  private ackTimer: number | undefined = undefined
   private readonly speechQueue: string[] = []
-  private spokenStartTimer: number | undefined = undefined
-  /** Sent once the response in progress is done: xAI refuses a second response while one runs. */
+  /** Sent once the response in progress is done and the user is not talking. */
   private readonly afterResponse: Array<() => void> = []
+  private userSpeaking = false
+  private settleTimer: number | undefined = undefined
+  private keepAliveTimer: number | undefined = undefined
+  private lastSentAt = 0
+  /** The assistant audio item playing now, and when (play-context time) its first sample started. */
+  private playingItem: { id: string; contentIndex: number; startedAt: number } | null = null
+  private readonly toolCalls = new CompletedToolCalls(call => this.onToolCall(call))
   sessionId: null | string = null
   activeDelegationId: null | string = null
 
@@ -261,6 +401,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         this.abortHandshake = null
         globalThis.clearTimeout(timer)
         this.send(sessionUpdate)
+        this.startKeepAlive()
 
         for (const frame of this.pendingFrames) {
           this.send({ audio: frame, type: 'input_audio_buffer.append' })
@@ -284,7 +425,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
           return
         }
 
-        this.finish('connection_lost')
+        this.finish(closeReason(event.code ?? 0, Date.now() - this.startedAt, this.vendor.sessionLimitMs))
       }
     })
   }
@@ -295,8 +436,26 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
 
     this.socket.send(JSON.stringify(payload))
+    this.lastSentAt = Date.now()
 
     return true
+  }
+
+  /** A muted or silent call sends nothing; a vendor that closes an idle socket gets an empty
+   *  append (no audio) once nothing else went out for `keepAliveMs`. */
+  private startKeepAlive(): void {
+    const after = this.vendor.keepAliveMs
+
+    if (after === null) {
+      return
+    }
+
+    window.clearInterval(this.keepAliveTimer)
+    this.keepAliveTimer = window.setInterval(() => {
+      if (Date.now() - this.lastSentAt >= after) {
+        this.send({ audio: '', type: 'input_audio_buffer.append' })
+      }
+    }, 5_000)
   }
 
   // ── Server events ─────────────────────────────────────────────────────────
@@ -304,19 +463,15 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private readonly eventHandlers: Readonly<Record<string, (event: RealtimeServerEvent) => void>> = {
     'conversation.item.input_audio_transcription.completed': event => this.onUserTranscript(event),
     error: event => this.handlers.onError(errorText(event, this.vendor.label), false),
-    'input_audio_buffer.speech_started': () => {
-      this.flushPlayback()
-      this.handlers.onUserSpeaking?.(true)
-    },
-    'input_audio_buffer.speech_stopped': () => this.handlers.onUserSpeaking?.(false),
+    'input_audio_buffer.speech_started': () => this.onUserSpeechStarted(),
+    'input_audio_buffer.speech_stopped': () => this.onUserSpeechStopped(),
     'response.audio.delta': event => this.onAudio(event),
     'response.audio_transcript.delta': event => this.onAssistantTranscript(event.delta),
-    'response.created': () => {
-      this.responseActive = true
-      this.responseTranscript = ''
-    },
-    'response.done': () => this.onResponseDone(),
-    'response.function_call_arguments.done': event => this.onToolCall(event),
+    'response.created': event => this.onResponseCreated(event),
+    'response.done': event => this.onResponseDone(event),
+    'response.function_call_arguments.done': event =>
+      this.toolCalls.argumentsDone(event, String(event.response_id ?? '')),
+    'response.output_item.done': event => this.toolCalls.itemDone(event.item),
     'response.output_audio.delta': event => this.onAudio(event),
     'response.output_audio_transcript.delta': event => this.onAssistantTranscript(event.delta),
     'session.updated': () => this.onConfigured()
@@ -386,9 +541,45 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     this.pushTranscript('assistant', delta)
   }
 
-  private onResponseDone(): void {
-    this.responseActive = false
-    window.clearTimeout(this.spokenStartTimer)
+  private onResponseCreated(event: RealtimeServerEvent): void {
+    window.clearTimeout(this.ackTimer)
+    window.clearTimeout(this.settleTimer)
+    this.slot = 'active'
+    this.activeResponseId = String(event.response?.id ?? '')
+    this.responseTranscript = ''
+  }
+
+  private onResponseDone(event: RealtimeServerEvent): void {
+    const responseId = String(event.response?.id ?? '')
+    // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
+    this.toolCalls.responseDone(responseId, String(event.response?.status ?? ''), event.response?.output)
+
+    // Only the response holding the slot frees it: an older response ending late, or one ending while
+    // ours is still unacknowledged, must not let a second response start.
+    if (this.slot !== 'active' || (responseId && this.activeResponseId && responseId !== this.activeResponseId)) {
+      return
+    }
+
+    this.releaseSlot()
+  }
+
+  private reserveSlot(): void {
+    this.slot = 'requested'
+    this.activeResponseId = ''
+    // The never-acknowledged check reads this response's words, not the last reply's.
+    this.responseTranscript = ''
+    window.clearTimeout(this.ackTimer)
+    this.ackTimer = window.setTimeout(() => {
+      if (this.slot === 'requested') {
+        this.releaseSlot()
+      }
+    }, RESPONSE_ACK_MS)
+  }
+
+  private releaseSlot(): void {
+    window.clearTimeout(this.ackTimer)
+    this.slot = 'free'
+    this.activeResponseId = ''
     const queued = this.speechQueue.shift()
 
     if (queued) {
@@ -397,23 +588,71 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       return
     }
 
+    this.drainAfterResponse()
+  }
+
+  /** Deferred turns (progress lines, a hand-off's restatement) never start over the user. */
+  private drainAfterResponse(): void {
+    if (this.slot !== 'free' || this.userSpeaking) {
+      return
+    }
+
     for (const next of this.afterResponse.splice(0)) {
       next()
     }
   }
 
-  /** Ask the model for a turn now, or once the response in progress is done. */
+  /** Ask the model for a turn now, or once the slot is free and the user is not talking. */
   private requestResponse(): void {
-    const create = () => this.send({ type: 'response.create' })
+    const create = () => {
+      this.reserveSlot()
+      this.send({ type: 'response.create' })
+    }
 
-    if (this.responseActive) {
+    if (this.slot !== 'free' || this.userSpeaking) {
       this.afterResponse.splice(0, this.afterResponse.length, create)
     } else {
       create()
     }
   }
 
-  private onToolCall(event: RealtimeServerEvent): void {
+  private onUserSpeechStarted(): void {
+    this.userSpeaking = true
+    window.clearTimeout(this.settleTimer)
+    this.truncatePlaying()
+    this.flushPlayback()
+    this.handlers.onUserSpeaking?.(true)
+  }
+
+  private onUserSpeechStopped(): void {
+    this.userSpeaking = false
+    this.handlers.onUserSpeaking?.(false)
+    // The server's answer to what the user just said comes first (its response.created clears this);
+    // only when none starts does deferred work run.
+    window.clearTimeout(this.settleTimer)
+    this.settleTimer = window.setTimeout(() => this.drainAfterResponse(), USER_TURN_SETTLE_MS)
+  }
+
+  /** Cut the interrupted item's stored audio at what was actually heard, so the model's context
+   *  holds only the part the user heard (`conversation.item.truncate`). */
+  private truncatePlaying(): void {
+    const item = this.playingItem
+    const context = this.playContext
+    this.playingItem = null
+
+    if (!item || !context || this.playing.size === 0) {
+      return
+    }
+
+    this.send({
+      audio_end_ms: Math.max(0, Math.round((context.currentTime - item.startedAt) * 1_000)),
+      content_index: item.contentIndex,
+      item_id: item.id,
+      type: 'conversation.item.truncate'
+    })
+  }
+
+  private onToolCall(event: FunctionCallItem): void {
     const tool = TOOL_ACTIONS[String(event.name ?? '')]
     const callId = String(event.call_id ?? '')
 
@@ -460,8 +699,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     })
   }
 
-  /** The reply's next sentence in the voice. A new one cuts off the one still being spoken (xAI
-   *  `force_message`; a second response is refused while one runs), so each waits for the last. */
+  /** The reply's next sentence in the voice. A new one would cut off the one still being spoken,
+   *  and a second response is refused while one runs, so each waits for the last. */
   private speakVerbatim(text: string): void {
     const trimmed = text.trim()
 
@@ -469,7 +708,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       return
     }
 
-    if (this.responseActive || this.speechQueue.length > 0) {
+    if (this.slot !== 'free' || this.speechQueue.length > 0) {
       this.speechQueue.push(trimmed)
 
       return
@@ -479,16 +718,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   private sendSpokenLine(text: string): void {
-    // response.created marks it active; until then nothing else may start speaking over it.
-    // The never-started check reads this message's words, not the last reply's.
-    this.responseActive = true
-    this.responseTranscript = ''
-    window.clearTimeout(this.spokenStartTimer)
-    this.spokenStartTimer = window.setTimeout(() => {
-      if (!this.responseTranscript) {
-        this.onResponseDone()
-      }
-    }, SPOKEN_LINE_START_MS)
+    // Each line runs as one full response (created → done); it holds the slot from now.
+    this.reserveSlot()
 
     for (const event of this.vendor.sayEvents(text)) {
       this.send(event)
@@ -496,7 +727,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   private systemNote(text: string): void {
-    this.send(systemItem(text))
+    this.send(this.vendor.noteItem(text))
   }
 
   // ── Audio ─────────────────────────────────────────────────────────────────
@@ -582,6 +813,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     source.connect(context.destination)
     const startAt = Math.max(context.currentTime + 0.02, this.playHead)
     this.playHead = startAt + buffer.duration
+    const itemId = String(event.item_id ?? '')
+
+    if (itemId && this.playingItem?.id !== itemId) {
+      this.playingItem = { contentIndex: Number(event.content_index ?? 0), id: itemId, startedAt: startAt }
+    }
     this.playing.add(source)
 
     if (this.playing.size === 1) {
@@ -616,6 +852,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
     this.playing.clear()
     this.playHead = 0
+    this.playingItem = null
 
     if (wasPlaying) {
       this.handlers.onSpeakingChange?.(false)
@@ -670,6 +907,9 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   private teardown(): void {
+    window.clearTimeout(this.ackTimer)
+    window.clearTimeout(this.settleTimer)
+    window.clearInterval(this.keepAliveTimer)
     this.flushPlayback()
 
     if (this.micNode) {

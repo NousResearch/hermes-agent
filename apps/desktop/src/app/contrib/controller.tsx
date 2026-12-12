@@ -11,7 +11,6 @@ import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
 import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
-import { bindPhoneTerminalDock } from '@/app/redesign/phone-terminal-dock'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
@@ -699,8 +698,6 @@ bindToolPaneCollapse(
 // mounted), and each chat comes back to the tools it had open (app/redesign/chat-tool-panel.ts).
 bindChatToolPanels()
 bindChatToolRouteCollapse()
-// On a phone a terminal beside the chat shows under it instead (app/redesign/phone-terminal-dock.ts).
-bindPhoneTerminalDock()
 // Without the statusbar, the rail is the only way to switch profiles or gateways.
 $profiles.subscribe(profiles => setModeContext({ profileCount: profiles.length }))
 $connectionsRegistry.subscribe(registry => setModeContext({ connectionCount: registry?.connections.length ?? 0 }))

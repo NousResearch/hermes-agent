@@ -1,5 +1,13 @@
+import { computed } from 'nanostores'
+
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { allPaneIds, findGroupOfPane, type LayoutNode, movePane, type SplitNode } from '@/components/pane-shell/tree/model'
+import {
+  allPaneIds,
+  findGroupOfPane,
+  type LayoutNode,
+  normalize,
+  type SplitNode
+} from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -27,61 +35,61 @@ function splitJoining(node: LayoutNode, a: string, b: string): null | SplitNode 
   return ids.includes(a) && ids.includes(b) ? node : null
 }
 
-/** The phone layout of `tree`: a shown terminal in a row beside the chat moves under it. Null when
- *  there is nothing to move (a terminal above or below the chat, in a preset's own band, stacked
- *  with it, hidden, or absent). */
-export function phoneTerminalTree(tree: LayoutNode, hidden: ReadonlySet<string>): LayoutNode | null {
-  const chat = findGroupOfPane(tree, CHAT)
-
-  if (!chat || hidden.has(TERMINAL) || splitJoining(tree, CHAT, TERMINAL)?.orientation !== 'row') {
-    return null
+/** `node` with the group `id` swapped for `next`; null empties it, for `normalize` to drop. */
+function replaceGroup(node: LayoutNode, id: string, next: LayoutNode | null): LayoutNode {
+  if (node.type === 'group') {
+    return node.id === id ? (next ?? { ...node, panes: [] }) : node
   }
 
-  return movePane(tree, TERMINAL, { groupId: chat.id, pos: 'bottom' })
+  return { ...node, children: node.children.map(child => replaceGroup(child, id, next)) }
 }
 
 /**
- * On a phone (the redesign's compact width class) a terminal beside the chat kept its column's
- * width in the grid and crushed the chat to a sliver (HADESK-665); there it shows under the chat,
- * as classic's bottom terminal does. It is a placement for the viewport, not a layout edit: the
- * tree is set on screen but not saved, the preset and the user-placed pins are untouched, a reload
- * on the phone places it again, and a window that widens out of the phone class gets back the
- * layout it had, unless the user has changed it since. A medium (half-screen) window keeps the
- * user's layout as it is.
+ * How a phone shows `tree`: a terminal on screen in a row beside the chat is drawn under it, as
+ * classic's bottom terminal is. Beside it, its column kept its width and crushed the chat to a sliver
+ * (HADESK-665). The terminal's zone keeps its own group, so every zone action still lands on the
+ * saved tree. Anything else is drawn as saved: a terminal above or below the chat already, in a
+ * preset's own band (Terminal deck, Quad), stacked with the chat, hidden, behind another tab of its
+ * zone, or minimized.
  */
-export function bindPhoneTerminalDock(): () => void {
-  let before: LayoutNode | null = null
-  let docked: LayoutNode | null = null
+export function phoneTerminalView(tree: LayoutNode, hidden: ReadonlySet<string>): LayoutNode {
+  const chat = findGroupOfPane(tree, CHAT)
+  const terminal = findGroupOfPane(tree, TERMINAL)
 
-  const sync = () => {
-    const tree = $layoutTree.get()
-
-    if (!tree) {
-      return
-    }
-
-    if (!$portalShell.get() || $widthClass.get() !== 'compact') {
-      if (before && tree === docked) {
-        $layoutTree.set(before)
-      }
-
-      before = docked = null
-
-      return
-    }
-
-    const next = phoneTerminalTree(tree, $hiddenTreePanes.get())
-
-    if (next && next !== tree) {
-      before = docked && tree === docked ? before : tree
-      docked = next
-      $layoutTree.set(next)
-    }
+  if (
+    !chat ||
+    !terminal ||
+    hidden.has(TERMINAL) ||
+    terminal.active !== TERMINAL ||
+    terminal.minimized ||
+    splitJoining(tree, CHAT, TERMINAL)?.orientation !== 'row'
+  ) {
+    return tree
   }
 
-  const unbind = [$widthClass, $portalShell, $layoutTree, $hiddenTreePanes].map(store => store.listen(sync))
+  const withoutTerminal = normalize(replaceGroup(tree, terminal.id, null))
 
-  sync()
+  if (!withoutTerminal) {
+    return tree
+  }
 
-  return () => unbind.forEach(off => off())
+  return replaceGroup(withoutTerminal, chat.id, {
+    children: [chat, terminal],
+    id: `${chat.id}:phone-terminal`,
+    orientation: 'column',
+    type: 'split',
+    // Classic's bottom terminal: about a fifth of the height under the chat.
+    weights: [4, 1]
+  })
 }
+
+/**
+ * The tree the workspace draws. On a phone (the redesign's compact width class) that is the phone
+ * view above; everywhere else, and in storage, it is the user's layout as saved. The phone view is
+ * never written back, so the preset, the user-placed pins and the saved tree stay the user's, and a
+ * wider window or a reload draws their own layout. A medium (half-screen) window draws it as saved.
+ */
+export const $workspaceLayoutView = computed(
+  [$layoutTree, $hiddenTreePanes, $widthClass, $portalShell],
+  (tree, hidden, width, portal) => (tree && portal && width === 'compact' ? phoneTerminalView(tree, hidden) : tree)
+)

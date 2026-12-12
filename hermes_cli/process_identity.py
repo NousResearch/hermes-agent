@@ -587,18 +587,69 @@ def spawner_is_dead(entry: dict) -> Optional[bool]:
     return None if alive is None else not alive
 
 
+#: Grace between SIGTERM and SIGKILL when reaping a provably-orphaned backend owner.
+#: 2 s was too short to be a grace at all under this pod's 1-CPU quota at loadavg 12: the victim's
+#: Python SIGTERM handler never got scheduled, so a healthy gateway died as a bare SIGKILL (9) —
+#: indistinguishable, in the victim's log, from a SIGBUS (7). Operators can widen or narrow it with
+#: ``HERMES_REAP_TERMINATE_GRACE_S``.
+DEFAULT_TERMINATE_GRACE_S = 5.0
+TERMINATE_GRACE_ENV = "HERMES_REAP_TERMINATE_GRACE_S"
+
+
+def _terminate_grace_s() -> float:
+    """Seconds between SIGTERM and SIGKILL: ``HERMES_REAP_TERMINATE_GRACE_S``, else
+    :data:`DEFAULT_TERMINATE_GRACE_S`.
+
+    Read per call rather than at import: a reaper runs inside a long-lived gateway, so an operator
+    (or a test) must not need a reimport to change it, and a malformed value must fall back to the
+    default instead of raising inside a reap.
+    """
+    try:
+        value = float(os.environ.get(TERMINATE_GRACE_ENV, "") or DEFAULT_TERMINATE_GRACE_S)
+    except (TypeError, ValueError):
+        return DEFAULT_TERMINATE_GRACE_S
+    return value if value >= 0 else DEFAULT_TERMINATE_GRACE_S
+
+
+def _emit_to_container_stream(line: str) -> None:
+    """Echo an escalation line to the container stream as well as to the log files.
+
+    ``terminate_escalated`` is a WARNING on this module's logger, and once ``setup_logging`` has run
+    that only reaches ``errors.log``/``agent.log`` — no stderr handler exists without ``-v``. The
+    container stream is where a crash is triaged, so without this echo a reaper's SIGKILL and an
+    OOM's SIGKILL are still both just ``gateway finish: code=256 signal=9`` in Loki. Same treatment
+    as ``run_bootstrap``'s ``replace_force_kill`` line.
+    """
+    from hermes_logging import emit_to_container_stream
+
+    emit_to_container_stream(line)
+
+
 def _terminate_then_kill(pid: int, create_time: Optional[float], boot: Optional[float] = None) -> bool:
-    """SIGTERM, 2 s grace, then SIGKILL. False when the incarnation moved on or is already gone."""
+    """SIGTERM, a configurable grace (:func:`_terminate_grace_s`, 5 s), then SIGKILL.
+    False when the incarnation moved on or is already gone.
+
+    Escalation logs ``terminate_escalated pid=<pid> after_ms=<ms>`` at WARNING *and* echoes it to
+    stderr, before the SIGKILL: the victim records nothing on a signal death, so without this line a
+    slow drain and a bounce look identical from the outside, and only the echo reaches Loki.
+    """
     try:
         import psutil
 
         proc = psutil.Process(pid)
         if not _same_incarnation(proc, create_time, boot):
             return False  # PID reused since registration — never signal a stranger
+        grace = _terminate_grace_s()
+        term_at = time.monotonic()
         proc.terminate()
         try:
-            proc.wait(timeout=2.0)
+            proc.wait(timeout=grace)
         except psutil.TimeoutExpired:
+            escalation = (
+                f"terminate_escalated pid={pid} after_ms={int((time.monotonic() - term_at) * 1000)} "
+                f"grace_s={grace:.1f} reason=still_alive_after_sigterm")
+            logger.warning("%s", escalation)
+            _emit_to_container_stream(escalation)
             proc.kill()
         return True
     except Exception:

@@ -1254,6 +1254,7 @@ Any service with an OpenAI-compatible API works. Some popular options:
 | [Groq](https://groq.com) | `https://api.groq.com/openai/v1` | Ultra-fast inference |
 | [DeepSeek](https://deepseek.com) | `https://api.deepseek.com/v1` | DeepSeek models |
 | [Fireworks AI](https://fireworks.ai) | `https://api.fireworks.ai/inference/v1` | Fast open model hosting |
+| [Inference.net](https://inference.net/) | `https://api.inference.net/v1` | Managed open-weight and cybersecurity models (DeepSeek V4.1 Flash, Kimi K3.1 Pro, GLM-5.3) with 90% automatic prompt caching and default ZDR |
 | [GMI Cloud](https://www.gmicloud.ai/) | `https://api.gmi-serving.com/v1` | Managed OpenAI-compatible inference |
 | [Actual Computer](https://actual.inc) | `https://api.actual.inc/v1` | Private relay to your own cluster; local daemon at `http://127.0.0.1:8080/v1` |
 | [Cerebras](https://cerebras.ai) | `https://api.cerebras.ai/v1` | Wafer-scale chip inference |
@@ -1614,6 +1615,37 @@ PERPLEXITY_API_KEY=your-perplexity-key
 ```
 
 Perplexity's Agent API (`api: https://api.perplexity.ai/v1` with `api_mode: codex_responses`) reserves the function names `web_search`, `search_files`, `fetch_url`, `people_search` and `finance_search` for its own built-in tools. Hermes renames its client tools of the same name to `hermes_<name>` on the wire and maps them back before dispatch, for the main agent loop and auxiliary calls (title generation, compression, MoA aggregation) alike — the same treatment OpenCode's `/v1/responses` endpoints get.
+
+#### Inference.net
+
+Managed OpenAI-compatible inference for open-weight and cybersecurity models (`moonshotai/kimi-k3.1-pro`, `kimi-k3.1-pro-cyber`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017-cyber`, `glm-5.3`) with 90% automatic prompt caching and default Zero Data Retention (ZDR). See [inference.net/models](https://inference.net/models/) for live model IDs and pricing.
+
+```yaml
+# ~/.hermes/config.yaml
+providers:
+  inference:
+    api: https://api.inference.net/v1
+    key_env: INFERENCE_API_KEY
+
+model:
+  default: moonshotai/kimi-k3.1-pro
+  provider: custom:inference
+```
+
+```bash
+# ~/.hermes/.env
+INFERENCE_API_KEY=your-inference-net-key
+```
+
+Switch models mid-session:
+
+```
+/model custom:inference:deepseek-v4.1-flash
+/model custom:inference:glm-5.3
+/model custom:inference:kimi-k3.1-pro-cyber
+```
+
+Inference.net serves `/v1/models`, so `hermes model` can auto-discover available models.
 
 #### Multiple providers in one config
 

@@ -1,13 +1,13 @@
 """Kanban worker goal loop: drive a goal-mode kanban worker turn by turn until it finishes its card.
 
-The card's title + body is the goal; the /goal judge (``hermes_cli.goals.judge_goal``) grades each
+The card's title + body is the goal; the /goal judge (``hermes_cli.goals.manager.judge_goal``) grades each
 turn, and the worker ends the loop itself through kanban_complete / kanban_block / review hand-off.
 """
 from __future__ import annotations
 
 from typing import Any
 
-from hermes_cli.goals import BLOCKED_VERDICTS, DEFAULT_MAX_TURNS, _truncate, judge_goal
+from hermes_cli.goals.manager import BLOCKED_VERDICTS, DEFAULT_MAX_TURNS, _truncate, judge_goal
 
 # Fed to a kanban goal-mode worker that hasn't completed/blocked its task yet: short, and points it
 # back at the lifecycle contract (it already has the full task body).

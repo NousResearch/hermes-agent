@@ -6,7 +6,7 @@ Covers three layers:
    and a legacy DB (without the columns) migrates cleanly.
 2. Spawn: _default_spawn sets the HERMES_KANBAN_GOAL_MODE env vars only
    when the card opts in.
-3. Loop: kanban_goal_loop.run_kanban_goal_loop continuation / completion / budget
+3. Loop: goals.kanban_loop.run_kanban_goal_loop continuation / completion / budget
    behaviour, driven entirely through injected callbacks (no live model).
 """
 
@@ -19,9 +19,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_goal_loop
-
-
+from hermes_cli.goals import kanban_loop as kanban_goal_loop
 @pytest.fixture
 def kanban_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"

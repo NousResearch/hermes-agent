@@ -89,8 +89,7 @@ def test_tool_gate_binds_per_task_affinity_scope():
 
 def test_goal_loop_judge_binds_per_task_affinity_scope():
     """The between-turns judge in run_kanban_goal_loop runs under kanban:<task_id> too."""
-    from hermes_cli import kanban_goal_loop
-
+    from hermes_cli.goals import kanban_loop as kanban_goal_loop
     seen = []
 
     def fake_judge(goal, last_response):

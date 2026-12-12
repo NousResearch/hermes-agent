@@ -1851,11 +1851,14 @@ class GoalManager:
             "(no completion contract — set one with /goal draft <objective> or inline field: value lines)")
 
 __all__ = [
+    "BLOCKED_VERDICTS",
     "CONTINUATION_PROMPT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
+    "DEFAULT_JUDGE_TIMEOUT",
     "DEFAULT_MAX_TURNS",
     "DRAFT_CONTRACT_SYSTEM_PROMPT",
+    "GOAL_ALREADY_SEEN_KICK",
     "JUDGE_USER_PROMPT_TEMPLATE",
     "JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE",
     "JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE",
@@ -1864,8 +1867,13 @@ __all__ = [
     "GoalManager",
     "GoalState",
     "clear_goal",
+    "count_active_delegations",
     "draft_contract",
+    "gather_background_processes",
+    "goal_kick_prompt",
     "judge_goal",
+    "last_user_message_content",
+    "last_user_message_from_db",
     "load_goal",
     "migrate_goal_to_session",
     "parse_contract",

@@ -2,7 +2,7 @@ import type { SessionControlGoal } from '@/store/session-control'
 
 export type GoalDisplayState = 'active' | 'blocked' | 'done' | 'needsYou' | 'paused' | 'waiting'
 
-// `hermes_cli/goals.py::UNACHIEVABLE_PAUSE_PREFIX` / `NEEDS_USER_PAUSE_PREFIX`: the judge's own pauses.
+// `hermes_cli/goals/manager.py::UNACHIEVABLE_PAUSE_PREFIX` / `NEEDS_USER_PAUSE_PREFIX`: the judge's own pauses.
 const JUDGE_BLOCKED_PAUSE_PREFIX = 'judged unachievable'
 const NEEDS_USER_PAUSE_PREFIX = 'waiting on you:'
 

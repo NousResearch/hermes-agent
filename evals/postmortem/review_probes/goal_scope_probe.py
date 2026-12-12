@@ -12,7 +12,7 @@ sys.path.insert(0,os.getcwd())
 home=tempfile.TemporaryDirectory(prefix='goals-probe-')
 os.environ['HERMES_HOME']=home.name
 os.environ['HERMES_TEST_MODE']='1'
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from agent.subagents import background as ad
 from terminal_backends import process_registry as pr
 from hermes_cli.cli_loops_mixin import CLILoopsMixin

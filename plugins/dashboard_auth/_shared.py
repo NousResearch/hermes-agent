@@ -163,20 +163,24 @@ def register_provider(
     ``ProviderError`` (logged as a warning). Callers store the reason in ``LAST_SKIP_REASON``.
     """
     provider_name = getattr(provider_cls, "name", tag)
+    interactive = bool(getattr(provider_cls, "supports_session", True) and getattr(provider_cls, "interactive_login", True))
     try:
         kwargs = settings()
         provider = provider_cls(**kwargs)
     except SkipRegistration as skip:
         getattr(logger, skip.level)("%s: %s", tag, skip.reason)
-        record_skip_reason(provider_name, skip.reason)
+        if interactive:
+            record_skip_reason(provider_name, skip.reason)
         return None, skip.reason
     except (ValueError, ProviderError) as exc:
         reason = f"{provider_cls.__name__} construction failed: {exc}"
         logger.warning("%s: %s", tag, reason)
-        record_skip_reason(provider_name, reason)
+        if interactive:
+            record_skip_reason(provider_name, reason)
         return None, reason
     ctx.register_dashboard_auth_provider(provider)
-    record_skip_reason(provider_name, "")
+    if interactive:
+        record_skip_reason(provider_name, "")
     return kwargs, ""
 
 

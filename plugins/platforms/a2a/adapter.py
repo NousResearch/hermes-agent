@@ -12,7 +12,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import socket
 import threading
 import time
@@ -143,12 +142,6 @@ def _daemon_thread(target, name: str) -> threading.Thread:
     t = threading.Thread(target=target, name=name, daemon=True)
     t.start()
     return t
-
-
-def _safe_context_slug(value: str, max_len: int = 96) -> str:
-    """Sanitize attacker-provided context ids before using in session titles."""
-    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "")).strip("-._")
-    return (slug or "ctx")[:max_len]
 
 
 class A2ARequestHandler(BaseHTTPRequestHandler):

@@ -234,9 +234,18 @@ async def _send_matrix_via_adapter(pconfig, chat_id, message, media_files=None, 
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import _ensure_plugins_discovered
 
-    _ensure_plugins_discovered()
+    try:
+        _ensure_plugins_discovered()
+    except Exception as exc:  # health: allow BLE001 -- plugin discovery failure surfaces as an outbound send error
+        return _error(f"Matrix plugin discovery failed: {exc}")
     entry = platform_registry.get(Platform.MATRIX.value)
-    if entry is None or (entry.check_fn is not None and not entry.check_fn()):
+    if entry is None:
+        return {"error": "Matrix platform plugin is not enabled or installed."}
+    try:
+        deps_ok = bool(entry.check_fn())
+    except Exception:  # health: allow BLE001 -- broken dependency probe degrades to install hint
+        deps_ok = False
+    if not deps_ok:
         return {"error": "Matrix dependencies not installed. Run: "
                 f"{install_hint('matrix')}"}
     try:

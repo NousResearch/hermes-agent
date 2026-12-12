@@ -118,6 +118,7 @@ def register_global_provider(provider: DashboardAuthProvider) -> None:
     assert_protocol_compliance(type(provider))
     with _lock:
         _providers[provider.name] = provider
+        _skip_reasons.get(hermes_home_key(None), {}).pop(provider.name, None)
     _log_registered("global provider ", provider)
 
 

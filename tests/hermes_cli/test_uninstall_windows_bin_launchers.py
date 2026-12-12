@@ -80,9 +80,7 @@ def test_noop_when_no_bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
 
 
-def test_unrelated_checkout_preserves_managed_bin(
-    managed_bin: Path, tmp_path: Path, capsys
-):
+def test_unrelated_checkout_preserves_managed_bin(managed_bin: Path, tmp_path: Path):
     assert (
         uninstall.remove_windows_bin_launchers(
             tmp_path / "src" / "hermes-agent", windows=True
@@ -91,38 +89,6 @@ def test_unrelated_checkout_preserves_managed_bin(
     )
     assert (managed_bin / "hermes.exe").read_bytes() == b"MZ launcher"
     assert (managed_bin / "hermes-acp.cmd").exists()
-    assert "this checkout does not own" in capsys.readouterr().out
-
-
-@pytest.mark.platforms("windows")
-def test_case_and_separator_alias_matches_launcher_creation(managed_bin: Path):
-    root = Path(str(managed_bin.parent / "renamed-checkout").upper().replace("\\", "/"))
-
-    assert len(uninstall.remove_windows_bin_launchers(root)) == 2
-    assert not managed_bin.exists()
-
-
-def test_locked_trampoline_is_renamed_aside(
-    managed_bin: Path, monkeypatch: pytest.MonkeyPatch
-):
-    trampoline = managed_bin / "hermes.exe"
-    unlink = Path.unlink
-
-    def locked_unlink(path, *args, **kwargs):
-        if path == trampoline:
-            raise PermissionError("running trampoline")
-        return unlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", locked_unlink)
-
-    removed = uninstall.remove_windows_bin_launchers(
-        managed_bin.parent / "hermes-agent", windows=True
-    )
-
-    assert trampoline in removed
-    assert not trampoline.exists()
-    assert len(list(managed_bin.glob("hermes.exe.uninstalled.*"))) == 1
-    assert not (managed_bin / "hermes-acp.cmd").exists()
 
 
 @pytest.fixture

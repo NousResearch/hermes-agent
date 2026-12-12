@@ -502,13 +502,12 @@ function ModelResults({
         <CommandGroup heading={copy.customModel} key="custom-model">
           {customProviders.map(provider => (
             <CommandItem
-              className="flex items-center gap-2 pl-6 font-mono"
+              className="flex items-center gap-2 pl-6"
               key={`custom:${provider.slug}`}
               onSelect={() => onSelectCustomModel(provider, customSlug)}
               value={`custom:${provider.slug}:${customSlug}`}
             >
-              <span className="min-w-0 flex-1 truncate">{customSlug}</span>
-              <span className="shrink-0 text-[0.66rem] text-muted-foreground">{provider.name}</span>
+              <span className="min-w-0 flex-1 truncate">{copy.customModelUse(customSlug, provider.name)}</span>
             </CommandItem>
           ))}
         </CommandGroup>

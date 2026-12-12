@@ -4766,6 +4766,7 @@ export const deOverrides = {
     customModel: 'Eigenes Modell',
     addCustomModelAction: 'Eigenes Modell hinzufügen…',
     customModelPlaceholder: 'Modell-ID eingeben, z. B. openai/gpt-5',
+    customModelUse: (model, provider) => `„${model}“ als eigenes Modell bei ${provider} verwenden`,
     today: 'Heute',
     week: 'Woche',
     month: 'Monat',

@@ -1185,6 +1185,7 @@ export const arSettings = {
     customModel: 'نموذج مخصص',
     addCustomModelAction: 'إضافة نموذج مخصص…',
     customModelPlaceholder: 'اكتب معرّف النموذج، مثل openai/gpt-5',
+    customModelUse: (model, provider) => `استخدام «${model}» كنموذج مخصص على ${provider}`,
     today: 'اليوم',
     week: 'الأسبوع',
     month: 'الشهر',

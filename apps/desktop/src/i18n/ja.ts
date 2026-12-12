@@ -3210,6 +3210,7 @@ export const jaOverrides = {
     customModel: 'カスタムモデル',
     addCustomModelAction: 'カスタムモデルを追加…',
     customModelPlaceholder: 'モデル ID を入力（例: openai/gpt-5）',
+    customModelUse: (model, provider) => `「${model}」を ${provider} のカスタムモデルとして使う`,
     today: '今日',
     week: '今週',
     month: '今月',

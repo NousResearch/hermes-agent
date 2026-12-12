@@ -4301,6 +4301,7 @@ export const en: Translations = {
     customModel: 'Custom model',
     addCustomModelAction: 'Add custom model…',
     customModelPlaceholder: 'Type a model id, e.g. openai/gpt-5',
+    customModelUse: (model, provider) => `Use “${model}” as a custom model on ${provider}`,
     today: 'Today',
     week: 'Week',
     month: 'Month',

@@ -4756,6 +4756,7 @@ export const esOverrides = {
     customModel: 'Modelo personalizado',
     addCustomModelAction: 'Añadir modelo personalizado…',
     customModelPlaceholder: 'Escribe un ID de modelo, p. ej., openai/gpt-5',
+    customModelUse: (model, provider) => `Usar «${model}» como modelo personalizado en ${provider}`,
     today: 'Hoy',
     week: 'Semana',
     month: 'Mes',

@@ -54,6 +54,22 @@ def test_unstaged_change_appears_in_default_mode(repo):
     assert "tracked.py" in result["stat"]
 
 
+def test_default_mode_keeps_staged_changes_separate_from_unstaged(repo):
+    # staged edit, then a further unstaged edit on top of it
+    (repo / "tracked.py").write_text("print('staged')\n")
+    _git(repo, "add", "tracked.py")
+    only_staged = collect_working_diff(str(repo))
+    assert only_staged.get("empty") is None
+    assert "+print('staged')" in only_staged["staged_diff"]
+    assert only_staged["diff"] == ""
+
+    (repo / "tracked.py").write_text("print('unstaged')\n")
+    both = collect_working_diff(str(repo))
+    assert "-print('hello')" in both["staged_diff"] and "+print('staged')" in both["staged_diff"]
+    assert "-print('staged')" in both["diff"] and "+print('unstaged')" in both["diff"]
+    assert "staged_diff" not in collect_working_diff(str(repo), mode="staged")
+
+
 def test_unknown_mode_rejected(repo):
     result = collect_working_diff(str(repo), mode="bogus")
     assert result["success"] is False

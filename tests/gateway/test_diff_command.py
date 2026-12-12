@@ -79,6 +79,20 @@ async def test_diff_long_output_truncated(repo):
     assert "truncated" in result
     assert len(result) < 6000
 
+@pytest.mark.asyncio
+async def test_diff_shows_staged_section_before_unstaged_and_stat_drops_bodies(repo):
+    (repo / "main.py").write_text("print('staged')\n", encoding="utf-8")
+    _git(repo, "add", "main.py")
+    (repo / "main.py").write_text("print('unstaged')\n", encoding="utf-8")
+
+    full = await _runner()._handle_diff_command(_event("/diff"))
+    staged_at, unstaged_at = full.index("**Staged:**"), full.index("**Unstaged:**")
+    assert staged_at < full.index("+print('staged')") < unstaged_at < full.index("+print('unstaged')")
+
+    stat = await _runner()._handle_diff_command(_event("/diff --stat"))
+    assert "**Staged:**" in stat and "**Unstaged:**" in stat
+    assert "```diff" not in stat
+
 # ---------------------------------------------------------------------------
 # Session mode — checkpoint baseline
 # ---------------------------------------------------------------------------

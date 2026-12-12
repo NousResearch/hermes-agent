@@ -507,8 +507,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return print(f"  {result.get('error') or _t('shared.could_not_generate_diff')}")
         stat, diff = result.get("stat", ""), result.get("diff", "")
         untracked = result.get("untracked", [])
-        if result.get("empty") or (not stat and not diff and not untracked):
+        staged_stat, staged_diff = result.get("staged_stat", ""), result.get("staged_diff", "")
+        if result.get("empty") or (not stat and not diff and not untracked and not staged_stat):
             return print(f"  {_gt('diff.no_changes')}")
+        if staged_stat:
+            print(f"\n  {_t(_DIFF_LABELS['staged'])}:")
+            self._print_diff_text(staged_stat)
+            if staged_diff and not stat_only:
+                self._print_diff_body(staged_diff, _t("diff.stat_hint"))
         if stat:
             print(f"\n  {_t(_DIFF_LABELS[mode])}:")
             self._print_diff_text(stat)

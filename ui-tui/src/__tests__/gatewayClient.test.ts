@@ -323,9 +323,9 @@ describe('GatewayClient websocket attach mode', () => {
       return socket
     }
 
-    const describe = async (socket: FakeWebSocket, capabilities?: string[]) => {
-      const request = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
-        .find(frame => frame.method === 'runtime.describe')!
+    const describe = async (socket: InstanceType<typeof FakeWebSocket>, capabilities?: string[]) => {
+      const request = socket.sent.map((text: string) => JSON.parse(text) as { id: number; method: string })
+        .find((frame: { id: number; method: string }) => frame.method === 'runtime.describe')!
 
       socket.message(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
         session_create: { sources: ['tui'], parameters: ['source', 'request_id'] }, capabilities } }))
@@ -870,7 +870,7 @@ describe('GatewayClient websocket attach mode', () => {
     const secretUrl = 'ws://gateway.test/api/ws?token=hunter2&channel=secret'
 
     process.env.HERMES_TUI_GATEWAY_URL = secretUrl
-    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket extends FakeWebSocket {
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket {
       constructor(url: string) {
         throw new TypeError(`Invalid URL: ${url}`)
       }
@@ -932,7 +932,7 @@ describe('GatewayClient websocket attach mode', () => {
     expect(() => new URL(fixture)).toThrow()
 
     process.env.HERMES_TUI_GATEWAY_URL = fixture
-    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket extends FakeWebSocket {
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = class ThrowingWebSocket {
       constructor(url: string) {
         throw new TypeError(`Invalid URL: ${url}`)
       }

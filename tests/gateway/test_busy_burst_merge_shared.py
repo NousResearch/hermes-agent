@@ -13,13 +13,22 @@ from tests.waiting import async_wait_until
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 24
 
-# (case, follow-ups as (sender, text, photo?), expected admitted (text, media count) after 'A')
+# (case, follow-ups as (sender, text, photo?[, replied-to id]), expected admitted
+# (text, media count, replied-to id) after 'A')
 CASES = [
     ('split-text', [('42', 'first half', False), ('42', 'second half', False)],
-     [('first half\nsecond half', 0)]),
-    ('photo-burst', [('42', 'look', True), ('42', '', True)], [('look', 2)]),
+     [('first half\nsecond half', 0, None)]),
+    ('photo-burst', [('42', 'look', True), ('42', '', True)], [('look', 2, None)]),
     # Different senders never merge, and arrival order holds.
-    ('two-senders', [('42', 'mine', False), ('43', 'theirs', False)], [('mine', 0), ('theirs', 0)]),
+    ('two-senders', [('42', 'mine', False), ('43', 'theirs', False)], [('mine', 0, None), ('theirs', 0, None)]),
+    # One merged turn keeps one reply: replies to different messages stay separate turns, and a
+    # plain message joined by a reply keeps that reply.
+    ('two-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y')],
+     [('about x', 0, 'x'), ('about y', 0, 'y')]),
+    ('plain-then-reply', [('42', 'one', False), ('42', 'two', False, 'x')], [('one\ntwo', 0, 'x')]),
+    # Z lands while Y waits for X's commit: Y keeps its place in front of Z.
+    ('three-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y'), ('42', 'about z', False, 'z')],
+     [('about x', 0, 'x'), ('about y', 0, 'y'), ('about z', 0, 'z')]),
 ]
 
 
@@ -61,10 +70,11 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
         return 'ok'
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
 
-    def event(sender, text, photo, n):
+    def event(sender, text, photo, n, reply=None):
         source = adapter.build_source(chat_id='room', chat_type='group', user_id=sender)
         if not photo:
-            return MessageEvent(text=text, source=source, message_id=f'm{n}')
+            return MessageEvent(text=text, source=source, message_id=f'm{n}', reply_to_message_id=reply,
+                                reply_to_text=reply and f'quoted {reply}')
         path = tmp_path / f'p{n}.png'
         path.write_bytes(PNG + bytes([n]))
         return MessageEvent(text=text, source=source, message_id=f'm{n}', message_type=MessageType.PHOTO,
@@ -72,7 +82,7 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
 
     await adapter.handle_message(event('42', 'A', False, 0))
     await asyncio.wait_for(running.wait(), 10)
-    sent = [event(*spec, n) for n, spec in enumerate(follow_ups, 1)]
+    sent = [event(*spec[:3], n, *spec[3:]) for n, spec in enumerate(follow_ups, 1)]
     key = adapter._event_session_key(sent[0])
     callers = []
     for e in sent:  # in arrival order: each lands while the earlier one is still held
@@ -85,8 +95,9 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
     assert all(e._gateway_accepted is True for e in sent), [e._gateway_accepted for e in sent]
     owner = runner.session_store.peek_session_id(runner.session_store._generate_session_key(sent[0].source))
     rows = authority.persistence.admissions.list(session_id=owner, pending_only=False)
-    assert [(r.payload['text'], len(r.payload['native_text_v1'].get('media', [])))
-            for r in rows[1:]] == expected
+    assert [(r.payload['text'], len(r.payload['native_text_v1'].get('media', [])),
+             r.payload['native_text_v1']['event']['reply_to_message_id']) for r in rows[1:]] == expected
     finish.set()
     await async_wait_until(lambda: len(executed) >= 1 + len(expected), timeout=10, what='every merged turn executed')
+    assert executed[1:] == [text for text, _, _ in expected]  # run in arrival order, not only queued in it
     await asyncio.to_thread(runner.session_store.close_all_db_handles)

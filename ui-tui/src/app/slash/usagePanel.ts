@@ -1,3 +1,5 @@
+import { fmtDuration } from '../../domain/messages.js'
+import { promptCacheLive } from '../../domain/usage.js'
 import { t } from '../../i18n/runtime.js'
 import type { PanelSection } from '../../types.js'
 
@@ -5,6 +7,7 @@ import type { PanelSection } from '../../types.js'
  * context line, compressions), from main's `Usage` shape: the sidecar's `session.usage` RPC, or a
  * canonical owner's `session.stats` mapped through `usageFromTick`. */
 export interface UsageTotals {
+  cache_warm_until?: null | number
   calls?: null | number
   compressions?: null | number
   context_estimated?: boolean | null
@@ -44,6 +47,16 @@ export function usageTotalsSections(r: UsageTotals): PanelSection[] {
 
   if (r.compressions) {
     sections.push({ text: t('slashCmd.session.usage.compressions', String(r.compressions)) })
+  }
+
+  const live = promptCacheLive(r.cache_warm_until, Date.now())
+
+  if (live !== undefined) {
+    sections.push({
+      text: live
+        ? t('slashCmd.session.usage.cacheLive', fmtDuration(r.cache_warm_until! * 1000 - Date.now()))
+        : t('slashCmd.session.usage.cacheCold')
+    })
   }
 
   return sections

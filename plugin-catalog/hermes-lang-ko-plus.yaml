@@ -1,0 +1,16 @@
+name: hermes-lang-ko-plus
+repo: https://github.com/KimDaeHwan99/hermes-lang-ko-plus
+sha: dbba8d8ce48542882d3209fc2019f662fdc9af62
+description: "Korean (한국어) language pack for Hermes Desktop, reviewed string by string against the Hermes 1.0 English catalog: 6,017 YAML strings that follow the redesigned interface's wording, plus a Desktop half for the 59 function/array entries and the chat intro lines a text-only pack cannot express (optional sentence parts, on/off wording, Korean particles). Core, CLI and TUI keep the Korean catalogs bundled with Hermes. Derived from hermes-lang-ko (0.2.4), whose update pull requests have been unanswered since 2026-10-25; install only one of the two (same language id). Disclosure — Derived from hermes-lang-ko (0.2.4); install only one of the two (same language id). Text catalogs, an __init__.py whose register() is a no-op (kept so Desktop \"Install from Git\" accepts the pack, #138118), and a desktop/plugin.js whose only action is ctx.i18n.registerAppLocale('ko', …): no imports, network, storage or DOM access; registering the pack never changes display.language, the user opts in."
+maintainer: KimDaeHwan99
+tier: community
+category: general
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/KimDaeHwan99/hermes-lang-ko-plus#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

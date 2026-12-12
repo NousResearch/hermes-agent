@@ -72,6 +72,7 @@ export function createBrowserFilesBridge({
   | 'readFileDataUrl'
   | 'readFileDataUrlForAttach'
   | 'readFileText'
+  | 'renamePath'
   | 'saveGatewayFile'
   | 'saveImageFromUrl'
 > {
@@ -135,6 +136,16 @@ export function createBrowserFilesBridge({
     readFileDataUrlForAttach: readDataUrl,
     readFileText: (path: string) =>
       fsGet<Awaited<ReturnType<Window['hermesDesktop']['readFileText']>>>('read-text', path),
+    renamePath: async (path: string, newName: string) => {
+      const result = await api<{ ok?: boolean; path?: string }>({
+        body: { name: newName, path },
+        method: 'POST',
+        path: '/api/fs/rename',
+        profile: currentProfile()
+      })
+
+      return { path: result?.path || path }
+    },
     saveGatewayFile: async payload => {
       const target = owner(payload.connectionId)
 

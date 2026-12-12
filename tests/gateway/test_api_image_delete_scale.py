@@ -29,6 +29,15 @@ def _mention(owner, digest, name):
     seed_messages(owner.persistence, 'keeper', {'role': 'user', 'content': f'notes {digest}/{name}'})
 
 
+def _join_startup_sweeps(timeout=30.0):
+    """Startup image collection runs off the event loop; wait for it before asserting on files."""
+    import threading
+    for thread in threading.enumerate():
+        if thread.name == 'api-image-startup-sweep':
+            thread.join(timeout)
+            assert not thread.is_alive(), 'startup image sweep did not finish'
+
+
 def _remaining(planted):
     return [digest for digest, path in planted if path.exists()]
 
@@ -105,6 +114,7 @@ def test_startup_recovery_survives_a_thousand_api_images(api, owner, monkeypatch
     monkeypatch.setattr(owner, '_schedule', lambda ref: scheduled.append(ref.session_id))
     recover_api_turns(api)
     assert scheduled == ['queued']
+    _join_startup_sweeps()
     assert _remaining(planted) == [kept_digest]
 
 
@@ -120,4 +130,94 @@ def test_startup_recovery_continues_when_image_collection_fails(api, owner, monk
     monkeypatch.setattr(owner, '_schedule', lambda ref: scheduled.append(ref.session_id))
     recover_api_turns(api)
     assert scheduled == ['queued']
+    _join_startup_sweeps()
     assert 'API image collection failed' in caplog.text
+
+
+def test_startup_image_collection_never_blocks_recovery(api, owner, monkeypatch):
+    """The sweep reads every transcript row: on a large store that took minutes and, run inline on
+    the event loop, outlasted the liveness watchdog so every restart died with exit 75. Recovery
+    (and so the loop) must return while collection is still running."""
+    import threading
+    import time
+    admit_api_turn(api, session_id='queued', request_id='queued-turn',
+                   user_message='pending', conversation_history=[])
+    planted = _plant(3)
+    release, entered = threading.Event(), threading.Event()
+    from persistence.sqlite.authority import _admission_media
+    real = _admission_media._history_mentions
+
+    def slow_scan(conn, references, after_id=0):
+        entered.set()
+        assert release.wait(10.0)
+        return real(conn, references, after_id)
+    monkeypatch.setattr(_admission_media, '_history_mentions', slow_scan)
+    scheduled = []
+    monkeypatch.setattr(owner, '_schedule', lambda ref: scheduled.append(ref.session_id))
+    started = time.monotonic()
+    recover_api_turns(api)
+    assert time.monotonic() - started < 2.0, 'startup recovery waited for the history scan'
+    assert scheduled == ['queued']
+    assert entered.wait(5.0), 'the startup sweep never ran'
+    recover_api_turns(api)  # an adapter reconnect re-runs recovery while the sweep still scans
+    assert sum(t.name == 'api-image-startup-sweep' and t.is_alive() for t in threading.enumerate()) == 1
+    assert len(_remaining(planted)) == 3
+    release.set()
+    _join_startup_sweeps()
+    assert _remaining(planted) == []
+
+
+@pytest.mark.asyncio
+async def test_profile_retirement_waits_for_its_startup_image_sweep(api, owner, monkeypatch):
+    """The off-loop sweep is the profile's work: retirement answering True releases the profile's
+    store and reservation, so a sweep still running after that deletes files under a home the
+    gateway no longer owns. Retirement holds ownership until the sweep ended."""
+    import asyncio
+    import threading
+    from gateway.run_runtime import _retire_profile_authority
+    from gateway.session_api_turn import recover_authority_api_turns
+    planted = _plant(2)
+    release, entered = threading.Event(), threading.Event()
+    from persistence.sqlite.authority import _admission_media
+    real = _admission_media._history_mentions
+
+    def slow_scan(conn, references, after_id=0):
+        entered.set()
+        assert release.wait(10.0)
+        return real(conn, references, after_id)
+    monkeypatch.setattr(_admission_media, '_history_mentions', slow_scan)
+    recover_authority_api_turns(api, owner)
+    assert await asyncio.to_thread(entered.wait, 5.0), 'the startup sweep never ran'
+    try:
+        assert await _retire_profile_authority(owner, timeout=0.3) is False, 'retired with its sweep still running'
+        assert len(_remaining(planted)) == 2
+    finally:
+        release.set()
+    assert await _retire_profile_authority(owner, timeout=10.0) is True
+    assert _remaining(planted) == []
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_the_host_cannot_start_never_holds_retirement(api, owner, monkeypatch):
+    """Greptile 4749548028: a sweep whose thread fails to start is not the profile's running work, and a
+    later recovery still starts one."""
+    import threading
+    from gateway.run_runtime import _retire_profile_authority
+    from gateway.session_api_turn import recover_authority_api_turns
+    planted = _plant(1)
+    real_start = threading.Thread.start
+
+    def refuse_sweep(thread):
+        if thread.name == 'api-image-startup-sweep':
+            raise RuntimeError("can't start new thread")
+        return real_start(thread)
+    monkeypatch.setattr(threading.Thread, 'start', refuse_sweep)
+    recover_authority_api_turns(api, owner)
+    monkeypatch.setattr(threading.Thread, 'start', real_start)
+    assert len(_remaining(planted)) == 1
+    recover_authority_api_turns(api, owner)
+    _join_startup_sweeps()
+    assert _remaining(planted) == []
+    monkeypatch.setattr(threading.Thread, 'start', refuse_sweep)
+    recover_authority_api_turns(api, owner)
+    assert await _retire_profile_authority(owner, timeout=2.0) is True

@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+from typing import Any
 import uuid
 import weakref
 
@@ -19,6 +20,7 @@ GROUP_METHODS = {
     'groups.log': 'session:read',
     'groups.create': 'session:control',
     'groups.rename': 'session:control',
+    'groups.members.update': 'session:control',
     'groups.context': 'session:control',
     'groups.disband': 'session:control',
     'groups.send': 'session:submit',
@@ -40,6 +42,7 @@ _FIELDS = {
     'groups.log': {'room_id', 'since_seq', 'limit', 'include_disbanded'},
     'groups.create': {'room_id', 'name', 'members'},
     'groups.rename': {'room_id', 'event_id', 'name'},
+    'groups.members.update': {'room_id', 'event_id', 'expected_revision', 'members'},
     'groups.context': {'room_id', 'event_id', 'purpose', 'notes', 'routing', 'lead_member_id'},
     'groups.disband': {'room_id', 'cancel_id'},
     'groups.send': {'room_id', 'event_id', 'payload'},
@@ -164,6 +167,16 @@ def _group(authority, actor, method, params, *, host_scope=False):
         if not params.get('room_id'):
             raise AuthorityRefusal('invalid_params')
         return _execution_control(service, method, params)
+    if method == 'groups.members.update':
+        if service is None or not params.get('room_id'):
+            raise AuthorityRefusal('runtime_coordination_required')
+        from gateway.hosted_room_discussion import DiscussionValidationError
+        from gateway.session_hosted_members import member_roster
+        homes, refused = member_roster(authority, siblings=host_scope)
+        try:
+            return {'room': service.replace_members(**params, eligible_profiles=homes, refused_profiles=refused)}
+        except DiscussionValidationError as exc:
+            raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
     if method == 'groups.peer.register':
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
@@ -184,7 +197,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
                 'seatable_profiles': sorted(name for name in homes if name not in refused)}
 
     def listing():
-        limit, offset = params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), params.get('offset', 0)
+        limit_val, offset_val = params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), params.get('offset', 0)
+        limit, offset = int(limit_val), int(offset_val)
         if getattr(authority, 'hosted_room_service', None) is None:
             result = rooms.list_rooms(store, placement='profile', **params)
             return {'rooms': result, 'next_offset': offset + limit if len(result) == limit else None}
@@ -206,7 +220,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
         # that underlying continuation cursor, as returned in ``next_offset``.
         found, cursor, next_offset = [], offset, None
         while next_offset is None:
-            batch = rooms.list_rooms(store, placement='profile', **{**params, 'offset': cursor})
+            list_kwargs: dict[str, Any] = {**params, 'offset': cursor}
+            batch = rooms.list_rooms(store, placement='profile', **list_kwargs)
             for room in batch:
                 if visible(room):
                     if len(found) == limit:

@@ -10,6 +10,9 @@
 // these shapes when the renderer hands a raw path through instead of a
 // canonical `file://` URL (hermes-agent 80946, 84361).
 
+import fs from 'node:fs'
+import path from 'node:path'
+
 const LOCAL_FILESYSTEM_PATH_RE = /^(?:\/(?!\/)|\/\/\/|~\/|[a-zA-Z]:[\\/]|\\\\)/
 const PROTOCOL_RELATIVE_RE = /^\/\/[^/\s]/
 
@@ -33,4 +36,92 @@ export function absolutizeProtocolRelativeUrl(value: string): string {
   }
 
   return value
+}
+
+// File types the OS runs, installs, mounts or hands to an interpreter when a
+// path is "opened". A link in chat text is agent-written, so one click on
+// `C:\Users\me\Downloads\setup.exe` or `~/Downloads/run.command` must not
+// launch it: the opener reveals these in the file manager instead, which is
+// also what every `file://` link already does.
+const LAUNCHABLE_EXTENSIONS = new Set(
+  [
+    // Windows executables, installers, scripts and shell shortcuts.
+    '.exe .com .scr .pif .cpl .msc .msi .msp .mst .msix .msixbundle .appx .appxbundle .appinstaller',
+    '.application .appref-ms .gadget .bat .cmd .ps1 .psm1 .psd1 .ps1xml .psc1 .vb .vbs .vbe .js .jse',
+    '.ws .wsf .wsh .wsc .hta .chm .lnk .url .scf .inf .reg .settingcontent-ms .shs .shb .msu',
+    // macOS bundles, installers, disk images and launchers.
+    '.app .pkg .mpkg .dmg .command .tool .terminal .workflow .action .scpt .scptd .applescript',
+    '.prefpane .kext .saver .screensaver .webloc .term',
+    // Linux launchers and packages.
+    '.desktop .appimage .run .bin .deb .rpm .snap .flatpak .flatpakref',
+    // Scripts any OS can associate with an interpreter.
+    '.sh .bash .zsh .fish .csh .ksh .py .pyw .pyz .pl .rb .php .jar .jnlp'
+  ].flatMap(group => group.split(' '))
+)
+
+export interface LocalPathStat {
+  isFile: boolean
+  mode: number
+}
+
+function statLocalPath(filePath: string): LocalPathStat | null {
+  try {
+    const stat = fs.statSync(filePath)
+
+    return { isFile: stat.isFile(), mode: stat.mode }
+  } catch {
+    return null
+  }
+}
+
+function realLocalPath(filePath: string): string | null {
+  try {
+    return fs.realpathSync(filePath)
+  } catch {
+    return null
+  }
+}
+
+/** The extension the OS will act on for `filePath`'s own name, and whether it is launchable. */
+function launchableExtension(filePath: string, platform: NodeJS.Platform): { ext: string; launchable: boolean } {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  // Win32 drops trailing dots/spaces and reads `name:stream` as the file
+  // `name`, so `setup.exe.` and `setup.exe::$DATA` still run setup.exe.
+  const base = pathApi.basename(String(filePath || '').replace(/[\\/]+$/, ''))
+  const name = (platform === 'win32' ? base.split(':')[0] : base).replace(/[. ]+$/, '').toLowerCase()
+  const ext = pathApi.extname(name)
+
+  return { ext, launchable: LAUNCHABLE_EXTENSIONS.has(ext) }
+}
+
+/**
+ * True when opening `filePath` with the OS handler would run, install or mount
+ * it: a launchable extension (directories too, since `.app` bundles are
+ * folders), or on POSIX an extensionless regular file with an execute bit (a
+ * compiled binary or shebang script). An executable `.md` stays openable, so
+ * a mount that marks every file executable (WSL `/mnt/c`) keeps its documents.
+ * The OS opener follows symlinks, so the resolved target is judged too: a
+ * `notes.pdf` link to `Tool.app` is the app, not a document.
+ */
+export function isLaunchableLocalPath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+  stat: (p: string) => LocalPathStat | null = statLocalPath,
+  realPath: (p: string) => string | null = realLocalPath
+): boolean {
+  const target = realPath(filePath)
+  const named = launchableExtension(filePath, platform)
+  const resolved = target && target !== filePath ? launchableExtension(target, platform) : named
+
+  if (named.launchable || resolved.launchable) {
+    return true
+  }
+
+  if (platform === 'win32' || resolved.ext) {
+    return false
+  }
+
+  const info = stat(target ?? filePath)
+
+  return Boolean(info?.isFile && info.mode & 0o111)
 }

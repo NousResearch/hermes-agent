@@ -172,6 +172,6 @@ async def send_draft(adapter: Any, chat_id: str, draft_id: int, content: str, me
                 continue
             logger.debug("[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s", adapter.name, chat_id, draft_id, e)
             if note_flood(adapter, chat_id, e):  # keep the draft transport; frames skip the window
-                return skipped_draft(adapter, chat_id)
+                return skipped_draft(adapter, chat_id) or SendResult(success=False, error=_redact_telegram_error_text(e))
             return SendResult(success=False, error=_redact_telegram_error_text(e))
     return SendResult(success=False, error="draft_rejected")

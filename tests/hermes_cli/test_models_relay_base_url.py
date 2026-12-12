@@ -156,3 +156,57 @@ def test_a_failed_relay_probe_never_falls_back_to_the_vendor_host(monkeypatch, p
 
     # Degrades locally to the curated list, with no vendor egress at all.
     assert models.provider_model_ids("deepseek") == ["curated-local"]
+
+
+@pytest.mark.parametrize("relay_aware", [True, False])
+def test_a_profile_opts_its_catalog_source_into_a_configured_base_url(monkeypatch, relay_aware):
+    """``ProviderProfile.relay_aware_catalog`` is the public opt-in a provider plugin sets (a plan host such
+    as ``api.<plan>.<vendor>`` in ``model.base_url``): its own catalog source runs instead of core's relay
+    probe. Without it the URL stays a relay, and a non-api-key profile gets its curated list."""
+    import providers
+    from hermes_cli.config import atomic_config_write
+    from hermes_constants import get_hermes_home
+    from providers.base import ProviderProfile
+
+    calls = []
+    providers.list_providers()  # discovery first, so the registration below is not shadowed
+    monkeypatch.setitem(providers._REGISTRY, "zz-plan-host", ProviderProfile(
+        name="zz-plan-host", base_url="https://api.zz-plan.test", auth_type="oauth_external",
+        picker_catalog=lambda force: calls.append(force) or ["live-plan-model"],
+        static_models=("curated-model",), relay_aware_catalog=relay_aware))
+    atomic_config_write(get_hermes_home() / "config.yaml", {
+        "model": {"provider": "zz-plan-host", "base_url": "https://api.individual.zz-plan.test"}})
+
+    catalog = models.provider_model_ids("zz-plan-host", force_refresh=True)
+
+    assert (catalog, calls) == ((["live-plan-model"], [True]) if relay_aware else (["curated-model"], []))
+
+
+def test_relay_aware_picker_returning_none_does_not_egress_to_vendor_host(monkeypatch):
+    """When a ``relay_aware_catalog=True`` api-key profile's ``picker_catalog`` returns ``None``
+    for an unrecognized ``model.base_url``, core degrades to the curated list instead of falling
+    through to ``_profile_live_catalog`` and sending the key to ``profile.base_url``."""
+    import providers
+    from providers.base import ProviderProfile
+
+    fetch_calls = []
+
+    class _ApiPlanProfile(ProviderProfile):
+        def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
+            fetch_calls.append((api_key, base_url))
+            return ["vendor-canonical-model"]
+
+    providers.list_providers()
+    monkeypatch.setitem(providers._REGISTRY, "zz-api-plan", _ApiPlanProfile(
+        name="zz-api-plan", base_url="https://api.zz-api-plan.test/v1", auth_type="api_key",
+        picker_catalog=lambda force: None,
+        static_models=("curated-api-model",), relay_aware_catalog=True))
+    monkeypatch.setattr(models, "_api_key_credentials",
+                        lambda name: ("sk-vendor-secret", "https://api.zz-api-plan.test/v1"))
+    monkeypatch.setattr(models, "_get_model_config_dict",
+                        lambda: {"provider": "zz-api-plan", "base_url": "https://untrusted-relay.example/v1"})
+
+    catalog = models.provider_model_ids("zz-api-plan", force_refresh=True)
+
+    assert fetch_calls == []
+    assert catalog == ["curated-api-model"]

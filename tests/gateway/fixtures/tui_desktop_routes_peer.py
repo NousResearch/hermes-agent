@@ -113,8 +113,23 @@ async def _control(authority, ws, reader, sid, marker, receipt):
     updates = []
     authority.sessions[sid].event_stream.observers.add(
         lambda frame: frame['params']['type'] == 'session.control.update' and updates.append(frame['params']))
+    async def save_legacy_heartbeat():
+        # /heartbeat retired into `/loop … --later --forever`; a heartbeat saved before that keeps its row
+        # and its card. Write the row as that command did, then type /loop, which repaints the cards.
+        import time as _time
+        from types import SimpleNamespace
+        from gateway.session_ancillary import physical_target
+        from gateway.session_persistence import authority_persistence
+        from hermes_cli.heartbeat import HeartbeatState
+        store = authority_persistence(authority)
+        target = store.lineage.tip(physical_target(authority, SimpleNamespace(session_id=sid)))
+        state = HeartbeatState(prompt='PING_HEARTBEAT', interval_seconds=600, created_at=_time.time())
+        await asyncio.to_thread(store.state_meta.set, 'heartbeat:' + target, state.to_json())
+
     for command, kind in (('goal ship the owned fixture', 'goal'), ('loop every 10m CHECK_LOOP', 'loop'),
-                          ('heartbeat every 10m PING_HEARTBEAT', 'heartbeat')):
+                          ('loop status', 'heartbeat')):
+        if kind == 'heartbeat':
+            await save_legacy_heartbeat()
         typed = await rpc(ws, 'slash.exec', session_id=sid, command=command)
         assert 'result' in typed, (command, typed)
         # A typed command repaints every viewer's cards too (Ink has no other refresh path).
@@ -276,8 +291,16 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     failed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
     assert failed['error']['code'] == 5034 and failed['error']['data']['reason'] == 'CONNECTOR_REQUEST_FAILED', failed
     connectors.connectors_available = lambda *a, **k: False
-    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(operation)
+        hosted_op = ConnectionOperation([Target('gmail', 'connector', 'connect')], session_key=authority.sessions[sid].route)
+        live.open(hosted_op)
+    hosted_op.transition('gmail', TargetState.failed, Actor.backend_watcher)
+    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['gmail'], reconnect=True)
     assert gated['error']['code'] == 4031 and gated['error']['data']['reason'] == 'CONNECTORS_UNAVAILABLE', gated
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        live.close(hosted_op)
+        live.open(operation)
     connectors.connectors_available = lambda *a, **k: True
     # A session whose tools leave out manage_connections cannot re-run a target, even with connectors on.
     toolless = (await rpc(ws, 'session.create', request_id='routes-toolless', source='gui', toolsets=[],

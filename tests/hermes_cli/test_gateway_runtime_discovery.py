@@ -321,17 +321,107 @@ def test_upgraded_same_owner_0644_lock_is_narrowed_not_inaccessible(tmp_path):
     lock = home / 'gateway.lock'
     lock.touch()
     lock.chmod(0o644)
-    assert missing_owner_state(home) == 'absent'
+    assert missing_owner_state(home, repair=True) == 'absent'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o600
     lock.chmod(0o644)
     owner = ProfileOwnership()
     owner.reserve([home])
     try:
         assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-        assert missing_owner_state(home) == 'starting'
+        assert missing_owner_state(home, repair=True) == 'starting'
     finally:
         owner.close()
     lock.chmod(0o644)
     os.link(lock, tmp_path / 'alias')
-    assert missing_owner_state(home) == 'inaccessible'
+    assert missing_owner_state(home, repair=True) == 'inaccessible'
     assert stat.S_IMODE(lock.stat().st_mode) == 0o644
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("asked_may_repair", [False, True], ids=["read-only-request", "repairing-request"])
+def test_an_overlay_lock_is_checked_with_the_decision_for_the_home_asked_about(tmp_path, monkeypatch,
+                                                                                asked_may_repair):
+    """Resolving an overlay applies the request's lock-repair decision (taken for the overlay home) to
+    the target lock; the target's own home is not judged again."""
+    import os
+    import stat
+
+    import hermes_cli.gateway_lock_repair as lock_repair
+    import hermes_cli.gateway_runtime as runtime
+
+    owner = tmp_path / "owner"
+    overlay = tmp_path / "task-home"
+    owner.mkdir(mode=0o700)
+    overlay.mkdir(mode=0o700)
+    lock = owner / "gateway.lock"
+    lock.touch()
+    os.chmod(lock, 0o644)  # an upgraded lock
+    (overlay / "gateway.lock").symlink_to(lock)
+    monkeypatch.setattr(lock_repair, "may_repair_lock",
+                        lambda home: asked_may_repair if Path(home) == overlay else True)
+
+    # Read-only: the unnarrowed lock fails the private check, so the overlay is not followed.
+    assert runtime.gateway_profile_home(overlay) == (owner.resolve() if asked_may_repair else overlay.resolve())
+    assert stat.S_IMODE(lock.stat().st_mode) == (0o600 if asked_may_repair else 0o644)
+
+
+def test_an_operation_that_adopted_another_accounts_home_repairs_no_lock(tmp_path):
+    """Whatever home discovery is asked about, a command that adopted a home judged another account's
+    (or unconfirmed) narrows no lock: the decision is the command's, not the path's."""
+    from hermes_cli import gateway_service_owner as owner_rules
+    from hermes_cli.gateway_lock_repair import may_repair_lock
+
+    with owner_rules.service_operation():
+        assert may_repair_lock(tmp_path / "anywhere")
+        owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        assert not may_repair_lock(tmp_path / "anywhere")
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("judged", ["own", "adopted-foreign", "overlay-home-moved"])
+def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_path, judged):
+    """A running gateway can keep the previous ``gateway.control_resolve`` across ``hermes update`` and
+    import this runtime later. Its ``resolve-profile`` calls, made without ``repair=``, neither raise
+    nor decide differently from a current caller: own homes are repaired, another account's are not,
+    and an overlay home judged unconfirmed (a moved link) decides for its target lock too."""
+    import os
+    import stat
+
+    import hermes_cli.gateway_runtime as runtime
+    from hermes_cli.gateway_lock_repair import lock_decision
+    from hermes_cli import gateway_service_owner as owner_rules
+
+    def upgraded(caller):
+        owner, overlay, unserved = (tmp_path / caller / name for name in ("owner", "overlay", "unserved"))
+        for home in (owner, overlay, unserved):
+            home.mkdir(parents=True, mode=0o700)
+        for lock in (owner / "gateway.lock", unserved / "gateway.lock"):
+            lock.touch()
+            os.chmod(lock, 0o644)
+        (overlay / "gateway.lock").symlink_to(owner / "gateway.lock")
+        return overlay, unserved
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    old_overlay, old_unserved = upgraded("old")
+    new_overlay, new_unserved = upgraded("new")
+    with owner_rules.service_operation():
+        homes = owner_rules._operation.get().unit_homes
+        if judged == "adopted-foreign":
+            homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        if judged == "overlay-home-moved":  # judged this process's, then its link moved: unknown
+            for overlay in (old_overlay, new_overlay):
+                homes[owner_rules._home_key(overlay)] = (None, str(tmp_path / "moved"))
+        # The calls of 0eede3c076's gateway/control_resolve.py, as a cached module makes them.
+        old_owner = runtime._overlay_owner_home(old_overlay, within=lambda target: True)
+        runtime._missing_owner_verdict(old_unserved)
+        with lock_decision(new_overlay) as repair:
+            new_owner = runtime._overlay_owner_home(new_overlay, repair=repair, within=lambda target: True)
+        with lock_decision(new_unserved) as repair:
+            runtime._missing_owner_verdict(new_unserved, repair=repair)
+
+    expected = {"own": (0o600, 0o600), "adopted-foreign": (0o644, 0o644), "overlay-home-moved": (0o644, 0o600)}
+    assert (old_owner.name, mode(old_overlay / "gateway.lock"), mode(old_unserved / "gateway.lock")) == (
+        new_owner.name, mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock"))
+    assert (mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock")) == expected[judged]

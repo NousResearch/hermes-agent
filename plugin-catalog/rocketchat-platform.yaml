@@ -23,4 +23,6 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - name
+  - ROCKETCHAT_URL
+  - ROCKETCHAT_TOKEN
+  - ROCKETCHAT_USER_ID

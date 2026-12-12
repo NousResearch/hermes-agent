@@ -1,0 +1,16 @@
+name: fintan
+repo: https://github.com/troybrandonc-bit/hermes-fintan
+sha: 8193a206ba8cd78c639690475903fc6ef188195f
+description: "Sends the skills Hermes writes or changes to a Fintan model running on the same machine, which learns them into its weights. Fintan is an open model (Qwen3.5 base, on Hugging Face under fintanlabs) that keeps learning on your own GPU. Native plugin, standard library only: one on_session_end hook and a /fintan command (status, setup, sync, learn, all). Each profile uses its own skills, record and settings. Skills already in the folder when the plugin is installed, the bundled ones included, are noted and not sent. Needs a Fintan server running locally; without one nothing is sent. Disclosure — at the end of each session it reads the SKILL.md files in the profile's skills folder and in ~/.agents/skills (shared by all profiles) and posts the full text of new or changed ones to the Fintan server (setting url, default http://127.0.0.1:8900), where it is trained into the model's weights; a server on another machine is refused unless the allow_remote setting is on; it writes one file, plugin-data/fintan/sent.json, in the profile's home."
+maintainer: troybrandonc-bit
+tier: community
+category: models
+docs_url: https://github.com/troybrandonc-bit/hermes-fintan#readme
+version: "0.1.2"
+requires_hermes: ">=0.20.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [on_session_end]
+  provides_middleware: []
+  requires_env: []

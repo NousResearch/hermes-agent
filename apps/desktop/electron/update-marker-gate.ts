@@ -49,6 +49,7 @@ import path from 'node:path'
 
 import { type CreateTimeProbe, inspectUpdateMarker, type MarkerInspection, markerPath } from './update-marker'
 import type { UpdateMarker } from './update-marker-judge'
+import { UPDATE_RECEIPT_POINTERS } from './update-stop-remedy'
 import type { MarkerHelperVerdict } from './updater/marker-helper'
 
 export const HELD_REPROBE_MS = 5_000
@@ -374,6 +375,23 @@ function keepsGateShut(verdict: MarkerHelperVerdict, absent: boolean): boolean {
   return STILL_RUNNING.has(verdict.kind) && (!absent || verdict.kind === 'held')
 }
 
+/** Keys only a PM receipt carries (`pm.receipt.begin`); an update receipt embeds them as `pm_*`. */
+const PM_ONLY_KEYS = ['venv_rebuild', 'feature_list', 'refusal', 'plugin_checks']
+
+/**
+ * `hermes_cli.update_receipt._is_update_receipt`: `pm update` also stamps
+ * `kind: 'update'`, so the PM-only keys tell its receipt apart.
+ */
+function isUpdateReceipt(receipt: unknown): receipt is Record<string, any> {
+  if (!receipt || typeof receipt !== 'object') {
+    return false
+  }
+
+  const kind = (receipt as Record<string, unknown>).kind
+
+  return (kind === undefined || kind === null || kind === 'update') && !PM_ONLY_KEYS.some(key => key in receipt)
+}
+
 /**
  * A v1 marker (no `ct:`, no delegate) reads live on a bare alive pid for up to
  * V1_MAX_AGE_S, so a recycled pid (Windows, #122206) parks boot ~20 min. A
@@ -387,16 +405,32 @@ async function failedAfterV1Start(hermesHome: string, marker: UpdateMarker | nul
     return false
   }
 
-  try {
-    const text = await fs.promises.readFile(path.join(hermesHome, 'logs', 'update_receipts', 'latest.json'), 'utf8')
-    const receipt = JSON.parse(text.replace(/^\uFEFF/, ''))
+  const receiptsDir = path.join(hermesHome, 'logs', 'update_receipts')
+
+  // A v1 marker is a pre-PMF-01 updater's, which records its run in latest.json only: an earlier
+  // update's latest-update.json must not hide it, so every pointer is read.
+  for (const name of UPDATE_RECEIPT_POINTERS) {
+    let receipt: any
+
+    try {
+      receipt = JSON.parse((await fs.promises.readFile(path.join(receiptsDir, name), 'utf8')).replace(/^\uFEFF/, ''))
+    } catch {
+      continue // missing or unreadable: the next pointer
+    }
+
+    if (!isUpdateReceipt(receipt)) {
+      continue
+    }
+
     const finishedS = Date.parse(receipt?.finished_at) / 1000
 
     // Line 2 is whole seconds: a receipt from the marker's own start second is ambiguous, so it waits.
-    return receipt?.outcome === 'failed' && finishedS >= marker.startedAt + 1
-  } catch {
-    return false
+    if (receipt?.outcome === 'failed' && finishedS >= marker.startedAt + 1) {
+      return true
+    }
   }
+
+  return false
 }
 
 /** `hasLiveMarker` for one gate wait (create it per wait, never module-wide). */

@@ -128,7 +128,7 @@ def test_prime_routing_cache_never_raises_on_malformed_event():
 
 @pytest.fixture()
 def _isolated_delegation_db(tmp_path, monkeypatch):
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))
     return ad

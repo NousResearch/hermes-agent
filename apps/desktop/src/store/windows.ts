@@ -1,4 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
+import { isBrowserHostedDesktop } from '@/lib/platform'
+
 import { notifyError } from './notifications'
+import type { SessionProfileRoute } from './session-request-router'
 
 // Window flag set by the Electron main process when it opens a standalone
 // session window (see electron/main.ts buildSessionWindowUrl). It rides in the
@@ -162,7 +167,60 @@ export function windowProfileOverride(): null | string {
 // registry-local route, which reads back as null here.
 export function windowConnectionOverride(): null | string {
   try {
-    return new URLSearchParams(window.location.search).get('connectionId') || null
+    return new URLSearchParams(window.location.search).get('connectionId')?.trim() || null
+  } catch {
+    return null
+  }
+}
+
+// Explicit (connectionId, profile) owner route carried by a secondary session
+// pop-out URL (`?win=secondary&connectionId=<id>&profile=<profile>`). Cache-free
+// like windowProfileOverride() so tests and location changes stay honest.
+export function secondaryWindowOwnerRoute(
+  search = typeof window === 'undefined' ? '' : window.location.search
+): { connectionId: string; profile: string } | null {
+  try {
+    const params = new URLSearchParams(search)
+
+    if (params.get('win') !== SECONDARY_WINDOW_FLAG) {
+      return null
+    }
+
+    const connectionId = params.get('connectionId')?.trim() || ''
+
+    if (!connectionId) {
+      return null
+    }
+
+    return { connectionId, profile: params.get('profile')?.trim() || 'default' }
+  } catch {
+    return null
+  }
+}
+
+export function relayedWindowOwnerRoute(
+  search = typeof window === 'undefined' ? '' : window.location.search
+): { connectionId: string; profile: string } | null {
+  const secondary = secondaryWindowOwnerRoute(search)
+
+  if (secondary) {
+    return secondary
+  }
+
+  try {
+    const params = new URLSearchParams(search)
+
+    if (params.get('peer') !== '1' || params.get('profileWindow') !== '1') {
+      return null
+    }
+
+    const connectionId = params.get('connectionId')?.trim() || ''
+
+    if (!connectionId || connectionId === LOCAL_CONNECTION_ID) {
+      return null
+    }
+
+    return { connectionId, profile: params.get('profile')?.trim() || 'default' }
   } catch {
     return null
   }
@@ -247,7 +305,7 @@ async function runWindowOpen(call: () => Promise<WindowOpenResult>, failMessage:
 // (#82768, #61286).
 export async function openSessionInNewWindow(
   sessionId: string,
-  opts?: { watch?: boolean; parentSessionId?: null | string }
+  opts?: { watch?: boolean; parentSessionId?: null | string; ownerRoute?: SessionProfileRoute }
 ): Promise<void> {
   if (!sessionId || !canOpenSessionWindow()) {
     return
@@ -255,21 +313,25 @@ export async function openSessionInNewWindow(
 
   // Lazy imports: `./profile` subscribes to the API client on load, so a
   // static import here would drag it into every page that opens windows.
-  const [{ $activeGatewayProfile, normalizeProfileKey }, { resolveSessionOwner }, { isSessionOwnerRoute }] =
-    await Promise.all([
-      import('./profile'),
-      import('@/app/session/hooks/use-session-actions/utils'),
-      import('./session-request-router')
-    ])
+  const [{ $activeGatewayProfile, normalizeProfileKey }, { $connection }, { isSessionOwnerRoute }] =
+    await Promise.all([import('./profile'), import('./session'), import('./session-request-router')])
 
   await runWindowOpen(async () => {
-    const owner = await resolveSessionOwner(opts?.parentSessionId || sessionId)
+    // The resolver imports session-states, whose initialization reads this
+    // window store. Keep that cycle lazy; an explicit owner needs no resolver.
+    const owner = opts?.ownerRoute ??
+      await (await import('@/app/session/hooks/use-session-actions/utils')).resolveSessionOwner(opts?.parentSessionId || sessionId)
 
     const profile = normalizeProfileKey(
       isSessionOwnerRoute(owner) ? owner.profile : (owner ?? $activeGatewayProfile.get())
     )
 
-    const connectionId = isSessionOwnerRoute(owner) ? owner.connectionId : null
+    const ambientConnectionId = isBrowserHostedDesktop()
+      ? $connection.get()?.connectionId?.trim() || windowConnectionOverride()
+      : null
+    const fallbackConnectionId =
+      ambientConnectionId && ambientConnectionId !== LOCAL_CONNECTION_ID ? ambientConnectionId : null
+    const connectionId = isSessionOwnerRoute(owner) ? owner.connectionId : fallbackConnectionId
 
     return window.hermesDesktop.openSessionWindow(sessionId, { watch: opts?.watch, profile, connectionId })
   }, 'Could not open chat in a new window')

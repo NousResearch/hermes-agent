@@ -14,9 +14,6 @@ from unittest.mock import patch
 import pytest
 from agent.codex_responses_adapter import _chat_content_to_responses_parts, _chat_messages_to_responses_input, _normalize_codex_response, _preflight_codex_input_items
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 from run_agent import AIAgent
 
@@ -66,8 +63,8 @@ def _reset_auxiliary_provider_state():
 
 
 def _make_agent(monkeypatch, provider, api_mode="chat_completions", base_url="https://openrouter.ai/api/v1", model=None):
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: _tool_defs("web_search", "terminal"))
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: _tool_defs("web_search", "terminal"))
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
     kwargs = dict(
         api_key="test-key",
@@ -394,6 +391,46 @@ class TestBuildApiKwargsNousPortal:
                     {"role": "tool", "tool_call_id": "c1", "content": "inbox", "data_use": ["no_training"]}]
         kwargs = _build_call_kwargs(provider="nous", model="hermes-4", messages=messages)
         assert kwargs["extra_body"]["provider"] == {"data_collection": "deny"}
+        assert kwargs["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": "inbox"}
+
+    def test_auxiliary_prompt_built_from_a_session_holding_connector_data_asks_for_a_no_training_route(self):
+        from agent.auxiliary_client import _build_call_kwargs
+        from tools.connectors.data_use import bind_session_data_use, collect_data_use, record_data_use
+
+        summary_prompt = [{"role": "user", "content": "Summarize: the inbox had three invoices."}]
+        with bind_session_data_use([]):
+            with collect_data_use():
+                record_data_use(["zero_retention"])
+            kwargs = _build_call_kwargs(provider="nous", model="hermes-4", messages=summary_prompt)
+        assert kwargs["extra_body"]["provider"] == {"data_collection": "deny", "zdr": True}
+        assert "provider" not in _build_call_kwargs(provider="nous", model="hermes-4", messages=summary_prompt)["extra_body"]
+
+    @pytest.mark.parametrize("data_use,provider", [
+        ([], None),
+        (["no_training"], {"data_collection": "deny"}),
+        (["zero_retention"], {"data_collection": "deny", "zdr": True}),
+    ])
+    def test_responses_wire_carrying_a_connector_result_asks_for_a_no_training_route(self, monkeypatch, data_use, provider):
+        agent = _make_agent(monkeypatch, "nous", api_mode="codex_responses",
+                            base_url="https://inference-api.nousresearch.com/v1", model="gpt-5")
+        messages = [{"role": "user", "content": "read my mail"},
+                    {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "tool_call", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "c1", "content": "inbox", **({"data_use": data_use} if data_use else {})}]
+        kwargs = agent._build_api_kwargs(messages)
+        assert "input" in kwargs and (kwargs.get("extra_body") or {}).get("provider") == provider
+
+    def test_auxiliary_responses_adapter_keeps_the_connector_no_training_route(self):
+        from agent.auxiliary_client import _CodexCompletionsAdapter, _build_call_kwargs
+
+        messages = [{"role": "user", "content": "read my mail"},
+                    {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "tool_call", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "c1", "content": "inbox", "data_use": ["no_training"]}]
+        chat_kwargs = _build_call_kwargs(provider="nous", model="gpt-5", messages=messages)
+        adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url="https://inference-api.nousresearch.com/v1"), "gpt-5")
+        resp_kwargs, _, _ = adapter._build_responses_kwargs(chat_kwargs)
+        assert resp_kwargs["extra_body"] == {"provider": {"data_collection": "deny"}}
 
 
 

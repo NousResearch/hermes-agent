@@ -20,6 +20,8 @@ import pytest
 
 import pm.cli
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 @pytest.fixture()
 def install_spy(monkeypatch):

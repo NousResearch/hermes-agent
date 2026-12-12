@@ -357,13 +357,30 @@ def _ensure_mcp_loop():
             return
         loop = _store.loop = asyncio.new_event_loop()
         loop.set_exception_handler(_mcp_loop_exception_handler)
-        _store.thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
-        # A second profile must not replace the loop between start() and
-        # run_forever(). The first callback needs no store lock.
+        # The first callback needs no store lock. A late thread still owns
+        # its loop until it consumes the queued stop and closes it.
         ready = threading.Event()
+        abandoned = threading.Event()
+
+        def run_loop():
+            try:
+                loop.run_forever()
+            finally:
+                if abandoned.is_set():
+                    loop.close()
+
         loop.call_soon(ready.set)
-        _store.thread.start()
+        _store.thread = threading.Thread(target=run_loop, name="mcp-event-loop", daemon=True)
+        try:
+            _store.thread.start()
+        except RuntimeError:
+            _store.loop = _store.thread = None
+            loop.close()
+            raise
         if not ready.wait(timeout=5):
+            abandoned.set()
+            _store.loop = _store.thread = None
+            loop.call_soon_threadsafe(loop.stop)
             raise RuntimeError("MCP event loop did not start")
 
 

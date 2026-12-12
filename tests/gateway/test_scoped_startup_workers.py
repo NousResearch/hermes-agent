@@ -66,3 +66,34 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(loops[0].is_running())
         finally:
             await asyncio.to_thread(runtime._stop_mcp_loop)
+
+    async def test_late_loop_is_retired(self):
+        from tools.mcp import runtime
+
+        wait = threading.Event.wait
+        created = []
+        new_loop = asyncio.new_event_loop
+
+        def capture():
+            loop = new_loop()
+            created.append(loop)
+            return loop
+
+        def expire(event, timeout=None):
+            if timeout == 5:
+                return False
+            return wait(event, timeout)
+
+        try:
+            with patch.object(asyncio, "new_event_loop", capture), patch.object(threading.Event, "wait", expire):
+                with self.assertRaisesRegex(RuntimeError, "did not start"):
+                    runtime._ensure_mcp_loop()
+            self.assertIsNone(runtime._store.loop)
+            self.assertIsNone(runtime._store.thread)
+            for _ in range(100):
+                if created[0].is_closed():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(created[0].is_closed())
+        finally:
+            await asyncio.to_thread(runtime._stop_mcp_loop)

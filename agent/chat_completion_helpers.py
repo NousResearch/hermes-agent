@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- Keep the terminal-summary guard at its existing send seam; splitting this module is a separate refactor.
 """API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
 request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
@@ -22,6 +23,7 @@ import time
 import hermes_time
 import uuid
 from dataclasses import dataclass
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
@@ -2119,12 +2121,30 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
 
 def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
     from agent import relay_llm
-    return relay_llm.execute_current(
-        request, callback,
-        name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
-        metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
-            "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
-        defer_logical_completion=True,
+    from hermes_cli.middleware import run_llm_execution_middleware
+
+    def execute(next_request):
+        if agent.api_mode == "codex_responses":
+            from agent.codex_responses_adapter import drops_replay_item_ids
+
+            next_request = agent._get_transport().preflight_kwargs(
+                next_request, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
+                sanitize_harmony_tokens=agent._is_codex_backend(),
+            )
+        return relay_llm.execute_current(
+            next_request, callback,
+            name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
+            metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
+                "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
+            defer_logical_completion=True,
+        )
+
+    # Terminal summaries must not bypass policies that gate ordinary provider calls.
+    return run_llm_execution_middleware(
+        deepcopy(request), execute, original_request=deepcopy(request),
+        api_request_id=api_request_id, session_id=getattr(agent, "session_id", "") or "",
+        platform=getattr(agent, "platform", "") or "", model=agent.model,
+        provider=agent.provider, base_url=getattr(agent, "base_url", ""), api_mode=agent.api_mode,
     )
 
 
@@ -2152,7 +2172,10 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
+        response = _managed_summary_call(
+            agent, api_request_id, codex_kwargs, agent._interruptible_api_call,
+            retry_count=retry_count)
+        return _summary_text(agent, response)
     return _attempt
 
 

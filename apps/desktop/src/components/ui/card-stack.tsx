@@ -239,7 +239,11 @@ function StackCard({
             locked.current ||
             !onSwipe ||
             event.button !== 0 ||
-            (event.target as HTMLElement).closest('button,a,input,textarea,select,summary,pre,[contenteditable]')
+            (event.target as HTMLElement).closest('button,a,input,textarea,select,summary,pre,[contenteditable]') ||
+            // A mouse press on selectable words starts a text selection, not a swipe:
+            // the swipe captures the pointer before the first character highlights.
+            // Touch keeps swiping from anywhere on the card.
+            (event.pointerType === 'mouse' && (event.target as HTMLElement).closest('[data-selectable-text="true"]'))
           ) {
             return
           }

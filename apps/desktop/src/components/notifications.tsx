@@ -158,7 +158,9 @@ function TopCenterStack({
               // Clears every transient toast, as before; persistent cards in
               // this stack go too, since Clear all is the explicit dismissal.
               clearNotifications()
-              notifications.filter(notification => notification.persistent).forEach(notification => dismissNotification(notification.id))
+              notifications
+                .filter(notification => notification.persistent)
+                .forEach(notification => dismissNotification(notification.id))
             }}
             size="xs"
             type="button"
@@ -305,13 +307,20 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
       )}
       <div className="col-start-2 min-w-0">
         {notification.title && (
-          <AlertTitle className={toastTitleClassName()} title={notification.title}>
+          <AlertTitle className={toastTitleClassName()} data-selectable-text="true" title={notification.title}>
             {notification.title}
           </AlertTitle>
         )}
         <AlertDescription className="col-start-auto">
-          <p className="m-0 wrap-break-word">{renderMessage(notification.message, accent)}</p>
-          {notification.meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{notification.meta}</p>}
+          {/* The app shell is unselectable; a toast's words are what people copy into a bug report. */}
+          <p className="m-0 wrap-break-word" data-selectable-text="true">
+            {renderMessage(notification.message, accent)}
+          </p>
+          {notification.meta && (
+            <p className="m-0 text-xs text-muted-foreground tabular-nums" data-selectable-text="true">
+              {notification.meta}
+            </p>
+          )}
           {hasDetail && <NotificationDetail detail={notification.detail || ''} />}
           {(notification.action || notification.secondaryAction) && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -414,8 +423,10 @@ export function InlineNotice({
   return (
     <Alert className={cn('min-w-0', className)} role={kind === 'error' ? 'alert' : 'status'} variant={styles.variant}>
       <Icon />
-      {title && <AlertTitle>{title}</AlertTitle>}
-      <AlertDescription className={cn(!title && 'row-start-1')}>{children}</AlertDescription>
+      {title && <AlertTitle data-selectable-text="true">{title}</AlertTitle>}
+      <AlertDescription className={cn(!title && 'row-start-1')} data-selectable-text="true">
+        {children}
+      </AlertDescription>
     </Alert>
   )
 }

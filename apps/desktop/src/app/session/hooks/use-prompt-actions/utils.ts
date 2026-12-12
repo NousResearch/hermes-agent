@@ -538,10 +538,8 @@ export async function readImageForRemoteAttach(
   return contentBase64 ? { contentBase64, filename: imageFilenameFromPath(filePath) } : null
 }
 
-// Read a non-image file as a data URL for upload via file.attach. Returns null
-// when the desktop bridge can't read the file (e.g. it was moved/deleted).
-// Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on
-// the preview/Settings default; fall back for older Electron shells.
+// A path-only local file.attach the gateway could not read (macOS TCC denies a
+// launchd gateway ~/Downloads and ~/Desktop): retry once with Electron-read bytes.
 export function isLocalFilePathReadFallbackError(err: unknown): boolean {
   if (!(err instanceof JsonRpcGatewayError)) {
     return false
@@ -558,6 +556,10 @@ export function isLocalFilePathReadFallbackError(err: unknown): boolean {
   return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
 }
 
+// Read a non-image file as a data URL for upload via file.attach. Returns null
+// when the desktop bridge can't read the file (e.g. it was moved/deleted).
+// Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on
+// the preview/Settings default; fall back for older Electron shells.
 export async function readFileDataUrlForAttach(filePath: string): Promise<string | null> {
   const reader = window.hermesDesktop?.readFileDataUrlForAttach ?? window.hermesDesktop?.readFileDataUrl
 

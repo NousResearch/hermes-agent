@@ -16,11 +16,11 @@ method = _registry.method
 
 
 def _relay_root() -> Path:
-    """This gateway's relay mailbox folder: ``bots.relay.relay_mailbox_root`` of HERMES_HOME. Not where
-    teammates are listed: that is ``_roster_root``."""
-    from bots.relay import relay_mailbox_root
+    """This gateway's relay mailbox folder: HERMES_HOME itself, the profile's own folder that
+    ``message_agent`` queues in and the owner gateway drains. Not where teammates are listed: that is
+    ``_roster_root``."""
     from bots.roster_probe import _default_home
-    return relay_mailbox_root(_default_home())
+    return Path(_default_home())
 
 
 def _roster_root() -> Path:

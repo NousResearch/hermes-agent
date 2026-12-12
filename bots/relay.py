@@ -8,7 +8,8 @@ agents on OTHER connections, pushed via ``bot_relay.roster.sync``), ``outbox/``
 ``replies/`` (one JSON per envelope via ``bot_relay.reply``; a waiter spawned at
 send time watches it so the reply wakes the sender like a local DM).
 Public helpers never raise, except ``enqueue_envelope`` → ``EnvelopeRefusedError``
-when the target is definitively offline (fail fast instead of queueing a DM nobody will drain).
+when the target is definitively offline or no Desktop relays this folder (fail fast instead of
+queueing a DM nobody will drain).
 """
 
 from __future__ import annotations
@@ -61,8 +62,13 @@ REOFFER_AFTER_SECONDS = DESKTOP_DELIVER_TIMEOUT_SECONDS + 60
 REPLY_WAIT_SECONDS = REOFFER_AFTER_SECONDS + DESKTOP_DELIVER_TIMEOUT_SECONDS + 60
 # Envelopes/replies older than this are stale artifacts (Desktop closed) and are swept.
 STALE_AFTER_SECONDS = 6 * 3600
-# Only a recent roster is authoritative for the fail-fast offline check: the
-# Desktop re-pushes roster.sync on connection-state changes.
+# While Bot Mode is on and at least two connections are relayed (the ``peerCount(connections) < 2``
+# gates in syncRelayRosters / drainRelayOutboxes), the Desktop re-pushes roster.sync to every profile
+# route it relays every RELAY_ROSTER_INTERVAL_MS (60 s, apps/desktop/src/plugins/hermes-bots/relay.ts)
+# and drains the same routes. So a roster older than this means no Desktop serves this folder: the
+# fail-fast check treats its targets as offline. apps/desktop/src/plugins/hermes-bots/relay.test.ts
+# ('never conflates a transient fetch failure with an empty connection') runs that loop on fake
+# timers and expects the next roster.sync 60 s after the first.
 ROSTER_FRESH_SECONDS = 600
 
 
@@ -85,16 +91,6 @@ _HANDLE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 def relay_root(root: Path | str) -> Path:
     return Path(root) / RELAY_DIR_NAME
-
-
-def relay_mailbox_root(home: Path | str) -> Path:
-    """The folder whose ``bot_relay/`` the stdio gateway, the outbox watch and the hourly sweep read for
-    *home*: the parent of a ``profiles/`` dir when *home* sits right in one, else *home* itself. Read as
-    text, so a ``..`` home such as ``<root>/profiles/x/../w`` stays on the folder it opens, where
-    ``message_agent`` queues (the sender's own folder). A plain ``<root>/profiles/w`` home reads
-    ``<root>``, not w's own folder."""
-    home = Path(home)
-    return home.parent.parent if home.parent.name == "profiles" else home
 
 
 def _ensure_dirs(root: Path | str) -> Path:
@@ -264,14 +260,17 @@ def _envelope_ttl_seconds() -> int:
 
 def _target_liveness(root: Path | str, target: dict) -> Optional[bool]:
     """Tri-state liveness: True / False / None (unknown → callers fail open). Offline =
-    explicit ``online: false`` or ABSENT from a *fresh* roster; a missing, unreadable,
-    empty or stale roster proves nothing → None. Never raises."""
+    explicit ``online: false``, ABSENT from a *fresh* roster, or a roster nobody refreshed for
+    ``ROSTER_FRESH_SECONDS``: no Desktop drains this folder, so a queued DM would wait out its
+    waiter with no answer. A missing, unreadable or empty roster proves nothing → None. Never raises."""
     try:
         try:
             age = time.time() - (relay_root(root) / ROSTER_FILE).stat().st_mtime
         except OSError:
             return None
-        roster = read_remote_roster(root) if age <= ROSTER_FRESH_SECONDS else []
+        if age > ROSTER_FRESH_SECONDS:
+            return False
+        roster = read_remote_roster(root)
         if not roster:
             return None
         key = (str(target.get("connection_id") or ""), str(target.get("profile") or ""))
@@ -287,12 +286,14 @@ def _target_liveness(root: Path | str, target: dict) -> Optional[bool]:
 def enqueue_envelope(root: Path | str, *, target: dict, message: str, sender_profile: str, sender_handle: str) -> dict:
     """Queue a cross-connection DM for the Desktop relay; returns the envelope. Raises
     ``EnvelopeRefusedError`` ('runtime_offline') without writing when the target is
-    definitively offline; unknown liveness enqueues (fail-open)."""
+    definitively offline or the roster is stale; unknown liveness enqueues (fail-open)."""
     if _target_liveness(root, target) is False:
         label = (f"@{target.get('handle') or target.get('profile') or '?'} on "
                  f"{target.get('connection_label') or target.get('connection_id') or '?'}")
-        raise EnvelopeRefusedError("runtime_offline", f"{label} is offline right now — the message was NOT queued. "
-                                   "Try again once that machine reconnects to the Desktop.")
+        raise EnvelopeRefusedError("runtime_offline", (
+            f"{label} can't be reached right now: that machine is offline, or no Desktop has relayed for "
+            f"this profile in the last {ROSTER_FRESH_SECONDS // 60} minutes. The message was NOT queued. "
+            "Try again once the Desktop is open, Bot Mode is on, and it is connected to that machine."))
     base = _ensure_dirs(root)
     envelope = {
         "id": uuid.uuid4().hex, "created_at": int(time.time()), "canonical_delivery_v1": True,
@@ -460,7 +461,7 @@ def cleanup_bot_relay_artifacts(max_age_hours: float | None = None) -> int:
     only on Desktop drains). ``max_age_hours`` is for ``cleanup_*_cache`` signature parity only."""
     del max_age_hours
     try:
-        base = relay_root(relay_mailbox_root(_default_home()))
+        base = relay_root(_default_home())
         return _sweep_stale(base) if base.is_dir() else 0
     except Exception:
         logger.debug("bot_relay artifact sweep failed", exc_info=True)

@@ -1,0 +1,21 @@
+name: vidguy
+title: VidGuy
+repo: https://github.com/vidguy-ai/mcp
+subdir: hermes
+sha: 42127e88a772f2cf15cd1cac0b67641ef15e5137
+version: "1.0.0"
+maintainer: vidguy-ai
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+description: >-
+  Create short-form videos and images with VidGuy, check renders, and schedule or publish the results to connected social accounts.
+  Sends tool arguments including briefs, media URLs, workspace IDs, captions and destinations to www.vidguy.ai using a VidGuy API key or a Hermes-managed OAuth connection.
+  Generation consumes VidGuy credits. Publishing can post immediately or schedule delivery to real accounts. Requests Hermes tool approvals.
+docs_url: https://github.com/vidguy-ai/mcp/blob/42127e88a772f2cf15cd1cac0b67641ef15e5137/hermes/README.md
+image: https://raw.githubusercontent.com/vidguy-ai/mcp/42127e88a772f2cf15cd1cac0b67641ef15e5137/hermes/assets/campaign.jpg
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [VIDGUY_API_KEY]

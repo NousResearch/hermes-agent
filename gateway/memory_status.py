@@ -21,6 +21,11 @@ _CRITICAL_AVAILABLE_KIB = 64 * 1024  # < 64 MiB available
 _CRITICAL_AVAILABLE_FRACTION = 0.05  # < 5% of MemTotal
 _ELEVATED_AVAILABLE_KIB = 128 * 1024  # < 128 MiB available
 _ELEVATED_AVAILABLE_FRACTION = 0.15  # < 15% of MemTotal
+# Swap saturation: under 10% swap free the host has paged out essentially everything it can;
+# MemAvailable alone then overstates the headroom (pages it counts as reclaimable are already
+# in swap). Saturation floors the classification at "elevated".
+_CRITICAL_SWAP_FREE_FRACTION = 0.10
+
 PRESSURE_CRITICAL = "critical"
 _PRESSURE_TIERS = (  # order-sensitive: worst first
     (PRESSURE_CRITICAL, _CRITICAL_AVAILABLE_KIB, _CRITICAL_AVAILABLE_FRACTION),
@@ -51,17 +56,29 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     return parsed.replace(tzinfo=UTC) if parsed is not None and parsed.tzinfo is None else parsed
 
 
-def classify_pressure(available_kib: Any, total_kib: Any) -> str:
+def classify_pressure(available_kib: Any, total_kib: Any, *,
+                      swap_total_kib: Any = None, swap_free_kib: Any = None) -> str:
     """``ok``/``elevated``/``critical`` from MemAvailable/MemTotal; ``unknown`` when the
-    sample is missing/malformed — "could not read it" must never read as "fine"."""
+    sample is missing/malformed — "could not read it" must never read as "fine".
+
+    Swap fields are optional (old heartbeats lack them; unreadable fields are ignored): when
+    swap is configured and under 10% free, the host has already paged out what it could, so
+    the result is floored at "elevated" even when MemAvailable alone still reads "ok". Swap
+    saturation alongside memory that already classifies "critical" stays "critical"."""
     available, total = _nonneg_int(available_kib), _nonneg_int(total_kib)
     if available is None:
         return "unknown"
     fraction = available / total if total else None
-    for level, kib_floor, frac_floor in _PRESSURE_TIERS:
+    level = "ok"
+    for tier_level, kib_floor, frac_floor in _PRESSURE_TIERS:
         if available < kib_floor or (fraction is not None and fraction < frac_floor):
-            return level
-    return "ok"
+            level = tier_level
+            break
+    swap_total, swap_free = _nonneg_int(swap_total_kib), _nonneg_int(swap_free_kib)
+    if level == "ok" and swap_total and swap_free is not None \
+            and swap_free / swap_total < _CRITICAL_SWAP_FREE_FRACTION:
+        return "elevated"
+    return level
 
 
 def _read_state_files(home: Optional[Path]) -> tuple:
@@ -95,7 +112,8 @@ def collect_memory_status(
     moment = now or datetime.now(UTC)
     status: dict[str, Any] = {
         "pressure": "unknown", "gateway_rss_mb": None, "system_total_mb": None, "system_available_mb": None,
-        "swap_used_mb": None, "sampled_at": None, "last_boot_unclean": False, "last_boot_suspected_oom": False,
+        "swap_used_mb": None, "swap_total_mb": None, "swap_free_mb": None, "sampled_at": None,
+        "last_boot_unclean": False, "last_boot_suspected_oom": False,
         # The previous life was killed by a watchdog / and the host was critically short of memory then.
         "last_boot_watchdog_exit": False, "last_boot_memory_starved": False,
         # The previous life died uncleanly and, between its last heartbeat and this boot, the kernel
@@ -111,7 +129,8 @@ def collect_memory_status(
         sampled_at, mem = _parse_iso(heartbeat.get("updated_at")), heartbeat.get("mem")
         if isinstance(mem, dict):
             for dst, src in (("gateway_rss_mb", "rss_kib"), ("system_total_mb", "mem_total_kib"),
-                             ("system_available_mb", "mem_available_kib"), ("swap_used_mb", "swap_used_kib")):
+                             ("system_available_mb", "mem_available_kib"), ("swap_used_mb", "swap_used_kib"),
+                             ("swap_total_mb", "swap_total_kib"), ("swap_free_mb", "swap_free_kib")):
                 status[dst] = _mb(mem.get(src))
             if sampled_at is not None:
                 status["sampled_at"] = sampled_at.isoformat()
@@ -119,7 +138,9 @@ def collect_memory_status(
                 # pressure stays "unknown" so a dead gateway's final gasp cannot
                 # render a live "critical" banner forever.
                 if 0 <= (moment - sampled_at).total_seconds() <= _HEARTBEAT_FRESH_TTL_S:
-                    status["pressure"] = classify_pressure(mem.get("mem_available_kib"), mem.get("mem_total_kib"))
+                    status["pressure"] = classify_pressure(
+                        mem.get("mem_available_kib"), mem.get("mem_total_kib"),
+                        swap_total_kib=mem.get("swap_total_kib"), swap_free_kib=mem.get("swap_free_kib"))
 
     if sentinel:
         status["last_boot_unclean"] = bool(sentinel.get("prior_unclean_exit"))

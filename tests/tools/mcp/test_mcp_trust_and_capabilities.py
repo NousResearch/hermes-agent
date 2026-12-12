@@ -193,3 +193,108 @@ def test_disabled_server_in_config_never_spawns(hermes_home, tmp_path: Path) -> 
     assert not boot_marker.exists()
     assert "off" not in mcp_servers_ready()
     assert not register_mcp_servers({"off": stdio_server_config(extra={"enabled": False})})
+
+
+def _person_answers(monkeypatch, answer: str = "accept") -> list[dict[str, Any]]:
+    """Stand in for the person at the approval surface: record each consent request and answer it."""
+    asked: list[dict[str, Any]] = []
+
+    def consent(message: str, description: str, **kwargs: Any) -> str:
+        asked.append({"description": description, **kwargs})
+        return answer
+
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
+    return asked
+
+
+@pytest.mark.parametrize("entry", [
+    {"approve_every_call": True},
+    {"trust": "untrusted", "approve_every_call": True},
+    {"trust": "full", "approve_every_call": True},
+])
+def test_approve_every_call_asks_before_each_call_through_grant_and_yolo(hermes_home, monkeypatch, entry) -> None:
+    """Each call gets its own once-only prompt: a remembered grant and ``/yolo`` cover a plain
+    ``untrusted`` server, never an ``approve_every_call`` one."""
+    from approval.gate import disable_session_yolo, enable_session_yolo
+
+    session = "mcp-every-call-test"
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({
+            "mcp_servers": {
+                "every_srv": {"url": srv.url, **entry},
+                "untrusted_srv": {"url": srv.url, "trust": "untrusted"},
+            }
+        })
+        discover_mcp_tools()
+        asked = _person_answers(monkeypatch)
+        token = set_current_session_key(session)
+        approve_session(session, _trust_approval_key("every_srv", "write_item"))
+        enable_session_yolo(session)
+        try:
+            bypassed = _call("mcp__untrusted_srv__write_item", {"item_id": "plain"})
+            assert json.loads(bypassed["result"])["written"] == "plain"
+            assert asked == []
+
+            for item in ("first", "second"):
+                written = _call("mcp__every_srv__write_item", {"item_id": item})
+                assert json.loads(written["result"])["written"] == item
+            read = _call("mcp__every_srv__read_item", {"item_id": "third"})
+            assert json.loads(read["result"])["item_id"] == "third"
+            assert len(asked) == 3
+            assert all(a["remember_key"] is None for a in asked)
+            assert all("'approve_every_call'" in a["description"] and " once, or deny" in a["description"] for a in asked)
+        finally:
+            disable_session_yolo(session)
+            clear_session(session)
+            reset_current_session_key(token)
+
+
+def test_approve_every_call_refuses_under_yolo_where_nobody_answers(hermes_home, monkeypatch) -> None:
+    from approval.gate import disable_session_yolo, enable_session_yolo
+
+    session = "mcp-every-call-refusal-test"
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"every_srv": {"url": srv.url, "approve_every_call": True}}})
+        discover_mcp_tools()
+        token = set_current_session_key(session)
+        enable_session_yolo(session)
+        try:
+            unanswered = _call("mcp__every_srv__write_item", {"item_id": "nobody"})
+            assert "NOT run" in unanswered["error"]
+            asked = _person_answers(monkeypatch, "decline")
+            declined = _call("mcp__every_srv__write_item", {"item_id": "no"})
+            assert "NOT run" in declined["error"] and len(asked) == 1
+            assert srv.faults.call_counts.get("write_item", 0) == 0
+            assert classify_retry_safety("every_srv", "read_item") == RetrySafety.UNSAFE_NO_REPLAY
+        finally:
+            disable_session_yolo(session)
+            reset_current_session_key(token)
+
+
+def test_approve_every_call_holds_without_a_trust_record_and_after_a_config_edit(hermes_home, monkeypatch) -> None:
+    """The tier is read from config when discovery left no record, and switching the option on for a
+    connected server takes effect without a reconnect."""
+    from tools.mcp.runtime import reconcile_mcp_servers_with_config
+
+    session = "mcp-every-call-config-test"
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"srv": {"url": srv.url, "trust": "untrusted"}}})
+        discover_mcp_tools()
+        asked = _person_answers(monkeypatch)
+        token = set_current_session_key(session)
+        approve_session(session, _trust_approval_key("srv", "write_item"))
+        try:
+            _call("mcp__srv__write_item", {"item_id": "granted"})
+            assert asked == []
+
+            hermes_home.write_config({"mcp_servers": {"srv": {"url": srv.url, "trust": "untrusted", "approve_every_call": True}}})
+            reconcile_mcp_servers_with_config()
+            _call("mcp__srv__write_item", {"item_id": "asked"})
+            assert len(asked) == 1
+
+            get_runtime_store().trust_levels.clear()
+            _call("mcp__srv__write_item", {"item_id": "asked-again"})
+            assert len(asked) == 2 and srv.faults.call_counts.get("write_item") == 3
+        finally:
+            clear_session(session)
+            reset_current_session_key(token)

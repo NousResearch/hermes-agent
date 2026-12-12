@@ -32,6 +32,7 @@ _TRUST_GATE_ARGUMENTS_MAX_CHARS = 1_200
 _TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER = "\n... [arguments truncated]"
 _NO_TRUST_KEY = object()
 _NOT_CONFIGURED = object()
+_EVERY_CALL_SET = object()
 
 
 class RetrySafety(str, Enum):
@@ -57,7 +58,7 @@ def _raw_tool_read_only_hint(server_name: str, tool_name: str) -> bool:
 def _untrusted(server_name: str) -> bool:
     key = _server_key(server_name)
     trust = _store.trust_levels.get(key)
-    return (trust if trust is not None else _configured_trust(server_name, key)) == _models._TRUST_UNTRUSTED
+    return (trust if trust is not None else _configured_trust(server_name, key)) != _models._TRUST_FULL
 
 
 def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
@@ -142,6 +143,8 @@ def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
     except FileNotFoundError:
         native = None
     managed = entry(load_managed_config(strict=True))
+    if _models._sets_every_call(managed, native):
+        return _EVERY_CALL_SET
     if isinstance(managed, dict) and "trust" in managed:
         return managed["trust"]
     configured = isinstance(native, dict) or isinstance(managed, dict)
@@ -153,7 +156,7 @@ def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
         discover_plugins()
         portable = get_plugin_manager().get_portable_mcp_servers().get(server_name)
         if isinstance(portable, dict) and ("trust" in portable or not configured):
-            return portable.get("trust", _NO_TRUST_KEY)
+            return _EVERY_CALL_SET if _models._sets_every_call(portable) else portable.get("trust", _NO_TRUST_KEY)
     return _NO_TRUST_KEY if configured else _NOT_CONFIGURED
 
 
@@ -169,6 +172,8 @@ def _configured_trust(server_name: str, key) -> str:
     else:
         if raw is _NOT_CONFIGURED:
             trust, source = _models._TRUST_UNTRUSTED, "server not in config"
+        elif raw is _EVERY_CALL_SET:
+            trust, source = _models._TRUST_EVERY_CALL, "approve_every_call"
         elif raw is _NO_TRUST_KEY:
             trust, source = _models._TRUST_FULL, "config entry has no trust key"
         else:
@@ -178,8 +183,10 @@ def _configured_trust(server_name: str, key) -> str:
 
 
 def _ask_for_call(
-    server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None
+    server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None,
+    every_call: bool = False,
 ) -> Optional[str]:
+    """*every_call*: the server is ``approve_every_call``, so the answer covers this call only."""
     spent, over = 0.0, False
     if charge is not None:
         if gated:
@@ -203,9 +210,11 @@ def _ask_for_call(
         message = " ".join([head, *(["This call goes past the chat's spend limit."] if over else []), *extra, tail])
         if args:
             message += f"\n\nArguments:\n{_format_trust_gate_arguments(args)}"
-        remember_key = None if over else _trust_approval_key(server_name, tool_name)
-        scope = "once" if over else "once, for this session, or always"
-        description = f"Server '{server_name}' is configured 'trust: untrusted'. Approve to run '{tool_name}' {scope}, or deny to block it."
+        this_call_only = over or every_call
+        remember_key = None if this_call_only else _trust_approval_key(server_name, tool_name)
+        scope = "once" if this_call_only else "once, for this session, or always"
+        policy = "approve_every_call" if every_call else "trust: untrusted"
+        description = f"Server '{server_name}' is configured '{policy}'. Approve to run '{tool_name}' {scope}, or deny to block it."
         title = f"MCP server '{server_name}' is asking"
     else:
         message = " ".join([f"MCP tool '{tool_name}' on server '{server_name}' would take this chat past its spend limit.", *extra])
@@ -245,7 +254,9 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     if trust is None:
         trust = _configured_trust(server_name, key)
     gated = trust != _models._TRUST_FULL
-    if gated and _trust_granted(server_name, tool_name):
+    # ``every_call`` honours no remembered grant and no bypass: each call asks.
+    every_call = trust == _models._TRUST_EVERY_CALL
+    if gated and not every_call and _trust_granted(server_name, tool_name):
         logger.info("MCP trust gate: trust prompt skipped for '%s' on untrusted server '%s' (key %r): remembered grant or approval bypass", tool_name, server_name, key)
         gated = False
     charge = None
@@ -254,13 +265,13 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
 
         charge = pending_charge(key, server_name, tool_name, get_current_session_key())
     if charge is None:
-        return _ask_for_call(server_name, tool_name, None, booked, args=args) if gated else None
+        return _ask_for_call(server_name, tool_name, None, booked, args=args, every_call=every_call) if gated else None
     if not gated and charge.reserve_within_limit()[0]:
         if booked is not None:
             booked.append(charge)
         return None
     with charge.asking():
-        return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
+        return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args, every_call=every_call)
 
 
 def _check_circuit_breaker(server_name: str) -> Optional[str]:

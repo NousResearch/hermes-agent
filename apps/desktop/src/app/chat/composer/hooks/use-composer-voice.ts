@@ -157,7 +157,13 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
-  const { cancel: cancelDictation, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const {
+    cancel: cancelDictation,
+    dictate,
+    stopAndSend,
+    voiceActivityState,
+    voiceStatus
+  } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds,
     onTranscript: insertText,
@@ -272,9 +278,12 @@ export function useComposerVoice({
     const messages = $messages.get()
     const turn = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1)
     const assistant = turn.filter(m => m.role === 'assistant' && !m.hidden)
-    const stepsDone = assistant.flatMap(m => m.parts).filter(p => p.type === 'tool-call' && p.result !== undefined).length
+    const stepsDone = assistant
+      .flatMap(m => m.parts)
+      .filter(p => p.type === 'tool-call' && p.result !== undefined).length
     const lastText = assistant.length ? chatMessageText(assistant[assistant.length - 1]).trim() : ''
-    const todos = (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
+    const todos =
+      (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
 
     return {
       commentary: lastText.split(/(?<=[.!?])\s+/).at(-1) || undefined,
@@ -376,7 +385,10 @@ export function useComposerVoice({
       action: hasKey
         ? {
             label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
-            onClick: () => void setLiveEngineAuth(refused, 'api_key').catch(err => notifyError(err, t.composer.voiceEngineChangeFailed))
+            onClick: () =>
+              void setLiveEngineAuth(refused, 'api_key').catch(err =>
+                notifyError(err, t.composer.voiceEngineChangeFailed)
+              )
           }
         : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
       detail: error instanceof Error ? error.message : undefined,
@@ -402,7 +414,8 @@ export function useComposerVoice({
       return
     }
 
-    const copy = fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
+    const copy =
+      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
     notify({
       detail: fallback.detail || undefined,
       id: 'voice-auth-fallback',

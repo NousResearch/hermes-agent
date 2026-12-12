@@ -390,4 +390,3 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(error.message).toBe('another surface is using the wake word')
   })
 })
-

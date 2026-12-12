@@ -89,7 +89,15 @@ async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) 
       await vi.advanceTimersByTimeAsync(ms)
     })
 
-  return { handlers: transport.handlers.at(-1)!, hook, onSteer, onSubmit, session: transport.sessions.at(-1)!, turn, wait }
+  return {
+    handlers: transport.handlers.at(-1)!,
+    hook,
+    onSteer,
+    onSubmit,
+    session: transport.sessions.at(-1)!,
+    turn,
+    wait
+  }
 }
 
 const REQUEST = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Which is warmer today, Rome or Lisbon?' }]

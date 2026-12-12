@@ -52,8 +52,10 @@ export const zhHantChat = {
     voiceEngineGeminiLive: 'Gemini Live（全雙工，委託給 Hermes）',
     voiceEngineLiveNeedsKey: 'GPT-Live：登入或新增 OpenAI API 金鑰',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：新增 Gemini API 金鑰',
-    voiceEngineNotInNous: '即時語音使用你自己的 OpenAI、xAI 或 Google 帳戶，而不是你的 Nous 訂閱。語音轉文字 + Hermes 語音可透過 Nous 使用。',
-    voiceAccessDescription: '即時語音使用你的訂閱登入或你自己的 API 金鑰。兩者都有時，先用訂閱；當方案的語音額度用完時由 API 金鑰接手。',
+    voiceEngineNotInNous:
+      '即時語音使用你自己的 OpenAI、xAI 或 Google 帳戶，而不是你的 Nous 訂閱。語音轉文字 + Hermes 語音可透過 Nous 使用。',
+    voiceAccessDescription:
+      '即時語音使用你的訂閱登入或你自己的 API 金鑰。兩者都有時，先用訂閱；當方案的語音額度用完時由 API 金鑰接手。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先訂閱，再 API 金鑰',
     voiceAccessSubscriptionOnly: '僅訂閱',
@@ -64,7 +66,8 @@ export const zhHantChat = {
     voiceAccessKeyAdded: vendor => `${vendor} API 金鑰：已新增`,
     voiceAccessKeyMissing: vendor => `${vendor} API 金鑰：未新增`,
     voiceAccessAddKey: '新增 API 金鑰',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通話：你的 ${account} 方案，用完後改用 API 金鑰` : `下次通話：你的 ${account} 方案`),
+    voiceAccessNextSubscription: (account, fallsBack) =>
+      fallsBack ? `下次通話：你的 ${account} 方案，用完後改用 API 金鑰` : `下次通話：你的 ${account} 方案`,
     voiceAccessNextApiKey: vendor => `下次通話：你的 ${vendor} API 金鑰（按分鐘計費）`,
     voiceAccessNextNone: '下次通話：暫時無法使用。',
     voiceAccessNextPinned: '下次通話：此選項下無法使用。請登入，或在上方選擇其他選項。',
@@ -406,7 +409,8 @@ export const zhHantChat = {
     sudoRequestClosed: '指令已不再等待密碼。請再執行一次。',
     secretSendFailed: '無法傳送密鑰',
     sudoTitle: '管理員密碼',
-    sudoDesc: '輸入 sudo 密碼前，請先確認指令。Hermes 會將密碼保存在記憶體中，並傳給 sudo 而不是模型，用於此指令及本次工作階段中之後的任何 sudo 指令。指令的輸出仍會傳給模型。',
+    sudoDesc:
+      '輸入 sudo 密碼前，請先確認指令。Hermes 會將密碼保存在記憶體中，並傳給 sudo 而不是模型，用於此指令及本次工作階段中之後的任何 sudo 指令。指令的輸出仍會傳給模型。',
     sudoCommandUnavailable: '此代理未提供指令。如果無法在對話中確認，請取消。',
     sudoInstallDesc:
       'Hermes 需要您的 sudo 密碼，以在閘道主機上安裝 Bot Screen 套件（TigerVNC + Xfce）。它只會傳送到該主機。',
@@ -446,8 +450,7 @@ export const zhHantChat = {
     sessionOpenFailed: '無法開啟此工作階段',
     sessionUnavailable: '工作階段不可用',
     sessionOwnerConflictTitle: '無法開啟此聊天',
-    sessionOwnerConflictBody:
-      '已開啟另一個具有相同 ID 的聊天。請先關閉它，或在新視窗中開啟此聊天。',
+    sessionOwnerConflictBody: '已開啟另一個具有相同 ID 的聊天。請先關閉它，或在新視窗中開啟此聊天。',
     createSessionFailed: '無法建立新工作階段',
     promptFailed: '提示詞傳送失敗',
     providerCredentialRequired: '傳送第一則訊息前請先新增提供方憑證。',

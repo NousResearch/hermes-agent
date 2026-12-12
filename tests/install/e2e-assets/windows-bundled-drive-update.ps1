@@ -41,8 +41,9 @@ param(
     # How long after that click to watch for App Installer's metered-connection warning, which
     # it shows only on a metered network.
     [int]$MeteredWarningTimeoutSec = 20,
-    # How long to wait for the app processes to exit after the click (healthy: under 5 s).
-    [int]$ExitTimeoutSec = 180
+    # How long to wait for the app processes to exit after the click. NEW is published after
+    # OLD's chat, so the app stages it after the check and only then quits (arm64: ~3.5 min).
+    [int]$ExitTimeoutSec = 420
 )
 
 $ErrorActionPreference = "Stop"

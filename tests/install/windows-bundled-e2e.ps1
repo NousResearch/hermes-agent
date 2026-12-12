@@ -161,17 +161,18 @@ try {
         Write-Host "  [early start] NEW manifest pinned after $([int]((Get-Date) - $waitStart).TotalMinutes) min of waiting for $($env:BUNDLE_AWAIT_CHECK)"
         $PinPath = $ManifestPath
         $m = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
-        # NEW downloads now; it must be published before OLD launches (below).
+        # NEW downloads now, while OLD launches and chats; it is published after that chat (below).
         $newDownload = Start-Download 'new'
     }
     $mock = Start-DesktopJourneyMock $Node $Assets $Work $env:HERMES_HOME $Proof
-    # Publish NEW before OLD launches, as a user meets it: v1.0.0 checks for updates passively
-    # only at boot and on focus once a day. App Installer's own OnLaunch check is not due yet
-    # (HoursBetweenUpdateChecks=12, last checked by the install above).
-    # NEW has downloaded while OLD installed (or, on an early start, since its pin above); the
-    # descriptor must name it before OLD launches.
-    Wait-Download $newDownload $m.new 30
-    Descriptor $m.new @('--bundle', 'new.msixbundle')
+    # OLD launches against a feed that still names OLD. Windows asks App Installer to check the
+    # feed on a package's first launch (the install does not count as a check), and App Installer
+    # 1.30 answers an update it finds there with its own blocking "Update Hermes Agent?" prompt,
+    # so OLD's window never opened (release A/B, x64 runner). NEW is published after OLD's chat,
+    # as a user with the app open meets a release; the UIA driver presses About's "Check for
+    # updates", then the app's own update action.
+    # NEW keeps downloading (started at the top, or on an early start since its pin above)
+    # while OLD launches and chats.
     # Keep Playwright's actual OLD window alive across chat and the native UIA trigger.
     $oldChatReady = Join-Path $Proof 'old-chat-ready.json'
     $oldDriver = Start-Process -FilePath $Node -ArgumentList @(
@@ -194,6 +195,12 @@ try {
     if ($oldChat.status -ne 'passed') { throw 'Mandatory OLD chat receipt failed' }
     $oldProcess = $oldRows[0]
     $oldProcess | Select-Object ProcessId, CreationDate, ExecutablePath | ConvertTo-Json | Set-Content (Join-Path $Proof 'old-process.json')
+    # NEW is published only now, after OLD's chat (see above).
+    Wait-Download $newDownload $m.new 30
+    Descriptor $m.new @('--bundle', 'new.msixbundle')
+    # Right before Update now: an OLD without the package-update drain gets its gateway stopped
+    # by hand, as its users are told to (windows-old-gateway-stop.ps1 says why).
+    & (Join-Path $Assets 'windows-old-gateway-stop.ps1') -OldInstallLocation $oldInstallLocation -Stamp $old.stamp -ProofDir $Proof
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json

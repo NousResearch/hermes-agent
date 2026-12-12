@@ -204,12 +204,12 @@ export function mountLiveEnvironment(initialRevision = 5) {
 
   const selectWithPreset = async (row: typeof B) => {
     const { controller, defaultEffort } = hook.result.current.menu
-    const preset = controller.presetFor(row.provider, row.model)
+    const effort = controller.presetFor(row.provider, row.model).effort ?? defaultEffort
     const pickToken = controller.beginSelect?.()
-    const applied = await controller.select(row.model, row.provider, pickToken)
+    const applied = await controller.select(row.model, row.provider, pickToken, effort)
 
     if (applied !== false) {
-      controller.applyPreset({ effort: preset.effort ?? defaultEffort }, row, pickToken)
+      controller.applyPreset({ effort }, row, pickToken)
     }
 
     return applied

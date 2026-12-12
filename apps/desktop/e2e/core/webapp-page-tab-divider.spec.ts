@@ -68,7 +68,7 @@ async function scanDivider(page: Page): Promise<{ left: number; right: number }>
 
       return { left, right }
     }, strip.toString('base64'))
-    .then(({ left, right }) => ({ left: left + clip.x, right: right + clip.x }))
+    .then(({ left, right }) => (left < 0 ? { left, right } : { left: left + clip.x, right: right + clip.x }))
 }
 
 async function openPage(page: Page, label: string) {
@@ -150,7 +150,9 @@ test('HADESK-732/733: page tab dividers and columns match on every page, and the
         const where = `${label} (${scrollbars} scrollbars): ${JSON.stringify(geometry)}`
 
         // HADESK-732: one divider width on every page, never just the column or the text block.
+        // A missing divider scans as -1; a painted one spans most of the page, not a sliver.
         expect(divider.left, where).toBeGreaterThanOrEqual(0)
+        expect(divider.right - divider.left, where).toBeGreaterThan(VIEWPORT.width / 2)
         expect(Math.abs(divider.left - connections.divider.left), where).toBeLessThanOrEqual(1)
         expect(Math.abs(divider.right - connections.divider.right), where).toBeLessThanOrEqual(1)
         // HADESK-733: the content column starts at the same x on every page.

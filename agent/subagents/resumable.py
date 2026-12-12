@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from agent.interrupt_control import USER_INTERRUPT_REASONS
 from utils.git import run_git
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -57,6 +58,10 @@ def _settings() -> tuple[float, int]:
     return ttl, cap
 
 
+# ``stop_cause`` values that mean a person or the parent stopped the child on purpose: it stays stopped.
+_DELIBERATE_STOPS = USER_INTERRUPT_REASONS | {"parent delegation ended", "parent agent interrupted"}
+
+
 def classify(entry: dict[str, Any], stop_cause: Optional[str]) -> tuple[str, Optional[str], Optional[float]]:
     """``(state, resume_mode, next_attempt_at)`` for a stopped child's result entry. ``state`` is ``resumable``
     (pinned), ``completed`` or ``stopped`` (a person or the parent stopped it: no pin)."""
@@ -64,7 +69,11 @@ def classify(entry: dict[str, Any], stop_cause: Optional[str]) -> tuple[str, Opt
     if status == "completed" and exit_reason == "completed":
         return "completed", None, None
     if status == "interrupted":
-        return ("resumable", AUTO_ON_BOOT, None) if stop_cause == GATEWAY_SHUTDOWN else ("stopped", None, None)
+        if stop_cause == GATEWAY_SHUTDOWN:
+            return "resumable", AUTO_ON_BOOT, None
+        if stop_cause in _DELIBERATE_STOPS:
+            return "stopped", None, None
+        return "resumable", AUTO_AT, time.time()  # unrecorded or system cause (#164344); auto_resume's cap and deadline bound it
     if status == "unknown":
         return "resumable", AUTO_ON_BOOT, None
     reason = str(entry.get("failure_reason") or "")
@@ -405,11 +414,12 @@ def checkpoint(run: Any) -> None:
 
 def stop_cause_live(run: Any) -> Optional[str]:
     """``gateway_shutdown`` when the gateway's shutdown stopped this child (``note_gateway_shutdown`` marked it, or
-    its own turn recorded the shutdown interrupt), else None."""
-    if getattr(run.child, "_delegate_stop_cause", None) == GATEWAY_SHUTDOWN or GATEWAY_SHUTDOWN in str(
-            getattr(run, "turn_exit_reason", "") or ""):
+    its own turn recorded the shutdown interrupt), else the reason the interrupt that stopped it recorded, else
+    None."""
+    cause = getattr(run.child, "_delegate_stop_cause", None)
+    if cause == GATEWAY_SHUTDOWN or GATEWAY_SHUTDOWN in str(getattr(run, "turn_exit_reason", "") or ""):
         return GATEWAY_SHUTDOWN
-    return None
+    return cause if isinstance(cause, str) else None
 
 
 def keeps_worktree(run: Any, entry: dict[str, Any]) -> bool:

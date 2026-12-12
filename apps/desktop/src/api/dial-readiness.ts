@@ -63,6 +63,10 @@ export class DialReadiness {
   // State listeners told `open` before readiness are held until the wire is known: an open
   // socket that never becomes ready is not a healthy connection to reconnect ladders.
   private readonly held = new Set<StateHandler>()
+  // Whether the live transport has delivered `gateway.ready`. The frame proves the wire, but it can
+  // reach us before `begin()` runs for it, or while a later `connect()` already owns the dial, so it
+  // is remembered per transport instead of being matched to the dial's generation.
+  private wireReady = false
 
   /** `transportOpen` reads the shared client's own state, below the `open` this gate holds. */
   constructor(private readonly transportOpen: () => boolean) {}
@@ -80,6 +84,11 @@ export class DialReadiness {
     const dial = createDial(generation, native)
     this.dial = dial
 
+    // A frame that raced this dial (it arrived before this dial existed, or on the same live socket
+    // while a later connect() already owned the gate) has already answered for the wire: adopt it
+    // rather than burning the readiness budget on a redial that would land on the same socket.
+    if (!dial.settled && this.wireReady) { this.settle(dial) }
+
     if (!dial.settled) {
       dial.timer = setTimeout(() => this.settle(dial, new TimeoutError('Hermes gateway protocol readiness timed out')), GATEWAY_READINESS_TIMEOUT_MS)
     }
@@ -91,8 +100,14 @@ export class DialReadiness {
    *  subscriber hears `open`; a later frame on the same socket cannot flip it. */
   adoptReady(generation: number, select: () => void): void {
     const dial = this.dial
+    const first = !this.wireReady
 
-    if (dial.settled || dial.generation !== generation) { return }
+    this.wireReady = true
+
+    // Only the first frame speaks for the wire, but it speaks for whichever dial is waiting: a
+    // frame delivered on `generation` may already be answering a newer dial (or one that has not
+    // begun yet), so matching on the generation here dropped ready frames on slow links.
+    if (dial.settled || !first) { return }
     select()
     this.settle(dial)
   }
@@ -102,7 +117,11 @@ export class DialReadiness {
   trackTransport(state: ConnectionState, closeDetail?: string): void {
     if (state === 'open') { this.dial.opened = true }
 
-    if (state === 'closed' || state === 'error') { this.fail(closeDetail) }
+    if (state === 'closed' || state === 'error') {
+      // The proof died with the socket: the next dial has to earn its own `gateway.ready`.
+      this.wireReady = false
+      this.fail(closeDetail)
+    }
   }
 
   /** Fail the current dial with one text whoever closed the socket; it names the closed
@@ -167,6 +186,8 @@ export class DialReadiness {
     clearTimeout(dial.timer)
 
     if (error) {
+      // A dial that failed (timeout, transport rejection) leaves no proven wire behind.
+      this.wireReady = false
       this.held.clear()
       dial.reject(error)
 

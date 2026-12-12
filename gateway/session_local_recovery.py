@@ -255,13 +255,9 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     from gateway.session_history_mount import is_history_mount
     if live is None or is_history_mount(live):
         source = adapter.kept_source(source)
-        with store._lock if route_proof is None else contextlib.nullcontext():
-            if route_proof is None:
-                store._ensure_loaded_locked()
-            current = store._entries.get(route)
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is not None and current.session_id != target:
-                if not (_stray_route_target(authority, receipt, current.session_id)
-                        if route_proof is None else route_proof[1]):
+                if not stray:
                     raise AuthorityRefusal('admission_conflict')
                 current = None
             # The receipt is the creation copy; a persisted entry for the same target keeps the
@@ -287,21 +283,48 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
-        with store._lock if route_proof is None else contextlib.nullcontext():
-            current = store._entry_locked(route) if route_proof is None else store._entries.get(route)
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is None:
                 # A route the loaded store cannot see (an older release's scope, a pruned row) is the
                 # receipt's to rebuild, as on a cold restore: refusing wedges every claim until a restart.
                 entry.origin = source
                 _publish_local_route_locked(store, entry)
-            elif (current.session_id not in receipt.get('lineage', [sid])
-                    and not (_stray_route_target(authority, receipt, current.session_id)
-                             if route_proof is None else route_proof[1])):
+            elif current.session_id not in receipt.get('lineage', [sid]) and not stray:
                 raise AuthorityRefusal('admission_conflict')
             else:
                 current.session_id = target
                 _publish_local_route_locked(store, current)
     return SessionRef(authority.profile_id, sid)
+
+
+def _route_snapshot(store, route):
+    entry = store._entries.get(route)
+    return None if entry is None else (entry.session_id, entry.origin.to_dict() if entry.origin else None)
+
+
+def prove_route(authority, store, route, receipt):
+    """``(route snapshot, stray verdict)`` for *route*, both read off ``store._lock``: loading the
+    index and the stray check read state.db. The holder of the lock re-checks the snapshot."""
+    store._ensure_loaded()
+    with store._lock:
+        snapshot = _route_snapshot(store, route)
+    return snapshot, snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
+
+
+@contextlib.contextmanager
+def _proven_route(authority, store, route, receipt, proof):
+    """Hold ``store._lock`` over the body with *route*'s entry and its stray verdict. Startup passes
+    the *proof* it took and re-checked under the lock it already holds; otherwise the proof is taken
+    off the lock and taken again whenever the route moved before the lock was won."""
+    if proof is not None:
+        yield store._entries.get(route), proof[1]
+        return
+    while True:
+        snapshot, stray = prove_route(authority, store, route, receipt)
+        with store._lock:
+            if _route_snapshot(store, route) == snapshot:
+                yield store._entries.get(route), stray
+                return
 
 
 def _publish_local_route_locked(store, entry):
@@ -313,9 +336,8 @@ def _publish_local_route_locked(store, entry):
 
 def _route_already_restored(store, route, target, lineage):
     """The loaded route already names *target*, a lineage member: the locked branch would only
-    re-assign the same id. Read without ``store._lock`` (one dict lookup, atomic under the GIL),
-    because worker threads hold that lock across state.db writes and the restore runs on the loop.
-    Any other shape takes the lock and is re-checked there."""
+    re-assign the same id. Read without ``store._lock`` (one dict lookup, atomic under the GIL), so
+    a claim on the loop never waits for it. Any other shape takes the lock and is re-checked there."""
     current = store._entries.get(route)
     return current is not None and current.session_id == target and target in lineage
 

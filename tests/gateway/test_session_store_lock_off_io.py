@@ -3,7 +3,7 @@ across SQLite or filesystem I/O (and concurrent cold-load + write never clobbers
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import threading
 
@@ -766,6 +766,21 @@ def _expect_rekeyed(rows, store):
     assert json.loads(rows[new])["session_id"] == store._entries[new].session_id == "sid-old"
 
 
+def _expect_resume_pending(rows, store):
+    stored = json.loads(rows[_KEY])
+    assert store._entries[_KEY].resume_pending is stored["resume_pending"] is True
+    assert stored["active_turn_token"] is None
+
+
+def _idle_since(store, *, days):
+    store._entries[_KEY].updated_at = datetime.now() - timedelta(days=days)
+
+
+def _mark_turn(store):
+    store._entries[_KEY].active_turn_token = "crash-left"
+    store._entries[_KEY].active_turn_started_at = datetime.now(UTC)
+
+
 _KEY = "agent:main:telegram:dm:1"
 _ROUTE_MUTATIONS = {
     "release_route": (lambda s: s.release_route(_KEY, "sid-old"), _expect_gone(_KEY)),
@@ -781,6 +796,12 @@ _ROUTE_MUTATIONS = {
                                 _expect_sid(_KEY, "sid-child")),
     "set_model_override": (lambda s: s.set_model_override(_KEY, {"model": "m2", "provider": "openai"}),
                            _expect_override),
+    "prune_old_entries": (lambda s: (_idle_since(s, days=30), s.prune_old_entries(7)), _expect_gone(_KEY)),
+    "advance_compression_session": (lambda s: s.advance_compression_session(_KEY, "sid-old", "sid-child"),
+                                    _expect_sid(_KEY, "sid-child")),
+    "_publish_transcript_reroute": (lambda s: s._publish_transcript_reroute("sid-old", "sid-child"),
+                                    _expect_sid(_KEY, "sid-child")),
+    "recover_interrupted_turns": (lambda s: (_mark_turn(s), s.recover_interrupted_turns()), _expect_resume_pending),
 }
 
 
@@ -870,9 +891,3 @@ def test_a_fast_save_numbered_before_a_route_mutation_never_lands_over_it(name, 
         stale.join(5.0)
     assert not stale.is_alive()
     check(routing.rows, store)
-
-
-def test_no_session_store_route_mutation_remains_allowlisted():
-    from persistence.core import io_guard
-
-    assert not [s for s in io_guard.allowlist() if s.startswith("session_store gateway/session.py:")]

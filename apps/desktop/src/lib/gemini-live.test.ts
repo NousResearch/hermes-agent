@@ -382,6 +382,31 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('a later sentence still goes out when Gemini never starts a reply to the earlier one', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const notices = () =>
+      ws.parsedSent().flatMap(frame => {
+        const input = frame.realtimeInput as undefined | { text?: string }
+
+        return input?.text ? [input.text] : []
+      })
+
+    session.speak('call-1', 'Lisbon will be warmest overall.')
+    await vi.advanceTimersByTimeAsync(10)
+    session.speak('call-1', 'Lisbon and Rome are tied for the warmest.')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(notices()).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(notices()).toHaveLength(2)
+    expect(notices()[1]).toContain('Lisbon and Rome are tied for the warmest.')
+
+    session.close()
+  })
+
   it('auto-clears userSpeaking after 2.5s idle so queued notices are not stranded', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()

@@ -1,0 +1,497 @@
+//! Command and tool approval gating.
+//!
+//! [`ApprovalEngine`] evaluates shell commands and tool invocations against, in
+//! order of precedence:
+//!
+//! 1. user-configured `deny_patterns` — these always win, producing a `Critical`
+//!    [`ApprovalDecision::Deny`] even in [`ApprovalMode::Yolo`];
+//! 2. a built-in threat table (filesystem-destroying commands, reverse shells,
+//!    remote-code-execution pipes, credential reads, privilege escalation, and
+//!    destructive infrastructure operations);
+//! 3. session-approved and user-configured `allow_patterns`;
+//! 4. the active [`ApprovalMode`] applied to a coarse risk classification of the
+//!    command (read-only, build, write, or network-facing).
+//!
+//! Anything unrecognized is classified as medium risk so the engine fails closed:
+//! unknown input asks for approval rather than silently proceeding.
+
+pub use hermes_core::ApprovalMode;
+
+use hermes_core::{ApprovalConfig, HermesResult};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::SecurityViolation;
+
+/// Coarse risk tier attached to every approval decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RiskLevel {
+    /// Read-only, non-destructive operations.
+    Low,
+    /// Ordinary writes and unrecognized commands; gated behind approval.
+    Medium,
+    /// Privilege escalation, force-pushes, and destructive infrastructure operations.
+    High,
+    /// Irreversible destruction or credential compromise.
+    Critical,
+}
+
+/// Outcome of evaluating a command or tool call against the approval policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApprovalDecision {
+    /// Execute without prompting.
+    Allow,
+    /// Prompt the human operator before executing.
+    RequireApproval {
+        /// Human-readable explanation surfaced with the approval prompt.
+        reason: String,
+        /// Risk tier of the gated operation.
+        risk: RiskLevel,
+    },
+    /// Refuse to execute.
+    Deny {
+        /// Human-readable explanation surfaced with the refusal.
+        reason: String,
+        /// Risk tier of the refused operation.
+        risk: RiskLevel,
+    },
+}
+
+/// Built-in threat detection table as `(regex source, risk, description)` rows.
+const THREAT_RULE_SPECS: &[(&str, RiskLevel, &str)] = &[
+    // --- Critical: irreversible destruction and credential compromise ---
+    (
+        r"\brm\s+(?:-\w+\s+)+(?:/(?:\s|$|\*)|~|\$HOME)",
+        RiskLevel::Critical,
+        "recursive delete targeting the filesystem root or home directory",
+    ),
+    (
+        r"\bmkfs(?:\.[a-z0-9]+)?\b",
+        RiskLevel::Critical,
+        "filesystem creation (mkfs) would erase the target device",
+    ),
+    (
+        r"\bdd\b[^;|&]*\bof=/dev/",
+        RiskLevel::Critical,
+        "raw write to a device node (dd of=/dev/*)",
+    ),
+    (
+        r":\(\)\s*\{[^}]*\}\s*;\s*:",
+        RiskLevel::Critical,
+        "bash fork bomb",
+    ),
+    (
+        r"\bfork\s+while\s+fork\b",
+        RiskLevel::Critical,
+        "perl fork bomb",
+    ),
+    (
+        r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+        RiskLevel::Critical,
+        "remote script piped straight into a shell",
+    ),
+    (
+        r"/dev/(?:tcp|udp)/",
+        RiskLevel::Critical,
+        "reverse shell via /dev/tcp or /dev/udp",
+    ),
+    (
+        r"\bnc(?:at)?\b[^|;&]*\s-e\s",
+        RiskLevel::Critical,
+        "reverse shell via netcat command execution (-e)",
+    ),
+    (
+        r"\bchmod\s+(?:-\w+\s+)*777\s+/(?:\s|$)",
+        RiskLevel::Critical,
+        "world-writable filesystem root (chmod 777 /)",
+    ),
+    (
+        r"\bchown\b[^|;&]*\s+/(?:\s|$)",
+        RiskLevel::Critical,
+        "ownership change on the filesystem root (chown ... /)",
+    ),
+    (
+        r"/etc/shadow\b",
+        RiskLevel::Critical,
+        "reading password hashes (/etc/shadow)",
+    ),
+    (
+        r"(?:~|\$HOME)?/\.ssh/id_",
+        RiskLevel::Critical,
+        "reading private SSH key material",
+    ),
+    (
+        r"\b(?:env|printenv)\b[^|;&]*\|\s*(?:curl|wget|nc|ncat|ssh|scp)\b",
+        RiskLevel::Critical,
+        "environment variable exfiltration to the network",
+    ),
+    // --- High: privilege escalation and destructive version-control/infra operations ---
+    (
+        r"\b(?:sudo|doas|su)\b",
+        RiskLevel::High,
+        "privilege escalation (sudo/su/doas)",
+    ),
+    (
+        r"\bgit\s+push\b[^|;&]*(?:--force(?:[=\s]|$)|\s-f\b)",
+        RiskLevel::High,
+        "force push rewrites remote history",
+    ),
+    (
+        r"\bkubectl\s+(?:--\w+\s+)*delete\b",
+        RiskLevel::High,
+        "cluster resource deletion (kubectl delete)",
+    ),
+    (
+        r"\bterraform\s+(?:-\w+\s+)*destroy\b",
+        RiskLevel::High,
+        "infrastructure teardown (terraform destroy)",
+    ),
+];
+
+/// Single-word commands treated as low risk in command position.
+const LOW_RISK_BINARIES: &[&str] = &[
+    "ls", "cat", "pwd", "echo", "printf", "date", "whoami", "id", "uname", "hostname", "which",
+    "stat", "file", "wc", "head", "tail", "tree", "du", "df", "ps", "lsblk", "true", "false",
+    "test", "cd", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath",
+    "readlink", "seq", "sleep", "rg", "grep", "jq", "make", "pytest", "jest",
+];
+
+/// Two-word commands (binary plus subcommand) treated as low risk.
+const LOW_RISK_PREFIXES: &[&str] = &[
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git branch",
+    "git remote",
+    "git tag",
+    "git rev-parse",
+    "git ls-files",
+    "git blame",
+    "git describe",
+    "git shortlog",
+    "cargo test",
+    "cargo build",
+    "cargo check",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo tree",
+    "cargo metadata",
+    "cargo doc",
+    "cargo bench",
+    "go test",
+    "go build",
+    "go vet",
+    "go fmt",
+    "npm test",
+    "yarn test",
+    "pnpm test",
+];
+
+/// Single-word commands that reach the network or disrupt the host.
+const HIGH_RISK_BINARIES: &[&str] = &[
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "nc",
+    "ncat",
+    "socat",
+    "telnet",
+    "ftp",
+    "ping",
+    "dig",
+    "nslookup",
+    "host",
+    "traceroute",
+    "shutdown",
+    "reboot",
+    "halt",
+    "poweroff",
+];
+
+/// Two-word commands that reach the network or publish artifacts.
+const HIGH_RISK_PREFIXES: &[&str] = &[
+    "git clone",
+    "git fetch",
+    "git pull",
+    "docker push",
+    "npm publish",
+];
+
+/// `find` flags that turn a read-only search into a mutation.
+const MUTATING_FIND_FLAGS: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-fprint"];
+
+/// One compiled row of the built-in threat table.
+#[derive(Debug)]
+struct ThreatRule {
+    pattern: Regex,
+    risk: RiskLevel,
+    description: &'static str,
+}
+
+/// Fail-closed approval engine for shell commands and tool invocations.
+#[derive(Debug)]
+pub struct ApprovalEngine {
+    mode: ApprovalMode,
+    allow_patterns: Vec<Regex>,
+    deny_patterns: Vec<Regex>,
+    threats: Vec<ThreatRule>,
+    session_allow: Vec<Regex>,
+}
+
+impl ApprovalEngine {
+    /// Build an engine from `config`.
+    ///
+    /// Returns an error when any user-supplied pattern (or, defensively, any built-in
+    /// threat pattern) fails to compile, so a typo can never silently disable a rule.
+    pub fn new(config: ApprovalConfig) -> HermesResult<Self> {
+        let ApprovalConfig {
+            mode,
+            allow_patterns,
+            deny_patterns,
+        } = config;
+        let mut compiled_allow = Vec::with_capacity(allow_patterns.len());
+        for raw in allow_patterns {
+            compiled_allow.push(compile_pattern(&raw)?);
+        }
+        let mut compiled_deny = Vec::with_capacity(deny_patterns.len());
+        for raw in deny_patterns {
+            compiled_deny.push(compile_pattern(&raw)?);
+        }
+        let mut threats = Vec::with_capacity(THREAT_RULE_SPECS.len());
+        for &(source, risk, description) in THREAT_RULE_SPECS {
+            let pattern = Regex::new(source).map_err(|err| {
+                SecurityViolation::Pattern(format!(
+                    "built-in threat pattern '{source}' failed to compile: {err}"
+                ))
+            })?;
+            threats.push(ThreatRule {
+                pattern,
+                risk,
+                description,
+            });
+        }
+        Ok(Self {
+            mode,
+            allow_patterns: compiled_allow,
+            deny_patterns: compiled_deny,
+            threats,
+            session_allow: Vec::new(),
+        })
+    }
+
+    /// The active approval mode.
+    pub fn mode(&self) -> ApprovalMode {
+        self.mode
+    }
+
+    /// Evaluate a shell command line (including compound commands) for approval.
+    ///
+    /// Precedence: user `deny_patterns` always deny (even in `Yolo` mode), then the
+    /// built-in threat table, then session-approved and user allow patterns, and
+    /// finally the mode-specific default based on the classified risk tier.
+    pub fn evaluate_command(&self, command: &str) -> ApprovalDecision {
+        // 1. Explicit user deny patterns always win, even in Yolo mode.
+        for pattern in &self.deny_patterns {
+            if pattern.is_match(command) {
+                tracing::warn!(
+                    pattern = pattern.as_str(),
+                    "command rejected by explicit deny pattern"
+                );
+                return ApprovalDecision::Deny {
+                    reason: format!("command matches deny pattern '{}'", pattern.as_str()),
+                    risk: RiskLevel::Critical,
+                };
+            }
+        }
+
+        // 2. Built-in threat table (highest matching risk wins). In Yolo mode these
+        //    fall through: only explicit deny patterns block there.
+        let threat = self.match_threat(command);
+        if let Some((risk, description)) = &threat
+            && self.mode != ApprovalMode::Yolo
+        {
+            return self.decide_by_risk(*risk, description.clone());
+        }
+
+        // 3. Session-approved and user-configured allow patterns.
+        if self
+            .allow_patterns
+            .iter()
+            .chain(self.session_allow.iter())
+            .any(|pattern| pattern.is_match(command))
+        {
+            return ApprovalDecision::Allow;
+        }
+
+        // 4. Mode-specific defaults from the coarse risk classification.
+        if self.mode == ApprovalMode::Yolo {
+            return ApprovalDecision::Allow;
+        }
+        let risk = classify_risk(command);
+        self.decide_by_risk(risk, format!("{}-risk command", risk_label(risk)))
+    }
+
+    /// Evaluate a tool invocation for approval.
+    ///
+    /// `terminal` calls delegate to [`ApprovalEngine::evaluate_command`] on their
+    /// `command` argument (a missing argument fails closed to approval). `write_file`,
+    /// `patch_file`, and `cronjob` are medium risk; `read_file`, `search_files`, and
+    /// `todo` are low risk; every unrecognized tool is medium risk.
+    pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
+        match tool_name {
+            "terminal" => match args.get("command").and_then(serde_json::Value::as_str) {
+                Some(command) => self.evaluate_command(command),
+                None => ApprovalDecision::RequireApproval {
+                    reason: "terminal invocation is missing its 'command' argument".to_owned(),
+                    risk: RiskLevel::Medium,
+                },
+            },
+            "write_file" | "patch_file" | "cronjob" => self.decide_by_risk(
+                RiskLevel::Medium,
+                format!("tool '{tool_name}' mutates persistent state"),
+            ),
+            "read_file" | "search_files" | "todo" => {
+                self.decide_by_risk(RiskLevel::Low, format!("tool '{tool_name}' is read-only"))
+            }
+            unknown => {
+                self.decide_by_risk(RiskLevel::Medium, format!("unrecognized tool '{unknown}'"))
+            }
+        }
+    }
+
+    /// Approve an additional regex pattern for the rest of this session.
+    ///
+    /// The pattern is compiled eagerly so an invalid regex surfaces now instead of
+    /// the first time it is consulted.
+    pub fn approve_pattern_for_session(&mut self, pattern: impl Into<String>) -> HermesResult<()> {
+        let raw = pattern.into();
+        let compiled = compile_pattern(&raw)?;
+        self.session_allow.push(compiled);
+        Ok(())
+    }
+
+    /// Map a risk tier to the mode-specific decision.
+    fn decide_by_risk(&self, risk: RiskLevel, reason: String) -> ApprovalDecision {
+        match (self.mode, risk) {
+            (ApprovalMode::Yolo, _)
+            | (ApprovalMode::Safe | ApprovalMode::Smart, RiskLevel::Low) => ApprovalDecision::Allow,
+            (ApprovalMode::Safe, RiskLevel::High | RiskLevel::Critical) => {
+                tracing::warn!(?risk, "high-risk command denied in safe mode");
+                ApprovalDecision::Deny { reason, risk }
+            }
+            (_, _) => ApprovalDecision::RequireApproval { reason, risk },
+        }
+    }
+
+    /// Highest-risk built-in threat rule matching `command`, with its description.
+    fn match_threat(&self, command: &str) -> Option<(RiskLevel, String)> {
+        let mut best: Option<(RiskLevel, &'static str)> = None;
+        for rule in &self.threats {
+            if rule.pattern.is_match(command) && best.is_none_or(|(risk, _)| rule.risk > risk) {
+                best = Some((rule.risk, rule.description));
+            }
+        }
+        best.map(|(risk, description)| (risk, format!("built-in threat matched: {description}")))
+    }
+}
+
+/// Compile an approval pattern, failing closed on invalid regex syntax.
+fn compile_pattern(raw: &str) -> HermesResult<Regex> {
+    Regex::new(raw).map_err(|err| {
+        SecurityViolation::Pattern(format!("invalid approval pattern '{raw}': {err}")).into()
+    })
+}
+
+/// Lower-case label for a risk tier, used inside decision reasons.
+fn risk_label(risk: RiskLevel) -> &'static str {
+    match risk {
+        RiskLevel::Low => "low",
+        RiskLevel::Medium => "medium",
+        RiskLevel::High => "high",
+        RiskLevel::Critical => "critical",
+    }
+}
+
+/// Classify a (possibly compound) command line into a coarse risk tier.
+///
+/// The line is split on shell separators (`&`, `;`, `|`, newline) and each segment is
+/// classified from every command position it contains, including command
+/// substitutions introduced by `$(` or a backtick. The overall risk is the maximum.
+fn classify_risk(command: &str) -> RiskLevel {
+    command
+        .split(['&', ';', '|', '\n'])
+        .map(classify_segment)
+        .max()
+        .unwrap_or(RiskLevel::Medium)
+}
+
+/// Classify one `&`/`;`/`|`-separated segment of a command line.
+fn classify_segment(segment: &str) -> RiskLevel {
+    let mut risk: Option<RiskLevel> = None;
+    for chunk in segment.split("$(").flat_map(|part| part.split('`')) {
+        let chunk_risk = classify_chunk(chunk);
+        risk = Some(risk.map_or(chunk_risk, |current| current.max(chunk_risk)));
+    }
+    let mut risk = risk.unwrap_or(RiskLevel::Medium);
+    if contains_output_redirect(segment) {
+        risk = risk.max(RiskLevel::Medium);
+    }
+    risk
+}
+
+/// Classify one command substitution chunk starting at its command position.
+fn classify_chunk(chunk: &str) -> RiskLevel {
+    let mut tokens = chunk
+        .split_whitespace()
+        .map(|token| token.trim_end_matches(')'));
+    let mut binary = "";
+    for token in tokens.by_ref() {
+        if is_env_assignment(token) {
+            continue;
+        }
+        binary = token;
+        break;
+    }
+    if binary.is_empty() {
+        return RiskLevel::Medium;
+    }
+    let two_word = match tokens.next() {
+        Some(second) => format!("{binary} {second}"),
+        None => binary.to_owned(),
+    };
+    if HIGH_RISK_BINARIES.contains(&binary) || HIGH_RISK_PREFIXES.contains(&two_word.as_str()) {
+        return RiskLevel::High;
+    }
+    if binary == "find" && MUTATING_FIND_FLAGS.iter().any(|flag| chunk.contains(flag)) {
+        return RiskLevel::Medium;
+    }
+    if LOW_RISK_BINARIES.contains(&binary) || LOW_RISK_PREFIXES.contains(&two_word.as_str()) {
+        return RiskLevel::Low;
+    }
+    RiskLevel::Medium
+}
+
+/// Detect `FOO=bar`-style environment variable prefixes.
+fn is_env_assignment(token: &str) -> bool {
+    let Some((key, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {
+            chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        _ => false,
+    }
+}
+
+/// Detect a file-output redirection (`>`, `>>`, `2>file`), but not fd duplication (`2>&1`).
+fn contains_output_redirect(segment: &str) -> bool {
+    segment
+        .char_indices()
+        .any(|(index, ch)| ch == '>' && !segment[index + 1..].starts_with('&'))
+}

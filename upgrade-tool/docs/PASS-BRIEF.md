@@ -64,6 +64,26 @@ target release, which passes exist and which slots each has.
   kept until `finalize`. The same holds for everything else the release's rebuild takes with the
   old table: indexes, constraints and triggers it does not declare, also one that carries a stock
   name with another definition. No heuristic decides whether a schema object 'is Hermes's'.
+- WHAT A PASS MAY DO OFFLINE: first establish from the tagged callers what triggers the work.
+  (a) A START of the service over the data (boot, a store open at start, a boot-time sweep): the
+  pass does it, under the preconditions the release itself reads from the installation (a sweep
+  that runs only after an adapter connects needs that adapter's persisted enable gate; a record of
+  a past run is not that). (b) A LIVE REQUEST whose content, or whose choice of object, decides
+  the result (which session is reopened, which board a dispatcher spawns on, which chat a message
+  arrives in): nothing is written offline; register the no-write variants and cite the gate.
+  (c) A LAZY conversion: pulled into the migration for all eligible data ONLY when both hold:
+  what is written depends on nothing but the stored data and release constants (not on a request,
+  not on which object a live caller selected, not on host state observed at run time such as Git,
+  files outside the installation, a network peer or a connected adapter), AND writing it for data
+  the release has not touched yet does not change how the target treats that data (find the
+  readers of what you write, at the target and at 1.0.2). If either fails it is (b). Three passes
+  were withdrawn after review for this: eager reset markers changed receipt validation and
+  routing; inferred project roots differ from what Git reports; a board on disk does not prove a
+  dispatcher swept it. A reviewer tests the classification before anything else.
+- REMOVE AFTER CARRY: wherever a pass removes or replaces a row, block, file or list after
+  carrying its content elsewhere, the report contains, per tag, the complete set of fields and
+  aliases the tagged code carries, extracted from the tagged code, beside what the pass carries.
+  Two data-loss defects came from a missing field in such a carry.
 - LOCAL TIME: where the release turns a naive local time into an epoch (`naive.timestamp()`), use
   `machine.local_timestamp(naive)`; an explicitly configured zone is applied as the release
   applies it, with the release's own coercion of the setting's value.

@@ -259,7 +259,7 @@ _TABLE = {"type": "table", "rows": [[{"type": "raw_text", "text": "see"},
 
 _PREVIEW_FIELDS = {"title": "Sheet", "title_link": "https://example.com/s", "from_url": "https://example.com/s",
                    "original_url": "https://example.com/s", "app_unfurl_url": "https://example.com/s",
-                   "text": "a summary", "fallback": "a summary", "footer": "Docs"}
+                   "text": "a summary", "fallback": "a summary", "footer": "Docs", "is_app_unfurl": True}
 
 
 @pytest.mark.asyncio

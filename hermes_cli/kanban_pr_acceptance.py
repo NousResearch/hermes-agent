@@ -28,8 +28,35 @@ def validate_contract(value: str | None) -> str:
     return value
 
 
+def _endpoint_name(endpoint: str) -> str:
+    """The endpoint with its query stripped: the phase an operator can act on."""
+    return endpoint.split("?")[0]
+
+
+def _graphql_error_types(payload) -> str:
+    """The GraphQL ``type`` of every error in a gh response, or ``""`` when there is none.
+
+    gh prints the envelope on stdout even when it exits non-zero, so the success
+    path and the non-zero exit path both consult this. Only the error *types*
+    are returned: an error body can carry request details, and a receipt must
+    never persist anything a credential could hide inside.
+    """
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return ""
+    if not isinstance(payload, dict):
+        return ""
+    errors = payload.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return ""
+    return ",".join(sorted({str(e.get("type", "unknown")) for e in errors if isinstance(e, dict)})) or "unknown"
+
+
 def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
          profile_home: str | None = None):
+    phase = _endpoint_name(endpoint)
     command = ["gh", "api", endpoint, "--hostname", "github.com"]
     if query is not None:
         command += ["-f", "query=" + query]
@@ -45,14 +72,43 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # code + endpoint, never gh's stderr (credentials/host details).
         denied = re.search(r"HTTP (40[134])", exc.stderr or "")
         if denied:
-            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            raise _GateAuthError(f"HTTP {denied[1]} on {phase}") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
-            raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
-        raise
-    value = json.loads(result.stdout)
-    if isinstance(value, dict) and value.get("errors"):
-        raise ValueError("GitHub returned incomplete GraphQL evidence")
+            raise _GateAuthError(f"gh has no login for {phase}") from None
+        # gh exits non-zero on a GraphQL error envelope but still prints it on stdout: that
+        # is a response we cannot read, never a transient blip worth retrying (#167148).
+        kinds = _graphql_error_types(exc.stdout)
+        if kinds:
+            raise _EvidenceError("malformed_response", f"GraphQL errors: {kinds} (endpoint {phase})") from None
+        raise _EvidenceError("infra", f"CalledProcessError: gh api exited {exc.returncode} "
+                                      f"(endpoint {phase})") from None
+    except FileNotFoundError:
+        # gh is not on PATH (or the profile's exec env omits it): a fixable install/config
+        # problem an operator must fix, never a transient blip to retry (#167148).
+        raise _EvidenceError("config", f"FileNotFoundError: gh not on PATH (endpoint {phase})") from None
+    except subprocess.TimeoutExpired:
+        raise _EvidenceError("infra", f"TimeoutExpired: gh api exceeded 30s (endpoint {phase})") from None
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise _EvidenceError("malformed_response",
+                             f"JSONDecodeError: gh returned non-JSON stdout (endpoint {phase})") from exc
+    kinds = _graphql_error_types(value)
+    if kinds:
+        raise _EvidenceError("malformed_response", f"GraphQL errors: {kinds} (endpoint {phase})")
     return value
+
+
+class _EvidenceError(RuntimeError):
+    """A named acceptance-evidence failure: the classification an operator acts on
+    (``config`` = fixable setup, ``malformed_response`` = a GitHub reply we could not
+    read, ``infra`` = retryable) plus the exception class and failing endpoint. The
+    detail is built here, so it can never carry gh stderr (#167148)."""
+
+    def __init__(self, classification: str, detail: str) -> None:
+        super().__init__(detail)
+        self.classification = classification
+        self.detail = detail
 
 
 class _GateAuthError(RuntimeError):
@@ -141,6 +197,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
                "pr_url": published_pr, "checks": [],
                "recovery": "Fix required failures, rerun infrastructure checks or wait, then retry completion. "
                            "Use kanban_block if human input is needed; receipts remain on the task event log."}
+    phase = "contract"
     try:
         profile_home = _assignee_profile_home(assignee)
         declared = _PR.fullmatch(contract)
@@ -153,6 +210,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         receipt["pr_url"] = url
         owner, name = repo.split("/")
         query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
+        phase = "graphql"
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
@@ -164,6 +222,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
         required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
+        phase = "rules"
         rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
                      paginate=True, profile_home=profile_home)
         for page in rules:
@@ -175,11 +234,13 @@ def collect_acceptance(contract: str, published_pr: str | None,
         if not required:
             receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
             return receipt
+        phase = "check-runs"
         pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
                      paginate=True, profile_home=profile_home)
         runs = [run for page in pages for run in page["check_runs"]]
         if len({r["id"] for r in runs}) != pages[0]["total_count"]:
             raise ValueError("Incomplete check-run pagination")
+        phase = "statuses"
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
         outcomes = []
@@ -206,6 +267,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
                     "head_sha": check.get("head_sha", check.get("sha")),
                     "classification": classification, "conclusion": outcome})
         # Re-read after all pages: old-head successes are never transferable.
+        phase = "pull"
         current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
             receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
@@ -219,9 +281,25 @@ def collect_acceptance(contract: str, published_pr: str | None,
                        detail=f"GitHub refused the acceptance read ({exc}) as {login}; "
                               "fix that profile's GitHub credentials/access to the repository, then retry completion.")
         return receipt
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
-        # Never persist gh stderr (credentials/host details); the failed phase is actionable.
-        receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry.")
+    except _EvidenceError as exc:
+        # A named cause: the class, the failing endpoint and the classification an operator
+        # acts on (`config` = fix it, `malformed_response` = GitHub said something we could
+        # not read, `infra` = retry). Built by _api, so it never carries gh stderr (#167148).
+        receipt.update(classification=exc.classification, detail=exc.detail)
+        return receipt
+    except (KeyError, TypeError, IndexError) as exc:
+        # A GitHub reply whose shape we could not read (["data"]["repository"] missing, an
+        # empty pagination page). The exception class and the phase are the two facts that
+        # let an operator tell a schema/contract break from a transient blip (#167148).
+        receipt.update(classification="malformed_response",
+                       detail=f"{type(exc).__name__}: unexpected GitHub response shape (endpoint {phase})")
+        return receipt
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # Anything else (an unexpected gh exit, a closed PR): name the class and the phase,
+        # never the raw message or gh stderr (credentials/host details) (#167148).
+        receipt.update(classification="infra",
+                       detail=f"{type(exc).__name__}: GitHub acceptance evidence could not be read "
+                              f"(endpoint {phase})")
         return receipt
 
 

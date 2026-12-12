@@ -478,10 +478,12 @@ def test_idle_permits_are_reclaimed_from_a_peer_instance(db):
 
 
 @pytest.mark.requires_wal
-def test_peak_is_bounded_across_many_database_files(tmp_path):
+def test_peak_is_bounded_across_many_database_files(tmp_path, monkeypatch):
     """Read connections must be capped for the PROCESS, not just per file."""
-    from persistence.sqlite._state.readpool import _READ_POOL_MAX
-    from persistence.sqlite._state.readpool import _READ_POOL_PROCESS_MAX
+    from persistence.sqlite._state.readpool import _READ_POOL_MAX, _READ_POOL_PROCESS_MIN
+
+    _READ_POOL_PROCESS_MAX = _READ_POOL_PROCESS_MIN
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: _READ_POOL_PROCESS_MAX)
 
     n_files = (_READ_POOL_PROCESS_MAX // _READ_POOL_MAX) + 2
     dbs = []
@@ -521,17 +523,19 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
     finally:
         for d in dbs:
             d.close()
-        assert readpool_module._process_read_permits.acquire(blocking=False), (
+        assert readpool_module._process_read_permits.acquire(), (
             "close() stranded a process permit"
         )
         readpool_module._process_read_permits.release()
 
 
 @pytest.mark.requires_wal
-def test_idle_connections_are_reclaimed_across_database_files(tmp_path):
+def test_idle_connections_are_reclaimed_across_database_files(tmp_path, monkeypatch):
     """A quiet profile's idle connections must not starve the busy one."""
-    from persistence.sqlite._state.readpool import _READ_POOL_MAX
-    from persistence.sqlite._state.readpool import _READ_POOL_PROCESS_MAX
+    from persistence.sqlite._state.readpool import _READ_POOL_MAX, _READ_POOL_PROCESS_MIN
+
+    _READ_POOL_PROCESS_MAX = _READ_POOL_PROCESS_MIN
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: _READ_POOL_PROCESS_MAX)
 
     quiet = []
     try:
@@ -554,6 +558,56 @@ def test_idle_connections_are_reclaimed_across_database_files(tmp_path):
         busy._close_read_conn(conn)
     finally:
         for d in quiet:
+            d.close()
+
+
+@pytest.mark.parametrize(("soft", "ceiling"), [(None, 24), (256, 24), (1024, 64), (4096, 256), (1 << 20, 512)])
+def test_process_read_ceiling_follows_the_descriptor_limit(monkeypatch, soft, ceiling):
+    """The process ceiling is a share of RLIMIT_NOFILE: the 256 a service manager hands out keeps the
+    #98573 bound, while a raised limit lets a gateway with more profiles than 24 keep one idle reader per
+    profile instead of closing one profile's to open another's on every read."""
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: soft)
+    assert readpool_module.process_read_ceiling() == ceiling
+
+
+def test_process_permits_follow_a_limit_raised_after_import(monkeypatch):
+    """The gateway raises its soft limit after this module is imported; permits must see the new ceiling."""
+    permits = readpool_module._ProcessReadPermits()
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 2)
+    assert permits.acquire() and permits.acquire()
+    assert not permits.acquire()
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 3)
+    assert permits.acquire()
+    for _ in range(3):
+        permits.release()
+    with pytest.raises(ValueError):
+        permits.release()
+
+
+@pytest.mark.requires_wal
+def test_many_profiles_reuse_their_idle_readers_under_a_raised_limit(tmp_path, monkeypatch):
+    """More profiles than the historical ceiling of 24: once each profile has read once, reading
+    them all again opens nothing (no profile's idle reader is closed to make room for another's)."""
+    import hermes_cli.sqlite_safe_read as tracked
+
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: 4096)
+    dbs = []
+    try:
+        for i in range(30):
+            d = StoreHolder(tmp_path / f"p{i}" / "state.db")
+            create_session(d, "s1", "cli", model="m")
+            dbs.append(d)
+        for d in dbs:
+            assert get_session(d, "s1") is not None
+        opened = []
+        real_connect = tracked.connect_tracked
+        monkeypatch.setattr(tracked, "connect_tracked", lambda *a, **k: opened.append(a) or real_connect(*a, **k))
+        for _ in range(2):
+            for d in dbs:
+                assert get_session(d, "s1") is not None
+        assert opened == [], f"{len(opened)} read connections reopened across 30 warm profiles"
+    finally:
+        for d in dbs:
             d.close()
 
 

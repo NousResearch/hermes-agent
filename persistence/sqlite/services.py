@@ -18,12 +18,16 @@ from ._backend import register_repository
 __all__ = ["SQLiteStorageHealth", "probe_state_db"]
 
 
+def _initialized(path: Path) -> bool:
+    return path.exists()
+
+
 def probe_state_db(path: Path) -> StorageProbe:
     """Read-only schema probe plus the process-wide corruption latch (``persistence.sqlite._state.health``).
 
     The schema read only catches an unreadable header or schema; damage deeper in the file surfaces when a reader
     or writer touches it, and those publish into the latch."""
-    if not path.exists():
+    if not _initialized(path):
         return StorageProbe(status="ok", detail="not initialized")
     if storage_state(path) == STORAGE_CORRUPT:
         return StorageProbe(status="degraded", detail=STORAGE_CORRUPT)
@@ -52,6 +56,9 @@ class SQLiteStorageHealth:
     def storage_state(self) -> StorageState:
         corrupt = storage_state(self._path) == STORAGE_CORRUPT
         return StorageState.CORRUPT if corrupt else StorageState.OK
+
+    def initialized(self) -> bool:
+        return _initialized(self._path)
 
     def probe(self) -> StorageProbe:
         return probe_state_db(self._path)

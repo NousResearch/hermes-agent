@@ -28,6 +28,9 @@ from hermes_upgrade.passes.pool_open_memory import (
     typed,
 )
 from hermes_upgrade.routines import (
+    oauth_consolidate_forks as fork_0211,
+)
+from hermes_upgrade.routines import (
     pool_normalize_auth_type,
     pool_normalize_priorities,
     pool_prune_borrowed_grants,
@@ -37,6 +40,7 @@ from hermes_upgrade.routines import (
 )
 
 VARIANTS = (
+    *fork_0211.VARIANTS,
     *pool_normalize_auth_type.VARIANTS,
     *pool_strip_borrowed_secrets.VARIANTS,
     *pool_reconcile_seeds.VARIANTS,
@@ -91,6 +95,13 @@ def _members(ctx: StepContext) -> Iterator[Member]:
 def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
     if member.key != AUTH:
         yield Member(member.home, AUTH)
+        provider = member.key.partition("#")[2]
+        if ctx.target == "0.21.1" and not member.home.is_root and provider in fork_0211.SINGLE_USE:
+            yield Member(ctx.root, member.key)
+            yield Member(ctx.root, AUTH)
+            if provider == "anthropic":
+                yield Member(member.home, ANTHROPIC)
+                yield Member(ctx.root, ANTHROPIC)
     elif diagnostic_copy_needed(member.home, ctx.target):
         yield Member(member.home, "auth.json.corrupt")
 
@@ -139,10 +150,32 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
         bool(isinstance(fallback, list) and fallback),
         env_inputs=provider_env_inputs(ctx.target),
     )
+    state = PassState(ctx.target, home, member.key, memory, ctx, machine)
+    if ctx.target == "0.21.1":
+        fork = fork_0211.project(work, state)
+        memory.fork = fork
+        if fork is not None and not (fork.ambiguous or fork.damaged):
+            doc = work.doc = fork.local
+            pool = mapping(doc.get("credential_pool"))
+            raw = work.raw_rows = fork_0211.rows(doc, provider)
+            work.rows = [typed(row, provider, machine.local_zone) for row in raw]
+            memory.fallback_update_only = not raw
+            memory.fallback_rows = not raw and bool(fork_0211.rows(fork.root, provider))
+            if memory.fallback_update_only:
+                raw = fork_0211.rows(fork.root, provider)
+                if not all(map(_row_supported, raw)):
+                    fork.damaged = True
+                    raw = []
+                work.rows = [typed(row, provider, machine.local_zone) for row in raw]
+            if fork.drop_local_singleton:
+                memory.singleton = {}
+            elif provider in fork_0211.SINGLE_USE - {"anthropic"}:
+                memory.singleton = mapping(doc.get("providers")).get(provider)
+                if memory.singleton is None:
+                    memory.singleton = mapping(fork.root.get("providers")).get(provider)
     yield work, memory
     if not write or not work.dirty:
         return
-    state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     disk = {row["id"]: row for row in raw if row.get("id")}
     rows = []
     for row in sorted(work.rows, key=lambda row: row["priority"]):
@@ -152,6 +185,15 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
         rows.append(merge_status(exported, disk.get(row["id"], {}), state))
     if rows == raw:
         return
+    if memory.fallback_update_only and memory.fork is not None:
+        incoming = {row["id"]: row for row in rows if row.get("id")}
+        merged = [incoming.get(row.get("id"), row) for row in raw]
+        if merged == raw:
+            return
+        home = ctx.root
+        doc = memory.fork.root
+        pool = mapping(doc.get("credential_pool"))
+        rows = merged
     doc["credential_pool"] = {**pool, provider: rows}
     image = jsonfiles.auth(ctx.target, doc, machine.now().isoformat(), platform=machine.platform)
     path = home.writable(AUTH) if home.exists(AUTH) else home.create(AUTH)

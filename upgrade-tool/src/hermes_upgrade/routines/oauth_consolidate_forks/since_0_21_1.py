@@ -1,0 +1,271 @@
+"""Project a 0.21.1 grant heal before opening the profile pool."""
+
+import base64
+import json
+from copy import deepcopy
+
+from hermes_upgrade.engine.api import HomeView
+from hermes_upgrade.engine.versions import index_of
+from hermes_upgrade.lib.writers import jsonfiles
+from hermes_upgrade.passes.api import StopMember
+from hermes_upgrade.passes.pool_open_memory import (
+    ANTHROPIC,
+    AUTH,
+    STATUS,
+    Fork,
+    State,
+    Work,
+    auth_document,
+    mapping,
+    read_pkce,
+    text,
+    timestamp,
+)
+
+SINGLE_USE = frozenset({"anthropic", "openai-codex", "xai-oauth"})
+TOKEN_FIELDS = ("access_token", "refresh_token", "expires_at", "expires_at_ms", "last_refresh")
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:35-47; changes: inline checks.
+def oauth(row: object) -> bool:
+    return isinstance(row, dict) and (
+        str(row.get("auth_type") or "").strip().lower() == "oauth"
+        or bool(str(row.get("refresh_token") or "").strip())
+        or str(row.get("access_token") or "").startswith("sk-ant-oat")
+    )
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:46-47; changes: none.
+def pkce(row: dict) -> bool:
+    return str(row.get("source") or "").endswith("hermes_pkce")
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_constants.py:157-167; changes: narrow parse exceptions.
+def claims(token: object) -> dict:
+    if not isinstance(token, str) or token.count(".") != 2:
+        return {}
+    part = token.split(".")[1]
+    try:
+        return mapping(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))))
+    except ValueError, RecursionError:
+        return {}
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:150-183; changes: injected zone.
+def identity(row: dict) -> str:
+    for key in ("access_token", "id_token"):
+        payload = claims(row.get(key))
+        account = mapping(payload.get("https://api.openai.com/auth")).get("chatgpt_account_id")
+        for value in (account, payload.get("sub"), payload.get("email")):
+            if ident := text(value):
+                return ident
+    return ""
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:171-183; changes: inject local zone.
+def freshness(row: dict, state: State) -> float:
+    zone = state.machine.local_zone
+    candidates = (timestamp(row.get(key), zone) for key in ("expires_at_ms", "expires_at", "last_refresh"))
+    best = max((value for value in candidates if value), default=0.0)
+    return best or timestamp(claims(row.get("access_token")).get("exp"), zone) or 0.0
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:186-221; changes: label A08 fallback.
+def counterpart(row: dict, rows: list) -> tuple[int | None, bool]:
+    indexed = [(i, root) for i, root in enumerate(rows) if oauth(root)]
+    for i, root in indexed:
+        if row.get("id") and root.get("id") == row["id"]:
+            return i, False
+    ident = identity(row)
+    for i, root in indexed:
+        if ident and identity(root) == ident:
+            return i, False
+    for key in ("refresh_token", "access_token"):
+        for i, root in indexed:
+            if text(row.get(key)) and row[key] == root.get(key):
+                return i, False
+    return next(((i, True) for i, root in indexed if not ident or not identity(root)), (None, False))
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:224-233; changes: compare freshness here.
+def adopt(target: dict, winner: dict, state: State) -> dict:
+    if freshness(winner, state) <= freshness(target, state):
+        return target
+    result = target.copy()
+    for key in TOKEN_FIELDS:
+        if winner.get(key) is None:
+            result.pop(key, None)
+        else:
+            result[key] = winner[key]
+    result.update(dict.fromkeys(STATUS))
+    return result
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:310-314; changes: return rows only.
+def rows(document: dict, provider: str) -> list:
+    pool = mapping(document.get("credential_pool")).get(provider)
+    return pool if isinstance(pool, list) else []
+
+
+# Original: compare the engine view's physical identities instead of opening host paths.
+def same_file(local: HomeView, root: HomeView, path: str) -> bool:
+    left, right = local.info(path), root.info(path)
+    return bool(left and right and left.ino is not None and (left.dev, left.ino) == (right.dev, right.ino))
+
+
+# A08 also protects undatable device blocks from the broad fallback.
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:274-300; changes: add era gate.
+def heal_block(fork: Fork, provider: str, state: State, dated: bool) -> None:
+    if provider == "anthropic":
+        return
+    local, root = mapping(fork.local.get("providers")), mapping(fork.root.get("providers"))
+    left, right = mapping(local.get(provider)), mapping(root.get(provider))
+    if not left or not right:
+        return
+    p = {**mapping(left.get("tokens")), "last_refresh": left.get("last_refresh")}
+    r = {**mapping(right.get("tokens")), "last_refresh": right.get("last_refresh")}
+    pi, ri = identity(p), identity(r)
+    if pi and ri and pi != ri:
+        return
+    strong = (pi and pi == ri) or any(text(p.get(key)) and p[key] == r.get(key) for key in TOKEN_FIELDS[:2])
+    if not dated and not strong:
+        fork.ambiguous = True
+        return
+    if freshness(p, state) > freshness(r, state):
+        root[provider] = left.copy()
+        fork.root_changed = True
+    del local[provider]
+    fork.local_changed = True
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:237-248; changes: shared reader.
+def singleton_row(home: HomeView) -> dict | None:
+    payload = read_pkce(home)
+    if not payload or not str(payload.get("accessToken") or "").strip():
+        return None
+    return {
+        "access_token": payload.get("accessToken"),
+        "refresh_token": payload.get("refreshToken"),
+        "expires_at_ms": payload.get("expiresAt"),
+    }
+
+
+# Match the lock-held scan initiated at v2026.9.7 hermes_cli/auth_oauth_grants.py:461-529.
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:324-440; changes: dry run only.
+def project(work: Work, state: State) -> Fork | None:
+    provider, home, root_home = work.provider, state.home, state.ctx.root
+    if home.is_root or provider not in SINGLE_USE or root_home.id in state.ctx.held:
+        return None
+    if same_file(home, root_home, AUTH):
+        return None
+    root = auth_document(root_home, state.target)
+    if root is None:
+        return Fork(work.doc, {}, damaged=True)
+    fork = Fork(deepcopy(work.doc), root)
+    r_rows, p_rows = rows(root, provider), rows(fork.local, provider)
+    initial_root_grant = any(map(oauth, r_rows))
+    single = singleton_row(root_home) if provider == "anthropic" else None
+    original_single = single
+    levels = (state.ctx.evidence.level(view.id, state.key) for view in (home, root_home))
+    dated = all(level is not None and index_of(level) <= index_of("0.21.0") for level in levels)
+    kept = []
+    for row in p_rows:
+        if not oauth(row):
+            kept.append(row)
+            continue
+        index, weak = counterpart(row, r_rows)
+        if index is not None and weak and not dated:
+            fork.ambiguous = True
+        elif index is not None:
+            merged = adopt(r_rows[index], row, state)
+            fork.root_changed |= merged is not r_rows[index]
+            r_rows[index] = merged
+            continue
+        elif single is not None and not initial_root_grant and pkce(row):
+            single = adopt(single, row, state)
+            continue
+        kept.append(row)
+    if len(kept) != len(p_rows):
+        pool = fork.local["credential_pool"]
+        if kept:
+            pool[provider] = kept
+        else:
+            del pool[provider]
+        fork.local_changed = True
+    heal_block(fork, provider, state, dated)
+    if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC):
+        local_single = singleton_row(home)
+        if local_single is not None and (single is not None or initial_root_grant):
+            if single is not None:
+                single = adopt(single, local_single, state)
+            else:
+                for i, row in enumerate(r_rows):
+                    if oauth(row) and pkce(row):
+                        merged = adopt(row, local_single, state)
+                        fork.root_changed |= merged is not row
+                        r_rows[i] = merged
+                        break
+            fork.drop_local_singleton = True
+    if single is not None and (single is not original_single or fork.root_changed):
+        for i, row in enumerate(r_rows):
+            if not oauth(row) or row.get("source") != "hermes_pkce":
+                continue
+            single = adopt(single, row, state)
+            merged = adopt(row, single, state)
+            fork.root_changed |= merged is not row
+            r_rows[i] = merged
+            break
+        if single is not original_single:
+            fork.singleton = {
+                "accessToken": single.get("access_token"),
+                "refreshToken": single.get("refresh_token"),
+                "expiresAt": single.get("expires_at_ms"),
+            }
+    if fork.root_changed:
+        root["credential_pool"] = {**mapping(root.get("credential_pool")), provider: r_rows}
+    return fork
+
+
+# Original: the binding projects only participating stores before testing slots.
+def pending(work: Work, state: State) -> bool:
+    return state.extra.fork is not None and state.extra.fork.pending
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:514-529; changes: overlay writes.
+def run(work: Work, state: State) -> None:
+    fork = state.extra.fork
+    if fork is None:
+        return
+    if fork.ambiguous:
+        state.ctx.owe(
+            "credentials-grant-era",
+            "Two sign-ins were preserved. Verify which account each profile should use.",
+        )
+        raise StopMember
+    if fork.damaged:
+        state.stop("A03", "Credential fork cannot be read safely; consolidation withheld.")
+    if fork.drop_local_singleton:
+        state.home.remove(ANTHROPIC)
+    if fork.root_changed:
+        _save_auth(state.ctx.root, fork.root, state)
+    if fork.singleton is not None:
+        image = jsonfiles.anthropic(state.target, fork.singleton, platform=state.machine.platform)
+        root = state.ctx.root
+        if root.read_bytes(ANTHROPIC) != image.data:
+            stage = root.writable(ANTHROPIC)
+            if image.mode is not None:
+                stage.chmod(image.mode)
+            stage.write_bytes(image.data)
+    if fork.local_changed:
+        _save_auth(state.home, fork.local, state)
+
+
+# Original: publish through the release-specific writer in the current overlay.
+def _save_auth(home: HomeView, document: dict, state: State) -> None:
+    image = jsonfiles.auth(
+        state.target, document, state.machine.now().isoformat(), platform=state.machine.platform
+    )
+    stage = home.writable(AUTH)
+    if image.mode is not None:
+        stage.chmod(image.mode)
+    stage.write_bytes(image.data)

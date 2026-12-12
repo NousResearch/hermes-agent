@@ -203,6 +203,29 @@ class Work:
 
 
 @dataclass(slots=True, repr=False)
+class Fork:
+    local: dict
+    root: dict
+    local_changed: bool = False
+    root_changed: bool = False
+    singleton: dict | None = None
+    drop_local_singleton: bool = False
+    ambiguous: bool = False
+    damaged: bool = False
+
+    @property
+    def pending(self) -> bool:
+        return (
+            self.local_changed
+            or self.root_changed
+            or self.singleton is not None
+            or self.drop_local_singleton
+            or self.ambiguous
+            or self.damaged
+        )
+
+
+@dataclass(slots=True, repr=False)
 class Memory:
     cfg: dict | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -212,6 +235,9 @@ class Memory:
     damage: bool = False
     diagnostic: bool = False
     env_inputs: dict = field(default_factory=lambda: ENV_INPUTS)
+    fork: Fork | None = None
+    fallback_update_only: bool = False
+    custom_candidates: bool = False
 
 
 type State = PassState[Memory]
@@ -554,7 +580,12 @@ def _compatible_entries(legacy: list, providers: dict) -> list[dict]:
             seen_keys.add(provider_key)
         seen_names.add(signature)
         rows.append(
-            {"name": name, "base_url": url, "api_key": text(entry.get("api_key", entry.get("apiKey")))}
+            {
+                "name": name,
+                "base_url": url,
+                "api_key": text(entry.get("api_key", entry.get("apiKey"))),
+                "provider_key": provider_key,
+            }
         )
     return rows
 
@@ -600,7 +631,7 @@ def token_label(token: Any, fallback: str) -> str:
 
 # Copied from hermes-agent v2026.8.31 hermes_cli/auth.py:529-536; changes: inert API-key constants only.
 def provider_env_inputs(target: str) -> dict:
-    if target == "0.21.0":
+    if target in ("0.21.0", "0.21.1"):
         return {
             **ENV_INPUTS,
             "tencent-tokenplan": (
@@ -810,6 +841,18 @@ def env_sources(work: Work, memory: Memory) -> list[dict]:
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:478-496,3042-3112;
 # changes: use the installed config only and mark unresolved references as protected from pruning.
+# Copied from hermes-agent v2026.9.7 agent/credential_pool.py:483-520; changes: use collected config rows.
+def model_pool_keys(custom: dict[str, dict], url: str, candidates: bool) -> set[str]:
+    for key, entry in custom.items():
+        if str(entry.get("base_url") or "").strip().rstrip("/") != url:
+            continue
+        keys = {key}
+        if candidates and (slug := text(entry.get("provider_key"))):
+            keys.add(slug.lower().replace(" ", "-"))
+        return keys
+    return set()
+
+
 def custom_sources(work: Work, memory: Memory) -> tuple[list[dict], set[str], set[str]]:
     result = []
     protected = set()
@@ -840,15 +883,8 @@ def custom_sources(work: Work, memory: Memory) -> tuple[list[dict], set[str], se
         if unresolved(url) or unresolved(access):
             protected.add("model_config")
         else:
-            matched = next(
-                (
-                    k
-                    for k, row in memory.custom.items()
-                    if str(row.get("base_url") or "").strip().rstrip("/") == url
-                ),
-                None,
-            )
-            if matched == work.provider and not suppressed(work, "model_config"):
+            matched = model_pool_keys(memory.custom, url, memory.custom_candidates)
+            if work.provider in matched and not suppressed(work, "model_config"):
                 result.append(
                     {
                         "source": "model_config",
@@ -875,6 +911,12 @@ def sources(work: Work, state: State) -> tuple[list[dict], set[str], set[str]]:
     seeds, protected, deleted = singleton_sources(work, state)
     if work.provider not in SINGLETONS and work.provider not in memory.env_inputs:
         protected |= {r["source"] for r in work.rows if not suppressed(work, r["source"])}
-    if memory.fallback_rows:
+    if memory.fallback_rows and not memory.fallback_update_only:
         return [], protected, set()
-    return [*seeds, *env_sources(work, memory)], protected, deleted
+    seeds.extend(env_sources(work, memory))
+    if memory.fallback_update_only:
+        inherited = {
+            source for row in work.rows if row.get("id") and isinstance(source := row.get("source"), str)
+        }
+        return [seed for seed in seeds if seed["source"] in inherited], protected | inherited, set()
+    return seeds, protected, deleted

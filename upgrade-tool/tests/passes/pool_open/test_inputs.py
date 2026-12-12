@@ -1,6 +1,7 @@
 """Independent first-target branch fixtures; no credentials are real."""
 
 import json
+from os import utime
 from pathlib import Path
 
 from test_pool_open import execute
@@ -101,6 +102,7 @@ def test_corrupt_auth_never_becomes_an_empty_auth_save(tmp_path: Path):
     original = b'{"providers":'
     auth.touch(mode=0o600)
     auth.write_bytes(original)
+    utime(auth, ns=(1_000_000_000, 1_000_000_000))
     prior = tmp_path / "auth.json.corrupt"
     prior.touch(mode=0o600)
     prior.write_bytes(b"old obviously fake diagnostic")
@@ -113,6 +115,8 @@ def test_corrupt_auth_never_becomes_an_empty_auth_save(tmp_path: Path):
     diagnostic = tmp_path / "auth.json.corrupt"
     assert diagnostic.read_bytes() == original
     before = diagnostic.stat()
+    # Known engine gap: the release uses copy2; the overlay does not copy source mtime yet.
+    assert before.st_mtime_ns != auth.stat().st_mtime_ns
     execute(tmp_path)
     after = diagnostic.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)

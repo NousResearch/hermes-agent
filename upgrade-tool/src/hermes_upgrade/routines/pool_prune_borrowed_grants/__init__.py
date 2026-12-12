@@ -3,6 +3,7 @@
 from hermes_upgrade.passes.api import Deviation, Variant
 
 from . import since_0_20_0 as entry
+from . import since_0_21_1
 
 VARIANTS = (
     Variant(
@@ -19,4 +20,5 @@ VARIANTS = (
             ),
         ),
     ),
+    Variant(since_0_21_1.ROUTINE, since_0_21_1.SINCE, since_0_21_1.pending, run=since_0_21_1.run),
 )

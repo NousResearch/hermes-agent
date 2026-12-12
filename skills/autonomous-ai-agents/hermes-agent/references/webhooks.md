@@ -18,7 +18,7 @@ hermes gateway setup
 Follow the prompts to enable webhooks, set the port, and set a global HMAC secret.
 
 ### Option 2: Manual config
-Add to `~/.hermes/config.yaml`:
+Add to `${HERMES_HOME:-~/.hermes}/config.yaml`:
 ```yaml
 platforms:
   webhook:
@@ -77,7 +77,7 @@ Returns the webhook URL and a masked HMAC secret (the full value is in `webhook_
 Two mechanisms narrow broad event streams (e.g. Todoist/GitHub fire on every update) so only relevant payloads wake the agent:
 
 - **Declarative `filters`** (config.yaml routes only): list of conditions on payload fields, event type, or headers — operators `equals`, `not_equals`, `contains`, `exists`, `missing`, `in`, `in_file`, `regex`, with `all`/`any`/`not` grouping. Non-matching events are ignored with HTTP 200.
-- **Route scripts** (`--script` on subscribe, or `script:` on a config route): a script under `~/.hermes/scripts/` receives the payload as JSON on stdin. JSON stdout replaces the payload before prompt templating; empty stdout, `[SILENT]`, or a nonzero exit ignores the webhook. `.sh`/`.bash` run with bash, everything else with Python. Scripts cannot live outside `~/.hermes/scripts/` (path traversal is blocked).
+- **Route scripts** (`--script` on subscribe, or `script:` on a config route): a script under `${HERMES_HOME:-~/.hermes}/scripts/` receives the payload as JSON on stdin. JSON stdout replaces the payload before prompt templating; empty stdout, `[SILENT]`, or a nonzero exit ignores the webhook. `.sh`/`.bash` run with bash, everything else with Python. Scripts cannot live outside `${HERMES_HOME:-~/.hermes}/scripts/` (path traversal is blocked).
 
 ```bash
 hermes webhook subscribe todoist-hermes \
@@ -201,11 +201,11 @@ Each event runs in its own session, so by default the agent in the target chat h
 - Each subscription gets an auto-generated HMAC-SHA256 secret (or provide your own with `--secret`)
 - The webhook adapter validates signatures on every incoming POST
 - Static routes from config.yaml cannot be overwritten by dynamic subscriptions
-- Subscriptions persist to `~/.hermes/webhook_subscriptions.json`
+- Subscriptions persist to `${HERMES_HOME:-~/.hermes}/webhook_subscriptions.json`
 
 ## How It Works
 
-1. `hermes webhook subscribe` writes to `~/.hermes/webhook_subscriptions.json`
+1. `hermes webhook subscribe` writes to `${HERMES_HOME:-~/.hermes}/webhook_subscriptions.json`
 2. The webhook adapter hot-reloads this file on each incoming request (mtime-gated, negligible overhead)
 3. When a POST arrives matching a route, the adapter formats the prompt and triggers an agent run
 4. The agent's response is delivered to the configured target (Telegram, Discord, GitHub comment, etc.)

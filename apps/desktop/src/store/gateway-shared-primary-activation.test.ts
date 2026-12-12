@@ -58,7 +58,8 @@ beforeEach(() => {
   configureGatewayRegistry({
     onActiveConnectionChanged: connection => $connection.set(connection),
     onActiveRouteChanged: profile => $profile.set(profile),
-    onEvent: vi.fn()
+    onEvent: vi.fn(),
+    primaryConnection: () => descriptor('default')
   })
   setPrimaryGateway({ connectionState: 'open', request: vi.fn(async () => ({})) } as never, 'default')
   setPrimaryGatewayConnectionId('local', 'local')
@@ -82,5 +83,23 @@ describe('activating an agent that rides the shared primary socket', () => {
     await ensureGatewayForProfile('beta')
 
     expect(seen).toEqual(['beta/beta'])
+  })
+})
+
+// The published descriptor is what Electron records for New Window: coming
+// back to the primary must hand it the primary's own descriptor again.
+describe('returning to the primary after a shared-primary agent was shown', () => {
+  it.each([
+    ['profile door', (profile: string) => ensureGatewayForProfile(profile)],
+    ['agent door', (profile: string) => ensureGatewayForAgent('local', profile)]
+  ])('the %s republishes the primary descriptor, once', async (_door, open) => {
+    await open('beta')
+    await open('default')
+
+    expect(seen).toEqual(['beta/beta', 'default/default'])
+
+    await open('default')
+
+    expect(seen).toEqual(['beta/beta', 'default/default'])
   })
 })

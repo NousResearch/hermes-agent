@@ -25,6 +25,7 @@ import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machi
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+import { publishActiveConnection, republishPrimaryConnection } from '@/store/gateway-active-connection'
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
@@ -78,7 +79,7 @@ import { cancelTurnLeaseRelease, releaseTurnLeasesForScope, turnLeaseKey } from 
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
-import { setConnection, setGatewayState } from '@/store/session'
+import { setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 
@@ -445,6 +446,10 @@ function applyActive(profile: string, activationEpoch: number, shownProfile?: st
     publishRequestConnection(activeGatewayConnectionId(), shown)
     g.$activeProfile.set(routeProfile)
     g.config?.onActiveRouteChanged?.(shown)
+
+    if (g.activeKey === g.primaryProfile && shown === g.primaryProfile) {
+      republishPrimaryConnection()
+    }
   })
 
   traceIdentityChange(
@@ -477,14 +482,6 @@ function activateSharedPrimary(
   })
 
   return activated
-}
-
-function publishActiveConnection(connection: HermesConnection): void {
-  if (g.config?.onActiveConnectionChanged) {
-    g.config.onActiveConnectionChanged(connection)
-  } else {
-    setConnection(connection)
-  }
 }
 
 async function openSecondary(entry: Secondary, wake = false): Promise<void> {

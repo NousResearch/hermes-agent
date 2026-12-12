@@ -1830,6 +1830,7 @@ def run_conversation(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    *, hold_silence_reply: bool = False,
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
@@ -1845,6 +1846,7 @@ def run_conversation(
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
 
+    agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
@@ -1885,6 +1887,8 @@ def run_conversation(
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
     _close_durable_failed_turn(agent, result)
+    from agent.reply_delivery import export_pending_reply
+    export_pending_reply(agent, result)
     return result
 
 

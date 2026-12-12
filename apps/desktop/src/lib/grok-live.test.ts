@@ -258,7 +258,10 @@ describe('GrokLiveSession', () => {
     installApi('')
     const { session, socket } = await connect()
     socket.receive({ response: { id: 'resp_call_1' }, type: 'response.created' })
-    socket.receive({ delta: "I'll grab the top three from Hacker News.", type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: "I'll grab the top three from Hacker News.",
+      type: 'response.output_audio_transcript.delta'
+    })
     finishCall(socket, { args: { request: 'top three Hacker News stories' }, callId: 'call_1', name: 'ask_hermes' })
 
     expect(socket.sent.filter(event => event.type === 'response.create')).toHaveLength(0)
@@ -402,7 +405,9 @@ describe('GrokLiveSession', () => {
     installApi('')
     const { session, socket } = await connect()
     const responses = () =>
-      socket.sent.filter(event => event.type === 'response.create' || (event.item as { type?: string })?.type === 'force_message')
+      socket.sent.filter(
+        event => event.type === 'response.create' || (event.item as { type?: string })?.type === 'force_message'
+      )
     // A silent hand-off: its completed call asks for a restating turn as soon as the response ends.
     finishCall(socket, { args: { request: 'what time is it in Tokyo' }, callId: 'c1', name: 'ask_hermes' })
     expect(responses()).toEqual([{ type: 'response.create' }])

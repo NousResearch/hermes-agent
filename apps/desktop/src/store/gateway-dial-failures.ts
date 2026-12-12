@@ -49,7 +49,8 @@ const STALL_PARK_RETRY_MAX_MS = 5 * 60_000
 /** Park a scope whose stall budget ran out, scheduling its next keeper attempt. */
 export function parkStalledSecondary(entry: Secondary): void {
   entry.stallParks += 1
-  entry.stallRetryAt = Date.now() + Math.min(STALL_PARK_RETRY_MAX_MS, STALL_PARK_RETRY_BASE_MS * 2 ** (entry.stallParks - 1))
+  entry.stallRetryAt =
+    Date.now() + Math.min(STALL_PARK_RETRY_MAX_MS, STALL_PARK_RETRY_BASE_MS * 2 ** (entry.stallParks - 1))
   entry.wantOpen = false
   entry.stalledDials = 0
 }

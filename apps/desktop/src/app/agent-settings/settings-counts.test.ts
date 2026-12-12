@@ -13,9 +13,15 @@ it('counts toolsets that are on, skills that are on, and every routine the agent
     { name: 'tts', enabled: false, tools: ['text_to_speech'] }
   ] as unknown as ToolsetInfo[]
 
-  const skills = [{ name: 'a', enabled: true }, { name: 'b', enabled: false }] as unknown as SkillInfo[]
+  const skills = [
+    { name: 'a', enabled: true },
+    { name: 'b', enabled: false }
+  ] as unknown as SkillInfo[]
   // A paused routine is still one of the agent's routines: the sidebar chip and the Routines list show it.
-  const jobs = [{ id: '1', enabled: true }, { id: '2', enabled: false }] as unknown as CronJob[]
+  const jobs = [
+    { id: '1', enabled: true },
+    { id: '2', enabled: false }
+  ] as unknown as CronJob[]
 
   const counts = agentCapabilityCounts({ tools, skills, jobs, connectors: 3, plugins: 1 })
 

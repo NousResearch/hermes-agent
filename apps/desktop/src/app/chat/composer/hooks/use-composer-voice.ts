@@ -391,7 +391,10 @@ export function useComposerVoice({
       action: hasKey
         ? {
             label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
-            onClick: () => void setLiveEngineAuth(refused, 'api_key').catch(err => notifyError(err, t.composer.voiceEngineChangeFailed))
+            onClick: () =>
+              void setLiveEngineAuth(refused, 'api_key').catch(err =>
+                notifyError(err, t.composer.voiceEngineChangeFailed)
+              )
           }
         : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
       detail: error instanceof Error ? error.message : undefined,
@@ -417,7 +420,8 @@ export function useComposerVoice({
       return
     }
 
-    const copy = fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
+    const copy =
+      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
     notify({
       detail: fallback.detail || undefined,
       id: 'voice-auth-fallback',

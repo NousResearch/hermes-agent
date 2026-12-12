@@ -218,16 +218,13 @@ function installListenerTracking(state: WorkerBaselineState, target: EventTarget
 
   Object.defineProperty(target, 'removeEventListener', {
     configurable: true,
-    value(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: EventListenerOptions | boolean
-    ) {
+    value(type: string, listener: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean) {
       if (listener) {
         const capture = extractCapture(options)
 
         const idx = state.trackedListeners.findIndex(
-          entry => entry.target === target && entry.type === type && entry.listener === listener && entry.capture === capture
+          entry =>
+            entry.target === target && entry.type === type && entry.listener === listener && entry.capture === capture
         )
 
         if (idx >= 0) {

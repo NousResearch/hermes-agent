@@ -9,7 +9,13 @@ import {
   reconcileDurableHistory
 } from '@/app/session/hooks/use-session-actions/utils'
 import { getOlderSessionMessages } from '@/hermes'
-import { type ChatMessage, chatMessageText, toChatMessages, toolCallOwnerMessageId, upsertToolPart } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  toChatMessages,
+  toolCallOwnerMessageId,
+  upsertToolPart
+} from '@/lib/chat-messages'
 import {
   mergeInFlightMessages,
   ownerPendingTurns,
@@ -260,7 +266,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
     it('still recovers a genuinely new unpersisted turn with disjoint tool calls after a prompt-omitted page', () => {
       const base = toChatMessages(newestPageRows)
       const tail: ChatMessage[] = [
-        { id: 'user-sub-next', role: 'user', parts: [{ type: 'text', text: 'next unrelated prompt' }], timestamp: at(90) },
+        {
+          id: 'user-sub-next',
+          role: 'user',
+          parts: [{ type: 'text', text: 'next unrelated prompt' }],
+          timestamp: at(90)
+        },
         {
           id: 'assistant-stream-2',
           role: 'assistant',
@@ -360,7 +371,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           awaitingResponse: false,
           busy: true,
           messages: [
-            { id: 'user-1ef9e9b9-5b6c-460c-ae76-184c887aee76', role: 'user', parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'user-1ef9e9b9-5b6c-460c-ae76-184c887aee76',
+              role: 'user',
+              parts: [{ type: 'text', text: PROMPT }],
+              timestamp: at(1)
+            },
             {
               id: 'assistant-stream-early',
               role: 'assistant',
@@ -439,7 +455,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
       it('still appends a genuinely new unpersisted turn after a prompt-omitted older turn', () => {
         const base = toChatMessages(newestPageRows)
         const tail: ChatMessage[] = [
-          { id: 'user-sub-new', role: 'user', parts: [{ type: 'text', text: 'brand new follow-up' }], timestamp: at(500) },
+          {
+            id: 'user-sub-new',
+            role: 'user',
+            parts: [{ type: 'text', text: 'brand new follow-up' }],
+            timestamp: at(500)
+          },
           {
             id: 'assistant-stream-new',
             role: 'assistant',
@@ -571,9 +592,7 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
         expect(recovered.caughtUp).toBe(false)
         expect(countPrompts(recovered.messages)).toBe(0)
         expect(
-          recovered.messages
-            .at(-1)
-            ?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+          recovered.messages.at(-1)?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
         ).toEqual(['call-150', 'call-151'])
         // Idle recovery must not clear the journal when uncovered tools remain.
         expect(readInFlightTurnJournal('stored-newer-tools')).not.toBeNull()
@@ -615,10 +634,7 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
 
         // Uses part-level completion timestamps on a multi-tool committed page
         // so tools older than the page's latest tool are still dropped.
-        const longPageBase = toChatMessages([
-          ...storedToolRound(40, 'call-40'),
-          ...storedToolRound(120, 'call-120')
-        ])
+        const longPageBase = toChatMessages([...storedToolRound(40, 'call-40'), ...storedToolRound(120, 'call-120')])
         const staleMidTurn = mergeInFlightMessages(
           longPageBase,
           [
@@ -677,7 +693,13 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           base,
           [
             { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
-            { id: 'assistant-legacy-old', role: 'assistant', pending: false, timestamp: at(2), parts: [liveTool('call-legacy-old')] }
+            {
+              id: 'assistant-legacy-old',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(2),
+              parts: [liveTool('call-legacy-old')]
+            }
           ],
           { keepPending: false }
         )
@@ -701,7 +723,13 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           base,
           [
             { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
-            { id: 'assistant-legacy-dup', role: 'assistant', pending: false, timestamp: at(150), parts: [liveTool('call-40')] }
+            {
+              id: 'assistant-legacy-dup',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(150),
+              parts: [liveTool('call-40')]
+            }
           ],
           { keepPending: false }
         )
@@ -766,9 +794,7 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
         expect(parallelRecovered.applied).toBe(true)
         expect(parallelRecovered.caughtUp).toBe(false)
         expect(
-          parallelRecovered.messages
-            .at(-1)
-            ?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+          parallelRecovered.messages.at(-1)?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
         ).toEqual(['call-parallel-a'])
 
         // A4: Newer error-only assistant row (empty parts) is preserved; older
@@ -777,7 +803,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           base,
           [
             { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
-            { id: 'assistant-err-new', role: 'assistant', pending: false, parts: [], error: 'Model timed out', timestamp: at(160) }
+            {
+              id: 'assistant-err-new',
+              role: 'assistant',
+              pending: false,
+              parts: [],
+              error: 'Model timed out',
+              timestamp: at(160)
+            }
           ],
           { keepPending: false }
         )
@@ -790,7 +823,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           base,
           [
             { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
-            { id: 'assistant-err-old', role: 'assistant', pending: false, parts: [], error: 'Transient blip', timestamp: at(5) }
+            {
+              id: 'assistant-err-old',
+              role: 'assistant',
+              pending: false,
+              parts: [],
+              error: 'Transient blip',
+              timestamp: at(5)
+            }
           ],
           { keepPending: false }
         )
@@ -832,7 +872,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           base,
           [
             { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
-            { id: 'assistant-untimed-interim', role: 'assistant', pending: false, parts: [{ type: 'text', text: 'Earlier untimed interim' }] },
+            {
+              id: 'assistant-untimed-interim',
+              role: 'assistant',
+              pending: false,
+              parts: [{ type: 'text', text: 'Earlier untimed interim' }]
+            },
             {
               id: 'assistant-stale-tool-row',
               role: 'assistant',
@@ -954,7 +999,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           'default',
           {
             messages: newestPageRows,
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: newestPageRows.length }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-40',
+              offset: 0,
+              order: 'latest',
+              returned: newestPageRows.length
+            }
           },
           base,
           () => true,
@@ -998,7 +1050,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
         vi.mocked(getOlderSessionMessages).mockImplementation(async (_sid, _scope, offset) => ({
           session_id: 'stored-deep',
           messages: storedToolRound(200 - offset, `call-mid-${offset}`),
-          pagination: { has_more: true, limit: 120, next_cursor: `cursor-${offset + 120}`, offset, order: 'latest', returned: 2 }
+          pagination: {
+            has_more: true,
+            limit: 120,
+            next_cursor: `cursor-${offset + 120}`,
+            offset,
+            order: 'latest',
+            returned: 2
+          }
         }))
 
         const base = toChatMessages(newestPageRows)
@@ -1007,7 +1066,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           'default',
           {
             messages: newestPageRows,
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-120', offset: 0, order: 'latest', returned: newestPageRows.length }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-120',
+              offset: 0,
+              order: 'latest',
+              returned: newestPageRows.length
+            }
           },
           base,
           () => true,
@@ -1041,12 +1107,26 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           .mockResolvedValueOnce({
             session_id: 'stored-steer',
             messages: [storedUser(20, 'Mid-turn steer', '22222222-3333-4444-5555-666666666666')],
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-20', offset: 120, order: 'latest', returned: 1 }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-20',
+              offset: 120,
+              order: 'latest',
+              returned: 1
+            }
           })
           .mockResolvedValueOnce({
             session_id: 'stored-steer',
             messages: [],
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-10', offset: 240, order: 'latest', returned: 0 }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-10',
+              offset: 240,
+              order: 'latest',
+              returned: 0
+            }
           })
           .mockResolvedValueOnce({
             session_id: 'stored-steer',
@@ -1060,7 +1140,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           'default',
           {
             messages: newestPageRows,
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: newestPageRows.length }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-40',
+              offset: 0,
+              order: 'latest',
+              returned: newestPageRows.length
+            }
           },
           base,
           () => true,
@@ -1080,7 +1167,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           awaitingResponse: false,
           busy: true,
           messages: [
-            { id: `user-${newSubId}`, role: 'user', parts: [{ type: 'text', text: 'new turn prompt' }], timestamp: at(500) },
+            {
+              id: `user-${newSubId}`,
+              role: 'user',
+              parts: [{ type: 'text', text: 'new turn prompt' }],
+              timestamp: at(500)
+            },
             {
               id: 'assistant-stream-new',
               role: 'assistant',
@@ -1110,7 +1202,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           'default',
           {
             messages: newestPageRows,
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: newestPageRows.length }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-40',
+              offset: 0,
+              order: 'latest',
+              returned: newestPageRows.length
+            }
           },
           base,
           () => true,
@@ -1125,7 +1224,12 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           awaitingResponse: false,
           busy: true,
           messages: [
-            { id: 'user-legacy-prompt', role: 'user', parts: [{ type: 'text', text: 'legacy prompt' }], timestamp: at(600) },
+            {
+              id: 'user-legacy-prompt',
+              role: 'user',
+              parts: [{ type: 'text', text: 'legacy prompt' }],
+              timestamp: at(600)
+            },
             {
               id: 'assistant-stream-legacy',
               role: 'assistant',
@@ -1150,7 +1254,14 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
           'default',
           {
             messages: newestPageRows,
-            pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: newestPageRows.length }
+            pagination: {
+              has_more: true,
+              limit: 120,
+              next_cursor: 'cursor-40',
+              offset: 0,
+              order: 'latest',
+              returned: newestPageRows.length
+            }
           },
           base,
           () => true,

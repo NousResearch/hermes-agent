@@ -1031,6 +1031,57 @@ describe('Live voice while Hermes works', () => {
     expect(said.join(' ')).not.toContain('And')
   })
 
+  it('a steer before the answer says anything still cuts the old words that land while the redirect is pending', async () => {
+    let accept: (accepted: boolean) => void = () => {}
+    let reply: null | VoiceReply = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        mode: 'gemini-live',
+        onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.geminiHandlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+    act(() => {
+      handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+
+    // Steered while Hermes was still searching: no answer text exists yet.
+    act(() => {
+      handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
+    })
+    // The old turn's first words arrive while the redirect is in flight, below the correction.
+    reply = voiceReply(true, ['a1', 'Paris will be 15 degrees.'])
+    await wait(2_000)
+    await act(async () => {
+      accept(true)
+    })
+    reply = voiceReply(false, ['a1', 'Paris will be 15 degrees.'], ['a2', 'Rome will be 22 degrees.'])
+    hook.rerender({ busy: false })
+    await wait(5_000)
+
+    const said = spokenSentences(session.speak, 'd1')
+    expect(said.join(' ')).not.toContain('Paris')
+    expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
+  })
+
   it('a request superseding a running one still gets its answer spoken across the turn gap', async () => {
     const turn: Turn = { reply: null, tool: null }
     const { handlers, hook, session, wait } = await delegating(turn)

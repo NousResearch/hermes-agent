@@ -1494,13 +1494,16 @@ export async function unstageReviewFile(path: null | string): Promise<void> {
   await afterMutation()
 }
 
-export async function revertReviewFile(path: null | string): Promise<void> {
+/** Resolves to how many new files went to the OS Trash instead of being deleted. */
+export async function revertReviewFile(path: null | string): Promise<number> {
   if (!canMutateReview()) {
-    return
+    return 0
   }
 
-  await reviewGit()?.review?.revert(repoCwd() ?? '', path)
+  const result = await reviewGit()?.review?.revert(repoCwd() ?? '', path)
   await afterMutation()
+
+  return result?.trashed?.length ?? 0
 }
 
 // Revert is destructive (discards working-tree edits with no undo), so it always
@@ -1523,14 +1526,12 @@ export function cancelRevert(): void {
 }
 
 /** Confirm the pending revert (closes the dialog, then performs it). */
-export async function confirmRevert(): Promise<void> {
+export async function confirmRevert(): Promise<number> {
   const target = $reviewRevertTarget.get()
 
   $reviewRevertTarget.set(undefined)
 
-  if (target) {
-    await revertReviewFile(target.path)
-  }
+  return target ? revertReviewFile(target.path) : 0
 }
 
 // ── Ship flow (commit / push / PR) ───────────────────────────────────────────

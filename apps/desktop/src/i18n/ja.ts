@@ -224,6 +224,24 @@ export const jaOverrides = {
       noMicrophone: 'マイクが見つかりませんでした。',
       noSpeechDetected: '音声が検出されませんでした',
       playbackFailed: '音声再生に失敗しました',
+      ackCode: '対応中です。',
+      ackDefault: '少々お待ちください。',
+      ackSteer: '了解です、追加します。',
+      ackWeb: '今確認します。',
+      promptApproval: what => `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
+      promptChoices: list => `選択肢: ${list}。`,
+      fullAnswerInChat: '詳しい回答はチャットにあります。',
+      progressCode: 'まだ作業中です。細かいところを確認しています。',
+      progressCodeLater: 'まだ作業中です。全体をまとめています。',
+      progressDefault: 'まだ作業中です。',
+      progressDefaultLater: 'まだ作業中です。もう少しかかります。',
+      progressRead: 'まだ調べています。詳しい内容を読んでいます。',
+      progressReadLater: 'まだ読んでいます。要点をまとめています。',
+      progressSearch: 'まだ調べています。情報源を確認しています。',
+      progressSearchLater: 'まだ調べています。見つけたものを比べています。',
+      speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
+      speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
+      speechProviderUnknown: '音声プロバイダー',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',
@@ -807,8 +825,23 @@ export const jaOverrides = {
         maxSnapshots: 'チェックポイント上限'
       },
       voice: {
+        instructions: '音声の指示',
+        conciseResponses: '短い音声応答',
         maxRecordingSeconds: '最大録音時間',
-        autoTts: '応答を読み上げる'
+        autoTts: '応答を読み上げる',
+        greeting: '接続時にあいさつ',
+        grokLive: {
+          model: 'Grok Voice モデル',
+          voice: 'Grok Voice の音声',
+          instructions: 'Grok Voice ペルソナ'
+        },
+        geminiLive: {
+          model: 'Gemini Live モデル',
+          voice: 'Gemini Live 音声',
+          instructions: 'Gemini Live ペルソナ',
+          googleSearch: 'Gemini Live Google 検索',
+          turnDetection: 'Gemini Live ターン検出'
+        }
       },
       stt: {
         language: '話す言語',
@@ -969,7 +1002,23 @@ export const jaOverrides = {
         }
       },
       voice: {
-        autoTts: 'アシスタントの応答を自動で読み上げます。'
+        instructions: 'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
+        conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
+        autoTts: 'アシスタントの応答を自動で読み上げます。',
+        greeting: '通話がつながるとすぐ、ライブ音声が短くあいさつします（「何をしましょうか？」）。',
+        grokLive: {
+          model: 'フルデュプレックス音声チャットで使用する xAI のリアルタイム音声モデル。',
+          voice: 'Grok Voice モードで使用する音声。',
+          instructions: 'Grok Voice の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。'
+        },
+        geminiLive: {
+          model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
+          voice: 'Gemini Live モードで使用する音声。',
+          instructions:
+            'Gemini Live の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。',
+          googleSearch: 'Gemini Live が短い音声回答で Google 検索を参照できるようにします。',
+          turnDetection: 'Gemini Live の発話検出感度。'
+        }
       },
       stt: {
         language: '話す言語です。すべての文字起こしプロバイダーにヒントとして送られます（en、es など）。空欄ならプロバイダーが自動検出します。',
@@ -2581,6 +2630,14 @@ export const jaOverrides = {
     transcribingDictation: '口述を文字起こし中',
     voiceControls: '音声',
     sessionControls: 'セッション設定',
+    voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini API キーが必要です',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: '自動（キーがある最適なライブ音声）',
+    voiceEngineAutoPicked: name => `自動 — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice（フルデュプレックス、Hermes に委任）',
+    voiceEngineGrokLiveNeedsKey: 'xAI API キーが必要です',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: '音声口述',
     speakReplies: '返信を読み上げる',
     stopSpeakingReplies: '返信の読み上げを停止',
@@ -2763,6 +2820,7 @@ export const jaOverrides = {
     subagent: 'サブエージェント',
     goalActive: '目標進行中',
     goalBlocked: '目標がブロックされています',
+    goalNeedsYou: '目標はあなたの対応待ちです',
     goalDone: '目標達成',
     goalPaused: '目標一時停止中',
     goalWaiting: '目標待機中',
@@ -3152,6 +3210,7 @@ export const jaOverrides = {
     customModel: 'カスタムモデル',
     addCustomModelAction: 'カスタムモデルを追加…',
     customModelPlaceholder: 'モデル ID を入力（例: openai/gpt-5）',
+    customModelUse: (model, provider) => `「${model}」を ${provider} のカスタムモデルとして使う`,
     today: '今日',
     week: '今週',
     month: '今月',
@@ -3262,7 +3321,9 @@ export const jaOverrides = {
       smart: 'スマート',
       smartDescription: '必要な場合にのみ確認します',
       off: 'オフ',
-      offDescription: '承認プロンプトなしで実行します'
+      offDescription: '承認プロンプトなしで実行します',
+      unread: '不明',
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
     },
     statusbar: {
       unknown: '不明',
@@ -3648,6 +3709,7 @@ export const jaOverrides = {
       worked: '作業しました',
       workedFor: duration => `${duration} 作業`,
       turnDuration: duration => `このターンの所要時間: ${duration}`,
+      reviewGroup: count => `自己改善レビュー ${count} 件`,
       today: time => `今日 ${time}`,
       yesterday: time => `昨日 ${time}`,
       copy: 'コピー',
@@ -4013,6 +4075,9 @@ export const jaOverrides = {
     sessionBusy: 'セッションが使用中',
     branchStopCurrent: 'このチャットをブランチする前に現在のターンを停止してください。',
     branchNoText: 'このメッセージにはブランチするテキストがありません。',
+    branchHistoryMissing: 'このターンはチャットの保存済み履歴にもうないため、ブランチできません。',
+    branchHistoryTooLarge: 'このチャットは大きすぎて全体を読み込めないため、以前の履歴のターンからはブランチできません。より新しいターンからブランチしてください。',
+    branchHistoryUnreadable: 'チャットの保存済み履歴を読み込めなかったため、このターンはブランチされませんでした。もう一度お試しください。',
     branchTitle: n => `下書き: ブランチ #${n}`,
     branchFailed: 'ブランチに失敗しました',
     deleteFailed: '削除に失敗しました',

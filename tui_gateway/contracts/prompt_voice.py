@@ -536,7 +536,7 @@ class WakeInputDevice(OpenModel):
 
 class WakeStatusResult(Result):
     """``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent``
-    means armed but deaf (see ``hint``)."""
+    means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure."""
 
     listening: bool
     owned_by_caller: bool
@@ -549,6 +549,7 @@ class WakeStatusResult(Result):
     hint: str
     enabled: bool
     audio_silent: bool
+    engine_error: str = ""
     capture: str
     local_input_available: bool
     sample_rate: int

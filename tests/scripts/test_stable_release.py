@@ -404,15 +404,24 @@ def test_a_claim_run_is_found_by_its_run_name_on_main_or_by_its_tag_branch():
     assert claim_run_title(tag) == "Stable release rc.1-v1.2.3"
 
     def match(**row):
-        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40, **row},
+        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40,
+                               "event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                               "created_at": "2026-12-01T00:00:00Z", **row},
                             claim_tag=tag, commit=commit)
 
-    assert match(title="Stable release rc.1-v1.2.3")
+    title = "Stable release rc.1-v1.2.3"
+    assert match(title=title)
     # Runs started before the controller moved sat on the tag at the claim commit.
-    assert match(head_branch=tag, head_sha=commit)
+    assert match(head_branch=tag, head_sha=commit, created_at="2026-10-01T00:00:00Z")
+    assert not match(head_branch=tag, head_sha=commit)
     assert not match(title="Stable release rc.2-v1.2.3")
-    assert not match(head_branch=tag, head_sha="e" * 40)
+    assert not match(head_branch=tag, head_sha="e" * 40, created_at="2026-10-01T00:00:00Z")
     assert not match()
+    # Only reviewed code decides a claim: a lookalike dispatched from any other branch, by any
+    # other event or from another workflow file, is never the claim's run.
+    assert not match(title=title, head_branch="feature")
+    assert not match(title=title, event="push")
+    assert not match(title=title, path=".github/workflows/other.yml")
 
 
 def test_claim_must_run_from_the_default_branch_controller():
@@ -1282,6 +1291,97 @@ def test_transitions_from_the_bundle_receipt_emit_two_windows_rows(tmp_path, r2_
     assert macos["include"] == []
 
 
+def test_windows_legs_are_planned_from_the_published_old_before_any_build(
+        tmp_path, r2_server, https_origin, monkeypatch):
+    """windows-baseline pins each leg's OLD at admit time and names where transitions stages NEW."""
+    from scripts.releases import stable
+
+    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
+    baseline = _local_baseline(https_origin.base)
+    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
+    monkeypatch.setattr(stable, "output", lambda argv: json.dumps(
+        {"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False}))
+    env = _transitions_env(tmp_path, https_origin.base, "win32-bundle", url, digest)
+    stable.main(["windows-baseline"], env)
+    early = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    (tmp_path / "output").unlink()
+    stable.main(["transitions"], env)
+    late = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert early["baseline"] == late["baseline"] == "published"
+    planned = json.loads(early["windows"])["include"]
+    staged = json.loads(late["windows"])["include"]
+    assert [row["arch"] for row in planned] == [row["arch"] for row in staged] == ["x64", "arm64"]
+    for plan, stage in zip(planned, staged):
+        # The leg waits on exactly the manifest transitions stages, and it upgrades from the OLD
+        # the leg installed before that manifest existed.
+        assert plan["manifest"] == stage["manifest"] and plan["id"] == stage["id"] and plan["old"] == stage["old"]
+        transition = read_manifest(stage["manifest"])
+        assert transition["old"] == plan["old_row"]
+    env["BASELINE_MANIFEST_URL"] = ""
+    (tmp_path / "output").unlink()
+    stable.main(["windows-baseline"], env)
+    none = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert none["baseline"] == "none" and json.loads(none["windows"]) == {"include": []}
+
+
+def test_an_old_without_the_update_drain_plans_no_windows_leg(tmp_path, r2_server, https_origin, monkeypatch):
+    """v1.0.0-v1.0.2 cannot update in-app while its gateway runs (#168133), and the swap runs OLD's code:
+    the planner reads OLD's release tree and plans no leg, so no runner installs that OLD."""
+    from scripts.releases import stable
+
+    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
+    baseline = _local_baseline(https_origin.base)
+    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
+    trees = {}
+
+    def output(argv):
+        if argv[:2] == ["git", "ls-tree"]:
+            assert argv[-1] == stable.UPDATE_DRAIN_MODULE and argv[3] == baseline["commit"]
+            return trees[argv[3]]
+        return json.dumps({"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False})
+
+    monkeypatch.setattr(stable, "output", output)
+    summary = tmp_path / "summary.md"
+    env = {**_transitions_env(tmp_path, https_origin.base, "win32-bundle", url, digest),
+           "GITHUB_STEP_SUMMARY": str(summary)}
+    trees[baseline["commit"]] = ""
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "not-applicable" and json.loads(planned["windows"]) == {"include": []}
+    assert summary.read_text(encoding="utf-8") == (
+        f"Windows signed-package acceptance skipped: OLD {baseline['tag']} lacks the update drain (#168133); "
+        "v1.0.0-v1.0.2 cannot update in-app while its gateway runs\n")
+    (tmp_path / "output").unlink()
+    trees[baseline["commit"]] = stable.UPDATE_DRAIN_MODULE
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "published"
+    assert [row["arch"] for row in json.loads(planned["windows"])["include"]] == ["x64", "arm64"]
+
+
+def test_a_not_applicable_windows_arm_reads_as_skipped_never_as_a_pass():
+    """The gate excuses the skipped arm only on the planner's not-applicable output and only while
+    it really was skipped; and a skipped leg is no passed leg of the platform for auto-waive."""
+    from scripts.releases import waiver
+    from scripts.releases.stable import require_gate
+
+    required = ["windows-baseline", "windows-packaged", "windows-packaged-wait"]
+    skipped = {"windows-packaged": {"result": "skipped"}, "windows-packaged-wait": {"result": "skipped"}}
+    not_applicable = {"result": "success", "outputs": {"baseline": "not-applicable"}}
+    require_gate({**skipped, "windows-baseline": not_applicable}, required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match=r"windows-packaged=success \(expected skipped\)"):
+        require_gate({**skipped, "windows-baseline": not_applicable, "windows-packaged": {"result": "success"}},
+                     required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match="windows-packaged=skipped"):
+        require_gate({**skipped, "windows-baseline": {"result": "failure", "outputs": {"baseline": "not-applicable"}}},
+                     required, lanes=lane_set.NAMES)
+    leg = ("Windows signed-package acceptance ({arch}, windows-{arch}, v1.0.2, HermesBundled, {arch}, 395ef8d12c... "
+           "/ Windows packaged bundle (open-app-update)")
+    jobs = {leg.format(arch="x64"): "skipped", leg.format(arch="arm64"): "failure"}
+    assert waiver.emptied("windows-packaged", jobs) == ("windows",)
+    assert "windows-packaged" in waiver.auto_waive(jobs)[1]
+
+
 def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks(
         tmp_path, r2_server, https_origin, monkeypatch):
     from scripts.releases import stable
@@ -1302,7 +1402,7 @@ def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks
 def test_gate_excuses_an_upgrade_arm_only_for_its_planners_no_baseline_output():
     from scripts.releases.stable import PACKAGED_BY, require_gate
 
-    required = [*PACKAGED_BY, *PACKAGED_BY.values()]
+    required = [*PACKAGED_BY, *dict.fromkeys(PACKAGED_BY.values())]
     needs = {name: {"result": "skipped"} for name in PACKAGED_BY}
     needs.update({name: {"result": "success", "outputs": {"baseline": "none"}}
                   for name in PACKAGED_BY.values()})
@@ -1312,6 +1412,26 @@ def test_gate_excuses_an_upgrade_arm_only_for_its_planners_no_baseline_output():
                         {"result": "success"}, {"result": "failure", "outputs": {"baseline": "none"}}):
             with pytest.raises(ValueError, match=packaged):
                 require_gate({**needs, planner: planned}, required, lanes=lane_set.NAMES)
+
+
+def test_the_windows_arm_is_excused_and_blamed_by_the_planner_it_runs_on():
+    """windows-packaged starts at admit on windows-baseline's matrix and condition, so only
+    windows-baseline's no-baseline output excuses its skip, and a red windows-baseline is the
+    reported cause, not a confusing windows-packaged=skipped."""
+    from scripts.releases.stable import PACKAGED_BY, require_gate
+
+    assert PACKAGED_BY["windows-packaged"] == PACKAGED_BY["windows-packaged-wait"] == "windows-baseline"
+    required = ["windows-baseline", "transitions-win32", "windows-packaged", "windows-packaged-wait"]
+    skipped = {"windows-packaged": {"result": "skipped"}, "windows-packaged-wait": {"result": "skipped"}}
+    none = {"result": "success", "outputs": {"baseline": "none"}}
+    require_gate({**skipped, "windows-baseline": none, "transitions-win32": none}, required, lanes=lane_set.NAMES)
+    # transitions-win32's own decision no longer excuses an arm it does not plan.
+    with pytest.raises(ValueError, match="windows-packaged=skipped"):
+        require_gate({**skipped, "windows-baseline": {"result": "success", "outputs": {"baseline": "published"}},
+                      "transitions-win32": none}, required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match="windows-baseline=failure"):
+        require_gate({**skipped, "windows-baseline": {"result": "failure"}, "transitions-win32": none},
+                     required, lanes=lane_set.NAMES)
 
 
 def test_candidate_manifest_needs_every_call_and_stages_the_archive_manifest(

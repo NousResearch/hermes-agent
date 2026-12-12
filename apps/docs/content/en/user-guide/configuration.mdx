@@ -1688,9 +1688,9 @@ The **Delegation** entry is special: it routes the model used by `delegate_task`
 
 The **Voice chat** entry picks the model that answers spoken voice-mode turns (tools included); typed turns stay on the main model. See [Voice chat model](features/voice-mode.md#voice-chat-model).
 
-With `auxiliary.voice_chat` unset or empty, voice turns inherit the **live session's model and thinking settings**, including session-scoped `/model` and `/reasoning` choices. With `provider: auto` or `main`, an empty model also follows the live session. If you route voice to a separate model but leave its `reasoning_effort` unset or empty, it still inherits the live session's thinking settings, not a freshly loaded disk default.
+With `provider: auto` (or `main`) and an empty model, voice turns run on the **live session's model**, including session-scoped `/model` choices. Their thinking defaults to **off** for speed (`auxiliary.voice_chat.reasoning_effort: none`; a model that cannot switch reasoning off gets its lowest accepted level), and the session's effort comes back on the next typed turn. Live-voice delegations, where GPT-Live, Grok Voice or Gemini Live hands a task to Hermes, take the same effort on the session's own model; they never use the voice chat model.
 
-Set `auxiliary.voice_chat.reasoning_effort: low` or `none` only as an explicit latency/cost opt-in. On Anthropic, changing thinking settings between typed and voice turns can split the message cache and require the conversation prefix to be written again. Existing saved `reasoning_effort: none` values remain explicit overrides; they are **not migrated** to inheritance. Remove the saved value or set it to `""` to inherit.
+The tradeoff: on native Anthropic, different thinking settings put voice and typed turns in different message-cache namespaces, so switching between them rewrites the conversation prefix. To keep one namespace at the cost of slower spoken replies, set `reasoning_effort: ""`: voice turns and delegations then inherit the live session's thinking, also when a separate voice model is selected.
 
 If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through
@@ -2426,7 +2426,7 @@ tts:
     model_id: "eleven_multilingual_v2"
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
+    voice: ""                   # unset: marin on gpt-*-tts (OpenAI/Nous), alloy on tts-1 / custom servers
     speed: 1.0                  # Speed multiplier (clamped to 0.25–4.0 by the API)
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate; overridden by the endpoint's X-Audio-Sample-Rate header
@@ -2848,13 +2848,18 @@ voice:
   max_recording_seconds: 120    # Hard stop for long recordings
   auto_tts: false               # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"          # "all" (legacy default) | "voice_only"
+  concise_responses: true       # Brief, speakable replies on turns whose reply is heard
+  instructions: ""              # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true            # Play record start/stop beeps in CLI voice mode
   beep_volume: 0.3              # Beep amplitude (0.0-1.0); raise it on quiet systems / headphones
   silence_threshold: 200        # RMS threshold for speech detection
   silence_duration: 3.0         # Seconds of silence before auto-stop
+  streaming_stt: "auto"         # Desktop Voice Chat live STT: auto | on (also dictation) | off
+  endpoint_ms: 600              # Desktop Voice Chat end-of-turn hold for a finished-sounding turn
+  endpoint_max_ms: 1400         # ...and for one that trails off
 ```
 
-Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. See [Voice Mode](./features/voice-mode.md) for end-to-end setup and platform-specific behavior.
+Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. Set `concise_responses: false` when dictation should behave like typed input, without the short spoken-reply guidance Hermes adds on turns whose reply is heard (CLI/TUI/Desktop voice, messaging chats in `/voice` mode). `voice.instructions` holds your own words for every voice conversation (spoken turns and the GPT-Live persona). This does not change transcription language, TTS, tools, or persisted conversation history. See [Voice Mode](./features/voice-mode.md) for end-to-end setup and platform-specific behavior.
 
 For gateway chats with no explicit per-chat `/voice` mode, `voice.auto_tts_mode`
 controls which replies receive audio when `voice.auto_tts` is enabled. The

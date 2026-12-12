@@ -26,6 +26,7 @@ import {
   type CloudTokenRoute,
   createCloudTokenRouter,
   createGatewayCloudMachines,
+  gatewayInstanceKey,
   type LocalGatewayCall
 } from './cloud-gateway-machines'
 import { cloudMachineLink } from './cloud-machines-types'
@@ -50,6 +51,9 @@ export interface HermesCloudRuntimeDeps {
   fetchJson: (url: string, token: null | string, options?: any) => Promise<any>
   openExternal: (url: string) => Promise<void>
   localGateway: () => LocalGatewayCall | null
+  /** The running local gateway's descriptor, never starting one; it names the gateway instance
+   *  (cloud-gateway-machines.ts `localGatewayInstance`). */
+  localGatewayDescriptor?: () => Promise<Parameters<typeof gatewayInstanceKey>[0]>
   /** The local gateway started on demand, for a Cloud row's own dial (cloud-gateway-machines.ts). */
   startLocalGateway?: () => LocalGatewayCall
   readRegistry: () => { connections?: Array<Record<string, unknown>> }
@@ -116,6 +120,7 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
 
   const machines = createGatewayCloudMachines({
     localGateway: deps.localGateway,
+    localGatewayInstance: async () => gatewayInstanceKey((await deps.localGatewayDescriptor?.()) ?? null),
     startLocalGateway: deps.startLocalGateway,
     background: () => !isUserWake(),
     rowIdsFor: baseUrl => {

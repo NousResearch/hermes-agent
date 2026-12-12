@@ -542,6 +542,24 @@ export const ruOverrides = {
       noMicrophone: 'Микрофон не найден.',
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
+      ackCode: 'Уже работаю.',
+      ackDefault: 'Секунду.',
+      ackSteer: 'Понял, добавлю.',
+      ackWeb: 'Сейчас проверю.',
+      promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
+      promptChoices: list => `Варианты: ${list}.`,
+      fullAnswerInChat: 'Полный ответ — в чате.',
+      progressCode: 'Всё ещё работаю, разбираюсь в деталях.',
+      progressCodeLater: 'Всё ещё работаю, собираю всё вместе.',
+      progressDefault: 'Всё ещё работаю над этим.',
+      progressDefaultLater: 'Всё ещё работаю, это займёт немного времени.',
+      progressRead: 'Всё ещё изучаю, читаю подробности.',
+      progressReadLater: 'Всё ещё читаю, выбираю главное.',
+      progressSearch: 'Всё ещё изучаю, просматриваю источники.',
+      progressSearchLater: 'Всё ещё изучаю, сравниваю найденное.',
+      speechFailed: p => `Не удаётся озвучить ответы: ошибка ${p}. Ответы остаются в чате; проверьте Настройки > Голос.`,
+      speechKeyRejected: p => `Не удаётся озвучить ответы: ${p} отклонил ключ. Исправьте в Настройки > Голос.`,
+      speechProviderUnknown: 'голосовой провайдер',
       recordingFailed: 'Не удалось записать голос',
       sayStopToEnd: phrase => `Скажите «${phrase}», чтобы закончить голосовой чат.`,
       transcriptionFailed: 'Не удалось расшифровать речь',
@@ -1548,12 +1566,27 @@ export const ruOverrides = {
         maxSnapshots: 'Лимит контрольных точек'
       },
       voice: {
+        instructions: 'Голосовые инструкции',
+        conciseResponses: 'Короткие устные ответы',
         maxRecordingSeconds: 'Макс. длительность записи',
         autoTts: 'Зачитывать ответы вслух',
         voiceChatMode: 'Режим голосового чата',
         gptLive: {
           voice: 'Голос GPT-Live',
           instructions: 'Персона GPT-Live'
+        },
+        greeting: 'Приветствовать при подключении',
+        grokLive: {
+          model: 'Модель Grok Voice',
+          voice: 'Голос Grok Voice',
+          instructions: 'Персона Grok Voice'
+        },
+        geminiLive: {
+          model: 'Модель Gemini Live',
+          voice: 'Голос Gemini Live',
+          instructions: 'Персона Gemini Live',
+          googleSearch: 'Поиск Google в Gemini Live',
+          turnDetection: 'Определение реплик Gemini Live'
         }
       },
       stt: {
@@ -1736,11 +1769,28 @@ export const ruOverrides = {
         }
       },
       voice: {
+        instructions: 'Опишите, как Hermes должен говорить с вами, включая язык, подробность ответов и произношение. Эти инструкции действуют во всех голосовых режимах и передаются с каждой голосовой репликой. На текстовые сообщения они не влияют.',
+        conciseResponses: 'Просит отвечать несколькими короткими фразами, удобными для озвучивания (без таблиц и блоков кода), когда ответ будет прочитан вслух. Выключите, чтобы диктовка обрабатывалась как набранный текст.',
         autoTts: 'Автоматически зачитывать ответы ассистента.',
-        voiceChatMode: 'Цепочка (chained): распознавание речи → Hermes → синтез речи с провайдерами ниже. GPT-Live (gpt-live): одна полнодуплексная голосовая модель OpenAI (gpt-live-1) слушает и говорит, а каждый настоящий запрос передаёт Hermes — отвечает любая выбранная вами модель со всем набором инструментов. Нужен API-ключ OpenAI; голосовой слой стоит $0.05 в минуту.',
+        voiceChatMode:
+          'В режиме «Авто» Hermes выбирает первый сервис с настроенным ключом в порядке GPT-Live, Grok Voice, Gemini Live. Если ключей нет, используется режим «Цепочка». В нём выбранные ниже сервисы преобразуют речь в текст для Hermes и зачитывают ответ. В остальных режимах голосовая модель ведёт разговор и передаёт задачи Hermes. Для GPT-Live, Grok Voice и Gemini Live нужны ключи API OpenAI, xAI и Gemini соответственно. Голосовой сервис GPT-Live стоит 0,05 доллара в минуту.',
         gptLive: {
           voice: 'Голос для режима GPT-Live. Можно указывать свои ID голосов.',
           instructions: 'Дополнительные фразы для персоны живого голоса (тон, темп, язык). Свой системный промпт Hermes сохраняет.'
+        },
+        greeting: 'Живой голос коротко здоровается («Привет, чем помочь?»), как только звонок подключён.',
+        grokLive: {
+          model: 'Голосовая модель реального времени от xAI для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Grok Voice.',
+          instructions: 'Дополнительные фразы для голосовой персоны Grok Voice (тон, темп, язык). Hermes сохраняет свой системный промпт.'
+        },
+        geminiLive: {
+          model: 'Нативная аудиомодель Gemini Live для полнодуплексного голосового чата.',
+          voice: 'Голос для режима Gemini Live.',
+          instructions:
+            'Дополнительные фразы для голосовой персоны Gemini Live (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+          googleSearch: 'Разрешить Gemini Live использовать Поиск Google для быстрых голосовых ответов.',
+          turnDetection: 'Чувствительность определения голосовой активности для реплик Gemini Live.'
         }
       },
       tts: {
@@ -3837,6 +3887,14 @@ export const ruOverrides = {
     voiceEngineChainedShort: 'распознавание речи',
     voiceEngineLiveShort: 'GPT-Live',
     sessionControls: 'Управление сеансом',
+    voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Требуется API-ключ Gemini',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Авто (лучший живой голос с ключом)',
+    voiceEngineAutoPicked: name => `Авто — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (полнодуплексный, делегирует Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Требуется API-ключ xAI',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',
@@ -4017,6 +4075,7 @@ export const ruOverrides = {
     subagent: 'Субагент',
     goalActive: 'Цель активна',
     goalBlocked: 'Цель заблокирована',
+    goalNeedsYou: 'Цель ждёт вас',
     goalDone: 'Цель выполнена',
     goalPaused: 'Цель на паузе',
     goalWaiting: 'Цель ожидает',
@@ -4437,6 +4496,7 @@ export const ruOverrides = {
     customModel: 'Своя модель',
     addCustomModelAction: 'Добавить свою модель…',
     customModelPlaceholder: 'Введите id модели, например openai/gpt-5',
+    customModelUse: (model, provider) => `Использовать «${model}» как свою модель в ${provider}`,
     today: 'Сегодня',
     week: 'Неделя',
     month: 'Месяц',
@@ -4552,7 +4612,9 @@ export const ruOverrides = {
       smart: 'Умный',
       smartDescription: 'Автоматически оценивать действия и спрашивать при необходимости',
       off: 'Выкл',
-      offDescription: 'Выполнять без запросов подтверждения'
+      offDescription: 'Выполнять без запросов подтверждения',
+      unread: 'Неизвестно',
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
     },
     statusbar: {
       unknown: 'неизвестно',
@@ -4970,6 +5032,7 @@ export const ruOverrides = {
       worked: 'Работал',
       workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
+      reviewGroup: count => `${count} ${RU_PLURAL(count, 'проверка', 'проверки', 'проверок')} самоулучшения`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
       copy: 'Копировать',
@@ -5305,6 +5368,9 @@ export const ruOverrides = {
     sessionBusy: 'Сеанс занят',
     branchStopCurrent: 'Остановите текущий ход перед ветвлением этого чата.',
     branchNoText: 'В этом сообщении нет текста, от которого можно ответвить.',
+    branchHistoryMissing: 'Этого хода больше нет в сохранённой истории чата, поэтому ответвить нечего.',
+    branchHistoryTooLarge: 'Этот чат слишком большой, чтобы загрузить его целиком, поэтому ход из ранней истории нельзя ответвить. Ответвите более поздний ход.',
+    branchHistoryUnreadable: 'Не удалось прочитать сохранённую историю чата, поэтому этот ход не был ответвлён. Попробуйте ещё раз.',
     branchTitle: n => `Черновик: Ветка #${n}`,
     branchFailed: 'Ветвление не удалось',
     deleteFailed: 'Удаление не удалось',

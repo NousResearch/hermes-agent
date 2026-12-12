@@ -29,6 +29,11 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** The source row is compaction-archived: shown from display history, but no longer in the
+   *  active transcript, so nothing can be branched through it. */
+  sourceRowArchived?: true
+  /** Physical session the source row belongs to; a rotated compression lineage spans several. */
+  sourceSessionId?: string
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */

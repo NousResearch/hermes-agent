@@ -307,7 +307,10 @@
 @media (prefers-reduced-motion: reduce) {
   :where(:root[data-shell='portal']) .portal-page-tabs-indicator,
   :where(:root[data-shell='portal']) .portal-page-tabs-list > [role='tab'],
-  :where(:root[data-shell='portal']) .portal-page-sticky-bar {
+  :where(:root[data-shell='portal']) .portal-page-sticky-bar,
+  :where(:root[data-shell='portal']) .portal-page-sticky-bar::before,
+  :where(:root[data-shell='portal']) .portal-page-sticky-bar::after,
+  :where(:root[data-shell='portal']) .portal-page-sticky-row::after {
     transition: none;
   }
 }
@@ -519,36 +522,77 @@
   flex-shrink: 0;
   container: page-tab-bar / inline-size;
   min-height: 3rem;
-  border-bottom: 1px solid var(--portal-stroke-divider);
+  /* The divider's 1px row; the hairline below paints in it. */
+  border-bottom: 1px solid transparent;
   background: transparent;
+  --portal-page-bar-divider: var(--portal-stroke-divider);
+  --portal-page-bar-fill: transparent;
+}
+
+/* The divider under the tabs spans the stage on every page (HADESK-732), whichever box the page
+   hangs the bar in: Market's bar spans the stage, Library's sits in its stage's padding and the agent
+   page's bleeds only the inset. So it is not the bar's border: a 1px hairline in the bar's bottom
+   row whose shadow runs far past both ends, cut to its own height, and the page's scroller clips it
+   at the stage's edges. A shadow never adds scrollable overflow, so nothing scrolls sideways; its
+   layer sits under the bar's own content, as a border would, so the active tab's underline stays on
+   top. The bar with a second row draws it under the first row instead: one hairline either way. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:not([data-secondary])::after,
+:where(:root[data-shell='portal'])
+  .portal-page-sticky-bar[data-secondary]
+  > .portal-page-sticky-row:first-child::after {
+  position: absolute;
+  z-index: -1;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--portal-page-bar-divider);
+  box-shadow: 0 0 0 100vw var(--portal-page-bar-divider);
+  clip-path: inset(0 -100vw);
+  content: '';
+  pointer-events: none;
   transition:
     background-color var(--portal-motion-fast) var(--portal-ease),
-    border-color var(--portal-motion-fast) var(--portal-ease);
+    box-shadow var(--portal-motion-fast) var(--portal-ease);
 }
 
 /* At rest over hero artwork, a segmented tab bar carries no heavy slab or divider line. */
 :where(:root[data-shell='portal'])
   .portal-page-sticky-bar:has(.portal-page-tabs[data-variant='segmented']):not([data-pinned]) {
-  border-bottom-color: transparent;
+  --portal-page-bar-divider: transparent;
 }
 
 /* Once scrolled past the page header, only the fill turns solid (page surface, no shadow/blur). */
 :where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible]) {
-  border-bottom-color: var(--portal-stroke-divider);
-  background: var(--portal-surface-stage);
+  --portal-page-bar-divider: var(--portal-stroke-divider);
+  --portal-page-bar-fill: var(--portal-surface-stage);
 }
 
-/* A bar sticks below its scroller's top padding (the agent page's breadcrumb band), and the content
-   scrolled past it still paints in that band, sliced along the bar's top edge (HADESK-393). Once
-   pinned, the bar is stuck, so everything above it is that band: fill it up to the scroller's edge,
-   which clips the overreach. */
-:where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible])::before {
+/* The bar's fill, which the bar's own background cannot be: a bar sticks below its scroller's top
+   padding (the agent page's breadcrumb band), and the content scrolled past it still paints in that
+   band, sliced along the bar's top edge (HADESK-393). Once pinned, the bar is stuck, so everything
+   above it is that band: the fill runs from the bar's bottom up past the scroller's top and, like the
+   hairline, out to the stage's sides, and the scroller clips the overreach. It lies under the bar's
+   content, as a background does, and only takes the pointer while it is solid. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar::before {
   position: absolute;
+  z-index: -1;
   inset-inline: 0;
-  bottom: 100%;
-  height: 100vh;
-  background: var(--portal-surface-stage);
+  /* Down through the divider's row, so the hairline lies on the fill as a border lay on the bar's
+     background; the bar with a tools row has no such row. */
+  bottom: -1px;
+  height: calc(100% + 100vh);
+  background: var(--portal-page-bar-fill);
+  box-shadow: 0 0 0 100vw var(--portal-page-bar-fill);
+  clip-path: inset(0 -100vw);
   content: '';
+  pointer-events: none;
+  transition:
+    background-color var(--portal-motion-fast) var(--portal-ease),
+    box-shadow var(--portal-motion-fast) var(--portal-ease);
+}
+
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible])::before {
+  pointer-events: auto;
 }
 
 /* The page hero's "content paints above the artwork" rule (page-hero.css) gives every following
@@ -571,10 +615,15 @@
   border-bottom: 0;
 }
 
+:where(:root[data-shell='portal']) .portal-page-sticky-bar[data-secondary]::before {
+  bottom: 0;
+}
+
 :where(:root[data-shell='portal'])
   .portal-page-sticky-bar[data-secondary]
   > .portal-page-sticky-row:first-child {
-  border-bottom: 1px solid var(--portal-stroke-divider);
+  position: relative;
+  border-bottom: 1px solid transparent;
 }
 
 /* Row 2 holds the tab's tools (search, Filters, Sort, `···`, Install from Git, scope). It takes the

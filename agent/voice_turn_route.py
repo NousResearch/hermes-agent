@@ -10,7 +10,11 @@ switching to voice never compacts the conversation to suit a smaller model.
 
 Surfaces mark the next turn with ``agent._voice_turn_pending = True``; it is consumed here. GPT-Live
 delegations are not voice turns in this sense: the live model already owns the voice layer and
-delegates real work to the session's model.
+delegates real work to the session's model, which keeps its model and gets no spoken-style note (the
+voice-live note already rides the delegation). They still wait on the reply out loud, so a surface
+marks them ``agent._voice_reasoning_only_pending = True``: the turn takes the voice effort (shipped
+``none``, the lowest valid level where off is refused) and the session's effort comes back after it.
+Reasoning off costs native Anthropic a cache split between voice and typed turns; ``""`` inherits.
 """
 
 from __future__ import annotations
@@ -66,6 +70,44 @@ def _runtime_key(agent: Any) -> tuple[Any, ...]:
 # resending the voice turn's effort on that route needs them, or it repeats a rejected disable.
 _REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
                        "_reasoning_effort_levels")
+
+
+VOICE_TURN_NOTE = (
+    "[Voice: the user is talking with you by voice and your reply is read aloud. Talk the way you "
+    "would in conversation: one to three short sentences unless they ask for detail; no markdown, "
+    "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
+    "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
+    "give the gist and say the details are in the chat. Do not announce what you are about to do or "
+    "narrate your tool calls: start with the answer, and keep it a brief spoken answer, not a "
+    "written report.]"
+)
+
+
+def voice_instructions(voice: Any) -> str:
+    """``voice.instructions``: the user's own words for every voice conversation (language, tone,
+    pace), on chained spoken turns and every live engine's persona alike; ``""`` when unset."""
+    return str(voice.get("instructions") or "").strip() if isinstance(voice, dict) else ""
+
+
+def voice_turn_note(agent: Any) -> str:
+    """Pop the spoken-reply marker (``agent._spoken_reply_pending``, set by the surface that will speak
+    the reply) and return the note for it: the brief-reply guidance unless ``voice.concise_responses``
+    is off, then the user's ``voice.instructions``; ``""`` when unmarked or both are off.
+    Rides the user message, so the system prompt stays byte-stable."""
+    if getattr(agent, "_spoken_reply_pending", False) is not True:
+        return ""
+    agent._spoken_reply_pending = False
+    try:
+        from hermes_cli.config import load_config_readonly
+        voice = load_config_readonly().get("voice")
+    except ImportError:
+        return VOICE_TURN_NOTE
+    from utils import is_truthy_value
+    enabled = voice.get("concise_responses", True) if isinstance(voice, dict) else True
+    extra = voice_instructions(voice)
+    parts = (VOICE_TURN_NOTE if is_truthy_value(enabled, default=True) else "",
+             f"[Voice instructions from the user: {extra}]" if extra else "")
+    return "\n".join(part for part in parts if part)
 
 
 def _route_target(agent: Any, cfg: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -166,15 +208,18 @@ def _warn_once(agent: Any, target: dict[str, Any], reason: str) -> None:
 
 
 def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_prompt: Any) -> Any:
-    """Bind the voice route for a marked turn; returns the system prompt the turn should send."""
-    if not getattr(agent, "_voice_turn_pending", False):
+    """Bind the voice route for a marked turn; returns the system prompt the turn should send. A
+    reasoning-only turn (live-voice delegation) applies the voice effort on the session's own route."""
+    voice_turn = getattr(agent, "_voice_turn_pending", False)
+    reasoning_only = not voice_turn and getattr(agent, "_voice_reasoning_only_pending", False)
+    agent._voice_turn_pending = agent._voice_reasoning_only_pending = False
+    if not (voice_turn or reasoning_only):
         return system_prompt
-    agent._voice_turn_pending = False
     from agent.auxiliary_task_config import _get_auxiliary_task_config
     from hermes_constants import parse_reasoning_effort
     cfg = _get_auxiliary_task_config(TASK)
     effort = parse_reasoning_effort(cfg.get("reasoning_effort"))
-    target = _route_target(agent, cfg)
+    target = None if reasoning_only else _route_target(agent, cfg)
     if target is None and effort is None:
         # Nothing to bind or undo; the finalizer still records what this route accepted.
         agent._voice_turn_unrouted = True

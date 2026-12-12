@@ -26,6 +26,7 @@ import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { reconnectSecondaryGateways } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
@@ -190,6 +191,11 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       void reconnectGateway().catch(() => undefined)
 
       return
+    }
+
+    // Another machine's kept socket may be parked: re-arm it as a focus/wake nudge does.
+    if (machineOffline === 'other') {
+      reconnectSecondaryGateways()
     }
 
     refetchAllRows()

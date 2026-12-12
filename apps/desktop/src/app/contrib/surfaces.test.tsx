@@ -40,6 +40,10 @@ vi.mock('../shell/hooks/use-statusbar-items', () => ({
   useStatusbarItems: () => ({ leftStatusbarItems: [], statusbarItems: [] })
 }))
 vi.mock('../shell/statusbar-controls', () => ({ StatusbarControls: () => null }))
+vi.mock('../shell/approval-owner', () => ({
+  useApprovalOwnerSync: () => {},
+  useFocusedApprovalOwner: () => ({ connectionId: 'local', profile: 'default' })
+}))
 vi.mock('../routes', () => ({
   contributedRoutes: () => [],
   NEW_CHAT_ROUTE: '/new',

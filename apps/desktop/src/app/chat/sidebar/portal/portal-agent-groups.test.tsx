@@ -244,6 +244,56 @@ it('HADESK-625: folds an agent card while a status filter is active', () => {
   expect(screen.queryByText('default chat')).toBeNull()
 })
 
+it('starting a search keeps the open card’s arrow (and its flip) instead of remounting it (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  const sessions = new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]])
+  const view = mount([studio], {}, () => {}, '', sessions)
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const flip = arrow.querySelector<HTMLElement>('.portal-caret-flip')!
+
+  expect(flip.style.transform).toBe('scaleY(-1)')
+  view.rerender(groupsTree([studio], {}, () => {}, 'deploy', sessions))
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` })).toBe(arrow)
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(flip.style.transform).toBe('scaleY(-1)')
+})
+
+it('a press on the search-held arrow’s slot does not start dragging the card (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, () => {}, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+  const hold = screen.getByRole('group', { name: `${en.common.collapse}: default` })
+  const dataTransfer = { effectAllowed: 'none', setData: vi.fn(), types: [] as string[] }
+
+  expect(hold.getAttribute('tabindex')).toBe('0')
+  expect(hold.getAttribute('aria-describedby')).toBeTruthy()
+  // As in Chromium: the press lands on the slot, dragstart fires on the draggable heading.
+  fireEvent.pointerDown(hold)
+  fireEvent.dragStart(hold.closest('[data-slot="agent-heading"]')!, { dataTransfer })
+
+  expect(dataTransfer.setData).not.toHaveBeenCalled()
+})
+
+it('a search-held agent arrow stays disabled but says why: a tip on its focusable wrapper and its description (#168313)', async () => {
+  const onToggle = vi.fn()
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, onToggle, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+
+  const arrow = screen.getByRole('button', { name: `${en.common.collapse}: default` })
+  const reason = en.simplifiedAgents.clearSearchToCollapse
+
+  expect(arrow.hasAttribute('disabled')).toBe(true)
+  expect(arrow.ownerDocument.getElementById(arrow.getAttribute('aria-describedby') ?? '')?.textContent).toBe(reason)
+
+  const hold = arrow.parentElement!
+  expect(hold.tabIndex).toBe(0)
+  fireEvent.pointerMove(hold, { pointerType: 'mouse' })
+
+  expect((await screen.findByRole('tooltip')).textContent).toBe(reason)
+  fireEvent.click(arrow)
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
 it('HADESK-625: a dragstarted press that never travels still folds the machine', () => {
   const onToggle = vi.fn()
   mount([agent('studio', 'default', 'Studio')], {}, onToggle)

@@ -950,26 +950,58 @@ function SessionRow(props: SessionRowProps) {
   )
 }
 
-function useFocusedOwner(activeSessionId: string | null) {
-  const activeScope = useStore($apiRequestScope)
-  const activeProfile = useStore($activeGatewayProfile)
-  const focusedIsTile = useStore($focusedSessionIsTile)
-  const tiles = useStore($sessionTiles)
-  const activeRuntime = useStore($activeSessionId)
-  const focusedTile = focusedIsTile ? tiles.find(tile => tile.storedSessionId === activeSessionId) : undefined
+/** Who owns the focused chat: the profile and connection a row must match to read as selected. */
+function focusedOwner(activeSessionId: string | null) {
+  const scopeConnection = $apiRequestScope.get().connectionId
+  const focusedIsTile = $focusedSessionIsTile.get()
+  const focusedTile = focusedIsTile
+    ? $sessionTiles.get().find(tile => tile.storedSessionId === activeSessionId)
+    : undefined
 
   const owner =
     focusedTile?.ownerRoute ??
-    runtimeSessionOwner(focusedIsTile ? focusedTile?.runtimeId : activeRuntime) ??
+    runtimeSessionOwner(focusedIsTile ? focusedTile?.runtimeId : $activeSessionId.get()) ??
     knownSessionOwner(ownerLookupSessionRows(), activeSessionId)
 
-  const profile = (typeof owner === 'string' ? owner : owner?.profile) || activeProfile
-  const connection = owner && typeof owner === 'object' ? owner.connectionId : activeScope.connectionId
+  const profile = (typeof owner === 'string' ? owner : owner?.profile) || $activeGatewayProfile.get()
+  const connection = owner && typeof owner === 'object' ? owner.connectionId : scopeConnection
+
+  return { connection, profile, scopeConnection }
+}
+
+const UNSET = '\u0001'
+const NULL = '\u0002'
+const encodeOwnerPart = (value: null | string | undefined) =>
+  value === undefined ? UNSET : value === null ? NULL : value
+const decodeOwnerPart = (part: string) => (part === UNSET ? undefined : part === NULL ? null : part)
+
+/** Stands for "a chat outside this list is focused": no row's id, and not the draft's null. */
+export const FOCUSED_ELSEWHERE = '\u0000focused-elsewhere'
+
+function useFocusedOwner(activeSessionId: string | null) {
+  // Read as one key: these stores move on every chat switch, but a list re-renders only when the
+  // owner its rows are matched against does.
+  const ownerKey = useStoresSelector(
+    [$apiRequestScope, $activeGatewayProfile, $focusedSessionIsTile, $sessionTiles, $activeSessionId],
+    () => {
+      // No row here can be the focused chat, so its owner is irrelevant: keep the key still, or a
+      // resume binding another agent's runtime would re-render every list in the sidebar.
+      if (activeSessionId === null || activeSessionId === FOCUSED_ELSEWHERE) {
+        return ''
+      }
+
+      const { connection, profile, scopeConnection } = focusedOwner(activeSessionId)
+
+      return [profile, connection, scopeConnection].map(encodeOwnerPart).join('\u0000')
+    }
+  )
+
+  const [profile, connection, scopeConnection] = ownerKey.split('\u0000').map(decodeOwnerPart)
 
   return (row: SessionInfo) =>
     row.id === activeSessionId &&
     (row.profile || 'default') === profile &&
-    (row.connection_id || activeScope.connectionId) === connection
+    (row.connection_id || scopeConnection) === connection
 }
 
 /** Live age labels refresh each minute while the list shows them. */
@@ -1001,12 +1033,15 @@ export function SimplifiedSessionList({
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
-  const freshDraftReady = useStore($freshDraftReady)
-  const focusedPaneId = useStore($focusedTreePaneId)
   // The sessionless main draft has no stored id to match: it is selected while
   // the fresh draft is the chat on screen (main workspace focused, no session).
-  const mainDraftSelected =
-    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+  const mainDraftSelected = useStoresSelector([$freshDraftReady, $focusedTreePaneId], () => {
+    const focusedPaneId = $focusedTreePaneId.get()
+
+    return (
+      $freshDraftReady.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+    )
+  })
   const isRowSelected = (row: SessionInfo) => {
     if (!row.provisional) {
       return isSelected(row)

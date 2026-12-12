@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { toolResultRecord } from '@/lib/tool-result-metadata'
+import { isVoiceAsideNote, voiceAsideNote } from '@/lib/voice-progress'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ChatMessage, ChatMessagePart } from './chat-messages'
@@ -1522,6 +1523,16 @@ describe('collectUnspokenTurnSpeech', () => {
     parts: [{ type: 'text', text }]
   })
 
+  it('never hands the runtime\'s "Operation interrupted" status line to speech', () => {
+    const messages = [
+      user('u1', 'find the top Hacker News stories'),
+      assistant('a1', 'Operation interrupted: waiting for model response (4s).'),
+      assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({ id: 'a2', pending: false, text: 'The top story is about Rust.' })
+  })
+
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
     const messages = [
       user('u1', 'what time is it?'),
@@ -1535,6 +1546,26 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.id).toBe('a1')
     expect(speech?.text).toBe('Let me check the clock.\n\nIt is 9 PM.')
     expect(speech?.pending).toBe(false)
+  })
+
+  it('a voice aside the finishing turn ran as its own follow-up turn does not hide the answer before it', () => {
+    // Rig e-bike run (state.db 825-827): "How far along are you?" reached the turn as it was
+    // finishing; the gateway ran the note as a follow-up turn with its own user row.
+    const messages = [
+      user('u1', 'Research the five best reviewed commuter e-bikes under two thousand dollars and pick one.'),
+      assistant('a1', 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'),
+      user('u2', voiceAsideNote('How far along are you?')),
+      assistant('a2', 'The research is complete: I picked the Aventon Level 4 REC.')
+    ]
+
+    const speech = collectUnspokenTurnSpeech(messages, null, message => isVoiceAsideNote(chatMessageText(message)))
+
+    expect(speech?.text).toBe(
+      'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.\n\n' +
+        'The research is complete: I picked the Aventon Level 4 REC.'
+    )
+    // A real new prompt still bounds the turn.
+    expect(collectUnspokenTurnSpeech(messages.slice(0, 2).concat(user('u3', 'And one under $1,000?')), null)).toBeNull()
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {

@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
+import { useCallback } from 'react'
 
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -24,33 +26,41 @@ interface RosterSourceReach {
   reachable?: boolean
 }
 
-/** What a machine's saved row adds to its state: a Hermes Cloud link (*cloud*), and a real failure
- *  the user's own dial of it met (*failed*: stopped, access lost; see store/cloud-dial-failure). */
+/** What a machine's saved row adds to its state: a Hermes Cloud link (*cloud*), a real failure
+ *  the user's own dial of it met (*failed*: stopped, access lost; see store/cloud-dial-failure), and
+ *  what this window's own sockets to it say now (*socket*; store/connection-sockets), if it has any. */
 export interface MachineRowFacts {
   cloud: boolean
   failed: boolean
+  socket?: ConnectionSocketState
 }
 
 const NO_ROW_FACTS: MachineRowFacts = { cloud: false, failed: false }
 
-/** The row facts for *connectionId*, from the saved rows and the recorded dial failures: the ONE
- *  input every caller of `machineState` passes, so no surface reads a failure another misses. */
+/** The row facts for *connectionId*, from the saved rows, the recorded dial failures and the
+ *  window's sockets: the ONE input every caller of `machineState` passes, so no surface reads a
+ *  failure (or a dropped socket) another misses. */
 export function machineRowFacts(
   connectionId: null | string,
   registry: null | { connections: readonly { cloudMachineId?: string; id: string }[] },
-  failures: Readonly<Record<string, string>>
+  failures: Readonly<Record<string, string>>,
+  sockets: Readonly<Record<string, ConnectionSocketState>>
 ): MachineRowFacts {
+  const socket = sockets[machineOrderKey(connectionId)]
+
   return {
     cloud: Boolean(connectionId && registry?.connections.find(row => row.id === connectionId)?.cloudMachineId),
-    failed: Boolean(connectionId && failures[connectionId])
+    failed: Boolean(connectionId && failures[connectionId]),
+    ...(socket ? { socket } : {})
   }
 }
 
 /** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
- *  reach for another. A Hermes Cloud machine (*cloud*: its saved row carries the machine link) that
- *  is asleep or waiting on a Nous sign-in (never one whose dial met a real failure, *failed*) is
- *  available, Connected, everywhere: the roster only stops
- *  BACKGROUND contact with it (it is not asked, so it is not woken), and the user's open, send or
+ *  reach for another, unless this window holds a socket to it (*socket*): the roster is asked only
+ *  on demand, so a socket that dropped or is dialing is the newer word. A Hermes Cloud machine
+ *  (*cloud*: its saved row carries the machine link) that is asleep or waiting on a Nous sign-in
+ *  (never one whose dial met a real failure, *failed*) is available, Connected, everywhere: the
+ *  roster only stops BACKGROUND contact with it (it is not asked, so it is not woken), and the user's open, send or
  *  Reconnect is what wakes it or meets the Sign in again prompt. It reads so from the saved row at
  *  once, before any roster; a live dial still shows Connecting, and a machine the roster could not
  *  reach reads closed. Auto-saved and adopted rows read alike (`rosterSourceKind`). */
@@ -59,7 +69,7 @@ export function machineState(
   selected: boolean,
   gatewayState: MachineState,
   roster: null | { sources: readonly RosterSourceReach[] },
-  { cloud, failed }: MachineRowFacts = NO_ROW_FACTS
+  { cloud, failed, socket }: MachineRowFacts = NO_ROW_FACTS
 ): MachineState {
   const machineKey = machineOrderKey(connectionId)
   const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
@@ -76,7 +86,19 @@ export function machineState(
     return waitingCloud && gatewayState !== 'connecting' ? 'open' : gatewayState
   }
 
-  return waitingCloud ? 'open' : source ? (source.reachable ? 'open' : 'closed') : 'idle'
+  if (socket === 'connecting') {
+    return 'connecting'
+  }
+
+  if (waitingCloud) {
+    return 'open'
+  }
+
+  if (socket) {
+    return socket
+  }
+
+  return source ? (source.reachable ? 'open' : 'closed') : 'idle'
 }
 
 /** `machineState` for one machine, from the stores every surface shares. A null id is the window's
@@ -90,8 +112,49 @@ export function useMachineState(connectionId: null | string): MachineState {
   const primaryRoute = useStore($primaryGatewayRoute)
   const gatewayState = useStore($gatewayState)
   const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
   const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
   const row = connectionId ?? windowRow
   const selected = machineOrderKey(row) === machineOrderKey(windowRow)
-  return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures))
+  return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
+}
+
+/** `machineRowFacts` for *connectionId* from the stores' current values, for a reader outside
+ *  React's render (an event handler, a multi-store selector). */
+export function machineRowFactsNow(connectionId: null | string): MachineRowFacts {
+  return machineRowFacts(connectionId, $connectionsRegistry.get(), $cloudDialFailures.get(), $connectionSockets.get())
+}
+
+/** `machineRowFacts` by connection id, from the subscribed stores: a component that lays out
+ *  several machines (the fleet rail's groups) passes this down instead of reading the stores. */
+export function useMachineRowFactsOf(): (connectionId: null | string) => MachineRowFacts {
+  const registry = useStore($connectionsRegistry)
+  const failures = useStore($cloudDialFailures)
+  const sockets = useStore($connectionSockets)
+
+  return useCallback(
+    (connectionId: null | string) => machineRowFacts(connectionId, registry, failures, sockets),
+    [failures, registry, sockets]
+  )
+}
+
+/**
+ * Whether a machine answers, read exactly as its sidebar dot reads it (`machineState`): for the
+ * window's own machine its gateway state, for another what this window's socket to it says, else
+ * the roster's reach. A machine
+ * nothing has spoken for yet is not called unreachable. Every "is that gateway reachable" reader
+ * (the fleet rail's dividers and menu dots, the overview pane, opening an agent) goes through here,
+ * so none of them keeps showing a stopped gateway as reachable after its socket dropped.
+ */
+export function machineReachable(
+  connectionId: null | string,
+  roster: null | { sources: readonly RosterSourceReach[] },
+  facts: MachineRowFacts = NO_ROW_FACTS,
+  /** The window's own gateway state, when *connectionId* is the window's machine: its live socket
+   *  speaks for it, never a pooled side socket to the same machine that dropped on its own. */
+  ownGatewayState?: MachineState
+): boolean {
+  const state = machineState(connectionId, ownGatewayState !== undefined, ownGatewayState ?? 'idle', roster, facts)
+
+  return state !== 'closed' && state !== 'error'
 }

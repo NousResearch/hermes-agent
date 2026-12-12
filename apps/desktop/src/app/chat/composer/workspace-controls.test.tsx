@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $approvalModes } from '@/store/approval-mode'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $currentCwd, $gatewayState } from '@/store/session'
-const setApprovalModeForProfile = vi.hoisted(() => vi.fn(async () => {}))
+const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
 const openProjectRename = vi.hoisted(() => vi.fn())
 const openProjectAddFolder = vi.hoisted(() => vi.fn())
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
@@ -16,7 +16,7 @@ vi.mock('@/store/approval-mode', async importOriginal => {
 
   return {
     ...actual,
-    setApprovalModeForProfile
+    setApprovalModeForOwner
   }
 })
 
@@ -37,7 +37,7 @@ import { ComposerWorkspaceControls } from './workspace-controls'
 
 describe('ComposerWorkspaceControls', () => {
   beforeEach(() => {
-    setApprovalModeForProfile.mockClear()
+    setApprovalModeForOwner.mockClear()
     openProjectRename.mockClear()
     openProjectAddFolder.mockClear()
     setActiveProject.mockClear()
@@ -45,7 +45,7 @@ describe('ComposerWorkspaceControls', () => {
     scanAndRecordRepos.mockClear()
     $currentCwd.set('/home/user/hermes-desktop')
     $gatewayState.set('open')
-    $approvalModes.set({ default: 'smart' })
+    $approvalModes.set({ 'local::default': 'smart' })
     $projectTree.set([
       {
         id: 'proj-1',
@@ -96,7 +96,7 @@ describe('ComposerWorkspaceControls', () => {
   })
 
   it('shows current approval mode and changes it for the active profile', async () => {
-    $approvalModes.set({ ops: 'manual' })
+    $approvalModes.set({ 'local::ops': 'manual' })
     render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
 
     const trigger = screen.getByTestId('composer-approval-pill')
@@ -106,7 +106,17 @@ describe('ComposerWorkspaceControls', () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
 
-    await waitFor(() => expect(setApprovalModeForProfile).toHaveBeenCalledWith(expect.any(Function), 'ops', 'smart'))
+    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+  })
+
+  it('labels an agent whose mode has not been read Unknown, never Smart', () => {
+    // Nothing read for this agent, or its gateway went away and the read was dropped.
+    $approvalModes.set({})
+    render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
+
+    const trigger = screen.getByTestId('composer-approval-pill')
+    expect(trigger.textContent).toContain('Unknown')
+    expect(trigger.textContent).not.toContain('Smart')
   })
 
   it('offers Rename and Add folder for the active explicit project', async () => {

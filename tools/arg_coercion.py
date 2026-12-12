@@ -257,6 +257,10 @@ def _coerce_number(value: str, integer_only: bool = False):
     except (ValueError, OverflowError):
         pass
     try:
+        return int(value)
+    except (ValueError, TypeError):
+        pass
+    try:
         f = float(value)
     except (ValueError, OverflowError):
         return value
@@ -278,7 +282,6 @@ def _exact_integer(value: str) -> int | None:
     except InvalidOperation:
         return None
     return int(d) if d.is_finite() and d == d.to_integral_value() else None
-
 
 def _coerce_boolean(value: str):
     """Parse "true"/"false" (case-insensitive); original string otherwise."""

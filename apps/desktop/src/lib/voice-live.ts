@@ -711,33 +711,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         return
 
       case 'session.input_transcript.delta':
-      case 'session.output_transcript.delta': {
-        this.noteCallClock(event.end_ms)
-        const fragment = this.transcriptFragment(event)
-
-        this.transcript.push(fragment)
-
-        if (this.transcript.length > 2_000) {
-          this.transcript.splice(0, this.transcript.length - 1_500)
-        }
-
-        if (fragment.speaker === 'user' && fragment.text.trim() && fragment.startMs >= this.relayFromMs) {
-          this.relaying = false
-        }
-
-        if (fragment.speaker === 'assistant' && fragment.text.trim()) {
-          this.commentary.voiceHeard()
-        }
-
-        this.handlers.onTranscript?.(fragment)
-
-        if (fragment.speaker === 'user') {
-          this.deliverHeldNote()
-          this.utterances.heardUser(fragment.text)
-        }
+      case 'session.output_transcript.delta':
+        this.handleTranscript(event)
 
         return
-      }
 
       case 'session.delegation.created': {
         const id = event.delegation?.id
@@ -770,6 +747,34 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
       default:
         return
+    }
+  }
+
+  private handleTranscript(event: LiveServerEvent): void {
+    this.noteCallClock(event.end_ms)
+    const fragment = this.transcriptFragment(event)
+
+    this.transcript.push(fragment)
+
+    if (this.transcript.length > 2_000) {
+      this.transcript.splice(0, this.transcript.length - 1_500)
+    }
+
+    const said = fragment.text.trim() !== ''
+
+    if (fragment.speaker === 'user' && said && fragment.startMs >= this.relayFromMs) {
+      this.relaying = false
+    }
+
+    if (fragment.speaker === 'assistant' && said) {
+      this.commentary.voiceHeard()
+    }
+
+    this.handlers.onTranscript?.(fragment)
+
+    if (fragment.speaker === 'user') {
+      this.deliverHeldNote()
+      this.utterances.heardUser(fragment.text)
     }
   }
 

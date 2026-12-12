@@ -36,10 +36,10 @@ def test_board_and_room_members(tmp_path):
     assert result.detected == "0.20.1"
 
 
-def test_other_stamps_and_unknown_ddl(tmp_path):
+def test_other_stamps(tmp_path):
     root = stage("1.0.2", "1.0.2", tmp_path)
     changes = {
-        "state.db": "create table unknown_table(id int)",
+        "state.db": "update schema_version set version=36",
         "verification_evidence.db": "update meta set value='2' where key='schema_version'",
         "telemetry/shared_metrics/metrics.sqlite3": (
             "update telemetry_state set value='3' where key='schema_version'"

@@ -113,12 +113,30 @@ class PassState[E]:
     _damage: set[str] = field(default_factory=set, init=False)
     _slot: str | None = field(default=None, init=False)
     _caught: dict[str, set[str]] = field(default_factory=dict, init=False)
+    _slots: Mapping[str, bool] = field(default_factory=dict, init=False)
+    _blocked: set[str] = field(default_factory=set, init=False)
+    _hold_all: bool = field(default=False, init=False)
 
     @property
     def held(self) -> bool:
-        return bool(self._damage)
+        """Whether the member is under a legacy, all-publications hold."""
+        return self._hold_all
 
-    def hold(self, damage_id: str, message: str) -> None:
+    def blocked(self, slot: str) -> bool:
+        """Whether a hold vetoes this slot, including a publishing slot under a legacy hold."""
+        return slot in self._blocked or (self.held and self._slots.get(slot, False))
+
+    def hold(self, damage_id: str, message: str, *, blocks: Iterable[str] | None = None) -> None:
+        """Report damage once per member invocation. None vetoes all later publications;
+        explicit active slot names veto only those slots across that invocation's reopens.
+        """
+        if blocks is None:
+            self._hold_all = True
+        else:
+            names = set(blocks)
+            if unknown := names.difference(self._slots):
+                raise UpgradeError(f"Unknown hold slots: {', '.join(sorted(unknown))}")
+            self._blocked.update(names)
         if damage_id not in self._damage:
             self._damage.add(damage_id)
             self.ctx.owe("damaged", f"{damage_id}: {message}")
@@ -206,7 +224,7 @@ class _Bound[W, E]:
 
 
 class RollbackGroup(Exception):
-    """After state.hold(), abort this atomic group only, preserving earlier groups."""
+    """After any state.hold(), abort this atomic group only, preserving earlier groups."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +288,7 @@ class Binding[W, E]:
         if self.members is None and spec.datum_kind != "fixed":
             raise UpgradeError(f"{spec.id}: supply members for {spec.datum} at {target}")
         groups = self._partition(target, spec, actions)
+        slot_publications = {a.name: a.variant.publishes for a in actions}
         defaults = self.settings.get(target)
         if self.settings and (not isinstance(defaults, Settings) or not defaults.source):
             raise UpgradeError(f"{spec.id}: missing or invalid connection settings at {target}")
@@ -306,12 +325,17 @@ class Binding[W, E]:
         def new_invocation(ctx: StepContext, m: Member, machine: Machine) -> object:
             return self.invocation(ctx, m, machine) if self.invocation else None
 
-        def probe(ctx: StepContext, m: Member, machine: Machine, invocation: object) -> tuple[str, ...]:
+        def probe(
+            ctx: StepContext, m: Member, machine: Machine, invocation: object,
+            skip: Iterable[str] = (),
+        ) -> tuple[str, ...]:
             with self.open_work(ctx, m, False, machine) as (work, extra):
                 state = PassState(target, m.home, m.key, extra, ctx, machine, invocation=invocation)
+                state._slots = slot_publications
+                state._blocked.update(skip)
                 if self.admit and not self.admit(work, state):
                     return ()
-                return tuple(a.name for a in actions if a.pending(work, state))
+                return tuple(a.name for a in actions if not state.blocked(a.name) and a.pending(work, state))
 
         def needed(ctx: StepContext) -> bool:
             machine = self.machine or Machine.current()
@@ -337,7 +361,7 @@ class Binding[W, E]:
                     with sqlitex.transaction(work) if atomic else nullcontext():
                         for a in group:
                             bar.weight = weights.get(a.name, 0)
-                            if a.name not in state._caught and not (a.variant.publishes and state.held):
+                            if a.name not in state._caught and not state.blocked(a.name):
                                 state._slot = a.name
                                 try:
                                     a.run(work, state)
@@ -347,7 +371,7 @@ class Binding[W, E]:
                                 bar.update(state.ctx, 1, 1)
                                 bar.offset += bar.weight
                 except RollbackGroup:
-                    if not atomic or not state.held:
+                    if not atomic or not state._damage:
                         raise
                 finally:
                     if span and span.settings and defaults:
@@ -380,14 +404,23 @@ class Binding[W, E]:
             invocation: object,
             caught: dict[str, set[str]],
         ) -> tuple[str, ...]:
-            """Run to the fixed point; return the caught slots that are still pending at the end."""
+            """Settle unblocked slots across reopens; return only unblocked caught slots still pending.
+
+            Save runs after each round, including after a hold or stop, as before. A scoped hold
+            is not a stop: save may publish unrelated changes and can inspect blocked slots.
+            """
             start = bar.offset
+            blocked_slots: set[str] = set()
+            damage: set[str] = set()
             for attempt in range(4):
                 # Reuse the same interval on reopens. _Bar.sent never retreats.
                 bar.offset = start
                 with self.open_work(ctx, m, True, machine) as (work, extra):
                     state = PassState(target, m.home, m.key, extra, ctx, machine, bar, invocation)
                     state._caught = caught
+                    state._slots = slot_publications
+                    state._blocked = blocked_slots
+                    state._damage = damage
                     before = token(work)
                     stopped = False
                     try:
@@ -399,11 +432,13 @@ class Binding[W, E]:
                     changed = not stopped and before != token(work)
                 if stopped or state.held:
                     return ()
-                unsettled = probe(ctx, m, machine, invocation)
+                unsettled = probe(ctx, m, machine, invocation, skip=blocked_slots)
                 remaining = tuple(name for name in unsettled if name not in caught)
                 if not remaining:
                     return tuple(name for name in unsettled if name in caught)
-                still_pending = tuple(name for name in pending if name not in caught)
+                still_pending = tuple(
+                    name for name in pending if name not in caught and not state.blocked(name)
+                )
                 if attempt == 3 or (not changed and remaining == still_pending):
                     state.hold(spec.id, "Unsettled slots: " + ", ".join(remaining))
                     return ()

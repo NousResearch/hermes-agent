@@ -8,7 +8,17 @@ from unittest.mock import Mock, call
 import pytest
 
 from hermes_upgrade.engine.api import Hold, StepContext, UpgradeError
-from hermes_upgrade.passes.api import Binding, Deviation, Group, Pass, Registry, Settings, Slot, Variant
+from hermes_upgrade.passes.api import (
+    Binding,
+    Deviation,
+    Group,
+    Pass,
+    Registry,
+    RollbackGroup,
+    Settings,
+    Slot,
+    Variant,
+)
 
 
 @pytest.fixture
@@ -199,3 +209,83 @@ def test_per_target_holds_publish_only_with_complete_pass():
     assert built.holds("u") == built.holds("v") == built.complete_steps("u") == ()
     assert built.steps("t") == built.complete_steps("t")
     assert len(built.complete_steps("v")) == 1
+
+
+def test_scoped_hold_survives_reopens_and_preserves_other_publications(context):
+    rounds = []
+
+    def first(db, state):
+        rounds.append(state.blocked("stamp"))
+        if len(rounds) == 1:
+            state.hold("S07", "bad cursor", blocks={"stamp"})
+
+    def publish(db, state):
+        assert not state.held and state.blocked("stamp")
+        db.execute("insert into events values ('published')")
+
+    stage, stamp = variants(Mock(side_effect=AssertionError))
+    stage = replace(
+        stage,
+        pending={"first": lambda db, state: False, "last": lambda db, state: count(db) < 2},
+        phases={"first": first, "last": publish},
+        publishes=True,
+    )
+    stamp = replace(stamp, pending=lambda db, state: True)
+    save = Mock()
+    (step,) = build([stage, stamp], replace(BINDING, save=save)).steps("t")
+    step.apply(context)
+    assert rounds == [False, True]
+    assert count(context.home.store.return_value) == 2
+    assert save.call_count == 2
+    context.owe.assert_called_once_with("damaged", "S07: bad cursor")
+
+
+def count(db):
+    return db.execute("select count(*) from events").fetchone()[0]
+
+
+def test_scoped_hold_rejects_unknown_slot(context):
+    def action(name, db, state):
+        state.hold("S07", "bad cursor", blocks=["typo"])
+
+    (step,) = build(variants(action)).steps("t")
+    with pytest.raises(UpgradeError, match="typo"):
+        step.apply(context)
+    context.owe.assert_not_called()
+
+
+def test_second_run_skips_blocked_slot_and_reports_once(context):
+    def first(name, db, state):
+        assert name == "first"
+        state.hold("S07", "bad cursor", blocks={"stamp", "stage/last"})
+
+    stage, stamp = variants(first)
+    stamp = replace(stamp, pending=lambda db, state: True)
+    (step,) = build([stage, stamp]).steps("t")
+    for _ in range(2):
+        context.owe.reset_mock()
+        step.apply(context)
+        context.owe.assert_called_once_with("damaged", "S07: bad cursor")
+
+
+def test_scoped_rollback_continues_later_transaction_groups(context):
+    def skip_stamp(db, state):
+        db.execute("insert into events values ('rolled back')")
+        state.hold("S07", "bad cursor", blocks={"stamp"})
+        raise RollbackGroup
+
+    def publish(db, state):
+        if count(db) == 0:
+            db.execute("insert into events values ('published')")
+
+    stage, stamp = variants(Mock(side_effect=AssertionError))
+    stage = replace(
+        stage, pending={"first": lambda db, state: False, "last": lambda db, state: count(db) == 0},
+        phases={"first": lambda db, state: None, "last": publish}, publishes=True,
+    )
+    stamp = replace(stamp, pending=lambda db, state: True, run=skip_stamp)
+    groups = {"t": tuple(Group(s, s, "atomic", "tag:toy:1") for s in ("stage/first", "stamp", "stage/last"))}
+    (step,) = build([stage, stamp], replace(BINDING, groups=groups)).steps("t")
+    step.apply(context)
+    assert context.home.store.return_value.execute("select name from events").fetchall() == [("published",)]
+    context.owe.assert_called_once_with("damaged", "S07: bad cursor")

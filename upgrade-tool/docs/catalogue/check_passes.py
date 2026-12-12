@@ -1,6 +1,7 @@
 """Validate PASSES.md against the ten target-membership tables; no Hermes imports."""
 
 import argparse
+import ast
 import re
 import sys
 from collections import Counter, defaultdict
@@ -73,9 +74,58 @@ def parse(text, problems):
     return seq, orders
 
 
+# registry._build reads the plan tables and BINDING/HOLDS/NOTICES/VARIANTS. Binding consumes
+# the groups supplied by passes, whose slot routines may also export declared schema tables.
+_REGISTRATIONS = frozenset({
+    'BINDING', 'HOLDS', 'NOTICES', 'VARIANTS', 'GROUPS', 'SCHEMAS', 'LOAD', 'PASSES', 'PLANS',
+})
+
+
+def _names(target):
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, ast.Tuple | ast.List):
+        for item in target.elts:
+            yield from _names(item)
+    elif isinstance(target, ast.Starred):
+        yield from _names(target.value)
+
+
+def check_registrations(root: Path, problems: list[str]) -> None:
+    source = root / 'src/hermes_upgrade'
+    for path in sorted((*source.glob('passes/*.py'), *source.glob('routines/*/__init__.py'))):
+        label = path.relative_to(root)
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(label))
+        first = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign):
+                targets = stmt.targets
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets = (stmt.target,)
+            else:
+                continue
+            names = {name for target in targets for name in _names(target)} & _REGISTRATIONS
+            value = stmt.value
+            if value is None:
+                continue
+            reads = {node.id for node in ast.walk(value) if isinstance(node, ast.Name)
+                     and isinstance(node.ctx, ast.Load)}
+            for name in sorted(names):
+                line = first.setdefault(name, stmt.lineno)
+                if line != stmt.lineno and name not in reads:
+                    problems.append(f'{label}:{stmt.lineno}: duplicate {name} assignment (first at line {line})')
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('--target', choices=TARGETS); args = parser.parse_args()
-    problems = []; cells = membership(HERE, problems); seq, orders = parse((HERE/'PASSES.md').read_text(encoding='utf-8'), problems)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--target', choices=TARGETS)
+    parser.add_argument('--root', type=Path, default=HERE.parent.parent, help='upgrade-tool checkout to check')
+    args = parser.parse_args()
+    directory = args.root / 'docs/catalogue'
+    problems = []
+    check_registrations(args.root, problems)
+    cells = membership(directory, problems)
+    seq, orders = parse((directory / 'PASSES.md').read_text(encoding='utf-8'), problems)
     for i,t in enumerate(TARGETS):
         actual = {p: m[t] for p,m in seq.items() if t in m}; owner = {}; order = orders.get(t, [])
         if Counter(order) != Counter(actual.keys()): problems.append(f'{t}: order mismatch {order} vs {list(actual)}')

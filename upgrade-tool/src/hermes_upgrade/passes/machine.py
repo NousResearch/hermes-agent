@@ -1,6 +1,7 @@
 """The sole host-input boundary for pass authors. Creating a Machine performs no installation I/O."""
 
 import ctypes
+import json
 import os
 import re
 import socket
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
+from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -156,6 +158,114 @@ def _no_host_file(name: str) -> bytes | None:
     return None
 
 
+def _expand_user(path: str) -> str | None:
+    try:
+        # Match os.path's spelling exactly; Path would normalize separators and dot components.
+        expanded = os.path.expanduser(path)  # noqa: PTH111
+    except (OSError, RuntimeError):
+        return None
+    return None if path.startswith('~') and expanded == path else expanded
+
+
+def _absolute(value: object) -> Path | None:
+    if isinstance(value, str) and value and (path := Path(value)).is_absolute():
+        return path.resolve()
+    return None  # never pin against the upgrade process's cwd
+
+
+def _unknown_roots() -> tuple[Path, ...] | None:
+    return None
+
+
+def _unknown_install(path: str | Path) -> bool | None:
+    return None
+
+
+def _declared_tree(env: Callable[[str], str | None]) -> Path | None:
+    root = _absolute(env('HERMES_INSTALL_ROOT'))
+    if root is None:
+        return None
+    # A wrapper may name the steward root enclosing the package, not Hermes's code directory.
+    return root if (root / 'hermes_constants.py').is_file() else None
+
+
+def _json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+# Copied from hermes-agent v0.22.6 pm/environments.py:150-183; changes: return the proved store only.
+def _payload_store(root: Path) -> Path | None:
+    for folder in (root.parent, root):
+        manifest = _json(folder / 'manifest.json')
+        repo, store = manifest.get('repo'), manifest.get('store', '')
+        runtime = manifest.get('runtime', {})
+        commands = runtime.get('commands', {}) if isinstance(runtime, dict) else None
+        if (isinstance(repo, str) and isinstance(store, str) and isinstance(commands, dict)
+                and isinstance(commands.get('hermes', ''), str) and isinstance(manifest.get('venv', ''), str)
+                and (folder / repo).resolve() == root):
+            if not store:
+                return None
+            path = (folder / store).resolve()
+            if not path.is_relative_to(folder):
+                raise ValueError('payload store escapes its root')
+            return path
+    return None
+
+
+def _configured_data_root(env: Callable[[str], str | None]) -> Path | None:
+    # v0.22.6 hermes_constants.py:99-107,302-314. With an explicit absolute override,
+    # recognize the ordinary custom-root/profile case. Do not guess an unstated root.
+    raw = env('HERMES_HOME')
+    path = _absolute(_expand_user(raw.strip())) if raw else None
+    if path is not None and path.parent.name == 'profiles':
+        return path.parent.parent
+    return path
+
+
+# Copied from hermes-agent v0.22.6 pm/environments.py:220-260 and pm/paths.py:66-71;
+# changes: use the proved tree, no cwd or checkout guesses, return unknown for unproved owners.
+def _pm_roots(env: Callable[[str], str | None]) -> tuple[Path, ...] | None:
+    try:
+        override = env('HERMES_RUNTIME_DIR')
+        if override:
+            store = _absolute(override)
+        elif (root := _declared_tree(env)) is not None:
+            store = _payload_store(root)
+            if store is None:
+                for folder in (root, *root.parents):
+                    stamp = folder / 'install-stamp.json'
+                    if stamp.is_file():
+                        # An owning-home fallback can depend on a launcher and dependency facts.
+                        store = _absolute(_json(stamp).get('runtimeDir'))
+                        break
+                else:
+                    if data_root := _configured_data_root(env):
+                        store = data_root / 'tools'
+        else:
+            return None
+        if store is None:
+            return None
+        if not (store.parent / 'manifest.json').is_file():
+            return (store,)
+        data_root = _configured_data_root(env)
+        return tuple(dict.fromkeys((store, (data_root / 'tools').resolve()))) if data_root else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _inside_install_tree(path: str | Path, env: Callable[[str], str | None]) -> bool | None:
+    # v2026.9.21 hermes_constants.py:455,868-886. The caller passes the directory to test.
+    try:
+        root, candidate = _declared_tree(env), _absolute(str(path))
+        return candidate.is_relative_to(root) if root is not None and candidate is not None else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class Machine:
     """Host observations plus injectable generators. Family is the sys.platform spelling."""
@@ -191,6 +301,12 @@ class Machine:
     # A file of the administrator's managed scope (`MANAGED_FILES`), `None` when there is no scope
     # or no such file. Check per target whether the release has the scope at all.
     managed_file: Callable[[str], bytes | None] = _no_managed_file
+    # Account expansion is not cwd resolution. Relative input without a tilde stays relative.
+    expand_user: Callable[[str], str | None] = _expand_user
+    # Actual runtime and writable PM stores, deduplicated; None means the answer is not established.
+    pm_store_roots: Callable[[], tuple[Path, ...] | None] = _unknown_roots
+    # Is this directory inside the code tree? For a credential file, pass its original parent.
+    inside_install_tree: Callable[[str | Path], bool | None] = _unknown_install
 
     def created_mode(self, requested: int = 0o666) -> int:
         """Mode of a file the release creates with ``requested`` bits and no later chmod."""
@@ -229,4 +345,6 @@ class Machine:
                 _host_file,
                 datetime.timestamp,
                 _managed_file,
+                pm_store_roots=partial(_pm_roots, _hermes_env),
+                inside_install_tree=partial(_inside_install_tree, env=_hermes_env),
             )

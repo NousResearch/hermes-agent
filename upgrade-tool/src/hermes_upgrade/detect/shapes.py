@@ -68,8 +68,9 @@ HASHES = {
 @dataclass(frozen=True, slots=True)
 class Shape:
     level: str | None = None
-    status: Literal["known", "unknown", "older", "newer", "undated"] = "unknown"
+    status: Literal["known", "unknown", "older", "newer", "undated", "ambiguous-stamp"] = "unknown"
     milestones: tuple[str, ...] = ()
+    unrecognised_objects: tuple[str, ...] = ()
 
     def proves(self, target: str) -> bool:
         return self.level is not None and index_of(self.level) >= index_of(target)

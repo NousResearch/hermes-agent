@@ -146,6 +146,22 @@ LADDERS = {
 }
 
 
+class AmbiguousStamp(ValueError):
+    """Rows that claim to stamp the same datum disagree."""
+
+
+def _stamp(rows: Iterator[tuple]) -> int | None:
+    values = set()
+    for (raw,) in rows:
+        parsed = number(raw)
+        # Equal parsed stamps agree; malformed rows must not mask a valid one.
+        values.add((int, parsed) if parsed is not None else (type(raw), raw))
+    if len(values) > 1:
+        raise AmbiguousStamp
+    kind, value = next(iter(values), (None, None))
+    return value if kind is int else None
+
+
 class Schema:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
@@ -182,23 +198,21 @@ class Schema:
     def value(self, table: str, key: str) -> int | None:
         if table not in self.sql:
             return None
-        row = self.db.execute(f"SELECT value FROM {table} WHERE key=?", (key,)).fetchone()
-        return number(row[0]) if row else None
+        return _stamp(self.db.execute(f"SELECT value FROM {table} WHERE key=?", (key,)))
 
     def core(self) -> Shape:
-        row = (
-            self.db.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-            if "schema_version" in self.sql
-            else None
-        )
-        stamp = number(row[0]) if row else None
+        stamp = None
+        if "schema_version" in self.sql:
+            stamp = _stamp(self.db.execute("SELECT version FROM schema_version"))
+        fts = self.value("state_meta", "fts_storage_version")
+        telegram = self.value("state_meta", "telegram_dm_topic_schema_version")
+        if (stamp or 0) > 35 or (fts or 0) > 3 or (telegram or 0) > 3:
+            return Shape(status="newer")
         if stamp is not None and stamp < 25:
             return Shape(status="older")
-        if (stamp or 0) > 35 or (self.value("state_meta", "fts_storage_version") or 0) > 3:
-            return Shape(status="newer")
         level = None
         for target, (required, fields) in CORE.items():
-            if not stamp or stamp < required or not self.has(fields):
+            if (stamp is not None and stamp < required) or not self.has(fields):
                 break
             if (
                 target == "0.21.4"
@@ -238,11 +252,11 @@ class Schema:
             return Shape()
         if kind in (METRICS, VERIFY):
             stamp = self.value("telemetry_state" if kind == METRICS else "meta", "schema_version")
-            if not stamp or stamp < 1:
-                return Shape()
-            if stamp > (2 if kind == METRICS else 1):
+            if stamp is not None and stamp > (2 if kind == METRICS else 1):
                 return Shape(status="newer")
-            if kind == METRICS:
+            if stamp is not None and stamp < 1:
+                return Shape()
+            if kind == METRICS and stamp is not None:
                 pk = ["period_start", "metric_name", "hermes_version"]
                 if stamp == 2:
                     pk.extend(["os_family", "architecture", "install_method"])
@@ -276,11 +290,17 @@ class Schema:
                 yield f"{path}:hosted_rooms", dated(max(levels, key=index_of), sorted(changes, key=index_of))
         policy = "hosted_room_policy_transcript_state"
         if self.has(f"{policy}.room_id {policy}.schema_version"):
+            rooms = {}
             for room, raw in self.db.execute(f"SELECT room_id,schema_version FROM {policy}"):
-                if not isinstance(room, str) or not room:
-                    continue
-                stamp = number(raw)
+                if isinstance(room, str) and room:
+                    rooms.setdefault(room, []).append((raw,))
+            for room, versions in rooms.items():
                 key = f"{path}#{room}"
+                try:
+                    stamp = _stamp(iter(versions))
+                except AmbiguousStamp:
+                    yield key, Shape(status="ambiguous-stamp")
+                    continue
                 if stamp is not None and stamp > 5:
                     yield key, Shape(status="newer")
                 elif stamp in TRANSCRIPT.values() and self.has("hosted_room_policy_transcript"):

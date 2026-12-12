@@ -1,7 +1,7 @@
 """Union of known application objects, including optional and retired families.
 
-An extra object cannot be distinguished from a local extension. Refuse rather
-than let an older table rebuild discard it. Never apply this to SDK-owned DBs.
+Extra objects can be local extensions, not evidence of a later release.
+Never apply this inventory to SDK-owned DBs.
 """
 
 from hermes_upgrade.detect.shapes import BOARD, EXECUTIONS, MEMORY, METRICS, SHARED, STATE
@@ -79,7 +79,7 @@ def _names(kind: str) -> set[str]:
 KNOWN = {k: _names(k) for k in (STATE, SHARED, *LADDERS)}
 
 
-def future(kind: str, sql: dict[str, str]) -> bool:
+def unrecognised(kind: str, sql: dict[str, str]) -> tuple[str, ...]:
     extras = sql.keys() - KNOWN[kind]
     if kind in (STATE, SHARED):
         extras = {
@@ -87,4 +87,9 @@ def future(kind: str, sql: dict[str, str]) -> bool:
             for n in extras
             if not n.startswith(("fts_v22_trash_", "trg_work_", "trg_hosted_room_work_records_"))
         }
-    return bool(extras)
+    return tuple(sorted(extras))
+
+
+def future(kind: str, sql: dict[str, str]) -> bool:
+    """Object names alone cannot prove a later release."""
+    return False

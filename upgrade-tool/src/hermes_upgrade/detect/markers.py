@@ -3,6 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, suppress
+from dataclasses import replace
 from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -10,9 +11,9 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from hermes_upgrade.detect import shapes as s
-from hermes_upgrade.detect.catalog import future
+from hermes_upgrade.detect.catalog import unrecognised
 from hermes_upgrade.detect.files import file_shape, files
-from hermes_upgrade.detect.stores import AUTHORITY, CORE, LADDERS, POLICY, TRANSCRIPT, Schema
+from hermes_upgrade.detect.stores import AUTHORITY, CORE, LADDERS, POLICY, TRANSCRIPT, AmbiguousStamp, Schema
 from hermes_upgrade.engine.api import HomeView, Marker
 from hermes_upgrade.engine.home import View, reader
 
@@ -34,11 +35,16 @@ def _store(home: HomeView, path: str, kind: str) -> dict[str, s.Shape]:
     def inspect(db: sqlite3.Connection) -> dict[str, s.Shape]:
         schema = Schema(db)
         hosted = kind in (s.STATE, s.SHARED)
-        shape = schema.main(kind) if hosted else schema.ordinary(kind)
+        try:
+            shape = schema.main(kind) if hosted else schema.ordinary(kind)
+        except AmbiguousStamp:
+            shape = s.Shape(status="ambiguous-stamp")
         rows = dict(schema.hosted(path)) if hosted else {}
-        if future(kind, schema.sql) or any(row.status == "newer" for row in rows.values()):
+        if any(row.status == "ambiguous-stamp" for row in rows.values()):
+            shape = s.Shape(status="ambiguous-stamp")
+        elif shape.status != "ambiguous-stamp" and any(row.status == "newer" for row in rows.values()):
             shape = s.Shape(status="newer")
-        return {path: shape, **rows}
+        return {path: replace(shape, unrecognised_objects=unrecognised(kind, schema.sql)), **rows}
 
     # Ordinary engine views recover inside .upgrade. During detection redirect
     # only hot originals to a disposable private sibling, never an overlay.

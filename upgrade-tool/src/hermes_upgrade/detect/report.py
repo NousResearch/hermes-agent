@@ -21,6 +21,12 @@ class Datum:
     level: str | None
     next_change: str | None
     markers: tuple[str, ...]
+    unrecognised_objects: tuple[str, ...] = ()
+
+    @property
+    def diagnostic(self) -> str | None:
+        """A per-datum reason suitable for preflight (no stamp contents)."""
+        return "Disagreeing version stamps; store held." if self.status == "ambiguous-stamp" else None
 
     @property
     def key(self) -> Key:
@@ -40,6 +46,8 @@ class Detection:
     conflicts: tuple[Key, ...]
     no_evidence: bool
     allowed: bool
+    ambiguous_stamps: tuple[Key, ...] = ()
+    information: tuple[str, ...] = ()
 
     def status(self, home: str, datum: str) -> str:
         """A missing managed path is not a damaged or unversioned one."""
@@ -85,7 +93,7 @@ def _rows(view: Scan) -> list[Datum]:
         pending = next((r for r in shape.milestones if not shape.proves(r)), None)
         if shape.status in ("older", "unknown"):
             pending = RELEASES[1]
-        rows.append(Datum(view.id, path, shape.status, level, pending, markers))
+        rows.append(Datum(view.id, path, shape.status, level, pending, markers, shape.unrecognised_objects))
     return rows
 
 
@@ -149,7 +157,14 @@ def detect(
     )
     unknown = tuple(d.key for d in rows if d.status == "unknown")
     no_evidence = not any(d.level and d.path not in (CACHE, PROMPT) for d in rows)
-    allowed = not (no_evidence or newer or conflicts or (below and not force_older_data))
+    ambiguous = tuple(d.key for d in rows if d.status == "ambiguous-stamp")
+    roots = {home.id: home.path for home in installation.homes}
+    information = tuple(
+        f"unrecognised objects in {roots[d.home] / d.path}: {', '.join(map(repr, d.unrecognised_objects))}; "
+        "left as they are"
+        for d in rows if d.unrecognised_objects
+    )
+    allowed = not (no_evidence or newer or ambiguous or conflicts or (below and not force_older_data))
     return Detection(
         tuple(rows),
         floor,
@@ -162,4 +177,6 @@ def detect(
         tuple(conflicts),
         no_evidence,
         allowed,
+        ambiguous,
+        information,
     )

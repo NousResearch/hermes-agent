@@ -2,7 +2,11 @@
 
 import codecs
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from enum import Enum, auto
+
+from hermes_upgrade import RELEASES
 
 from .textio import Ending, dominant_ending, physical_lines
 
@@ -162,3 +166,124 @@ def decode_input(data: bytes, *, repair: bool) -> tuple[str, bool]:
     if repair and text.startswith('\ufffd'):
         raise UnicodeError('Unrecognized dotenv encoding')
     return text, False
+
+
+class EnvUnknown(Enum):
+    UNRESOLVED = auto()
+
+
+UNRESOLVED = EnvUnknown.UNRESOLVED
+type Env = Mapping[str, str | EnvUnknown]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Binding:
+    """One startup reader binding. Line numbers are one-based and inclusive; never log values."""
+
+    name: str
+    raw: str | None  # decoded dotenv value, before interpolation
+    resolved: str | EnvUnknown | None  # None denotes a bare binding, not an empty string
+    span: tuple[int, int]
+
+
+# python-dotenv 1.2.4 parser.py:18-32,145-191, variables.py:5-16. Keep this reader separate
+# from the editing parser above: the latter cannot infer the grammatical extent of every binding.
+_BIND_START = re.compile(r"\s*(?:export[^\S\r\n]+)?")
+_BIND_NAME = re.compile(r"'([^']+)'|(?!')[^=#\s]+")
+_BIND_SPACE = re.compile(r'[^\S\r\n]*')
+_BIND_QUOTED = re.compile(r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')''', re.DOTALL)
+_BIND_END = re.compile(r'[^\S\r\n]*(?:#[^\r\n]*)?(?:\r\n|\r|\n|\Z)')
+_BIND_ERROR = re.compile(r'[^\r\n]*(?:\r\n|\r|\n|\Z)')
+_REF = re.compile(r'\$\{([^}:]*)(?::-([^}]*))?\}')
+_DOUBLE_ESCAPE = re.compile(r'\\([abfnrtv\'"\\])')
+_SINGLE_ESCAPE = re.compile(r"\\(['\\])")
+
+
+def _startup_text(data: bytes, *, strip_bom: bool) -> str:
+    # Copied from hermes-agent v1.0.2 hermes_cli/dotenv_parser.py:21-38; changes: reuse the
+    # startup repair decoder, retain the first release's UTF-8 BOM rule, do not rewrite files.
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return ''
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            text = decode_input(data, repair=True)[0]
+        except UnicodeError:
+            return ''
+    else:
+        if strip_bom:
+            data = data.removeprefix(codecs.BOM_UTF8)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeError:
+            text = data.decode('latin-1')
+    return text.replace('\x00', '')
+
+
+def _read_binding(text: str, pos: int) -> tuple[str | None, str | None, int]:
+    pos = _BIND_START.match(text, pos).end()
+    name = _BIND_NAME.match(text, pos)
+    key, value = None, None
+    if name:
+        key = name[1] or name[0]
+        pos = _BIND_SPACE.match(text, name.end()).end()
+        if text.startswith('=', pos):
+            pos = _BIND_SPACE.match(text, pos + 1).end()
+            if text[pos:pos + 1] in ("'", '"'):
+                match = _BIND_QUOTED.match(text, pos)
+                if match is None:
+                    return None, None, _BIND_ERROR.match(text, pos).end()
+                first, pos = match[0][0], match.end()
+                pattern = _DOUBLE_ESCAPE if first == '"' else _SINGLE_ESCAPE
+                value = pattern.sub(lambda m: codecs.decode(m[0], 'unicode_escape'), match[0][1:-1])
+            else:
+                end = _NEWLINE.search(text, pos)
+                stop = end.start() if end else len(text)
+                value = re.split(r'\s+#', text[pos:stop], maxsplit=1)[0].rstrip()
+                pos = stop
+    end = _BIND_END.match(text, pos)
+    return (key, value, end.end()) if end else (None, None, _BIND_ERROR.match(text, pos).end())
+
+
+def _resolve(value: str, lookup: Mapping[str, str | EnvUnknown | None]) -> str | EnvUnknown:
+    parts = []
+    start = 0
+    for m in _REF.finditer(value):
+        replacement = lookup.get(m[1], m[2] if m[2] is not None else UNRESOLVED)
+        if replacement is UNRESOLVED:
+            return UNRESOLVED
+        parts.extend((value[start:m.start()], replacement or ''))
+        start = m.end()
+    parts.append(value[start:])
+    return ''.join(parts)
+
+
+def bindings(
+    data: bytes, target: str, environment: Env | None = None, *, override: bool = True,
+) -> Iterator[Binding]:
+    """Read a target's ordered dotenv assignments without modifying the input or the process.
+
+    Use a lower-layer mapping for interpolation. Apply each layer's final non-None values only
+    after reading the whole layer. Unknown references without defaults produce UNRESOLVED. The
+    0.23.4 lookup and 0.23.5 writer changes do not change the startup binding grammar.
+    """
+    version = RELEASES.index(target)
+    text = _startup_text(data, strip_bom=version >= RELEASES.index('0.20.1'))
+    preserve = version >= RELEASES.index('1.0.1')
+    lower = dict(environment or {})
+    earlier: dict[str, str | EnvUnknown | None] = {}
+    pos, line = 0, 1
+    while pos < len(text):
+        # A leading blank line is consumed by python-dotenv as whitespace; the physical name
+        # begins at the first non-whitespace byte, not at the start of that blank prefix.
+        first = line + len(_NEWLINE.findall(text[pos:_BIND_START.match(text, pos).end()]))
+        key, raw, end = _read_binding(text, pos)
+        newlines = len(_NEWLINE.findall(text[pos:end]))
+        last = line + newlines - int(text[end - 1:end] in ('\r', '\n'))
+        pos, line = end, line + newlines
+        if key is None:
+            continue
+        lookup = (lower | earlier) if override else (earlier | lower)
+        resolved = _resolve(raw, lookup) if raw is not None else None
+        if raw is not None or not preserve:
+            earlier[key] = resolved
+        yield Binding(key, raw, resolved, (first, last))

@@ -34,8 +34,6 @@ def test_boundaries(tmp_path, config, state):
         with closing(sqlite3.connect(tmp_path / "state.db", autocommit=True)) as db:
             db.execute("create table schema_version(version integer)")
             db.execute("insert into schema_version values (?)", (state,))
-            if state == 36:
-                db.execute("create table future(x)")
         paths.append(("root", "state.db"))
     result = detect(discover(tmp_path))
     assert result.below_floor == (() if state == 36 else tuple(paths))

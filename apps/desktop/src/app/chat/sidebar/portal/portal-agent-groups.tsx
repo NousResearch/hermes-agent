@@ -55,7 +55,7 @@ import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } f
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
-import type { NewSessionSplitHandler } from '../../new-session-drag'
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
@@ -325,6 +325,32 @@ function AgentCard({
               aria-label={`${c.newChat}: ${agent.label}`}
               className="portal-agent-new"
               onClick={startNewChat}
+              onPointerDown={
+                onNewSessionSplit
+                  ? event => {
+                      // Agent's New chat is a drag source too (HADESK-418): drop it on a chat
+                      // zone's strip/edge/center to create that agent's chat exactly there. The
+                      // drag session owns the gesture — a sub-threshold release stays the click
+                      // above, and an engaged drag suppresses that click so it never
+                      // double-creates. The create callback clears the armed project itself
+                      // (the suppressed click can't).
+                      const target = newSessionSplitTarget(agent)
+
+                      startNewSessionDrag(
+                        placement => {
+                          clearPendingPortalProjectNewChat()
+                          onNewSessionSplit(placement.dir, {
+                            anchor: placement.anchor,
+                            before: placement.before,
+                            ...target
+                          })
+                        },
+                        event,
+                        { label: agent.label, ...target }
+                      )
+                    }
+                  : undefined
+              }
               size="icon-xs"
               variant="ghost"
             >

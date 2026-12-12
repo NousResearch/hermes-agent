@@ -331,7 +331,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         textual to send. False: the send was REFUSED (flood control, dead transport) — the caller
         must leave the normal completion send as the fallback, or the user gets nothing. A connector
         DECLINE returns True: that destination is not approved and must not be re-sent."""
-        from gateway.run import _strip_response_attachments_for_direct_send
+        from gateway.run import _prepare_queued_response_text_for_direct_send
         if text_already_delivered and session_key and getattr(stream_consumer, "delivery_uncertain", False) is True:
             # The stream counted a timed-out send as shown. The follow-up's result replaces this
             # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
@@ -340,7 +340,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, response, adapter)
         if not text_already_delivered:
-            text_content = _strip_response_attachments_for_direct_send(response, adapter)
+            text_content = _prepare_queued_response_text_for_direct_send(response, adapter)
             if text_content:
                 # Reconcile-by-edit first: a stream-sealed message already carries most of the answer;
                 # a plain send here would duplicate it.

@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "próiseas cúlra"
     last_output: "is déanaí: {detail}"
     starting: "ag tosú"
+    running: "ag rith"
     exit_code: "scor {code}"
     verdict_killed: "maraithe"
     verdict_lost: "caillte"

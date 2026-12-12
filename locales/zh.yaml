@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "后台进程"
     last_output: "最近输出：{detail}"
     starting: "正在启动"
+    running: "运行中"
     exit_code: "退出码 {code}"
     verdict_killed: "已终止"
     verdict_lost: "已丢失"

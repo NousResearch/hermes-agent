@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "背景程序"
     last_output: "最近：{detail}"
     starting: "啟動中"
+    running: "執行中"
     exit_code: "結束碼 {code}"
     verdict_killed: "已終止"
     verdict_lost: "已遺失"

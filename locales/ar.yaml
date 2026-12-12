@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "عملية في الخلفية"
     last_output: "الأخير: {detail}"
     starting: "جارٍ البدء"
+    running: "قيد التشغيل"
     exit_code: "خروج {code}"
     verdict_killed: "أُنهيت"
     verdict_lost: "مفقودة"

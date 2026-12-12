@@ -75,6 +75,22 @@ it('keeps running processes, ages finished ones out after the retention window, 
   expect(buildProcessRows([{ ...exited('x', 1), exited_at: null }], NOW * 1000)).toEqual([])
 })
 
+it('reads a silent process as running once it outlives the startup grace, not starting forever', () => {
+  // A daemon that redirects all output to a file (`exec x11vnc ... >log 2>&1`) never prints.
+  const silent = (id: string, uptime: number): ProcessEntry => ({
+    session_id: id,
+    command: 'exec x11vnc -forever',
+    status: 'running',
+    uptime_seconds: uptime,
+    output_preview: ''
+  })
+
+  const rows = buildProcessRows([silent('young', 1), silent('old', 57_830)], NOW * 1000)
+
+  expect(rows.find(r => r.id === 'young')).toMatchObject({ status: 'running', detail: 'starting' })
+  expect(rows.find(r => r.id === 'old')).toMatchObject({ status: 'running', detail: 'running' })
+})
+
 it('paints a Processes block under the agents without letting either block hide the other', () => {
   const agents = Array.from({ length: 6 }, (_, i) => agent(`child-${i}`))
   const processes = buildProcessRows([running, exited('fresh', 5)], NOW * 1000)

@@ -74,16 +74,7 @@ def _sdk_importer(module: str, attr: Optional[str] = None, feature: Optional[str
             with contextlib.suppress(Exception):
                 from pm import ensure_import as _pm_ensure
                 _pm_ensure(feature)
-        try:
-            mod = importlib.import_module(module)
-        except (ImportError, OSError):
-            raise
-        except Exception as exc:
-            if module != "sounddevice":
-                raise
-            # sounddevice runs Pa_Initialize() at import; with no reachable audio backend
-            # (headless box, no PulseAudio server) that raises PortAudioError, not OSError.
-            raise OSError(f"PortAudio could not be initialized: {exc}") from exc
+        mod = importlib.import_module(module)
         return getattr(mod, attr) if attr else mod
     _import.__name__ = f"_import_{module.split('.')[0]}"
     return _import
@@ -93,7 +84,26 @@ _import_edge_tts = _sdk_importer("edge_tts", feature=_SDK_ON_DEMAND["edge"][0])
 _import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature=_SDK_ON_DEMAND["elevenlabs"][0])
 _import_openai_client = _sdk_importer("openai", "OpenAI")
 _import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature=_SDK_ON_DEMAND["mistral"][0])
-_import_sounddevice = _sdk_importer("sounddevice")
+
+
+class PortAudioInitError(OSError):
+    """PortAudio is installed but ``Pa_Initialize()`` failed (no reachable audio backend)."""
+
+
+def _import_sounddevice() -> Any:
+    """sounddevice, raising OSError when PortAudio is missing OR cannot start.
+
+    sounddevice runs ``Pa_Initialize()`` at import; with no reachable audio backend (headless box,
+    no PulseAudio server) that raises ``PortAudioError``, a plain ``Exception``. Every audio probe
+    catches ``(ImportError, OSError)``, so it is re-raised as :class:`PortAudioInitError`."""
+    try:
+        return importlib.import_module("sounddevice")
+    except (ImportError, OSError):
+        raise
+    except Exception as exc:  # health: allow BLE001 -- PortAudioError subclasses Exception only
+        raise PortAudioInitError(f"PortAudio could not be initialized: {exc}") from exc
+
+
 _import_kittentts = _sdk_importer("kittentts", "KittenTTS")
 _import_piper = _sdk_importer("piper", "PiperVoice")  # piper-tts wheels embed espeak-ng
 

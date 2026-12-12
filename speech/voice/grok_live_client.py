@@ -139,8 +139,10 @@ def check_requirements(voice_cfg: Any, *, require_local_audio: bool = True,
             import numpy
             from tools.tts_tool import _import_sounddevice
             _import_sounddevice()
-    except (ImportError, OSError):  # OSError: PortAudio missing, or it failed to initialize
+    except ImportError:
         return False, "websockets/sounddevice/numpy not installed (pip install 'hermes-agent[voice]')"
+    except OSError as exc:  # PortAudio missing, or installed with no reachable audio backend
+        return False, f"no local audio: {exc}"
     if not check_credential:
         return True, ""
     try:

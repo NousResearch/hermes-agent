@@ -477,7 +477,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
     },
     export: async (ctx: C) => {
-      if (isRemoteGateway()) {
+      if (isRemoteGateway() && !window.hermesDesktop?.profile?.downloadArchive) {
         const out = await env.withSlashOutput(ctx)
 
         return out?.render(copy().exportRemote)

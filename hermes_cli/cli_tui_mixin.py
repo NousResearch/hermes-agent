@@ -17,6 +17,12 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.cli_modal_mixin import (
+    CONNECTION_MAX_LAUNCH_ROWS,
+    connection_page_launch,
+    connection_primary_label,
+    connection_render_layout,
+)
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -691,23 +697,22 @@ class CLITuiMixin:
 
     def _get_connection_display_fragments(self):
         state = self._connection_state
-        lines = self._connection_render_lines()
+        lines, field_offset = connection_render_layout(state)
         if not state or not lines:
             return []
         body_lines = lines[1:]
         styles = ['class:sudo-text'] * len(body_lines)
         phase = state.get("phase")
         fields = state.get("fields") or []
-        instructions_offset = 1 if state.get("target", {}).get("instructions") else 0
+        target = state.get("target") or {}
         if phase in {"form", "failed"}:
-            field_offset = instructions_offset + (1 if phase == "failed" else 0)
             field_index = state.get("field_index", 0)
             if 0 <= field_index < len(fields):
                 styles[field_offset + field_index] = 'class:clarify-selected'
             elif body_lines:
                 action_index = len(body_lines) - 1
                 styles[action_index] = 'class:clarify-selected'
-                choices = [t("cli.tui.connection_connect"), t("cli.shared.cancel")]
+                choices = [connection_primary_label(target, fallback_key="cli.tui.connection_connect"), t("cli.shared.cancel")]
                 selected = min(1, max(0, state.get("selected", 0)))
                 body_lines[action_index] = "    ".join(
                     f"▸ {choice}" if i == selected else choice for i, choice in enumerate(choices)
@@ -1194,6 +1199,10 @@ class CLITuiMixin:
 
     def _tui_connection_down(self, event):
         self._tui_connection_move(event, 1)
+
+    def _tui_connection_page(self, event, delta: int) -> None:
+        if connection_page_launch(self._connection_state, delta):
+            event.app.invalidate()
 
     def _tui_connection_side(self, event):
         state = self._connection_state
@@ -1959,6 +1968,8 @@ class CLITuiMixin:
         kb.add('down', filter=_connection_nav)(self._tui_connection_down)
         kb.add('left', filter=_connection_nav)(self._tui_connection_side)
         kb.add('right', filter=_connection_nav)(self._tui_connection_side)
+        kb.add('pageup', filter=_connection_nav)(lambda e: self._tui_connection_page(e, -CONNECTION_MAX_LAUNCH_ROWS))
+        kb.add('pagedown', filter=_connection_nav)(lambda e: self._tui_connection_page(e, CONNECTION_MAX_LAUNCH_ROWS))
         # Multi-select: Space toggles the checkbox under the cursor.
         kb.add('space', filter=Condition(
             lambda: bool(self._clarify_state) and not self._clarify_freetext

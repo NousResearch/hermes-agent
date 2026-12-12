@@ -273,7 +273,7 @@ class TestGatewayLifecycle:
         clock = [0.0]
         timeouts = []
 
-        def ensure(home, *, timeout=None, idle_exit=False):
+        def ensure(home, *, timeout=None, idle_exit=False, sessions_only=False):
             timeouts.append(timeout)
             clock[0] += timeout if timeout is not None else 60.0
             return GatewayDiscovery("starting")
@@ -889,3 +889,723 @@ class TestOlderClientsPrompts:
             assert json.loads(ws.receive_text())["method"] == "clarify"
             ws.close()
             assert gateway.done.wait(10)
+
+
+class _SilentClient:
+    """An accepted client socket that sends nothing and stays connected: it waits for the relay's verdict."""
+
+    query_params: dict = {}
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[int, str]] = []
+
+    async def accept(self, subprotocol=None) -> None:
+        pass
+
+    async def receive(self) -> dict:
+        import asyncio
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.append((code, reason))
+
+
+class TestClientDialAnswersBeforeTheClientGivesUp:
+    """Desktop and the shared client stop waiting 15 s after dialing when no ``gateway.ready`` came. A
+    client's own dial must end in a named 4513 before then, or the client shows a bare readiness timeout
+    and never learns the gateway's state. ``raising=False``: the budget names are new to this fix."""
+
+    def test_a_gateway_stuck_starting_is_refused_with_its_state_inside_the_budget(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        released = threading.Event()
+        timeouts: list[float | None] = []
+
+        def ensure(home, *, timeout=None, idle_exit=False, sessions_only=False):
+            timeouts.append(timeout)
+            return GatewayDiscovery("inaccessible", reason_code="test_over") if released.is_set() \
+                else GatewayDiscovery("starting")
+
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.5, raising=False)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+
+        async def scenario():
+            ws = _SilentClient()
+            try:
+                await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            finally:
+                released.set()  # lets a resolve still looping in its thread end
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: gateway_starting:not_ready")]
+        assert timeouts and all(t is not None and t <= 0.5 for t in timeouts)
+
+    def test_a_dial_that_never_answers_is_cut_off_and_a_late_socket_is_closed(self, monkeypatch, tmp_path):
+        import asyncio
+        late_closes: list[int] = []
+
+        class _LateGateway:
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                late_closes.append(code)
+
+        async def stalled(home, subject):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return _LateGateway()  # the connect finished just as the dial was cut off
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", stalled)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.2, raising=False)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_GRACE_S", 0.1, raising=False)
+
+        async def scenario():
+            ws = _SilentClient()
+            await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: dial_timeout")]
+        assert late_closes == [1000]
+
+    def test_the_keeper_keeps_the_whole_settle_wait(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        settles: list[float | None] = []
+
+        def resolve(home, settle_s=None, *, start=True):
+            settles.append(settle_s)
+            return GatewayDiscovery("absent", reason_code="not_running")
+
+        monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
+        with pytest.raises(relay_mod.GatewayUnavailable):
+            asyncio.run(relay_mod.dial_gateway(tmp_path, None, start=False))
+        assert len(settles) == 1
+        assert settles[0] is None or settles[0] == relay_mod._SETTLE_S
+
+
+class TestDialDisconnectAndPipeLocking:
+    """Concurrent client disconnect / early-frame buffering during dial, and _pipe send locking & drop handling."""
+
+    def test_client_disconnect_while_dial_pending_cancels_dial_without_leaking_socket(self, monkeypatch, tmp_path):
+        import asyncio
+
+        dial_started = asyncio.Event()
+        client_disconnect = asyncio.Event()
+        dial_cancelled = False
+        leaked_sockets: list[object] = []
+
+        async def slow_dial(home, subject):
+            nonlocal dial_cancelled
+            dial_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                dial_cancelled = True
+                raise
+            sock = object()
+            leaked_sockets.append(sock)
+            return sock
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.accepted = False
+                self.closed: list[tuple[int, str]] = []
+
+            async def accept(self, subprotocol=None) -> None:
+                self.accepted = True
+
+            async def receive(self) -> dict:
+                await client_disconnect.wait()
+                return {"type": "websocket.disconnect", "code": 1001, "reason": "tab closed"}
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", slow_dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws = _Ws()
+            task = asyncio.create_task(relay.relay(ws, None, None))
+            await asyncio.wait_for(dial_started.wait(), 2.0)
+            client_disconnect.set()
+            await asyncio.wait_for(task, 2.0)
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.accepted is True
+        assert dial_cancelled is True
+        assert leaked_sockets == []
+        assert ws.closed == []
+
+    def test_client_disconnect_racing_dial_completion_closes_gateway_socket(self, monkeypatch, tmp_path):
+        import asyncio
+
+        dial_started = asyncio.Event()
+        release_dial = asyncio.Event()
+        client_disconnect = asyncio.Event()
+        events: list[str] = []
+
+        class _FakeGw:
+            hermes_api_origin = None
+            close_code = None
+            close_reason = None
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                events.append(f"gw_closed:{code}")
+
+            def __aiter__(self):
+                events.append("piped")
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        async def racing_dial(home, subject):
+            dial_started.set()
+            await release_dial.wait()
+            return _FakeGw()
+
+        class _Ws:
+            query_params: dict = {}
+
+            async def accept(self, subprotocol=None) -> None:
+                pass
+
+            async def receive(self) -> dict:
+                await client_disconnect.wait()
+                return {"type": "websocket.disconnect", "code": 1001, "reason": ""}
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                events.append(f"ws_closed:{code}")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", racing_dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            task = asyncio.create_task(relay.relay(_Ws(), None, None))
+            await asyncio.wait_for(dial_started.wait(), 2.0)
+            # Both complete on the same turn: disconnect wins and closes the gateway socket.
+            release_dial.set()
+            client_disconnect.set()
+            await asyncio.wait_for(task, 2.0)
+
+        asyncio.run(scenario())
+        assert "gw_closed:1000" in events
+        assert "piped" not in events
+
+    def test_early_client_frames_during_dial_are_buffered_and_forwarded_in_order(self, monkeypatch, tmp_path):
+        import asyncio
+
+        allow_dial = asyncio.Event()
+        all_early_read = asyncio.Event()
+        got_all_frames = asyncio.Event()
+        early_frames = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "client.hello", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "gateway.ping", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "session.create",
+                        "params": {"close_on_disconnect": True, "source": "tool"}}),
+        ]
+
+        class _FakeGw:
+            hermes_api_origin = None
+            close_code = None
+            close_reason = None
+
+            def __init__(self) -> None:
+                self.sent: list[object] = []
+                self.closed_event = asyncio.Event()
+
+            async def send(self, data) -> None:
+                self.sent.append(data)
+                if len(self.sent) >= len(early_frames):
+                    got_all_frames.set()
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed_event.set()
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await self.closed_event.wait()
+                raise StopAsyncIteration
+
+        gw = _FakeGw()
+
+        async def delayed_dial(home, subject):
+            await allow_dial.wait()
+            return gw
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+                self.reads = 0
+
+            async def accept(self, subprotocol=None) -> None:
+                pass
+
+            async def receive(self) -> dict:
+                if self.reads == len(early_frames):
+                    all_early_read.set()
+                msg = await self.inbox.get()
+                self.reads += 1
+                return msg
+
+            async def send_text(self, data: str) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                pass
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", delayed_dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws = _Ws()
+            for frame in early_frames:
+                ws.inbox.put_nowait({"type": "websocket.receive", "text": frame})
+            task = asyncio.create_task(relay.relay(ws, None, None))
+            # Frames must be read and buffered BEFORE dial_gateway completes.
+            await asyncio.wait_for(all_early_read.wait(), 2.0)
+            allow_dial.set()
+            await asyncio.wait_for(got_all_frames.wait(), 2.0)
+            ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000, "reason": ""})
+            await asyncio.wait_for(task, 2.0)
+
+        asyncio.run(scenario())
+        assert len(gw.sent) == 3
+        assert gw.sent[0] == early_frames[0]
+        assert gw.sent[1] == early_frames[1]
+        # Frame 3 went through fix_up_old_shape (close_on_disconnect dropped).
+        assert json.loads(gw.sent[2])["params"] == {"source": "tool"}
+
+    def test_early_frames_past_buffer_limit_pause_reading_and_deliver_all_in_order(self, monkeypatch, tmp_path):
+        import asyncio
+
+        dial_started = asyncio.Event()
+        release_dial = asyncio.Event()
+        received_by_gateway: list[str] = []
+        total_frames = relay_mod._MAX_EARLY_FRAMES + 5
+
+        class _FakeGateway:
+            async def send(self, data):
+                received_by_gateway.append(data)
+
+            async def close(self, code=1000, reason=""):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        async def slow_dial(home, subject):
+            dial_started.set()
+            await release_dial.wait()
+            return _FakeGateway()
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.closed: list[tuple[int, str]] = []
+                self.delivered = 0
+
+            async def accept(self, subprotocol=None) -> None:
+                pass
+
+            async def receive(self) -> dict:
+                await dial_started.wait()
+                if self.delivered < total_frames:
+                    self.delivered += 1
+                    idx = self.delivered
+                    if idx == relay_mod._MAX_EARLY_FRAMES:
+                        release_dial.set()
+                    return {"type": "websocket.receive", "text": f'{{"jsonrpc":"2.0","id":{idx},"method":"ping"}}'}
+                return {"type": "websocket.disconnect", "code": 1000}
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", slow_dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws = _Ws()
+            await asyncio.wait_for(relay.relay(ws, None, None), 2.0)
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert [json.loads(f)["id"] for f in received_by_gateway] == list(range(1, total_frames + 1))
+        assert not any(code == 1008 for code, _ in ws.closed), ws.closed
+
+    def test_pipe_serializes_clarify_lock_reply_and_gateway_send_text(self, tmp_path):
+        import asyncio
+
+        first_send_entered = asyncio.Event()
+        release_first_send = asyncio.Event()
+        clarify_read = asyncio.Event()
+        both_sent = asyncio.Event()
+        sent_to_client: list[str] = []
+        active_sends = 0
+        max_concurrent_sends = 0
+
+        clarify_event = json.dumps({
+            "jsonrpc": "2.0", "method": "event",
+            "params": {
+                "type": "clarify.request", "session_id": "s1", "execution_generation": 1,
+                "payload": {"kind": "clarify", "prompt_id": "c1", "execution_generation": 1,
+                            "question": "pick?", "choices": ["a", "b"], "multi_select": False},
+            },
+        })
+        old_create = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {"cols": 80}})
+        clarify_lock = json.dumps({
+            "jsonrpc": "2.0", "id": 9, "method": "clarify.lock",
+            "params": {"request_id": "relay-prompt-c1", "question_id": "c1", "answer": "a"},
+        })
+        gw_frame = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {"type": "message.delta", "payload": {}}})
+
+        class _FakeGw:
+            close_code = None
+            close_reason = None
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue[str | None] = asyncio.Queue()
+                self.sent: list[object] = []
+                self.got_old_create = asyncio.Event()
+
+            async def send(self, data) -> None:
+                self.sent.append(data)
+                if len(self.sent) == 1:
+                    self.got_old_create.set()
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.inbox.put_nowait(None)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                item = await self.inbox.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+                self.got_clarify_prompt = asyncio.Event()
+
+            async def receive(self) -> dict:
+                msg = await self.inbox.get()
+                if isinstance(msg.get("text"), str) and '"clarify.lock"' in msg["text"]:
+                    clarify_read.set()
+                return msg
+
+            async def send_text(self, data: str) -> None:
+                nonlocal active_sends, max_concurrent_sends
+                active_sends += 1
+                max_concurrent_sends = max(max_concurrent_sends, active_sends)
+                try:
+                    if data == gw_frame:
+                        first_send_entered.set()
+                        await release_first_send.wait()
+                    sent_to_client.append(data)
+                    if '"relay-prompt-c1"' in data:
+                        self.got_clarify_prompt.set()
+                    if gw_frame in sent_to_client and any('"remaining"' in s for s in sent_to_client):
+                        both_sent.set()
+                finally:
+                    active_sends -= 1
+
+            async def send_bytes(self, data: bytes) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                pass
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws, gw = _Ws(), _FakeGw()
+            pipe = asyncio.create_task(relay._pipe(ws, gw))
+            # 1. Mark client old and open a clarify prompt.
+            ws.inbox.put_nowait({"type": "websocket.receive", "text": old_create})
+            await asyncio.wait_for(gw.got_old_create.wait(), 2.0)
+            gw.inbox.put_nowait(clarify_event)
+            await asyncio.wait_for(ws.got_clarify_prompt.wait(), 2.0)
+            # 2. Pause gateway_to_client inside ws.send_text, then fire clarify.lock.
+            gw.inbox.put_nowait(gw_frame)
+            await asyncio.wait_for(first_send_entered.wait(), 2.0)
+            ws.inbox.put_nowait({"type": "websocket.receive", "text": clarify_lock})
+            await asyncio.wait_for(clarify_read.wait(), 2.0)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            release_first_send.set()
+            await asyncio.wait_for(both_sent.wait(), 2.0)
+            ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000, "reason": ""})
+            await asyncio.wait_for(pipe, 2.0)
+
+        asyncio.run(scenario())
+        assert max_concurrent_sends == 1, f"concurrent ws.send_text detected: {max_concurrent_sends}"
+
+    def test_client_drop_during_gateway_send_reports_client_close_not_relay_1011(self, tmp_path, caplog):
+        import asyncio
+        import logging
+
+        send_failed = asyncio.Event()
+
+        class _FakeGw:
+            close_code = None
+            close_reason = None
+
+            def __init__(self) -> None:
+                self.closed: list[tuple[int, str]] = []
+                self._yielded = False
+
+            async def send(self, data) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if not self._yielded:
+                    self._yielded = True
+                    return '{"jsonrpc":"2.0","method":"event","params":{"type":"tick","payload":{}}}'
+                await asyncio.Event().wait()
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.closed: list[tuple[int, str]] = []
+
+            async def receive(self) -> dict:
+                await send_failed.wait()
+                return {"type": "websocket.disconnect", "code": 1001, "reason": "client gone"}
+
+            async def send_text(self, data: str) -> None:
+                send_failed.set()
+                raise RuntimeError('Cannot call "send" once a close message has been sent.')
+
+            async def send_bytes(self, data: bytes) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws, gw = _Ws(), _FakeGw()
+            await asyncio.wait_for(relay._pipe(ws, gw), 2.0)
+            return ws, gw
+
+        with caplog.at_level(logging.DEBUG, logger="hermes_cli.web_server"):
+            ws, gw = asyncio.run(scenario())
+
+        assert ws.closed == []
+        assert gw.closed == [(1001, "client gone")]
+        assert not any("relay closed code=1011" in rec.getMessage() for rec in caplog.records)
+        assert any("client closed code=1001" in rec.getMessage() for rec in caplog.records)
+
+    def test_forwarded_early_and_pending_frames_are_released_while_the_pipe_stays_open(self, monkeypatch, tmp_path):
+        """An upload sent during a slow dial is not kept alive by the relay after it was forwarded."""
+        import asyncio
+        import gc
+        import weakref
+
+        class _Msg(dict):
+            pass
+
+        class _Blob:  # stands in for an attachment-sized payload
+            pass
+
+        refs: list[weakref.ref] = []
+        dial_started = asyncio.Event()
+        release_dial = asyncio.Event()
+        reader_waiting = asyncio.Event()
+        all_forwarded = asyncio.Event()
+
+        def frame() -> _Msg:
+            blob = _Blob()
+            msg = _Msg(type="websocket.receive", bytes=blob)
+            refs.extend((weakref.ref(msg), weakref.ref(blob)))
+            return msg
+
+        class _FakeGw:
+            hermes_api_origin = None
+            close_code = None
+            close_reason = None
+
+            def __init__(self) -> None:
+                self.sent = 0
+                self.closed = asyncio.Event()
+
+            async def send(self, data) -> None:
+                self.sent += 1
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.set()
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await self.closed.wait()
+                raise StopAsyncIteration
+
+        gw = _FakeGw()
+
+        async def slow_dial(home, subject):
+            dial_started.set()
+            await release_dial.wait()
+            return gw
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue = asyncio.Queue()
+                self.reads = 0
+
+            async def accept(self, subprotocol=None) -> None:
+                pass
+
+            async def receive(self) -> dict:
+                if self.reads in (2, 3):
+                    reader_waiting.set()
+                if self.reads == 3 and gw.sent == 3:
+                    all_forwarded.set()
+                msg = await self.inbox.get()
+                self.reads += 1
+                return msg
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                pass
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", slow_dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws = _Ws()
+            task = asyncio.create_task(relay.relay(ws, None, None))
+            await asyncio.wait_for(dial_started.wait(), 2.0)
+            ws.inbox.put_nowait(frame())
+            ws.inbox.put_nowait(frame())
+            await asyncio.wait_for(reader_waiting.wait(), 2.0)  # both buffered, the next read pending
+            release_dial.set()
+            ws.inbox.put_nowait(frame())  # taken by the read handed to the pipe
+            await asyncio.wait_for(all_forwarded.wait(), 2.0)
+            gc.collect()
+            alive = [ref() is not None for ref in refs]
+            ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000, "reason": ""})
+            await asyncio.wait_for(task, 2.0)
+            return alive
+
+        alive = asyncio.run(scenario())
+        assert gw.sent == 3
+        assert alive == [False] * 6, alive
+
+    def test_client_drop_during_clarify_reply_reports_client_close_not_relay_1011(self, tmp_path, caplog):
+        import asyncio
+        import logging
+
+        reply_failed = asyncio.Event()
+        old_create = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {"cols": 80}})
+        clarify_event = json.dumps({
+            "jsonrpc": "2.0", "method": "event",
+            "params": {
+                "type": "clarify.request", "session_id": "s1", "execution_generation": 1,
+                "payload": {"kind": "clarify", "prompt_id": "c1", "execution_generation": 1,
+                            "question": "pick?", "choices": ["a", "b"], "multi_select": False},
+            },
+        })
+        clarify_lock = json.dumps({
+            "jsonrpc": "2.0", "id": 9, "method": "clarify.lock",
+            "params": {"request_id": "relay-prompt-c1", "question_id": "c1", "answer": "a"},
+        })
+
+        class _FakeGw:
+            close_code = None
+            close_reason = None
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue = asyncio.Queue()
+                self.closed: list[tuple[int, str]] = []
+                self.got_old_create = asyncio.Event()
+
+            async def send(self, data) -> None:
+                self.got_old_create.set()
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                return await self.inbox.get()
+
+        class _Ws:
+            query_params: dict = {}
+
+            def __init__(self) -> None:
+                self.inbox: asyncio.Queue = asyncio.Queue()
+                self.closed: list[tuple[int, str]] = []
+                self.got_clarify_prompt = asyncio.Event()
+
+            async def receive(self) -> dict:
+                return await self.inbox.get()
+
+            async def send_text(self, data: str) -> None:
+                if '"remaining"' in data:  # the relay's own clarify.lock reply
+                    reply_failed.set()
+                    self.inbox.put_nowait({"type": "websocket.disconnect", "code": 1001, "reason": "client gone"})
+                    raise RuntimeError('Cannot call "send" once a close message has been sent.')
+                if '"relay-prompt-c1"' in data:
+                    self.got_clarify_prompt.set()
+
+            async def send_bytes(self, data: bytes) -> None:
+                pass
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            ws, gw = _Ws(), _FakeGw()
+            pipe = asyncio.create_task(relay._pipe(ws, gw))
+            ws.inbox.put_nowait({"type": "websocket.receive", "text": old_create})
+            await asyncio.wait_for(gw.got_old_create.wait(), 2.0)
+            gw.inbox.put_nowait(clarify_event)
+            await asyncio.wait_for(ws.got_clarify_prompt.wait(), 2.0)
+            ws.inbox.put_nowait({"type": "websocket.receive", "text": clarify_lock})
+            await asyncio.wait_for(pipe, 2.0)
+            return ws, gw
+
+        with caplog.at_level(logging.DEBUG, logger="hermes_cli.web_server"):
+            ws, gw = asyncio.run(scenario())
+
+        assert reply_failed.is_set()
+        assert ws.closed == []
+        assert gw.closed == [(1001, "client gone")]
+        assert any("client closed code=1001" in rec.getMessage() for rec in caplog.records)

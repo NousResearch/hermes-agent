@@ -46,10 +46,17 @@ vi.mock('@/lib/storage', () => ({
 const notifySpy = vi.fn()
 const dismissSpy = vi.fn()
 
+const shownToasts: { id: string }[] = []
+
 vi.mock('@/store/notifications', () => ({
+  $notifications: { get: () => shownToasts },
   notify: (...args: unknown[]) => notifySpy(...args),
   dismissNotification: (...args: unknown[]) => dismissSpy(...args)
 }))
+
+const recordIaAction = vi.fn()
+
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: (...args: unknown[]) => recordIaAction(...args) }))
 
 // updates.ts reads the connections registry (multi-target gating + the
 // everything-flow fan-out). Mock the store shallowly: the real module drags in
@@ -69,7 +76,8 @@ const getActionStatusSpy = vi.fn()
 vi.mock('@/hermes', () => ({
   checkHermesUpdate: (...args: unknown[]) => checkHermesUpdateSpy(...args),
   updateHermes: (...args: unknown[]) => updateHermesSpy(...args),
-  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args)
+  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args),
+  getUpdateActiveWork: () => Promise.resolve({ active_work: [], count: 0 })
 }))
 
 // A successful backend apply must nudge the gateway reconnect handler — the
@@ -203,6 +211,19 @@ describe('maybeNotifyUpdateAvailable', () => {
   it('shows when an update is available and not snoozed', () => {
     maybeNotifyUpdateAvailable(status())
     expect(notifySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a new showing as an offer and See what’s new as opened, not a re-check of a shown toast', () => {
+    recordIaAction.mockClear()
+    maybeNotifyUpdateAvailable(status())
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state']])
+
+    shownToasts.push({ id: 'desktop-update-available' })
+    maybeNotifyUpdateAvailable(status({ targetSha: 'sha-b' }))
+    lastToast().action.onClick()
+    shownToasts.length = 0
+
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state'], ['ia.update.opened']])
   })
 
   it('stays quiet for new commits once the toast was closed', () => {
@@ -1318,7 +1339,7 @@ describe('applyBackendUpdate recovery', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await expect(promise).resolves.toMatchObject({ ok: true })
-    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000)
+    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000, undefined, undefined, actionId)
   })
 
   it('proves a pre-action-ID backend reached its requested commit after restart', async () => {

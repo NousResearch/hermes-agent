@@ -45,6 +45,21 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* Chat-switch paint mask (HADESK-620). The restore loop writes the switch's
+   target scrollTop in a layout effect, but rows commit a frame or two before
+   the transcript's height settles (deferred markdown, budget backfill). The
+   rows can be painted at their pre-snap offset in that gap, which reads as a
+   visible top-to-bottom jump. Hide only the scrolling viewport for the settle
+   window; the spinner is a sibling and stays visible. holdSessionSwitching
+   releases the marker when the settle loop finds a stable height, and each
+   holder's own safety timer reveals the transcript even if that release is
+   lost, so the mask can never strand content hidden. */
+:root[data-shell='portal'] [data-chat-surface][data-session-switching] [data-slot='aui_thread-viewport']:not(
+    [data-hud-shell] *
+  ) {
+  visibility: hidden;
+}
+
 :root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
   --portal-conversation-fill: var(--portal-raw-ink-2);
   --portal-conversation-dash: var(--portal-raw-ink-5);
@@ -138,7 +153,7 @@
 }
 
 /* Room header: symmetric gutter matching the transcript & composer column. */
-:root[data-shell='portal'] [data-room-header] {
+:root[data-shell='portal'] [data-room-header]:not([data-portal-group-header]) {
   border-bottom-color: var(--portal-stroke-hairline);
   padding-inline: var(--portal-column-conversation-gutter);
   padding-block: var(--portal-space-compact);
@@ -148,12 +163,16 @@
   padding-inline: var(--portal-conversation-inset);
 }
 
-:root[data-shell='portal'] [data-room-header] :is(button[aria-label], [data-room-header-actions] button) {
+:root[data-shell='portal']
+  [data-room-header]:not([data-portal-group-header])
+  :is(button[aria-label], [data-room-header-actions] button) {
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-secondary);
 }
 
-:root[data-shell='portal'] [data-room-header] :is(button[aria-label], [data-room-header-actions] button):hover {
+:root[data-shell='portal']
+  [data-room-header]:not([data-portal-group-header])
+  :is(button[aria-label], [data-room-header-actions] button):hover {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-primary);
 }
@@ -172,6 +191,233 @@
   color: var(--portal-text-brand);
   font-weight: var(--portal-weight-medium);
   letter-spacing: var(--portal-tracking-chip);
+}
+
+/* Portal one-row 41px group chat header (Figma 3170:10891). Overrides generic [data-room-header]. */
+:root[data-shell='portal'] [data-room-header][data-portal-group-header] {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--portal-stroke-hairline);
+  padding: 0;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-row {
+  display: flex;
+  min-width: 0;
+  min-height: 2.5rem;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-subrow:empty {
+  display: none;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-subrow {
+  padding: 0 0.75rem 0.5rem;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-title {
+  display: inline-flex;
+  min-width: 0;
+  height: 1.5rem;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.375rem;
+  padding: 0.125rem 0.25rem 0.125rem 0.125rem;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: transparent;
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.25;
+  text-align: start;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-title:hover {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-title[data-active='true'] {
+  background: var(--portal-surface-selected);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-avatars {
+  display: inline-flex;
+  flex-shrink: 0;
+  flex-direction: row-reverse;
+  align-items: center;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-orb {
+  display: inline-flex;
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1.5px solid var(--portal-surface-stage);
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-stage);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-orb:not(:last-child) {
+  margin-inline-start: -0.3125rem;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-name {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-chevron {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-chevron > svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-status {
+  display: inline-flex;
+  max-width: 11rem;
+  flex-shrink: 0;
+  align-items: center;
+  overflow: hidden;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: var(--portal-radius-round);
+  font-family: var(--portal-font-body);
+  /* token-exempt: Figma 3170:10891 11px group status pill */
+  font-size: 0.6875rem;
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-status[data-group-header-status='working'] {
+  background: var(--portal-surface-brand-card);
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-status[data-group-header-status='queued'] {
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-status[data-group-header-status='attention'] {
+  background: var(--msg-chip-attention-fill);
+  color: var(--msg-chip-attention-ink);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-status[data-group-header-status='offline'] {
+  background: var(--portal-surface-control);
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal']
+  [data-portal-group-header]
+  :is(.portal-group-header-icon-btn, .portal-group-header-stop, .portal-group-header-more) {
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: transparent;
+  color: var(--portal-text-tertiary);
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop {
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-people {
+  display: inline-flex;
+  height: 1.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  padding: 0.125rem 0.375rem 0.125rem 0.125rem;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: transparent;
+  color: var(--portal-text-tertiary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-icon {
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-shell='portal'] [data-portal-group-header] .portal-group-header-icon > svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+:root[data-shell='portal']
+  [data-portal-group-header]
+  :is(.portal-group-header-icon-btn, .portal-group-header-stop, .portal-group-header-people, .portal-group-header-more):hover:not(:disabled) {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal']
+  [data-portal-group-header]
+  .portal-group-header-more:is([data-state='open'], [aria-expanded='true']) {
+  background: var(--portal-surface-selected);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal']
+  [data-portal-group-header]
+  :is(.portal-group-header-icon-btn, .portal-group-header-stop, .portal-group-header-people, .portal-group-header-more):disabled {
+  cursor: default;
+  opacity: var(--portal-opacity-disabled);
+}
+
+:root[data-shell='portal']
+  [data-portal-group-header]
+  :is(.portal-group-header-title, .portal-group-header-icon-btn, .portal-group-header-stop, .portal-group-header-people, .portal-group-header-more):focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* Typing, activity, notice, hold, and pending approval rows. */
@@ -249,6 +495,79 @@
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_msg-actions'] {
   min-height: var(--portal-conversation-turn-gap);
   padding-block: 0;
+}
+
+/* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
+
+:root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {
+  padding-bottom: 0;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--portal-space-tight);
+  height: 1.25rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.75rem;
+  margin-bottom: 0.625rem;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker']:first-child {
+  margin-top: 0;
+}
+
+:root[data-shell='portal']
+  [data-slot='branch-fork-marker']
+  + [data-slot='aui_message-group']
+  [data-slot='aui_user-message-root'] {
+  padding-top: 0;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-rule {
+  flex: 0 0 1rem;
+  height: 1px;
+  background: var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: var(--portal-weight-semibold);
+  line-height: inherit;
+  text-decoration: underline;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link:hover {
+  opacity: 0.85;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link:focus-visible {
+  border-radius: var(--portal-radius-control);
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* ── Prompt (491:40653) ────────────────────────────────────────────────── */
@@ -579,9 +898,10 @@
    Open (552×181): same 12px hairline card with elevated card background (#fff light / card dark),
    chevron rotated up, 1px hairline divider, step list (10px 0 padding, 4px row gap) of 28px step
    rows (6px 16px padding, 8px gap, 16px secondary icon, 12/16 Medium title, secondary detail +
-   right-aligned duration). */
+   right-aligned duration). Only a summarized run (a record outside a chat) is a card: a chat's work
+   log is plain one-line rows, folded as a whole once the turn finishes. */
 
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-group]:not([data-tool-count='1']) {
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-group][data-tool-summarized]:not([data-tool-count='1']) {
   gap: 0;
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-tile);
@@ -591,7 +911,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])[data-tool-group-open] {
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])[data-tool-group-open] {
   background: var(--portal-surface-card);
 }
 
@@ -635,8 +955,9 @@
   color: var(--portal-text-primary);
 }
 
+/* Zero flex-basis keeps sibling .tool-summary-count out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
@@ -676,7 +997,7 @@
 /* Expanded step list inside a multi-step tool group (Figma 2750:10226). */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps] {
   gap: 0.25rem;
   padding: 0.625rem 0;
@@ -685,7 +1006,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]) {
   --conversation-tool-font-size: var(--portal-conversation-meta-size);
@@ -701,7 +1022,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
   background-color: var(--portal-raw-ink-2);
@@ -715,7 +1036,7 @@
    header is the same toggle and must claim the card's width too. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
@@ -730,7 +1051,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
@@ -743,7 +1064,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   > div
@@ -757,7 +1078,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-glyph'] {
@@ -766,13 +1087,14 @@
   color: var(--portal-text-secondary);
 }
 
+/* Zero flex-basis keeps sibling [data-slot='tool-meta'] out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title'] {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--portal-text-primary);
   font-size: var(--portal-conversation-meta-size);
@@ -781,7 +1103,7 @@
 }
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title']
@@ -792,7 +1114,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-meta'] {
@@ -807,7 +1129,7 @@
 }
 
 :root[data-shell='portal']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-duration'] {
@@ -819,7 +1141,7 @@
 }
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open] {
   border: 1px solid var(--portal-stroke-hairline);
@@ -833,7 +1155,7 @@
    lines up under the header. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open]
   > div:first-child {
@@ -848,7 +1170,7 @@
    shrink the window under border-box and slice the sliding row. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker] {
   --conversation-tool-font-size: var(--portal-conversation-meta-size);
   --conversation-line-height: var(--portal-conversation-meta-line);
@@ -864,7 +1186,7 @@
    claims the free width, and a duration pinned to the right edge. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   > div
@@ -875,7 +1197,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open]
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-slot='tool-entry-body'] {
@@ -884,7 +1206,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   > div
@@ -899,7 +1221,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   > div
@@ -912,7 +1234,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   > div
@@ -926,7 +1248,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   [data-slot='tool-glyph'] {
@@ -937,7 +1259,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   [data-slot='tool-title'] {
@@ -951,7 +1273,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   [data-slot='tool-title']
@@ -962,7 +1284,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-group]:not([data-tool-count='1'])
+  [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-tool-ticker]
   [data-tool-row]
   [data-slot='tool-duration'] {
@@ -973,10 +1295,10 @@
   line-height: 1.333;
 }
 
-/* Standalone single tool call row matches the same 12px hairline summary card. */
+/* A record's standalone single tool call row matches the same 12px hairline summary card. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]:not([data-tool-open]) {
   --conversation-tool-font-size: var(--portal-conversation-meta-size);
   --conversation-line-height: var(--portal-conversation-meta-line);
@@ -995,7 +1317,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]:not([data-tool-open]):is(:hover, :focus-within) {
   background-color: var(--portal-nav-fill-hover);
   color: var(--portal-text-primary);
@@ -1003,7 +1325,7 @@
 
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]:not([data-tool-open])
   > div
   > [data-slot='disclosure-row'] {
@@ -1016,7 +1338,7 @@
    selector never matched, so a standalone row also kept `max-w-fit` and its
    label/duration stopped short of the card's right edge. */
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -1033,7 +1355,7 @@
    its inner span; standalone rows need the same pair now that they share the
    card layout. */
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -1044,7 +1366,7 @@
 }
 
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -1055,7 +1377,7 @@
 }
 
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   [data-slot='tool-title'] {
   flex: 1 1 auto;
@@ -1063,7 +1385,7 @@
 }
 
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   [data-slot='tool-duration'] {
   margin-inline-start: auto;
@@ -1071,7 +1393,7 @@
 }
 
 :root[data-shell='portal']
-  [data-tool-count='1']
+  [data-tool-group][data-tool-summarized][data-tool-count='1']
   [data-tool-row]
   > div
   > [data-slot='disclosure-row']
@@ -1080,7 +1402,39 @@
   margin-inline-start: auto;
 }
 
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-count='1'] [data-tool-row][data-tool-open] {
+/* ── Work log (a chat turn's tool calls) ───────────────────────────────────
+   One quiet line per call, no card: a glyph, what it did, and its duration
+   trailing in flow. Opening a row is the one place a card appears, holding the
+   command and its output, the same card an opened step gets in a record. */
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-summarized])
+  [data-tool-row]:not([data-tool-open]) {
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
+  color: var(--portal-text-secondary);
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_turn-work-summary'] {
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-tool-group]:not([data-tool-summarized])
+  [data-tool-row]
+  [data-slot='tool-glyph'] {
+  width: 1rem;
+  height: 1rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  :is([data-tool-group]:not([data-tool-summarized]), [data-tool-group][data-tool-summarized][data-tool-count='1'])
+  [data-tool-row][data-tool-open] {
   border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-tile);
   background: var(--portal-surface-card);
@@ -1165,40 +1519,38 @@
   color: var(--ui-text-primary);
 }
 
-/* Streaming / working indicator: the brand pixel beside caption ink. The line is dim but never
-   thin (design review 2026-11-17): its words are regular weight in full ink and the whole row takes
-   one opacity, the ladder's floor, where the shared scaffold stacked a pale ink under a 67% fade
-   (about 43% ink, under the floor). Pointer or keyboard focus still lifts it, as every scaffold
-   line. */
+/* Live wait / activity indicator (HADESK-654): Portal arc spinner (orbit when
+   prolonged) beside dynamic truthful status text and a readable tabular clock. */
+@keyframes aui-wait-label-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 :root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) {
   --conversation-scaffold-text: var(--portal-text-primary);
+  min-height: 1.5rem;
   align-items: center;
   gap: 0.5rem;
   font-weight: var(--portal-weight-regular);
 }
 
-/* The live row is the last line of the work above it, not another block. The
-   adjacency rhythm in styles.css hands a status line that follows a tool card
-   the generic scaffold gap — 4px, because `--scaffold-block-gap` resolves at
-   `:root` against the classic 0.75rem `--turn-block-gap` before this column
-   retunes the latter to 1.25rem. Four pixels under a 12px card corner reads
-   as attached to the border. The indicator owns the paragraph gap instead, the
-   same 12px it gets between two paragraphs of prose. An idle row stays
-   `sr-only` (absolute, empty) so this never reserves space for it. */
+/* Keep direct-sibling paragraph rhythm under prose or tool cards. */
 :root[data-shell='portal']
   [data-slot='aui_assistant-message-content']
   > :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only):not(:first-child) {
   margin-top: var(--paragraph-gap);
 }
 
-/* Seated under a rounded tool card, both the brand pixel and the label take the
-   card's own icon column: the card pads 1rem inline (standalone row and group
-   summary alike) and its 16px glyph cell starts there, with the label 8px
-   later. So the row pads 1rem, and the 12px `dither` gets 2px inline margins:
-   a 16px flex outer box whose centre (24px) is the glyph cell's centre and
-   whose right edge puts the label at 40px — the tool title's exact x. Flush at
-   0 everywhere else, so a standalone or post-prose indicator still starts with
-   the prose. */
+/* Seated under a rounded tool card, align the 16px glyph cell with the card's
+   own 1rem inline padding + 16px icon cell so the status text shares the tool
+   title's exact x. Flush at 0 everywhere else. */
 :root[data-shell='portal']
   [data-slot='aui_assistant-message-content']
   > :is([data-tool-group], [data-tool-row])
@@ -1206,14 +1558,8 @@
   padding-inline-start: 1rem;
 }
 
-:root[data-shell='portal']
-  [data-slot='aui_assistant-message-content']
-  > :is([data-tool-group], [data-tool-row])
-  + :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only)
-  .dither {
-  margin-inline: 0.125rem;
-}
-
+/* Match the Redesign scaffold ink floor (design review 2026-11-17): full ink
+   under one resting quiet opacity that lifts cleanly on hover/focus. */
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])[data-conversation-scaffold]:not(
     :hover,
@@ -1222,13 +1568,46 @@
   opacity: var(--portal-text-quiet-opacity);
 }
 
-:root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) .dither,
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
-  [data-slot='activity-timer'] {
+  .aui-wait-glyph-cell {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  .aui-wait-glyph {
+  width: 0.875rem;
+  height: 0.875rem;
   color: var(--portal-text-brand);
 }
 
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  .aui-wait-label {
+  animation: aui-wait-label-enter var(--portal-motion-base) var(--portal-ease) both;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  [data-slot='activity-timer'] {
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--portal-text-brand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell='portal']
+    :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+    .aui-wait-label {
+    animation: none;
+  }
+}
 /* Approval and clarify cards (card language of 491:42439): an opaque 6px
    plate on the full column. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='tool-approval-stack'] {

@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 56
+_config_version: 57
 
 # =============================================================================
 # Database Configuration
@@ -461,8 +461,10 @@ terminal:
   # …KEY, …SECRET, …PASSWORD, …AUTH, …DSN, …WEBHOOK, …CREDS, …BEARER, …COOKIE) and HERMES_* names
   # are never sent: pass secrets with `env_passthrough` instead.
   client_env_passthrough: []  # e.g. ["GEM_HOME", "POETRY_HOME"]
-  # sudo_password: "hunter2"  # Optional: pipe a sudo password via sudo -S. SECURITY WARNING: plaintext.
-  # sudo_password: ""         # Explicit empty password: try empty and never open the interactive sudo prompt.
+  # Sudo password belongs in ~/.hermes/.env (SUDO_PASSWORD=...), not config.yaml.
+  # Interactive CLI/TUI sessions prompt out-of-band when sudo needs a password.
+  # Legacy `sudo_password:` here still works as a fallback when SUDO_PASSWORD is unset,
+  # including `sudo_password: ""` to suppress interactive prompts, but is deprecated.
 
 # -----------------------------------------------------------------------------
 # OPTION 2: SSH remote execution
@@ -560,34 +562,24 @@ terminal:
 # -----------------------------------------------------------------------------
 # SUDO SUPPORT (works with ALL backends above)
 # -----------------------------------------------------------------------------
-# Add sudo_password to any terminal config above to enable sudo commands.
-# The password is piped via `sudo -S`. Works with local, ssh, docker, etc.
-# It is sent to the backend that runs the command, where programs running in
-# that backend can read it: for ssh, docker, modal, daytona, vercel_sandbox and
-# plugin backends, use a password that is only valid there (or passwordless sudo
-# in the image), not this machine's. Hermes logs a one-time warning per backend.
-#
-# SECURITY WARNING: Password stored in plaintext!
-#
-# INTERACTIVE PROMPT: If sudo_password is unset and the CLI is running,
-# you'll be prompted to enter your password when sudo is needed:
-# - 45-second timeout (auto-skips if no input)
-# - Press Enter to skip (command fails gracefully)
-# - Password is hidden while typing
-# - Password is cached for the session
-#
-# EMPTY PASSWORDS: Setting sudo_password to an explicit empty string is different
-# from leaving it unset. Hermes will try an empty password via `sudo -S` and
-# will not open the interactive prompt. This is useful for passwordless sudo,
-# Touch ID sudo setups, and environments where prompting is just noise.
+# Preferred setup:
+# - Interactive CLI / TUI: leave unset; Hermes probes `sudo -n true` first and
+#   prompts out-of-band (45s timeout, cached for the session only, never in chat).
+# - Headless / Gateway / Messaging: set `SUDO_PASSWORD=...` in `~/.hermes/.env`
+#   (isolated per profile via secret_scope). Use a password valid only in the
+#   target backend (or passwordless sudo in the container/remote), never this
+#   machine's password for a remote/container backend.
+# - Empty password (`SUDO_PASSWORD=` in `.env`, or legacy `terminal.sudo_password: ""`):
+#   tries an empty password via `sudo -S` and never opens the interactive prompt.
 #
 # ALTERNATIVES:
 # - SSH backend: Configure passwordless sudo on the remote server
 # - Containers: Run as root inside the container (no sudo needed)
 # - Local: Configure /etc/sudoers for specific commands
 #
-# Example (add to your terminal section):
-#   sudo_password: "your-password-here"
+# DEPRECATED: setting `terminal.sudo_password` directly in config.yaml still
+# works as a fallback when `SUDO_PASSWORD` is unset in `.env`, but logs a
+# deprecation warning for plaintext passwords. Move it to `~/.hermes/.env`.
 
 # =============================================================================
 # Security
@@ -704,7 +696,7 @@ compression:
   # host-transcript messages outside compress() (from on_turn_complete(),
   # say); the host cannot checkpoint that path and does not refuse such an
   # engine yet. Only enable it with a checkpoint-capable provider configured
-  # — see website/docs/developer-guide/memory-provider-plugin.md
+  # — see apps/docs/content/en/developer-guide/memory-provider-plugin.md
   # ("Pre-Compress Checkpoints").
   checkpoint_required: false
 
@@ -1235,10 +1227,10 @@ skills:
 # Agent Behavior
 # =============================================================================
 agent:
-  # Maximum tool-calling iterations per conversation (default: 500)
-  # Higher = more room for complex tasks, but costs more tokens
-  # Recommended: 20-30 for focused tasks, 50-100 for open exploration
-  max_turns: 500
+  # Maximum tool-calling iterations per conversation (default: unlimited).
+  # A positive number caps each turn; stuck runs are stopped by the
+  # inactivity guards instead of a fixed cap.
+  # max_turns: 500
 
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
@@ -1426,6 +1418,11 @@ agent:
 # Gateway Lifecycle
 # =============================================================================
 gateway:
+  # Loopback port of the private listener the CLI, TUI and Desktop use when the
+  # Webapp is off. 0 = ephemeral. Pin it for an SSH PermitOpen rule or an OS
+  # sandbox that allows only known loopback ports.
+  # api_port: 0
+
   # Post-interrupt grace for running agents during an unexpected SIGTERM.
   # Adapter, bridge, and database teardown starts after this many seconds even
   # if an agent has not unwound. Keep it below the service-manager stop budget.
@@ -1643,7 +1640,7 @@ platform_toolsets:
 # =============================================================================
 # Connect to external MCP servers to add tools from the MCP ecosystem.
 # Each server's tools are automatically discovered and registered.
-# See website/docs/user-guide/features/mcp.md for full documentation.
+# See apps/docs/content/en/user-guide/features/mcp.md for full documentation.
 #
 # Stdio servers (spawn a subprocess):
 #   command: the executable to run
@@ -1938,7 +1935,9 @@ delegation:
   #     profiles:                             # profile's subagents use ITS credentials, pool, SOUL.md and terminal policy.
   #       - name: coder
   #         description: "Writes and refactors code; runs tests."
-  max_iterations: 250                         # Max tool-calling turns per child (default: 250)
+  # max_iterations: null                      # Tool-calling turns per child (default: null = unlimited, like
+                                              # agent.max_turns; same spellings). A positive int caps each child.
+                                              # Stuck children are stopped by the inactivity guards instead.
   # max_concurrent_children: 10               # Max parallel child agents per batch (default: 10, floor: 1, no ceiling).
                                               # WARNING: values above 10 multiply API cost linearly.
   # max_spawn_depth: 1                        # Delegation tree depth cap (floor: 1, no ceiling, default: 1 = flat).
@@ -2105,9 +2104,9 @@ display:
   # Stream tokens to the terminal as they arrive instead of waiting for the
   # full response. The response box opens on first token and text appears
   # line-by-line. Tool calls are still captured silently.
-  #   true:  Stream tokens as they arrive (default)
+  #   true:  Stream tokens as they arrive (CLI default)
   #   false: Wait for the full response before rendering
-  streaming: true
+  # streaming: true
 
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
@@ -2220,7 +2219,7 @@ display:
 # runs (gateway, cron) need --accept-hooks, HERMES_ACCEPT_HOOKS=1, or the
 # hooks_auto_accept key below.
 #
-# See website/docs/user-guide/features/hooks.md for the full JSON wire
+# See apps/docs/content/en/user-guide/features/hooks.md for the full JSON wire
 # protocol and worked examples.
 #
 # hooks:
@@ -2264,11 +2263,16 @@ display:
 #     shared-metrics directory resets it.
 # See docs/observability/relay-shared-metrics.md (Appendix A) for the full
 # consent, identity, retention, and deletion decisions.
-telemetry:
-  shared_metrics:
-    enabled: false
-    send: false
-    # endpoint: https://telemetry.nousresearch.com/v1/telemetry
+#
+# Left commented on purpose: this file becomes a new install's config.yaml, and
+# any value written here reads as an answer to the "Help improve Hermes?"
+# question. Hermes writes your answer here when you give it (change it any time
+# with `hermes setup telemetry`).
+# telemetry:
+#   shared_metrics:
+#     enabled: false
+#     send: false
+#     # endpoint: https://telemetry.nousresearch.com/v1/telemetry
 
 
 # =============================================================================

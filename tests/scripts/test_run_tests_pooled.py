@@ -78,6 +78,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     (scripts_dir / "ci").mkdir(parents=True)
     for name in ("run_tests_parallel.py", "run_tests_launch.py", "run_tests_fork_child.py", "run_tests_pooled.py"):
         shutil.copy2(real / "scripts" / name, scripts_dir)
+    shutil.copytree(real / "scripts" / "run_tests", scripts_dir / "run_tests", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(real / "scripts" / "ci" / "list_os_marked_tests.py", scripts_dir / "ci")
 
     # Root + subdirectory with its own conftest fixture + pooled hooks wiring.
@@ -89,9 +90,12 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     shutil.copy2(real / "tests" / "_fixtures" / "pooled_hooks.py", tests_dir / "_fixtures")
     (tests_dir / "conftest.py").write_text(
         "from tests._fixtures.pooled_hooks import (\n"
-        "    flush_pooled_report, maybe_shuffle_items, record_collectreport, record_logreport,\n"
+        "    flush_pooled_report, maybe_shuffle_items, record_collected_items, record_collectreport,\n"
+        "    record_logreport,\n"
         ")\n"
-        "def pytest_collection_modifyitems(config, items): maybe_shuffle_items(items)\n"
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    maybe_shuffle_items(items)\n"
+        "    record_collected_items(items)\n"
         "def pytest_runtest_logreport(report): record_logreport(report)\n"
         "def pytest_collectreport(report): record_collectreport(report)\n"
         "def pytest_sessionfinish(session, exitstatus): flush_pooled_report()\n",
@@ -104,6 +108,15 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     (tests_dir / "test_root_ok.py").write_text("def test_root_passes(): assert 1 + 1 == 2\n", encoding="utf-8")
     (sub_dir / "test_deep_ok.py").write_text(
         "def test_uses_subdir_fixture(deep_token): assert deep_token == 'deep-ok'\n",
+        encoding="utf-8",
+    )
+    # Empties os.environ while its test runs (as the real-process child_env fixture does): its
+    # passes must still be counted, or the red canary in its batch drags it into the failures.
+    (sub_dir / "test_deep_env_cleared.py").write_text(
+        "import os\nimport pytest\nfrom unittest.mock import patch\n"
+        "@pytest.fixture\ndef empty_environ():\n"
+        "    with patch.dict(os.environ, {}, clear=True): yield\n"
+        "def test_runs_with_an_empty_environ(empty_environ): assert \"HERMES_TEST_POOLED_REPORT\" not in os.environ\n",
         encoding="utf-8",
     )
     failing = sub_dir / "test_deep_fail.py"
@@ -124,6 +137,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     durations = json.loads((root / "test_durations.json").read_text(encoding="utf-8"))
     assert "tests/test_root_ok.py" in durations
     assert "tests/pkg/deep/test_deep_ok.py" in durations
+    assert "tests/pkg/deep/test_deep_env_cleared.py" in durations, res.stdout
     assert "tests/pkg/deep/test_deep_fail.py" not in durations
 
 

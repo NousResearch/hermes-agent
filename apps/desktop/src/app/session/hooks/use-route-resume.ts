@@ -1,9 +1,33 @@
-import { type MutableRefObject, useEffect, useRef } from 'react'
+import { useStore } from '@nanostores/react'
+import { type MutableRefObject, useEffect, useRef, useState } from 'react'
 
-import { isNewChatRoute } from '@/app/routes'
+import {
+  isNewChatRoute,
+  NEW_CHAT_ROUTE,
+  routePathname,
+  routeSessionId,
+  routeSessionOwnerFromHash,
+  sessionRouteOwner
+} from '@/app/routes'
+import {
+  adoptRoutedNewChatOwner,
+  isRoutedDraftOwnerActive,
+  isRoutedDraftSupersededByPick
+} from '@/app/session/routed-draft-owner'
+import {
+  browserDraftOwnerFromHash,
+  browserOuterLocalDraftOwner,
+  clearStaleBrowserProfileSearch,
+  routeNewChatOwnerFromHash,
+  supportsBrowserDraftUrl
+} from '@/lib/browser-session-url'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
+import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
+import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach } from './use-resume-reattach'
 import { MAX_RESUME_RETRIES, type ResumeAttemptOptions, resumeRetryDelayMs } from './use-session-actions/resume-latches'
@@ -16,6 +40,7 @@ interface RouteResumeOptions {
   freshDraftReady: boolean
   gatewayState: string | undefined
   locationPathname: string
+  locationSearch?: string
   resumeSession: (
     sessionId: string,
     focus: boolean,
@@ -38,7 +63,17 @@ interface RouteResumeOptions {
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   selectedStoredSessionId: string | null
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: (options: boolean | { replaceRoute?: boolean; rotateFreshDraftKey?: boolean }) => unknown
+  startFreshSessionDraft: (
+    options:
+      | boolean
+      | {
+          preserveProfileSwitch?: boolean
+          preserveRoute?: boolean
+          replaceRoute?: boolean
+          revealWorkspace?: boolean
+          rotateFreshDraftKey?: boolean
+        }
+  ) => unknown
 }
 
 // Bounded auto-retry for a stranded session window. A resume can fail terminally
@@ -48,15 +83,128 @@ interface RouteResumeOptions {
 // genuinely dead backend doesn't hot-loop the resume (MAX_RESUME_RETRIES /
 // resumeRetryDelayMs, shared with useResumeReattach).
 
+function routeOwnerForSession(
+  routedSessionId: string | null,
+  locationSearch: string | undefined
+): SessionProfileRoute | null {
+  if (!routedSessionId) {
+    return null
+  }
+
+  if (locationSearch !== undefined) {
+    return sessionRouteOwner(locationSearch)
+  }
+
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const raw = window.location.hash.replace(/^#/, '')
+
+  return routeSessionId(raw) === routedSessionId ? routeSessionOwnerFromHash() : null
+}
+
+function routeOwnerForNewChat(
+  locationSearch: string | undefined,
+  allowOuterLocalFallback = false
+): SessionProfileRoute | null {
+  if (!supportsBrowserDraftUrl()) {
+    return null
+  }
+
+  const hashOwner = locationSearch !== undefined ? sessionRouteOwner(locationSearch) : browserDraftOwnerFromHash()
+
+  if (hashOwner) {
+    return hashOwner
+  }
+
+  return allowOuterLocalFallback ? browserOuterLocalDraftOwner() : null
+}
+
+function routeOwnerKeyFor(owner: SessionProfileRoute | null): string {
+  return owner ? `${owner.connectionId}\0${owner.profile}` : ''
+}
+
+function routeTransition(
+  lastPathname: string | null,
+  lastOwnerKey: string,
+  nextPathname: string,
+  nextOwnerKey: string
+): { ownerChangedOnSamePath: boolean; pathnameChanged: boolean } {
+  const ownerChangedOnSamePath = lastPathname === nextPathname && lastOwnerKey !== nextOwnerKey
+
+  return {
+    ownerChangedOnSamePath,
+    pathnameChanged: lastPathname !== nextPathname || ownerChangedOnSamePath
+  }
+}
+
+function isRoutedSessionAlreadyActive(
+  ownerChangedOnSamePath: boolean,
+  routedSessionId: string,
+  selectedStoredSessionId: string | null,
+  cachedRuntime: string | undefined,
+  activeSessionId: string | null
+): boolean {
+  return (
+    !ownerChangedOnSamePath &&
+    routedSessionId === selectedStoredSessionId &&
+    Boolean(cachedRuntime) &&
+    cachedRuntime === activeSessionId
+  )
+}
+
+function isPendingResumeRequest(
+  sessionResumeRequest: SessionResumeRequest | null,
+  routedSessionId: string | null,
+  handledSequence: number
+): boolean {
+  return Boolean(
+    routedSessionId &&
+    sessionResumeRequest?.sessionId === routedSessionId &&
+    sessionResumeRequest.sequence > handledSequence
+  )
+}
+
+function syncRoutedBrowserUrl(
+  currentView: string,
+  routedSessionId: string | null,
+  sessionResumeRequest: SessionResumeRequest | null,
+  routeOwner: SessionProfileRoute | null,
+  draftOwner: SessionProfileRoute | null,
+  explicitlyRequested: boolean
+): void {
+  if (currentView !== 'chat') {
+    return
+  }
+
+  const liveDraftOwner = !routedSessionId && draftOwner ? browserDraftOwnerFromHash() : null
+  const urlOwner = routedSessionId
+    ? ((explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ?? routeOwner)
+    : liveDraftOwner && routeOwnerKeyFor(liveDraftOwner) === routeOwnerKeyFor(draftOwner)
+      ? draftOwner
+      : null
+
+  if (urlOwner) {
+    clearStaleBrowserProfileSearch(urlOwner)
+  }
+}
+
 // Resume the routed session with the owner route / snapshot mode carried by an
 // explicit resume request for that same session.
 function dispatchRouteResume(
   resumeSession: RouteResumeOptions['resumeSession'],
   routedSessionId: string,
   sessionResumeRequest: SessionResumeRequest | null,
+  routeOwner: SessionProfileRoute | null,
   explicitlyRequested: boolean
 ): void {
-  const ownerRoute = sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined
+  const ownerRoute =
+    (explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ??
+    secondaryWindowOwnerRoute() ??
+    routeOwner ??
+    relayedWindowOwnerRoute() ??
+    undefined
 
   if (explicitlyRequested && sessionResumeRequest?.authoritativeSnapshot) {
     void resumeSession(routedSessionId, true, ownerRoute, { authoritativeSnapshot: true })
@@ -64,6 +212,29 @@ function dispatchRouteResume(
     void resumeSession(routedSessionId, true, ownerRoute)
   } else {
     void resumeSession(routedSessionId, true)
+  }
+}
+
+/** Manual Retry on the exhausted-resume overlay: keep a secondary pop-out,
+ *  explicit hash route owner, or relayed peer window pinned to its URL owner so
+ *  a conflicting remembered hint for the same stored id on another gateway
+ *  cannot hijack the retry. */
+export function retryManualRouteResume(
+  resumeSession: RouteResumeOptions['resumeSession'],
+  sessionId: string
+): void {
+  const hashOwner =
+    typeof window !== 'undefined' && routeSessionId(window.location.hash.replace(/^#/, '')) === sessionId
+      ? routeSessionOwnerFromHash()
+      : null
+  const browserWindowOwner = isBrowserHostedDesktop()
+    ? (secondaryWindowOwnerRoute() ?? hashOwner ?? relayedWindowOwnerRoute() ?? undefined)
+    : (hashOwner ?? undefined)
+
+  if (browserWindowOwner) {
+    void resumeSession(sessionId, true, browserWindowOwner)
+  } else {
+    void resumeSession(sessionId, true)
   }
 }
 
@@ -75,18 +246,143 @@ function rawHashLooksLikeSession(): boolean {
     return false
   }
 
-  const hash = window.location.hash.replace(/^#/, '')
+  const path = routePathname(window.location.hash.replace(/^#/, ''))
 
-  if (!hash || hash === '/') {
+  if (!path || path === '/') {
     return false
   }
 
   return (
-    !hash.startsWith('/settings') &&
-    !hash.startsWith('/capabilities') &&
-    !hash.startsWith('/messaging') &&
-    !hash.startsWith('/artifacts')
+    !path.startsWith('/settings') &&
+    !path.startsWith('/capabilities') &&
+    !path.startsWith('/messaging') &&
+    !path.startsWith('/artifacts')
   )
+}
+
+function adoptDraftOwnerIfNeeded(
+  draftOwner: SessionProfileRoute,
+  pathnameChanged: boolean,
+  traversedHistory: boolean,
+  reconcilePreservedDraft: boolean
+): void {
+  if (isRoutedDraftOwnerActive(draftOwner)) {
+    return
+  }
+
+  const explicitNavigation = pathnameChanged || traversedHistory
+
+  if (!explicitNavigation && isRoutedDraftSupersededByPick(draftOwner)) {
+    return
+  }
+
+  if (reconcilePreservedDraft && !explicitNavigation) {
+    adoptRoutedNewChatOwner(draftOwner, { preserveFailureRetry: true })
+  } else {
+    adoptRoutedNewChatOwner(draftOwner)
+  }
+}
+
+function syncNewChatDraftRoute({
+  activeSessionId,
+  bootResumeRef,
+  draftOwner,
+  freshDraftReady,
+  gatewayBecameOpen,
+  preserveUnhandledHash,
+  pathnameChanged,
+  reconcilePreservedDraft,
+  selectedStoredSessionId,
+  startFreshSessionDraft,
+  traversedHistory
+}: {
+  activeSessionId: string | null
+  bootResumeRef: MutableRefObject<boolean>
+  draftOwner: SessionProfileRoute | null
+  freshDraftReady: boolean
+  gatewayBecameOpen: boolean
+  preserveUnhandledHash: boolean
+  pathnameChanged: boolean
+  reconcilePreservedDraft: boolean
+  selectedStoredSessionId: string | null
+  startFreshSessionDraft: RouteResumeOptions['startFreshSessionDraft']
+  traversedHistory: boolean
+}): void {
+  const needsDraftReset = Boolean(selectedStoredSessionId || activeSessionId || !freshDraftReady)
+  const isColdRestore = bootResumeRef.current && !selectedStoredSessionId && !activeSessionId
+
+  if (!draftOwner) {
+    if (needsDraftReset) {
+      bootResumeRef.current = false
+      startFreshSessionDraft({
+        ...(preserveUnhandledHash ? { preserveRoute: true } : {}),
+        replaceRoute: true,
+        ...(isColdRestore ? { revealWorkspace: false } : {}),
+        rotateFreshDraftKey: false
+      })
+    }
+
+    return
+  }
+
+  if (!needsDraftReset && !pathnameChanged && !gatewayBecameOpen && !traversedHistory && !reconcilePreservedDraft) {
+    return
+  }
+
+  if (needsDraftReset) {
+    bootResumeRef.current = false
+    startFreshSessionDraft({
+      preserveProfileSwitch: true,
+      preserveRoute: true,
+      replaceRoute: true,
+      ...(isColdRestore ? { revealWorkspace: false } : {}),
+      rotateFreshDraftKey: false
+    })
+  }
+
+  adoptDraftOwnerIfNeeded(draftOwner, pathnameChanged, traversedHistory, reconcilePreservedDraft)
+}
+
+interface PendingPopstate {
+  intent: number
+  locationKey: string
+}
+
+function browserLocationKey(): string {
+  return typeof window === 'undefined' || !window.location ? '' : `${window.location.search}|${window.location.hash}`
+}
+
+function explicitPopstateDraftOwner(): SessionProfileRoute | null {
+  const hashOwner = browserDraftOwnerFromHash()
+
+  if (hashOwner) {
+    return hashOwner
+  }
+
+  const rawHash =
+    typeof window === 'undefined' || !window.location ? '' : window.location.hash.replace(/^#/, '') || NEW_CHAT_ROUTE
+
+  return isNewChatRoute(rawHash) ? browserOuterLocalDraftOwner() : null
+}
+
+function readMatchingPopstateTraversal(popstateTargetRef: MutableRefObject<null | PendingPopstate>): boolean {
+  const pending = popstateTargetRef.current
+
+  if (!pending) {
+    return false
+  }
+
+  if (pending.locationKey === browserLocationKey() && pending.intent === currentNewChatIntent()) {
+    return true
+  }
+
+  popstateTargetRef.current = null
+
+  return false
+}
+
+function shouldPreserveUnhandledDraftHash(locationSearch: string | undefined): boolean {
+  return !supportsBrowserDraftUrl() && Boolean(locationSearch || routeNewChatOwnerFromHash())
 }
 
 export function useRouteResume({
@@ -97,6 +393,7 @@ export function useRouteResume({
   freshDraftReady,
   gatewayState,
   locationPathname,
+  locationSearch,
   resumeSession,
   resumeFailedSessionId,
   resumeExhaustedSessionId,
@@ -108,6 +405,7 @@ export function useRouteResume({
   startFreshSessionDraft
 }: RouteResumeOptions) {
   const lastPathnameRef = useRef<string | null>(null)
+  const lastRouteOwnerKeyRef = useRef<string>('')
   const seenGatewayStateRef = useRef(false)
   const wasGatewayOpenRef = useRef(false)
   // True until the FIRST resume this window dispatches. That resume is the
@@ -127,35 +425,101 @@ export function useRouteResume({
   // never touches this latch, so it can't spuriously trigger the reset).
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
+  const popstateTargetRef = useRef<null | PendingPopstate>(null)
+  const [popstateTick, setPopstateTick] = useState(0)
+  const preservedDraftReconcile = useStore($preservedDraftReconcile)
+  const lastReconcileRef = useRef(preservedDraftReconcile)
+  const routeOwner = routeOwnerForSession(routedSessionId, locationSearch)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot browser history traversal target, not an atom mirror
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    const onPopstate = () => {
+      const explicitOwner = explicitPopstateDraftOwner()
+
+      if (explicitOwner) {
+        clearPendingDraftPick()
+        pinNewChatRoute(explicitOwner)
+      } else if (supportsBrowserDraftUrl()) {
+        clearPendingDraftPick()
+        invalidateNewChatIntent()
+      }
+
+      popstateTargetRef.current = { intent: currentNewChatIntent(), locationKey: browserLocationKey() }
+      setPopstateTick(tick => tick + 1)
+    }
+
+    window.addEventListener('popstate', onPopstate)
+
+    return () => window.removeEventListener('popstate', onPopstate)
+  }, [])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    const traversedHistory = readMatchingPopstateTraversal(popstateTargetRef)
+    const currentRouteOwner = routeOwnerForSession(routedSessionId, locationSearch)
+    const currentDraftOwner = isNewChatRoute(locationPathname)
+      ? routeOwnerForNewChat(locationSearch, traversedHistory && lastPathnameRef.current !== null)
+      : null
+    const currentRouteOwnerKey = routeOwnerKeyFor(currentRouteOwner ?? currentDraftOwner)
     const gatewayOpen = gatewayState === 'open'
-    const pathnameChanged = lastPathnameRef.current !== locationPathname
+    const { ownerChangedOnSamePath, pathnameChanged } = routeTransition(
+      lastPathnameRef.current,
+      lastRouteOwnerKeyRef.current,
+      locationPathname,
+      currentRouteOwnerKey
+    )
     // Fire only on a genuine closed->open transition (a reconnect). seenGatewayStateRef
     // stays false until the first effect run, so a session that mounts with the gateway
     // already open is not mistaken for "became open" and does not double-resume with the
     // pathname-driven initial resume below.
     const gatewayBecameOpen = seenGatewayStateRef.current && !wasGatewayOpenRef.current && gatewayOpen
+    const explicitlyRequested = isPendingResumeRequest(
+      sessionResumeRequest,
+      routedSessionId,
+      handledResumeRequestRef.current
+    )
     lastPathnameRef.current = locationPathname
+    lastRouteOwnerKeyRef.current = currentRouteOwnerKey
     seenGatewayStateRef.current = true
     wasGatewayOpenRef.current = gatewayOpen
+    syncRoutedBrowserUrl(
+      currentView,
+      routedSessionId,
+      sessionResumeRequest,
+      currentRouteOwner,
+      currentDraftOwner,
+      explicitlyRequested
+    )
 
-    if (currentView !== 'chat' || !gatewayOpen) {
+    if (currentView !== 'chat') {
+      popstateTargetRef.current = null
+      lastReconcileRef.current = preservedDraftReconcile
+
       return
     }
+
+    if (!gatewayOpen) {
+      return
+    }
+
+    const reconcilePreservedDraft = preservedDraftReconcile !== lastReconcileRef.current
+    lastReconcileRef.current = preservedDraftReconcile
+    popstateTargetRef.current = null
 
     if (routedSessionId) {
       const cachedRuntime = runtimeIdByStoredSessionIdRef.current.get(routedSessionId)
 
-      const alreadyActive =
-        routedSessionId === selectedStoredSessionIdRef.current &&
-        Boolean(cachedRuntime) &&
-        cachedRuntime === activeSessionIdRef.current
-
-      const explicitlyRequested =
-        sessionResumeRequest?.sessionId === routedSessionId &&
-        sessionResumeRequest.sequence > handledResumeRequestRef.current
+      const alreadyActive = isRoutedSessionAlreadyActive(
+        ownerChangedOnSamePath,
+        routedSessionId,
+        selectedStoredSessionIdRef.current,
+        cachedRuntime,
+        activeSessionIdRef.current
+      )
 
       // Self-heal a desynced view: the route points at a session that isn't the
       // loaded one. A create/stream race can leave selected/active null while
@@ -203,7 +567,7 @@ export function useRouteResume({
       // a dead id ("session not found"). An explicit plugin reselect similarly
       // bypasses the warm-id skip when the focused transcript disappeared.
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
-        if (explicitlyRequested) {
+        if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
         }
 
@@ -218,7 +582,7 @@ export function useRouteResume({
 
         bootResumeRef.current = false
 
-        dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, explicitlyRequested)
+        dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
       }
 
       return
@@ -233,15 +597,20 @@ export function useRouteResume({
       return
     }
 
-    if (
-      isNewChatRoute(locationPathname) &&
-      !creatingSessionRef.current &&
-      (selectedStoredSessionId || activeSessionId || !freshDraftReady) &&
-      !rawHashLooksLikeSession()
-    ) {
-      // A fresh draft is a real navigation — any later resume homes normally.
-      bootResumeRef.current = false
-      startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
+    if (isNewChatRoute(locationPathname) && !creatingSessionRef.current && !rawHashLooksLikeSession()) {
+      syncNewChatDraftRoute({
+        activeSessionId,
+        bootResumeRef,
+        draftOwner: currentDraftOwner,
+        freshDraftReady,
+        gatewayBecameOpen,
+        pathnameChanged,
+        preserveUnhandledHash: shouldPreserveUnhandledDraftHash(locationSearch),
+        reconcilePreservedDraft,
+        selectedStoredSessionId,
+        startFreshSessionDraft,
+        traversedHistory
+      })
     }
   }, [
     activeSessionId,
@@ -251,6 +620,9 @@ export function useRouteResume({
     freshDraftReady,
     gatewayState,
     locationPathname,
+    locationSearch,
+    popstateTick,
+    preservedDraftReconcile,
     resumeSession,
     sessionResumeRequest,
     routedSessionId,
@@ -351,7 +723,16 @@ export function useRouteResume({
       // having fired. A flapping backend could then hit MAX in a couple of
       // re-renders with far fewer than MAX real attempts. (Point 3)
       retryAttemptRef.current += 1
-      void resumeSession(sessionId, true)
+      const windowOwner =
+        secondaryWindowOwnerRoute() ??
+        routeOwnerForSession(sessionId, locationSearch) ??
+        relayedWindowOwnerRoute()
+
+      if (windowOwner) {
+        void resumeSession(sessionId, true, windowOwner)
+      } else {
+        void resumeSession(sessionId, true)
+      }
     }, resumeRetryDelayMs(attempt))
 
     return () => clearTimeout(timer)
@@ -360,6 +741,7 @@ export function useRouteResume({
     creatingSessionRef,
     currentView,
     gatewayState,
+    locationSearch,
     resumeSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,
@@ -374,6 +756,7 @@ export function useRouteResume({
     currentView,
     gatewayState,
     resumeSession,
+    routeOwner,
     routedSessionId,
     selectedStoredSessionIdRef
   })

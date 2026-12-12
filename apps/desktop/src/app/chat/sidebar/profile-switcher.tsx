@@ -71,6 +71,7 @@ import {
   selectConnection
 } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -252,17 +253,20 @@ export function ProfileRail() {
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const [scrollMask, setScrollMask] = useState<string | undefined>()
   const [dragging, setDragging] = useState(false)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
 
   const connections = registry?.connections
+  const rowFacts = useMachineRowFactsOf()
 
   const restGroups = useMemo(
     () =>
-      multipleConnections ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster }) : [],
-    [activeConnectionId, connections, multipleConnections, order, roster]
+      multipleConnections
+        ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster, rowFacts })
+        : [],
+    [activeConnectionId, connections, multipleConnections, order, roster, rowFacts]
   )
 
   // Fleet mode needs something to show beside the active gateway. Two
@@ -689,8 +693,6 @@ export function ProfileRail() {
           single-profile user must be able to edit the default's persona
           without first creating a throwaway second profile. */}
       <ProfilePill active={false} glyph="ellipsis" label={p.manageProfiles} onSelect={() => navigate(PROFILES_ROUTE)} />
-
-      {localDeviceDialog}
 
       {/* Multi-gateway discoverability: before a second source exists, a plug
           pinned beside Manage deep-links to the unified Gateways page. Once
@@ -1202,7 +1204,7 @@ function FleetDivider({
     >
       {!first && <span className="h-3 w-px bg-(--ui-stroke-tertiary)" />}
       <ConnectionGlyph connection={connection} />
-      {!reachable && <span className="size-1.5 rounded-full bg-amber-500" data-slot="profile-rail-unreachable" />}
+      {!reachable && <span className="size-1.5 rounded-full bg-ds-warning" data-slot="profile-rail-unreachable" />}
     </span>
   )
 
@@ -1728,7 +1730,7 @@ function ProfileSquare({
             <Codicon name="edit" size="0.875rem" />
             <span>{p.editSoul}</span>
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => void runExportProfileFlow(name)}>
+          <ContextMenuItem onSelect={() => void runExportProfileFlow(name, { connectionId })}>
             <Codicon name="package" size="0.875rem" />
             <span>{p.exportMenu}</span>
           </ContextMenuItem>

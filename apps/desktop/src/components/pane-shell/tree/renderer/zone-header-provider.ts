@@ -1,4 +1,7 @@
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
+
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import type { GroupNode } from '../model'
 
@@ -30,11 +33,15 @@ export interface ZoneHeaderChrome {
 
 export type ZoneHeaderHook = (node: GroupNode, zone: ZoneStripInput) => ZoneHeaderChrome
 
-const useSharedStrip: ZoneHeaderHook = (node, zone) => ({
-  conversationBar: false,
-  conversationHeader: null,
-  stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
-})
+const useSharedStrip: ZoneHeaderHook = (node, zone) => {
+  useStore($tabStripDefault)
+
+  return {
+    conversationBar: false,
+    conversationHeader: null,
+    stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
+  }
+}
 let useProvidedZoneHeader: ZoneHeaderHook = useSharedStrip
 
 /** The app shell supplies its zone header (the redesign's conversation header) without this

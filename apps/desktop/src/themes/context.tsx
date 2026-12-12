@@ -25,9 +25,9 @@ import { setAppearance } from '@/store/translucency'
 import { $accentOverride } from './accent-override'
 import {
   $backendCustomCSS,
+  $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
-  localDisplaySkinName,
   localDisplaySkinProfile
 } from './backend-sync'
 import { writeBootPalette } from './boot-palette'
@@ -145,8 +145,16 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // for the rest of the session — it paints as soon as the registry can resolve it.
 // Null is "no pick": normalizeSkin resolves it to the shell's default at paint
 // time, so it follows a live shell flip.
-const storedSkin = (profile: string): null | string =>
-  skinPref.stored(profile) ?? (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
+// Precedence: saved Desktop appearance > non-default backend skin configured
+// for this profile. Electron's boot-time local skin enters that map for the boot
+// profile at import (backend-sync), so it paints before the gateway connects and
+// goes once the gateway reports that profile on the stock skin. Only the saved
+// pick is provider state; the fallback is read live, so a profile without a
+// pick follows its backend skin when that changes after a switch.
+const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
+  backendSkins[profile] ?? null
+
+const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -582,6 +590,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // grid, and `/skin` without a reload.
   const userThemes = useStore($userThemes)
   const backendThemes = useStore($backendThemes)
+  const backendProfileSkins = useStore($backendProfileSkins)
   const backendCustomCSS = useStore($backendCustomCSS)
   const registryVersion = useStore($registryVersion)
 
@@ -602,7 +611,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   )
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
-    typeof window === 'undefined' ? null : storedSkin(BOOT_PROFILE_KEY)
+    typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)
   )
 
   const [mode, setModeState] = useState<ThemeMode>(() =>
@@ -613,7 +622,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // remember it for the next boot's first paint.
   useEffect(() => {
     rememberActiveProfileKey(profileKey)
-    setThemeNameState(storedSkin(profileKey))
+    setThemeNameState(skinPref.stored(profileKey))
     setModeState(modePref.resolve(profileKey))
   }, [profileKey])
 
@@ -629,7 +638,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
       const live = normalizeProfileKey($activeGatewayProfile.get())
 
-      setThemeNameState(storedSkin(live))
+      setThemeNameState(skinPref.stored(live))
       setModeState(modePref.resolve(live))
     }
 
@@ -648,12 +657,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   // The committed skin, resolved against the CURRENT registry — so a stored
   // backend skin that failed to resolve at boot paints once the gateway seeds it.
+  // When no Desktop appearance is saved, follow a non-default backend skin
+  // reported for this profile (e.g. from `gateway.ready.profile_skins`).
+  const effectiveThemeName = themeName ?? fallbackSkin(profileKey, backendProfileSkins)
+
   const committedName = useMemo(
-    () => normalizeSkin(themeName, portalShell),
+    () => normalizeSkin(effectiveThemeName, portalShell),
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [themeName, portalShell, userThemes, backendThemes, registryVersion]
+    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
   )
 
   const paintedName = preview ? preview.name : committedName

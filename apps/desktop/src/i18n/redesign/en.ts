@@ -7,7 +7,12 @@ export const enRedesign: RedesignOverlay = {
       "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
+  gatewayAutostart: {
+    changeLater: 'You can change this anytime in Settings → System → Startup.'
+  },
   sharedMetrics: {
+    collectedReliability:
+      'App health: crashes, startup and reply speed, updates, messaging connections, how many machines of each type you connect to, how they sign in and start up, and whether connecting works',
     collectedMilestones: 'Setup: which steps finished, provider connections, how many skills, plugins and routines',
     sending:
       'If you share, Hermes sends stats to Nous once a day with a random ID for this agent. Apart from a one-time note that Hermes was installed, stats from before you opt in are never sent. Change this anytime in Settings.',
@@ -278,8 +283,9 @@ export const enRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Machine update channel',
         heldBody: v =>
-          `This build is newer than stable release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer stable release ships.`
+          `This build is newer than release ${v}. Your chats already use a Hermes runtime that ${v} cannot open, so Hermes stays on this build until a newer release ships.`
       }
     },
     connections: {
@@ -292,6 +298,7 @@ export const enRedesign: RedesignOverlay = {
       launchModeDesc: 'When off, Chats opens on the primary machine.',
       searchPlaceholder: 'Search machines…',
       noSearchResults: 'No machines match your search.',
+      addConnection: 'Add machine',
       kindRemote: 'Remote machine',
       kindRemoteDesc: 'A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet.',
       urlTitle: 'Machine URL',
@@ -342,10 +349,6 @@ export const enRedesign: RedesignOverlay = {
       sshDesc: 'Connect to a machine over SSH.',
       remoteTitle: 'Remote machine',
       remoteAuthHint: 'Hosted machines use OAuth or a username and password; self-hosted ones may use a session token.',
-      cloudSavedTitle: 'Saved Cloud machines',
-      cloudSavedDesc:
-        'Use a saved machine without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
-      cloudUseSaved: 'Use machine',
       probing: 'Checking how this machine authenticates…',
       authSignedInPassword:
         'This machine uses a username and password. You are signed in; the session refreshes automatically.',
@@ -737,7 +740,11 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
-    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Make a routine with ${agent}`
+    ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {
@@ -829,7 +836,11 @@ export const enRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: 'Removed machine',
     terminalGatewayRemovedBody: "The machine this terminal ran on was removed, so it can't reopen. Close this tab.",
-    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab."
+    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This machine's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved machines, so this terminal can't open yet. It opens once they load."
   },
   preview: {
     saveScopeChanged: 'Switch back to the original connection and agent to save this draft.',

@@ -44,6 +44,12 @@ def delegation_units(now: float) -> list[dict]:
         unit = {"kind": "delegation", "delegation_id": record.get("delegation_id"),
                 "goal": str(record.get("goal") or "")[:80], "pid": os.getpid(),
                 "session": record.get("parent_session_id") or record.get("session_key") or None}
+        if record.get("parent_session_id"):
+            unit["parent_session_id"] = record["parent_session_id"]
+        if record.get("session_key"):
+            unit["route"] = record["session_key"]
+        if record.get("profile_home"):
+            unit["profile_home"] = record["profile_home"]
         if record.get("dispatched_at"):
             unit["elapsed_s"] = round(now - float(record["dispatched_at"]), 1)
         units.append(unit)
@@ -79,7 +85,9 @@ def queued_notice_units(runner) -> list[dict]:
     events += list(getattr(runner, "_async_notices_in_delivery", ()) or ())
     return [{"kind": "notice", "type": "async_delegation",
              "id": evt.get("delegation_id") or evt.get("session_id"),
-             "session": evt.get("parent_session_id") or evt.get("session_key") or None}
+             "session": evt.get("parent_session_id") or evt.get("session_key") or None,
+             **({"parent_session_id": evt["parent_session_id"]} if evt.get("parent_session_id") else {}),
+             **({"route": evt["session_key"]} if evt.get("session_key") else {})}
             # Only delegation completions: process completion events are re-queued by the shared
             # watcher until their own per-process watcher (counted above) consumes them.
             for evt in events if isinstance(evt, dict) and evt.get("type") == "async_delegation"
@@ -246,6 +254,8 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
     async def _run_restart() -> None:
         try:
             await _restart_when_idle()
+        except asyncio.CancelledError:
+            return
         except Exception:
             # Nothing else awaits this task, so its failure is logged here, except one raised inside its
             # own stop() after the stop's guard was entered: the guard logged that one and owns the exit.
@@ -336,9 +346,15 @@ def request_service_restart(runner) -> bool:
     hears ``pausing`` instead of stopping a gateway that is still doing work. False only once the
     stop has begun (``_run_restart`` closes admission in the tick it reads the plan)."""
     if request_restart(runner, detached=False, via_service=True):
+        runner.__dict__.pop("_adopted_restart_plan", None)
         return True
     if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
         return False
+    # Preserve the prior restart's relaunch plan so cancelling an update pause restores it intact.
+    runner.__dict__.setdefault(
+        "_adopted_restart_plan",
+        (bool(getattr(runner, "_restart_detached", False)), bool(getattr(runner, "_restart_via_service", False))),
+    )
     runner._restart_detached, runner._restart_via_service = False, True
     return True
 
@@ -357,3 +373,40 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
         # (an update pause must not launch a /restart's detached helper mid-update).
         runner._restart_detached, runner._restart_via_service = detached, via_service
     return True
+
+
+def cancel_update_pause(runner) -> dict[str, bool]:
+    """Cancel a pending update-pause wait or restore an adopted user ``/restart`` plan.
+
+    Returns ``{"cancelled": bool, "plan_restored": bool}``:
+    - ``cancelled=True``: an update-owned restart wait was cleared; gateway continues serving.
+    - ``plan_restored=True``: an adopted pre-existing ``/restart`` had its original
+      ``(detached, via_service)`` plan restored and stays pending.
+    - Both ``False``: no wait was pending, or teardown/cutover has already begun (too late
+      to cancel or restore).
+    """
+    if not getattr(runner, "_restart_requested", False):
+        return {"cancelled": False, "plan_restored": False}
+    if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
+        return {"cancelled": False, "plan_restored": False}
+    prior_plan = runner.__dict__.pop("_adopted_restart_plan", None)
+    if prior_plan is not None:
+        runner._restart_detached, runner._restart_via_service = prior_plan
+        logger.info("Restored prior pending restart plan after update-pause cancel")
+        return {"cancelled": False, "plan_restored": True}
+    task = getattr(runner, "_restart_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+    runner._restart_task = None
+    runner._restart_task_started = False
+    runner._restart_requested = False
+    runner._restart_detached = False
+    runner._restart_via_service = False
+    runner._restart_force_event = None
+    budgets = runner.__dict__.pop("_budgets_before_force", None)
+    if budgets is not None:
+        runner._restart_drain_timeout, runner._cron_drain_timeout = budgets
+    if not getattr(runner, "_external_drain_active", False):
+        runner._scale_to_zero_status(runner._serving_state(), "restart cancel: status restore failed")
+    logger.info("Cancelled pending restart-when-idle wait; gateway continues serving")
+    return {"cancelled": True, "plan_restored": False}

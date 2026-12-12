@@ -102,7 +102,7 @@ export function PortalPrimaryActions({
             }}
             type="button"
           >
-            <Square className={cn('fill-current', iconSize.xs)} />
+            <Square className={cn('fill-current', iconSize.sm)} />
           </Button>
         </Tip>
       ) : hasComposerPayload ? (

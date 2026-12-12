@@ -36,6 +36,7 @@ from gateway.run_adapters_recovery import (
 )
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
+from hermes_cli.env_loader import resolve_home_dotenv
 from hermes_cli.observability.shared_metrics_gateway import record_platform_connect, record_platform_disconnect
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -1149,7 +1150,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
         from gateway.run_startup import recover_left_core_in
-        installed = await asyncio.to_thread(recover_left_core_in, profile_home, hydrate_secrets=False)
+        from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
+        installed = None if runner_sessions_only(self) else await asyncio.to_thread(
+            recover_left_core_in, profile_home, hydrate_secrets=False)
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
@@ -1191,8 +1194,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         in_dotenv = False
         if profile_home:
             try:
-                from agent.secret_scope import load_env_file
-                in_dotenv = (load_env_file(Path(profile_home) / ".env").get(env_name) or "").strip() == token
+                resolved = resolve_home_dotenv(Path(profile_home), include_managed=False)
+                in_dotenv = (resolved.get(env_name) or "").strip() == token
             except Exception:
                 in_dotenv = False
         if in_dotenv:
@@ -1345,7 +1348,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> Optional[BasePlatformAdapter]:
         """Validate and instantiate one eligible secondary platform adapter without connecting."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
-        if not platform_config.enabled:
+        from gateway.run_sessions_only import runner_sessions_only
+        if not platform_config.enabled or runner_sessions_only(self):
             return None
         if platform in profile_map or platform in (
                 (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}) or (

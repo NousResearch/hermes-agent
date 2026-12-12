@@ -3,21 +3,23 @@ import { SerializeAddon } from '@xterm/addon-serialize'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $previewTarget } from '@/store/preview'
 import { useTheme } from '@/themes/context'
 
-import { $terminalInjection } from '../store'
+import { $terminalInjection, $terminalTakeover } from '../store'
 
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
+import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
 import {
@@ -28,12 +30,14 @@ import {
   terminalTheme
 } from './selection'
 import { createSnapshotPersister } from './snapshot-persister'
+import { useTerminalApiStage } from './terminal-api-stage'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
+import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
-import { redrawAllTerminals, registerWebglRefresh } from './terminals'
+import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
 // ⌘/Ctrl+L is a global shortcut, so a text selection in the file preview pane
@@ -80,6 +84,14 @@ export function useTerminalSession({
   reviveBuffer,
   onShell
 }: UseTerminalSessionOptions) {
+  const bootMark = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+  if (bootMark && bootMark.hook === undefined) {
+    bootMark.hook = performance.now()
+  }
+
+  const apiStage = useTerminalApiStage(id)
+
   // Key off renderedMode (the painted surface type), not resolvedMode (the
   // clicked switch) — a skin can keep a light surface in "dark" mode, and we
   // must match the surface or the ANSI palette inverts against it. themeName
@@ -96,6 +108,7 @@ export function useTerminalSession({
   const termRef = useRef<Terminal | null>(null)
   const webglRef = useRef<WebglAddon | null>(null)
   const sessionIdRef = useRef<string | null>(null)
+  const terminalApiRef = useRef<Window['hermesDesktop']['terminal'] | undefined>(undefined)
   // Snapshot the revive buffer once: live snapshots feed updateTerminalReviveBuffer
   // and would otherwise re-arm replay on every store-driven re-render.
   const initialReviveBufferRef = useRef(reviveBuffer)
@@ -116,6 +129,20 @@ export function useTerminalSession({
   // Re-fit on activation: a tab hidden via display:none has a 0×0 host, so its
   // last fit is stale by the time it's shown again.
   const fitRef = useRef<(() => void) | null>(null)
+  // The deferred WebGL attach lives inside the mount effect. A reveal that
+  // hides the pane before that frame runs has to resume it from here.
+  const scheduleWebglRef = useRef<(() => void) | null>(null)
+  const webglPendingRef = useRef(false)
+  const activeRef = useRef(active)
+
+  useLayoutEffect(() => {
+    activeRef.current = active
+
+    if (active && webglPendingRef.current) {
+      scheduleWebglRef.current?.()
+    }
+  }, [active])
+
   const { latestFontFamilyRef, mountedRef } = useTerminalFontController({ fitRef, termRef, webglRef })
   const [status, setStatus] = useState<TerminalStatus>('starting')
   const [selection, setSelection] = useState('')
@@ -197,12 +224,35 @@ export function useTerminalSession({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
-    const terminalApi = window.hermesDesktop?.terminal
+
+    // A remote tab binds nothing until the connection list says what its machine is.
+    if (apiStage === 'pending') {
+      setStatus('starting')
+
+      return
+    }
+
+    // The tab's machine picks the API: a URL or Cloud gateway's host terminal, else Electron's PTYs.
+    const tab = $terminals.get().find(entry => entry.id === id)
+    const gateway = terminalGatewayOf(tab) ?? defaultTerminalGateway()
+
+    const terminalApi =
+      apiStage === 'unresolved' && gateway
+        ? unavailableTerminalApi('unresolved', gateway.connectionId)
+        : terminalApiFor(gateway, $connectionsRegistry.get())
+
+    terminalApiRef.current = terminalApi
 
     if (!host || !terminalApi) {
       setStatus('closed')
 
       return
+    }
+
+    const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+    if (boot && boot.session === undefined) {
+      boot.session = performance.now()
     }
 
     let disposed = false
@@ -268,6 +318,11 @@ export function useTerminalSession({
       isDisposed: () => disposed,
       isReplayingHistory: () => history.isReplaying(),
       onStarted: started => {
+        // Only a start that succeeded: a failed one leaves the harness to time out.
+        if (boot && boot.ptyStarted === undefined) {
+          boot.ptyStarted = performance.now()
+        }
+
         lastSentSize = { cols: term.cols, rows: term.rows }
         shellNameRef.current = started.shell || 'shell'
         setShellName(started.shell || 'shell')
@@ -353,6 +408,184 @@ export function useTerminalSession({
 
     fitRef.current = fitAndResize
 
+    // One live id: the outer callback replaces it with the attach id, and
+    // dispose cancels whichever is still pending.
+    let webglFrame: number | null = null
+
+    const cancelWebglFrame = () => {
+      if (webglFrame !== null) {
+        window.cancelAnimationFrame(webglFrame)
+        webglFrame = null
+      }
+    }
+
+    let webglPending = false
+
+    const hostHidden = () =>
+      host.clientWidth <= 0 || host.clientHeight <= 0 || host.closest('[aria-hidden="true"]') !== null
+
+    // A keep-alive pane revealed at the same size fires no resize and moves
+    // neither takeover nor `active`: only its aria-hidden flips. Watch the
+    // element hiding the host while an attach waits on it.
+    let revealObserver: MutationObserver | null = null
+
+    const stopRevealWatch = () => {
+      revealObserver?.disconnect()
+      revealObserver = null
+    }
+
+    const watchReveal = () => {
+      const hider = host.closest('[aria-hidden="true"]')
+
+      if (!hider || revealObserver) {
+        return
+      }
+
+      revealObserver = new MutationObserver(() => {
+        if (hider.getAttribute('aria-hidden') === 'true') {
+          return
+        }
+
+        stopRevealWatch()
+
+        if (webglPending && webglFrame === null) {
+          scheduleWebgl()
+        }
+      })
+      revealObserver.observe(hider, { attributeFilter: ['aria-hidden'] })
+    }
+
+    const attachWebgl = () => {
+      webglFrame = null
+
+      if (disposed || !host.isConnected || webglRef.current) {
+        return
+      }
+
+      // A hidden pane would compile shaders into a host the user has already
+      // left; that compile was landing on the chat-return frame. A collapsed
+      // pane has no box, but the closed terminal overlay keeps its box and
+      // hides with visibility/opacity under aria-hidden. Resume on reveal.
+      if (!activeRef.current || hostHidden()) {
+        webglPending = true
+        webglPendingRef.current = true
+        watchReveal()
+
+        return
+      }
+
+      webglPending = false
+      webglPendingRef.current = false
+      stopRevealWatch()
+
+      // WebGL matches the dashboard terminal. The DOM renderer paints SGR with
+      // CSS classes that mute against our skins, so it is only the first frame.
+      // Context creation and shader compile are the long task on first reveal;
+      // they run here, after that frame has painted. The canvas is transparent
+      // until xterm draws, so the DOM rows stay visible underneath — then a
+      // full refresh queues that draw and the viewport is not left black.
+      try {
+        const webgl = new WebglAddon()
+        webgl.onContextLoss(() => {
+          webgl.dispose()
+          webglRef.current = null
+
+          // The DOM renderer takes over, but the lost WebGL frame can leave
+          // the viewport black while the buffer stays intact: force a fit +
+          // full-row repaint so the buffered output shows again (#98273).
+          try {
+            fitAndResize()
+            term.refresh(0, term.rows - 1)
+          } catch {
+            // Best-effort repaint; the next resize repaints anyway.
+          }
+        })
+        term.loadAddon(webgl)
+        webglRef.current = webgl
+      } catch (err) {
+        console.warn('[hermes-terminal] WebGL unavailable; falling back to DOM', err)
+
+        return
+      }
+
+      // The grid was fitted on the DOM renderer before the PTY started. Fit
+      // again now that the canvas is in the host, and queue the buffer onto it.
+      fitAndResize()
+
+      try {
+        term.refresh(0, term.rows - 1)
+      } catch {
+        // Best-effort; the next resize repaints anyway.
+      }
+    }
+
+    // A single rAF still runs before the paint of the task that opened the
+    // terminal, so the compile would land in the same reveal frame as open.
+    // The outer frame only schedules; the inner one is the next paint.
+    const scheduleWebgl = () => {
+      cancelWebglFrame()
+      webglFrame = window.requestAnimationFrame(() => {
+        webglFrame = null
+
+        if (disposed || !host.isConnected) {
+          return
+        }
+
+        webglFrame = window.requestAnimationFrame(attachWebgl)
+      })
+    }
+
+    scheduleWebglRef.current = scheduleWebgl
+
+    // Reopening the closed overlay changes no box, so no resize fires to
+    // resume a deferred attach. The double frame lands after aria-hidden lifts.
+    cleanup.push(
+      $terminalTakeover.listen(open => {
+        if (open && webglPending && webglFrame === null) {
+          scheduleWebgl()
+        }
+      })
+    )
+
+    // The PTY starts only after the host has a real box. A 0×0 spawn comes up
+    // at 80×24 and opens a visible conhost window on Windows. It also waits for
+    // term.open: a pane can get its box while the font is still loading, and
+    // a shell started then gets xterm's default size and WebGL fails to attach.
+    // mount() schedules the start itself.
+    let mounted = false
+    let shellStarted = false
+    let shellWait = 0
+    let shellFrame = 0
+
+    const startShell = () => {
+      shellFrame = 0
+
+      if (shellStarted || !mounted || disposed || !host.isConnected) {
+        return
+      }
+
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) {
+        if (shellWait++ < 30) {
+          shellFrame = window.requestAnimationFrame(startShell)
+        }
+
+        return
+      }
+
+      shellStarted = true
+      fitAndResize()
+      void (terminalApi.detach ? Promise.resolve() : history.ready).then(() => {
+        if (disposed || !host.isConnected || host.clientWidth <= 0 || host.clientHeight <= 0) {
+          shellStarted = false
+
+          return
+        }
+
+        session.start()
+      })
+      scheduleWebgl()
+    }
+
     // Coalesce ResizeObserver bursts through rAF — running fit.fit()
     // synchronously while sibling panes are mid-transition (e.g. file browser
     // collapsing to 0px) crashes the WebGL renderer mid texture-atlas rebuild.
@@ -366,8 +599,18 @@ export function useTerminalSession({
       pendingFrame = window.requestAnimationFrame(() => {
         pendingFrame = 0
 
-        if (!disposed) {
+        if (disposed) {
+          return
+        }
+
+        if (!shellStarted) {
+          startShell()
+        } else {
           fitAndResize()
+        }
+
+        if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
+          scheduleWebgl()
         }
       })
     }
@@ -408,7 +651,6 @@ export function useTerminalSession({
     // picks the wrong row count, the shell boots at that size, then the real font
     // loads -> refit -> SIGWINCH -> the shell reprints its prompt lower, leaving
     // stale blank rows (and a stray selection) above it.
-    let mounted = false
     let mountWatchFrame = 0
 
     const cancelMountWatch = () => {
@@ -424,52 +666,42 @@ export function useTerminalSession({
       }
 
       term.options.fontSize = scaledTerminalFontSize()
+
+      if (boot && boot.open === undefined) {
+        boot.open = performance.now()
+      }
+
       term.open(host)
+
+      if (boot && boot.opened === undefined) {
+        boot.opened = performance.now()
+      }
+
       mountedRef.current = true
       mounted = true
       term.focus()
 
-      // WebGL renderer matches the dashboard ChatPage path; xterm's default DOM
-      // renderer paints SGR via CSS classes that visibly mute against our skins.
-      try {
-        const webgl = new WebglAddon()
-        webgl.onContextLoss(() => {
-          webgl.dispose()
-          webglRef.current = null
-
-          // The DOM renderer takes over, but the lost WebGL frame can leave
-          // the viewport black while the buffer stays intact: force a fit +
-          // full-row repaint so the buffered output shows again (#98273).
-          try {
-            fitAndResize()
-            term.refresh(0, term.rows - 1)
-          } catch {
-            // Best-effort repaint; the next resize repaints anyway.
-          }
-        })
-        term.loadAddon(webgl)
-        webglRef.current = webgl
-      } catch (err) {
-        console.warn('[hermes-terminal] WebGL unavailable; falling back to DOM', err)
-      }
-
-      // Join the shared-atlas refresh fan-out: this terminal's atlas-clear
-      // callers mutate a texture the siblings draw from, so they must rebuild
-      // their models too (see redrawAllTerminals in terminals.ts).
+      // Join the shared-atlas refresh fan-out before WebGL exists. The getter
+      // reads webglRef, so a sibling clear in the gap is a no-op and the DOM
+      // rows still refresh (see redrawAllTerminals in terminals.ts).
       cleanup.push(registerWebglRefresh(term, () => webglRef.current))
 
-      fitAndResize()
-      void (terminalApi.detach ? Promise.resolve() : history.ready).then(() => {
-        if (!disposed && host.isConnected) {
-          session.start()
-        }
-      })
+      shellFrame = window.requestAnimationFrame(startShell)
+      cleanup.push(() => window.cancelAnimationFrame(shellFrame))
+    }
+
+    if (boot && boot.font === undefined) {
+      boot.font = performance.now()
     }
 
     void prepareTerminalFontFamily(
       () => latestFontFamilyRef.current,
       () => !disposed && host.isConnected
     ).then(fontFamily => {
+      if (boot && boot.fontDone === undefined) {
+        boot.fontDone = performance.now()
+      }
+
       if (!fontFamily) {
         // The pane shell can render this host before it's connected to the
         // document (inactive keep-alive tab, a remount race, a reload
@@ -512,7 +744,11 @@ export function useTerminalSession({
     return () => {
       disposed = true
       mountedRef.current = false
+      scheduleWebglRef.current = null
+      webglPendingRef.current = false
       cancelMountWatch()
+      cancelWebglFrame()
+      stopRevealWatch()
       session.release()
       cleanup.forEach(run => run())
       fitRef.current = null
@@ -527,7 +763,8 @@ export function useTerminalSession({
     // `id` is stable for the instance's life (keyed by tab id), so listing it
     // doesn't re-create the shell — it just satisfies the deps check for the
     // store writes keyed by it.
-  }, [addSelectionToChat, cwd, id, latestFontFamilyRef, mountedRef])
+    // `apiStage` re-runs it once: when the connection list arrives, or the machine is removed.
+  }, [addSelectionToChat, apiStage, cwd, id, latestFontFamilyRef, mountedRef])
 
   useEffect(() => {
     const term = termRef.current
@@ -550,7 +787,9 @@ export function useTerminalSession({
     })
 
     return () => cancelAnimationFrame(raf)
-  }, [activeTheme, themeName])
+    // `apiStage`: a tab that waited for the connection list creates its terminal later, from the
+    // first render's theme; this repaints it with the current one.
+  }, [activeTheme, apiStage, themeName])
 
   // Expose this terminal's buffer to the agent's `read_terminal` tool, keyed by
   // id. The tab selection (setActiveTerminalId) decides which one it reads, so
@@ -581,6 +820,11 @@ export function useTerminalSession({
       const term = termRef.current
 
       fitRef.current?.()
+
+      if (webglPendingRef.current) {
+        scheduleWebglRef.current?.()
+      }
+
       redrawAllTerminals()
       term?.focus()
     })
@@ -599,19 +843,21 @@ export function useTerminalSession({
       return
     }
 
-    return $terminalInjection.subscribe(command => {
+    return $terminalInjection.subscribe(injection => {
       const sessionId = sessionIdRef.current
 
-      if (!command || !sessionId) {
+      // Only the tab it was queued for runs it: the tab in front may be another one (on another
+      // machine, or running another program) until the selection renders.
+      if (!injection || !sessionId || injection.terminalId !== id) {
         return
       }
 
       hasSessionActivityRef.current = true
-      void window.hermesDesktop?.terminal?.write(sessionId, `${command}\r`)
+      void terminalApiRef.current?.write(sessionId, `${injection.command}\r`)
       $terminalInjection.set(null)
       termRef.current?.focus()
     })
-  }, [active, status])
+  }, [active, id, status])
 
   return {
     addSelectionToChat,

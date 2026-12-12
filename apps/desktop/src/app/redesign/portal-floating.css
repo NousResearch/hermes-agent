@@ -1,7 +1,8 @@
 /* Floating surfaces in the redesign: dropdown/context menus, selects, popovers, pickers, the command
    palette, dialogs and tooltips. Every one of them is body-portalled, so rules gate on the root alone.
    Figma (Overview 878:*, IA quick win 616:* / 623:*) draws them on the solid floating fill (#0d0d1e on
-   dark, the theme's --ui-bg-elevated), a hairline stroke (menus none, review 2026-11-17), small radii
+   dark, the theme's --ui-bg-elevated), a hairline stroke (menus stayed borderless on light, review
+   2026-11-17; dark menus take the model picker's rim, HADESK-592), small radii
    and one soft drop shadow. No backdrop blur anywhere. Light has no Figma frame: the same stroke over a lighter shadow keeps the
    surface separated from #f2f2f2 pages without looking heavy. Menus are r4 (row/filter menus 878:6044), popovers and dialogs r8
    (616:1685); tokens in tokens/color.css and tokens/shape.css. */
@@ -34,8 +35,9 @@
     [data-slot='context-menu-sub-content'],
     [data-slot='select-content']
   ) {
-  /* Menus draw no stroke (design review 2026-11-17): the solid floating fill and the drop shadow raise
-     them. Popovers, dialogs and toasts hold content and keep their hairline. */
+  /* Menus draw no stroke on light (design review 2026-11-17): the solid floating fill and the drop
+     shadow raise them. The dark rule below restores the model picker's rim (HADESK-592). Popovers,
+     dialogs and toasts hold content and keep their hairline. */
   border-width: 0;
   border-radius: var(--portal-radius-card);
   padding: 4px;
@@ -77,6 +79,28 @@
   border-radius: var(--portal-radius-floating);
 }
 
+/* HADESK-592: on dark the shared menu fill (#0D0D1E) sat on the conversation stage (#0E0E23) with
+   no stroke, so the chat's menus — "Open in this panel", the View dropdown, the side panel's ⋮ and
+   a conversation tab's right-click menu with its submenus — lost their edges over the transcript
+   and the panels. Dark floats them on the model picker's raised fill with its 1px perimeter stroke
+   and drop shadow (the HADESK-532 picker surface below); light keeps the borderless white surface
+   it already had, and classic never matches the gate. */
+:root[data-shell='portal'].dark
+  :is(
+    [data-slot='dropdown-menu-content'],
+    [data-slot='dropdown-menu-sub-content'],
+    [data-slot='context-menu-content'],
+    [data-slot='context-menu-sub-content'],
+    [data-slot='select-content'],
+    [data-slot='popover-content']:not([data-variant='accent'])
+  ) {
+  --popover-surface: var(--portal-surface-floating);
+  border: 1px solid var(--portal-stroke-floating-menu);
+  background-color: var(--portal-surface-floating);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
+}
+
 /* ── Menu rows (Radix items take real focus; cmdk rows mark data-selected) ── */
 
 :root[data-shell='portal']
@@ -91,9 +115,11 @@
     [data-slot='select-item'],
     [data-slot='command-item']
   ) {
-  min-height: 2rem;
+  /* 32px; Compact spacing trims it (tokens/space.css). */
+  min-height: calc(2rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.625rem;
   border-radius: var(--portal-radius-control);
+  padding-block: calc(0.25rem - var(--portal-row-trim, 0px) / 2);
   padding-inline: 0.625rem;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -136,6 +162,32 @@
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.4;
   text-transform: uppercase;
+}
+
+/* Portal model-picker headings (both label rows like Favorites/downloads/Options/Effort and
+   collapsible provider rows): original case, Mona Sans 13/16 Medium, quiet semantic ink. */
+:root[data-shell='portal']
+  :is([data-slot='dropdown-menu-label'], [data-slot='dropdown-menu-item'])[data-model-picker-heading] {
+  min-height: 0;
+  padding: 0.5rem 0.625rem 0.25rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-medium);
+  letter-spacing: 0;
+  line-height: 1.23077;
+  text-transform: none;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-label'][data-model-picker-heading='subheading'] {
+  padding-inline-start: 1.9375rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-label'][data-model-picker-heading='context'] {
+  padding: 0.375rem 0.625rem;
+  line-height: 1.53846;
 }
 
 :root[data-shell='portal']
@@ -239,6 +291,39 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* ── Self-drawn window controls over right sheets (Windows/Linux/WSLg) ──────────────────────
+   The - □ × cluster paints above the sheet portal (app/shell/window-controls.tsx, z-index
+   --z-window-controls), so a right sheet keeps its FULL height behind it. Only its content starts
+   below the cluster (34px compact/classic; 6px + 48px = 54px in portal desktop), and its own ×
+   drops to that bottom edge + the 14px top-3.5 inset it already uses, so the two never collide.
+   The side attribute, not data-slot, identifies the sheet: callers replace data-slot with
+   connection-sheet / platform-sheet / catalog-sheet / sidebar. Custom flow headers keep their own
+   close button, so only a direct child × is offset; nested header buttons stay in their header. */
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet) {
+  padding-block-start: 2.125rem;
+}
+
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet)
+  > :is(.sheet-close-button, [data-slot='sheet-close']) {
+  top: calc(2.125rem + 0.875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: the cluster spans the card's 6px inset + 48px chat bar (54px). */
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet) {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+  }
+
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet)
+    > :is(.sheet-close-button, [data-slot='sheet-close']) {
+    top: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.875rem);
+  }
+}
+
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {
   background-color: var(--portal-surface-scrim);
 }
@@ -284,6 +369,13 @@
 :root[data-shell='portal'] [data-slot='dialog-footer'] {
   gap: 0.5rem;
   padding-top: 0.5rem;
+}
+
+/* A footer that closes a long, scrollable body draws its own divider; the base half-step would
+   tuck Cancel/Save against it. The semantic attribute (agent profile dialogs) wins over the
+   unlayered base rule above, where Tailwind's `pt-4` utility cannot. */
+:root[data-shell='portal'] [data-slot='dialog-footer'][data-divider] {
+  padding-top: var(--portal-settings-card-pad);
 }
 
 /* A dialog taller than the window scrolls its body; the actions stay pinned to the bottom edge
@@ -404,6 +496,54 @@
   width: 24rem;
 }
 
+/* Scoped opaque floating surface (HADESK-532): applies ONLY to the model picker, its route/edit
+   submenus, and the direct effort popover — never replacing --portal-surface-elevated globally. */
+:root[data-shell='portal']
+  :is(
+    [data-slot='dropdown-menu-content'][data-model-picker-surface='true'],
+    [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar']),
+    [data-slot='dropdown-menu-sub-content'][data-model-picker-surface='true']
+  ) {
+  --popover-surface: var(--portal-surface-floating);
+  border: 1px solid var(--portal-stroke-floating-menu);
+  border-radius: var(--portal-radius-floating);
+  background-color: var(--portal-surface-floating);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
+}
+
+/* The Portal picker's search row (equal 40px Search + Filter + All providers) runs at 26rem on
+   desktop and shrinks cleanly inside 16px viewport gutters on narrow screens / enlarged scale. */
+:root[data-shell='portal'] [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar']) {
+  box-sizing: border-box;
+  container: model-picker / inline-size;
+  width: min(26rem, calc(100vw / var(--browser-ui-scale, 1) - 2rem));
+  max-width: min(
+    calc(var(--radix-dropdown-menu-content-available-width, 100vw) - 1rem),
+    calc(100vw / var(--browser-ui-scale, 1) - 2rem)
+  );
+  overflow-x: hidden;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])
+  :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-sub-trigger']):not([data-model-picker-heading]) {
+  min-height: calc(2.25rem - 2 * var(--portal-row-trim, 0px));
+  color: var(--portal-raw-ink-90);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.42857;
+}
+
+@media (pointer: coarse) {
+  :root[data-shell='portal']
+    [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])
+    :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-sub-trigger']):not([data-model-picker-heading]) {
+    min-height: var(--portal-touch-target);
+  }
+}
+
 :root[data-shell='portal'] :is([data-slot='context-menu-content'], [data-slot='context-menu-sub-content']) {
   min-width: 16rem;
   max-width: calc(var(--radix-context-menu-content-available-width, 100vw) - 1rem);
@@ -437,7 +577,9 @@
     max-width: none;
     height: calc(100dvh / var(--browser-ui-scale, 1));
     max-height: none;
-    translate: none;
+    /* Keep indirect: Lightning CSS drops literal `translate: none` when paired with `transform: none`. */
+    --dialog-compact-translate: none;
+    translate: var(--dialog-compact-translate);
     transform: none;
     border-width: 0;
     border-radius: 0;

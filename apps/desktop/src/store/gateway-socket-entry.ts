@@ -1,5 +1,49 @@
+import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
+
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
+import { UnservedProfileError } from '@/lib/browser-served-profiles'
+import { CloudMachineAsleepError, cloudSignInRefusalOf, offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { wakingWhile } from '@/lib/cloud-waking'
+import {
+  CLOUD_WAKE_TIMEOUT_MS,
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
+  SOURCE_SWITCH_DIAL_TIMEOUT_MS,
+  withTimeout
+} from '@/lib/with-timeout'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { $notifications, dismissNotification } from '@/store/notifications'
+
+// How long a mid-dial activation holds its prune lease: it must outlast every
+// dial the renderer still treats as in flight, or the pruner reaps the switch
+// target mid-dial and the click resolves on a socket that is already closed
+// (#89622's mechanism, one budget change later). The activation dials now carry
+// SOURCE_SWITCH_DIAL_TIMEOUT_MS — the whole remote bring-up chain (ssh connect,
+// the platform/locate/version probes, the remote spawn's ready sentinel, the
+// forward) — so this is DERIVED from it rather than picked independently: at
+// the old 30 s literal, raising the dial budget to 135 s left the switch target
+// prunable for the last ~105 s of a *healthy* dial. The margin covers the
+// settle that releases the lease (the renderer's switch commit). Bounded on
+// purpose: a leaked lease still expires on its own and the reaper reclaims the
+// entry.
+export const ACTIVATION_LEASE_MS = SOURCE_SWITCH_DIAL_TIMEOUT_MS + 15_000
+
+// How long ensureActiveGatewayOpen waits out an in-flight secondary
+// activation before reporting the gateway as unavailable.
+export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
+
+/** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
+ *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
+export const parksUntilSignIn = (error: unknown): error is Error =>
+  isGatewayReauthRequired(error) || cloudSignInRefusalOf(error) !== null
+
+/** A refusal only the user's own open answers: a profile that gateway does not serve, or a sleeping
+ *  Cloud machine an automatic dial would have woken. No scheduled redial runs until then. */
+export const parksUntilOpen = (error: unknown): error is Error =>
+  error instanceof UnservedProfileError || error instanceof CloudMachineAsleepError
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */
 export interface Secondary {
@@ -24,6 +68,8 @@ export interface Secondary {
   openedAt: null | number
   activeRequests: number
   connectPromise: Promise<void> | null
+  /** The in-flight `connectPromise` is the user's own open (`wake`): it may wake a Cloud machine. */
+  connectWakes: boolean
   offEvent: () => void
   offRequest: () => void
   offState: () => void
@@ -80,6 +126,34 @@ export interface Secondary {
   activationLeaseUntil: number
 }
 
+/** Await the dial already in flight for *entry*; true once it opened. A user's open (`wake`) that
+ *  joined a dial which may not wake (a reconnect) gets false when that dial fails, so it redoes the
+ *  dial as its own: a sleeping Cloud machine still wakes and a refused login says so. */
+export async function joinedDialOpened(entry: Secondary, wake: boolean): Promise<boolean> {
+  const joined = entry.connectPromise
+  const redo = wake && !entry.connectWakes
+
+  try {
+    await joined
+
+    return true
+  } catch (error) {
+    if (!redo) {
+      throw error
+    }
+
+    if (entry.connectPromise === joined) {
+      entry.connectPromise = null
+    }
+
+    // The joined automatic dial may have parked the entry (a sleeping Cloud machine): the user's
+    // own open re-arms it, or the socket it opens next would be closed at once.
+    entry.wantOpen = true
+
+    return false
+  }
+}
+
 export function clearTimer(entry: Secondary): void {
   if (entry.reconnectTimer !== null) {
     clearTimeout(entry.reconnectTimer)
@@ -104,3 +178,80 @@ export function isLegacySecondary(entry: Secondary): boolean {
   // behind during a mode apply.
   return entry.connectionId == null
 }
+
+/** A profile name as the registry keys it (blank → `default`). */
+export const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
+
+// Read connection state through a call so TS control-flow analysis doesn't
+// narrow the getter to a constant across guards (it genuinely changes).
+export const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
+
+/** What a failed dial of a secondary throws: a Cloud machine's refused Nous login (from the
+ *  descriptor, the ticket mint or the socket, any step) as the one typed refusal both shells share,
+ *  its prompt offered when the user asked (`wake`); anything else as it came. */
+export function dialFailure(error: unknown, wake: boolean): unknown {
+  return (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
+}
+
+/** The registry dial of *entry* (`wake`: the user's own open). */
+export async function dialRoute(
+  getConnectionFor: NonNullable<Window['hermesDesktop']['getConnectionFor']>,
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean
+): Promise<HermesConnection> {
+  try {
+    return await getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+  } catch (error) {
+    throw dialFailure(error, wake)
+  }
+}
+
+/** The Hermes Cloud machine row a user's own open (*wake*) of *entry* dials, if it is one. */
+function wakingCloudRow(entry: Pick<Secondary, 'connectionId'>, wake: boolean) {
+  const row = wake ? $connectionsRegistry.get()?.connections.find(conn => conn.id === entry.connectionId) : undefined
+
+  return row?.cloudMachineId ? row : undefined
+}
+
+/** A user's whole open of a Cloud machine (descriptor, ticket mint, socket) waits out its cold start
+ *  saying so, as the Webapp's does, inside the one shared budget (CLOUD_WAKE_TIMEOUT_MS). */
+export function wakingDial<T>(entry: Pick<Secondary, 'connectionId'>, wake: boolean, dial: Promise<T>): Promise<T> {
+  const row = wakingCloudRow(entry, wake)
+  const typed = dial.catch(error => {
+    throw dialFailure(error, wake)
+  })
+
+  return row ? wakingWhile(row.id, row.label || row.id, typed) : typed
+}
+
+/** *entry*'s fresh WebSocket URL, its ticket minted within budget: a user's own open of a Cloud
+ *  machine waits out its cold start (CLOUD_WAKE_TIMEOUT_MS); every other mint keeps the
+ *  reconnect-class budget. */
+export function mintSecondaryWsUrl(
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean,
+  deps: Parameters<typeof resolveGatewayWsUrl>[0],
+  conn: HermesConnection
+): Promise<string> {
+  return withTimeout(
+    resolveGatewayWsUrl(deps, conn),
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
+  )
+}
+
+/** *entry*'s socket opened: the machine answered, so a sign-in prompt for it no longer applies (a
+ *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
+export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
+  keptRouteOpened(entry.connectionId, entry.profile)
+  const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
+
+  if ($notifications.get().some(notice => notice.id === prompt)) {
+    dismissNotification(prompt)
+  }
+}
+
+/** What a secondary declares for: its descriptor under the connection id its requests are tagged with (a legacy
+ *  profile route's descriptor may name a registry connection the app does not judge them as). */
+export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
+  entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }

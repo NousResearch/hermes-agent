@@ -25,7 +25,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
 
     allow_permanent=False hides [a]lways. allow_session=False hides
     [s]ession too — the caller grants one operation and re-asks next time (the
-    protected agent-instruction gate in ``tools/file_tools.py``); offering a scope
+    protected agent-instruction gate in ``tools/builtin/files/tool.py``); offering a scope
     the caller discards makes every later write re-prompt and reads as broken.
     smart_denied: owner override of a Smart DENY, offer only once/deny.
     title: header for the plain-input prompt when the question is not a dangerous command

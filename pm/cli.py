@@ -1028,14 +1028,19 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
-    # status glyphs crash the command reporting them. line_buffering:
-    # pm output must stream live in a piped (CI) log, not sit in a block
-    # buffer and flush only at exit.
+    # Isolated (-I) PM runtime children ignore PYTHONUTF8/PYTHONIOENCODING, so
+    # redirected Windows pipes default to cp1252 (and bare C locales to ASCII).
+    # pm prints ✓/✗/⚠/→; pinning utf-8 keeps status glyphs intact instead of
+    # turning ✓ and ✗ into `?` (pm doctor's soft-warning marker).
+    # line_buffering: pm output must stream live in a piped (CI) log, not sit
+    # in a block buffer and flush only at exit.
     for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
         try:
-            stream.reconfigure(errors="replace", line_buffering=True)
-        except (AttributeError, OSError):
+            reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (OSError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="hermes pm")
     sub = parser.add_subparsers(dest="cmd", required=True)

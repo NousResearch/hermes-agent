@@ -19,6 +19,7 @@ import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/sto
 import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
+import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
 import { SimplifiedSessionList } from './simplified-session-list'
@@ -28,25 +29,33 @@ const noop = () => {}
 // A real picker value (the row menu's Appearance submenu writes PROFILE_SWATCHES).
 const SWATCH = PROFILE_SWATCHES[0]
 
-function mount(sessions: SessionInfo[]) {
+function mount(sessions: SessionInfo[], activeSessionId: null | string = null, branchTags?: PortalWorktreeTags) {
   return render(
-    <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
-      <SimplifiedSessionList
-        activeSessionId={null}
-        ambiguousIds={new Set()}
-        onArchiveSession={noop}
-        onBranchSession={noop}
-        onDeleteSession={noop}
-        onResumeSession={noop}
-        onUpdate={noop}
-        pinnedIds={new Set()}
-        sessions={sessions}
-      />
-    </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={activeSessionId}
+            ambiguousIds={new Set()}
+            branchTags={branchTags}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
-/** The innermost span of the settled mark — the element the stylesheet paints. */
+const idleMark = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"]')!
+
+/** The innermost span of the settled mark — the element the session color paints. */
 const idleInk = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')!
 
@@ -101,8 +110,8 @@ describe('the settled row mark', () => {
     $sessions.set([session])
     const { container } = mount([session])
 
-    // No color chosen: the row keeps the stylesheet's neutral ink, no inline paint.
-    expect(idleInk(container).style.backgroundColor).toBe('')
+    // No color chosen: the settled mark keeps its slot but draws no dot (HADESK-443).
+    expect(idleMark(container).childElementCount).toBe(0)
 
     // Picking a color repaints the mark in place (no remount, no stale subscription).
     // The non-empty guard keeps the comparison honest if jsdom ever drops the value.
@@ -113,9 +122,24 @@ describe('the settled row mark', () => {
     act(() => setSessionColorOverride(sessionPinId(session), SWATCH))
     expect(idleInk(container).style.backgroundColor).toBe(expected)
 
-    // Clearing falls back to that same neutral ink.
+    // Clearing drops the dot again.
     act(() => setSessionColorOverride(sessionPinId(session), null))
-    expect(idleInk(container).style.backgroundColor).toBe('')
+    expect(idleMark(container).childElementCount).toBe(0)
+  })
+
+  it('HADESK-443: draws no dot on the open read chat either, keeping the mark slot', () => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'open',
+      profile: 'default',
+      title: 'Open row'
+    })
+
+    $sessions.set([session])
+    const { container } = mount([session], 'open')
+
+    expect(container.querySelector('.portal-session-row[aria-current="page"]')).not.toBeNull()
+    expect(idleMark(container).childElementCount).toBe(0)
   })
 
   it('colors a row whose color was picked under its durable lineage id', () => {
@@ -213,7 +237,9 @@ describe('the settled row mark', () => {
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
-    expect(row.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('2 subagents')
+    expect(row.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      '2 subagents'
+    )
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 subagents' })).toBeTruthy()
   })
 })
@@ -292,7 +318,9 @@ describe('active running indicators (HADESK-284)', () => {
     const bgRow = rows.find(row => row.textContent?.includes('Background job chat'))!
 
     expect(waitRow.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')).not.toBeNull()
+    expect(
+      waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')
+    ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
     expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
@@ -305,8 +333,12 @@ describe('active running indicators (HADESK-284)', () => {
     expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
-    expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Needs input')
-    expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Background job')
+    expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      'Needs input'
+    )
+    expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      'Background job'
+    )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
     expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
   })
@@ -682,8 +714,8 @@ describe('active running indicators (HADESK-284)', () => {
       act(() => rowOf('hold-a').rowButton.focus())
       expect(screen.getByRole('tooltip')).toBeTruthy()
 
-      // A twin with the same id drops the row's context menu wrapper: the row element is replaced
-      // while the row component stays mounted.
+      // A genuine twin with the same id drops the row's context menu wrapper: the row element is
+      // replaced while the row component stays mounted.
       act(() => controls.setAmbiguousIds(new Set(['hold-a'])))
 
       expect(screen.queryByRole('tooltip')).toBeNull()
@@ -949,5 +981,66 @@ describe('the full-title tooltip on truncated chat rows', () => {
 
     fireEvent.contextMenu(title)
     expect(screen.getByRole('menu')).toBeTruthy()
+  })
+})
+
+describe('branched chat markers (HADESK-585)', () => {
+  const parent = makeCwdSession('/repo/app', {
+    connection_id: 'local',
+    id: 'parent',
+    last_active: 300,
+    profile: 'default',
+    source: 'desktop',
+    title: 'Plan a long weekend in Lisbon'
+  })
+  const branch = makeCwdSession('/repo/app', {
+    _branched_from: 'parent',
+    connection_id: 'local',
+    id: 'branch',
+    last_active: 290,
+    parent_session_id: 'parent',
+    profile: 'default',
+    source: 'desktop',
+    title: 'Make day 2 a beach day'
+  })
+  const normal = makeCwdSession('/repo/app', {
+    connection_id: 'local',
+    id: 'normal',
+    last_active: 200,
+    profile: 'default',
+    source: 'desktop',
+    title: 'Unrelated chat'
+  })
+
+  it('draws one decorative 16px-slot arrow inside a branch row and none on parent or normal rows', () => {
+    const { container } = mount([parent, branch, normal])
+    const branchRow = container.querySelector('[data-branch-row="true"]')!
+
+    expect(branchRow.querySelectorAll('[data-slot="branch-arrow"]')).toHaveLength(1)
+
+    const arrow = branchRow.querySelector('[data-slot="branch-arrow"]')
+
+    expect(arrow?.getAttribute('aria-hidden')).toBe('true')
+    expect(arrow?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(arrow?.querySelector('svg')?.getAttribute('width')).toBe('10')
+    expect(arrow?.querySelector('svg')?.getAttribute('height')).toBe('11')
+
+    expect(
+      screen.getByRole('button', { name: 'Plan a long weekend in Lisbon' }).querySelector('[data-slot="branch-arrow"]')
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Unrelated chat' }).querySelector('[data-slot="branch-arrow"]')
+    ).toBeNull()
+  })
+
+  it('keeps the arrow on a selected branch and announces the parent', () => {
+    const { container } = mount([parent, branch, normal], 'branch')
+    const branchRow = container.querySelector('[data-branch-row="true"]')!
+
+    expect(branchRow.querySelector('[data-slot="branch-arrow"]')).toBeTruthy()
+    expect(branchRow.querySelector('.portal-session-row')?.getAttribute('aria-current')).toBe('page')
+    expect(
+      screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
+    ).toBeTruthy()
   })
 })

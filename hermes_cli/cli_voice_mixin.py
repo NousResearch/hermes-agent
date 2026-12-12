@@ -690,8 +690,8 @@ class CLIVoiceMixin:
         except Exception:
             _match = None
         if _match and _match[1]:
-            from speech.wake_word.listener import _active_profile_name
-            if _match[1] != _active_profile_name():
+            from speech.wake_word.phrases import active_profile_name
+            if _match[1] != active_profile_name():
                 _cprint(f"\n{_DIM}{t('cli.voice.wake_profile_hint', profile=_match[1])}{_RST}")
                 self._wake_suspended = True  # watchdog resumes the listener
                 return

@@ -18,7 +18,7 @@ WORKFLOW = ROOT / ".github/workflows/docs-site-checks.yml"
 def _typecheck_step_script() -> str:
     doc = YAML(typ="base").load(WORKFLOW.read_text(encoding="utf-8"))
     steps = doc["jobs"]["docs-site-checks"]["steps"]
-    step = next(s for s in steps if s.get("name") == "Typecheck website TypeScript sources")
+    step = next(s for s in steps if s.get("name") == "Typecheck docs app TypeScript sources")
     return str(step["run"])
 
 
@@ -146,4 +146,4 @@ def test_real_just_older_justfile_fallback_and_docs_check_includes_docs_typechec
     )
     assert dry_run.returncode == 0, dry_run.stderr
     combined = dry_run.stdout + "\n" + dry_run.stderr
-    assert "npm run typecheck --prefix website" in combined
+    assert "npm run typecheck --prefix apps/docs" in combined

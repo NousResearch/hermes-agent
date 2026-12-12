@@ -966,12 +966,18 @@ def _pause_windows_gateways_for_update() -> dict | None:
     if None in homes.values():
         raise RuntimeError("Could not prove the Hermes home of unmapped gateway PID(s) "
                            + ", ".join(str(p) for p, h in homes.items() if h is None) + "; nothing was stopped")
-    unmapped = [
-        {"pid": int(pid), "argv": _try_call(lambda p=int(pid): _capture_gateway_argv(p),
-                                            "Could not capture argv for unmapped gateway %s: %s", int(pid)),
-         "home": homes[int(pid)], "ct": born[int(pid)]}
-        for pid in unmapped_pids
-    ]
+    # Settle host identity now too, from THIS gateway's own identity (the live host record only when it
+    # names this pid, else its proven home): a selector-less host argv is only recognisable while its
+    # record is live, and the replay runs after the kill. Without it the relaunch followed the sticky
+    # ``active_profile`` and the host stayed down (#132645).
+    from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+    unmapped = []
+    for pid in unmapped_pids:
+        argv = _try_call(lambda p=int(pid): _capture_gateway_argv(p),
+                         "Could not capture argv for unmapped gateway %s: %s", int(pid))
+        host = _try_call(lambda a=argv, p=int(pid): restart_argv_is_host_gateway(list(a), pid=p, home=homes[p]),
+                         "Could not classify unmapped gateway %s: %s", int(pid)) if argv else None
+        unmapped.append({"pid": int(pid), "argv": argv, "home": homes[int(pid)], "ct": born[int(pid)], "host": host})
     intended = {
         "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": unmapped,
         "profiles": {str(profile_processes[pid].profile): int(pid) for pid in running_pids
@@ -1369,9 +1375,18 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
     launched_unmapped = []
     for entry in unmapped:
         argv, old_pid = entry.get("argv"), entry.get("pid")
-        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before).
-        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"): launch_detached_gateway_restart_by_cmdline(
-                int(o), list(a), home=h),
+        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before), as the
+        # identity the entry establishes. An older entry has no verdict: settle it here, once, from its argv and
+        # recorded home, and keep it on the entry so readiness looks for the gateway this replay starts.
+        host = _paused_entry_host(entry)
+        if host is None and argv and old_pid:
+            from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+            host = _try_call(lambda a=argv, o=old_pid, h=entry.get("home"): restart_argv_is_host_gateway(
+                list(a), pid=int(o), home=h), "Could not classify unmapped gateway %s: %s", old_pid)
+            if isinstance(host, bool):
+                entry["host"] = host
+        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"), hh=host: launch_detached_gateway_restart_by_cmdline(
+                int(o), list(a), home=h, host=hh),
                                           "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
             launched_unmapped.append(entry)
     return launched, launched_unmapped
@@ -1406,6 +1421,12 @@ def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> fl
     return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + _RELAUNCH_VERIFY_TIMEOUT_S
 
 
+def _paused_entry_host(entry: dict) -> bool | None:
+    """Is a paused unmapped gateway the host, as its entry establishes it: the verdict the pause settled from
+    that gateway's own identity, or (an older entry) the one its relaunch settled. ``None`` when neither ran."""
+    return entry["host"] if isinstance(entry.get("host"), bool) else None
+
+
 def _unmapped_ready_filter(entry: dict, taken: set):
     """``pid_filter`` matching the gateway an unmapped entry's replay started: a gateway running the
     same arguments after the (normalized) interpreter on the entry's home, born after the process it
@@ -1416,17 +1437,32 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     ``home`` that is empty proves no runtime and is never matched."""
     import psutil
     from gateway.status import _looks_like_gateway_process, _same_hermes_home, get_process_start_time
+    from hermes_cli.gateway_restart_env import pin_host_profile_selector
     from hermes_cli.update_fleet_scope import gateway_pid_home
-    tail, old = list(entry.get("argv") or [])[1:], int(entry.get("pid") or 0)
-    home, old_ct = entry.get("home"), entry.get("ct")
+    argv, old = list(entry.get("argv") or []), int(entry.get("pid") or 0)
+    home, old_ct, host = entry.get("home"), entry.get("ct"), _paused_entry_host(entry)
+    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``) on the default root. Only an
+    # entry whose verdict says host accepts that form, and never by argv alone (a pre-home entry's host replay
+    # must read on the root), or an unrelated default gateway passes for it. Discovery can read a root gateway's
+    # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
+    # replacement may read as its recorded home or the root.
+    from hermes_constants import get_default_hermes_root
+    tail = (pin_host_profile_selector(argv) if host else argv)[1:]
+    if "home" in entry:
+        homes: list[str] | None = [str(home)] if home else []
+        if host and homes:
+            homes.append(str(get_default_hermes_root()))
+    else:
+        homes = [str(get_default_hermes_root())] if host else None  # None: the pre-home argv-only match
 
     def same_runtime(pid: int) -> bool:
-        if "home" not in entry:
+        if homes is None:
             return True
-        if not home:
+        if not homes:
             return False
         live_home, ct = gateway_pid_home(pid), get_process_start_time(pid)
-        return live_home is not None and _same_hermes_home(live_home, home) and (old_ct is None or ct is None or ct > old_ct)
+        return (live_home is not None and any(_same_hermes_home(live_home, h) for h in homes)
+                and (old_ct is None or ct is None or ct > old_ct))
 
     def matches(pid: int) -> bool:
         if pid == old or pid in taken:

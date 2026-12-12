@@ -68,11 +68,10 @@ function imageParts(body: any): string[] {
     .map((part: any) => String(part.image_url?.url ?? part.image_url ?? ''))
 }
 
-/** The sidebar session row showing `text` (rows own a [data-row-actions] cluster; chat bubbles do not). */
+/** The sidebar session row showing `text` (the Portal agent cards tag each chat with
+ *  `data-session-key`; chat bubbles do not). */
 function sidebarRow(page: Page, text: string) {
-  const row = '*:has(> [data-row-actions])'
-
-  return page.locator(`${row}:not(${row} *)`).filter({ hasText: text, visible: true }).first()
+  return page.locator('[data-session-key]').filter({ hasText: text, visible: true }).first()
 }
 
 async function stubImagePicker(app: Awaited<ReturnType<typeof launchCoreApp>>['app'], filePath: string) {
@@ -149,7 +148,7 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
         .filter({ visible: true })
         .first()
         .click()
-      await page.getByRole('menuitem', { name: /image/i }).first().click()
+      await page.getByRole('menuitem', { name: /^files and photos$/i }).first().click()
       await expect(page.locator('[data-slot="composer-root"]').getByText(`shot-${nonce}.png`).first()).toBeVisible()
 
       provider.script(U(2), [{ text: [`${A(2)} `, 'saw ', 'it'] }])
@@ -158,21 +157,46 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
       await expect(viewport(page)).toContainText(A(2))
       await expect(page.getByText(/image not found/i)).toHaveCount(0)
 
-      // The client read the file and shipped its bytes: exactly one byte-upload
-      // attach, never a path-based attach naming the client file.
+      // The client read the file and shipped its bytes: never a path-based
+      // attach naming the client file (and never @file:). Canonical wire
+      // uploads via POST /api/chat/image-upload and carries the backend-staged
+      // attachment on prompt.submit; legacy wire uses image.attach_bytes.
       const attaches = ws.sent.filter(f => f.method === 'image.attach' || f.method === 'image.attach_bytes')
       expect(
-        attaches.map(f => f.method),
-        'one byte upload, no path attach'
-      ).toEqual(['image.attach_bytes'])
-      expect(Buffer.from(String(attaches[0]!.params.content_base64), 'base64').equals(png)).toBe(true)
+        ws.sent.filter(f => f.method === 'file.attach'),
+        'picked photo was attached as an image, never @file:'
+      ).toEqual([])
+      expect(
+        attaches.filter(f => f.method === 'image.attach'),
+        'never a path-based image.attach'
+      ).toEqual([])
+      const submitU2 = ws.sent.find(f => f.method === 'prompt.submit' && String(f.params?.text ?? '').includes(U(2)))
+      const canonicalAttachments: Array<{ path?: string; mime?: string }> = Array.isArray(submitU2?.params?.attachments)
+        ? submitU2!.params.attachments
+        : []
+
+      if (attaches.length > 0) {
+        expect(
+          attaches.map(f => f.method),
+          'one byte upload, no path attach'
+        ).toEqual(['image.attach_bytes'])
+        expect(Buffer.from(String(attaches[0]!.params.content_base64), 'base64').equals(png)).toBe(true)
+      } else {
+        expect(canonicalAttachments, 'canonical prompt.submit carries the backend-staged image').toHaveLength(1)
+        const stagedUpload = String(canonicalAttachments[0]?.path ?? '')
+        expect(stagedUpload.startsWith(backendBox.hermesHome), `staged under backend home: ${stagedUpload}`).toBe(true)
+        expect(canonicalAttachments[0]?.mime).toBe('image/png')
+        expect(fs.readFileSync(stagedUpload).equals(png), 'backend-staged upload is byte-identical').toBe(true)
+      }
 
       // The backend staged those bytes under ITS home, and the model saw that image.
       const turn = provider.completions.find(c => c.marker === U(2))!
       const user = imageTurnUser(turn.body)
       const userText = typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content ?? '')
       const at = userText.indexOf(backendBox.hermesHome)
-      const staged = at >= 0 ? /^\S+?\.png/.exec(userText.slice(at))?.[0] : undefined
+      const staged =
+        (at >= 0 ? /^\S+?\.png/.exec(userText.slice(at))?.[0] : undefined) ??
+        (canonicalAttachments[0]?.path ? String(canonicalAttachments[0].path) : undefined)
       expect(staged, `the turn references a backend-side image path: ${userText.slice(0, 400)}`).toBeTruthy()
       expect(fs.readFileSync(staged!).equals(png), 'backend-staged image is byte-identical').toBe(true)
       const seen = provider.completions.flatMap(c => imageParts(c.body)).map(dataUrlBytes)
@@ -182,7 +206,16 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
       ).toBe(true)
 
       const everySent = JSON.stringify(provider.completions.map(c => c.body))
-      expect(everySent.includes(clientBox.root), 'no client-side path ever reached the backend').toBe(false)
+      expect(everySent.includes(picturesDir), 'no client-only picture path ever reached the backend').toBe(false)
+      // Execution on this computer (default Ask every time) intentionally describes the desktop's own
+      // home/cwd in the system prompt; non-system messages must still never carry any client-side path.
+      const nonSystemMessages = provider.completions.flatMap(c =>
+        Array.isArray(c.body?.messages) ? c.body.messages.filter((m: any) => m?.role !== 'system') : []
+      )
+      expect(
+        JSON.stringify(nonSystemMessages).includes(clientBox.root),
+        'no client-side path ever reached a non-system message'
+      ).toBe(false)
       const sentOnWire = JSON.stringify(ws.sent)
       expect(sentOnWire.includes(`"path":"${clientPath}"`), 'the client path was never sent as an attach path').toBe(
         false

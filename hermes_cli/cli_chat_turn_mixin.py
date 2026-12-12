@@ -726,6 +726,7 @@ class CLIChatTurnMixin:
             pending, _ = self._chat_resolve_interrupt(turn, agent_thread, interrupt_msg, response)
             if pending:
                 self._pending_input.put(pending)
+            deliver_leftover_steer(self, turn)  # muting hides the reply, never the user's /steer
             return None
         # "failed"/"partial" with an empty final_response: no usable answer.
         if turn.result and (turn.result.get("failed") or turn.result.get("partial")) and not response:
@@ -967,8 +968,23 @@ def print_reply_box(cli, response, *, mode=None):
     if getattr(cli, "_modern_layout", False):
         from hermes_cli.cli_modern_layout import answer_label, closing_separator
         _cprint(answer_label())
-        ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                            style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+        # soft_wrap leaves the row to the terminal (clean copy, ragged edge). With
+        # display.answer_wrap: word, prose is broken on word boundaries — raw/strip text
+        # through the same selective wrapper as the stream (rich would wrap fenced code
+        # and split URLs too), and rendered markdown by rich itself.
+        _word = getattr(cli, "_answer_wrap_word", False)
+        if _word and mode in ("raw", "strip"):
+            from cli import _terminal_width_for_streaming, realign_markdown_tables
+            from hermes_cli.cli_modern_layout import wrap_answer_rows
+            _strip = mode == "strip"
+            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            if _strip:  # the strip path always re-padded tables; keep that
+                _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
+            ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),
+                                style=_resp_text, soft_wrap=True)
+        else:
+            ChatConsole().print(_render_final_assistant_content(response, mode=mode),
+                                style=_resp_text, soft_wrap=not _word)
         _cprint(closing_separator(True))
         return
     ChatConsole().print(Panel(

@@ -5,6 +5,7 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
@@ -672,6 +673,19 @@ def _finalize_search_matches(
     return matches
 
 
+@contextmanager
+def _search_admission(holder: StoreHolder):
+    """Hold one of the file's search permits around a message search, so long searches leave pooled readers for
+    ordinary reads. No permit is needed by a handle that never borrows a pooled reader (read-only, non-WAL), or by a
+    thread that already holds one: its search reads on that reader, and waiting for a permit while holding it could
+    leave the admitted searches without a reader to run on."""
+    if not holder._wal_active or holder.read_only or getattr(holder._thread_read_conn, "conn", None) is not None:
+        yield
+        return
+    with holder._read_budget.search_permits:
+        yield
+
+
 def search_messages(
     holder: StoreHolder, query: str, source_filter: list[str] | None = None, exclude_sources: list[str] | None = None,
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
@@ -682,20 +696,27 @@ def search_messages(
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
     started = time.time()
+    searching_from = None
     rows = None
     try:
-        rows = _search_messages_impl(holder,
-            query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
-            limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
-            after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-            compacted_in_session=compacted_in_session)
+        with _search_admission(holder):
+            searching_from = time.time()
+            rows = _search_messages_impl(holder,
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
+                limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
+                after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
+                compacted_in_session=compacted_in_session)
         return rows
     finally:
-        elapsed_ms = (time.time() - started) * 1000.0
+        # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
+        # query that queued behind long ones is not logged as a slow query.
+        ended = time.time()
+        elapsed_ms = (ended - (searching_from or ended)) * 1000.0
+        waited_ms = ((searching_from or ended) - started) * 1000.0
         if elapsed_ms >= _search_slow_ms():
-            logger.info("slow session search: path=%s elapsed=%.0fms rows=%s query=%r",
-                        _describe_search_path(holder, query), elapsed_ms, len(rows) if rows is not None else "err",
-                        query[: 200])
+            logger.info("slow session search: path=%s elapsed=%.0fms admission_wait=%.0fms rows=%s query=%r",
+                        _describe_search_path(holder, query), elapsed_ms, waited_ms,
+                        len(rows) if rows is not None else "err", query[: 200])
 
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],

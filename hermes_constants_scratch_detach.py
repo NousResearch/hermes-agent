@@ -7,6 +7,7 @@ launched it, so each due pass runs to the end, with the same rules as an inline 
 """
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import subprocess
@@ -49,7 +50,9 @@ def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
     if sys.pycache_prefix:  # a sealed payload must never get __pycache__ writes
         argv += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
     argv += ["-c", _CHILD, os.fspath(scratch), _encode_lineage(rules.lineage_with_start_times()), *sys.path]
-    from hermes_cli._subprocess_compat import popen_detached, reap_in_background
+    from hermes_cli._subprocess_compat import popen_detached
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
 
     # As PID 1 there is no init above this process to hand the pass to, so it takes the service path.
     hand_to_init = sys.platform != "win32" and not running_service and os.getpid() != 1
@@ -65,14 +68,17 @@ def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
             except subprocess.TimeoutExpired:
                 # An interpreter that will not start (a stalled disk, a stopped process) must not
                 # hold up this one: a thread collects the intermediate whenever it does exit.
-                reap_in_background(intermediate)
+                if reap is not None:
+                    reap(intermediate)
                 return
             if code:
                 logger.debug("scratch prune: the pass for %s was not started (the intermediate exited %s)",
                              scratch, code)
         else:
-            reap_in_background(popen_detached(argv, close_fds=True, stdin=subprocess.DEVNULL,
-                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            proc = popen_detached(argv, close_fds=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if reap is not None:
+                reap(proc)
     except (OSError, RuntimeError) as exc:
         logger.debug("scratch prune: could not start the detached pass for %s: %s", scratch, exc)
 

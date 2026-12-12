@@ -1,5 +1,6 @@
 """Shared gateway restart constants and supervisor detection helpers."""
 
+import importlib
 import math
 import os
 import re
@@ -8,7 +9,10 @@ import sys
 from collections.abc import Callable, Mapping
 
 from hermes_cli.config import DEFAULT_CONFIG
-from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
+# v0.23.6 processes cache hermes_constants at boot before GATEWAY_FATAL_CONFIG_EXIT_CODE moved there.
+GATEWAY_FATAL_CONFIG_EXIT_CODE = getattr(
+    importlib.import_module("hermes_constants"), "GATEWAY_FATAL_CONFIG_EXIT_CODE", 78
+)
 
 # EX_TEMPFAIL (sysexits.h): ask the service manager to restart after a graceful drain/reload.
 GATEWAY_SERVICE_RESTART_EXIT_CODE = 75

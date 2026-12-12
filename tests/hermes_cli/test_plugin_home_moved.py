@@ -413,7 +413,7 @@ def test_a_sibling_name_the_process_served_elsewhere_is_not_taken_over_when_repo
         (profiles / "ops2").unlink()
         (profiles / "ops2").symlink_to(home, target_is_directory=True)
         with pytest.raises(PluginHomeMoved):
-            manager.owner_home
+            _ = manager.owner_home
     finally:
         plugins_mod._reset_plugin_managers_for_tests()
 

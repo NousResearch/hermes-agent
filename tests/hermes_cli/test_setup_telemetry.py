@@ -179,6 +179,27 @@ def test_unseen_no_thanks_is_asked_once_more_and_then_settled(monkeypatch):
     assert consent.consent_state(read_raw_config()) == {"enabled": False, "send": False, "decided": True, "reask": False}
 
 
+def test_a_new_install_is_asked_for_the_first_time(monkeypatch):
+    """Installers copy cli-config.yaml.example into a new install's config.yaml. Values there read as
+    an answer, so a brand-new install was offered the question as a re-ask ("Asking once more: an
+    earlier version could save...") instead of a first-time question."""
+    from hermes_cli.config import get_config_path, read_raw_config, seed_config_file
+    from hermes_cli.observability import shared_metrics_consent as consent
+
+    seed_config_file(get_config_path())
+    shown = []
+    monkeypatch.setattr("hermes_cli.curses_ui.curses_radiolist", lambda *a, **k: shown.append(k["description"]) or 1)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
+    monkeypatch.delenv("HERMES_NONINTERACTIVE", raising=False)
+
+    consent.offer_consent_before_chat(argparse.Namespace())
+
+    assert shown == [consent._OFFER_DESCRIPTION]
+    assert consent.consent_state(read_raw_config()) == {"enabled": False, "send": False, "decided": True, "reask": False}
+
+
 def test_chat_offer_is_skipped_when_the_config_is_ignored(monkeypatch):
     from hermes_cli.observability import shared_metrics_consent as consent
 

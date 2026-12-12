@@ -10,6 +10,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Slider } from '@/components/ui/slider'
 import type { DesktopMarketplaceSearchItem } from '@/global'
 import { saveHermesConfig } from '@/hermes'
+import { useWheelHandoff } from '@/hooks/use-wheel-handoff'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
@@ -21,6 +22,8 @@ import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/sto
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
@@ -462,11 +465,12 @@ function AppearanceThemeSettings({
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
   const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
-  const defaultLabel = appearanceOverviewCopy(locale).default
+  const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
   const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
   const a = t.settings.appearance
+  const galleryWheelRef = useWheelHandoff<HTMLDivElement>(compact)
   // One box does double duty: filter installed themes live (below), and run a
   // name search against the VS Code Marketplace (the Cmd-K "Install theme…"
   // backend) for anything not already installed.
@@ -499,6 +503,10 @@ function AppearanceThemeSettings({
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
+            const pick = themeModePick(id, mode)
+            if (pick) {
+              recordIaAction(pick)
+            }
           }}
           options={modeOptions}
           value={mode}
@@ -521,8 +529,10 @@ function AppearanceThemeSettings({
           )}
 
           {/* The dedicated theme page uses the page scroller rather
-              than clipping its gallery inside another scroll area. */}
-          <div className={cn('mt-3', compact && 'max-h-96 overflow-y-auto pr-1')}>
+              than clipping its gallery inside another scroll area. The
+              compact gallery's own scroller hands the wheel back to the page
+              at its first and last palette. */}
+          <div className={cn('mt-3', compact && 'max-h-96 overflow-y-auto pr-1')} ref={galleryWheelRef}>
             {filteredThemes.length === 0 ? (
               needle ? (
                 <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -832,12 +842,12 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
-  // The portal band owns its tools; the classic titlebar is the only one with app actions to place.
+  // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
   const portal = usePortalShell()
 
   return (
     <>
-      <TabStripRow />
+      {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
       <div id={settingElementId(ids.minimizeToTray)}>
         <MinimizeToTraySetting />
@@ -1399,7 +1409,6 @@ export function AppearanceAdvancedSettings() {
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
         </div>
-        <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />
         <BackdropRow />
         <FileBrowserRow />

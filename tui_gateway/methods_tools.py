@@ -426,6 +426,11 @@ def _(rid, params: dict) -> dict:
 
 
 # ─── Command catalog / dispatch ──────────────────────────────────────────────
+def _notify_catalog_refreshed() -> None:
+    """Tell connected clients to refetch ``commands.catalog`` after a background rescan changed it."""
+    _broadcast_global_event("skills.changed", {})  # ty: ignore[unresolved-reference]  # rebound from server.py
+
+
 @_rpc("commands.catalog", 5020)
 def _(rid, params: dict) -> dict:
     """Registry-backed slash metadata, categorized, no aliases (shared builder in command_discovery). Skill
@@ -437,7 +442,8 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.command_discovery import command_catalog
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, command_catalog(load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope))
+    return _ok(rid, command_catalog(
+        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed))
 
 
 @method("cli.exec")
@@ -1117,11 +1123,13 @@ def _(rid, params: dict) -> dict:
     # ``profile`` selects that profile's store; the launch handle is never the fallback for a
     # scoped call (a foreign first touch used to pin the process-wide handle, #102526).
     from persistence.conversation.sessions import SessionQuery, SessionWindow
+    from persistence_assembly import open_long_read
     with _profile_db(params) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return _db_unavailable_error(rid, code=5017)
         cutoff = time.time() - days * 86400
-        entries = persistence.sessions.list_sessions(SessionQuery(), SessionWindow(limit=500), compact_rows=True)
+        with open_long_read(persistence) as reader:
+            entries = reader.sessions.list_sessions(SessionQuery(), SessionWindow(limit=500), compact_rows=True)
         rows = [e.session for e in entries if (e.session.started_at or 0) >= cutoff]
     return _ok(rid, {"days": days, "sessions": len(rows), "messages": sum(s.message_count for s in rows)})
 
@@ -1292,7 +1300,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4018, "names required")
     hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
+    valid_toolsets = ({ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} - ts.UNLISTED_TOOLSETS) | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]
@@ -1631,10 +1639,13 @@ def _plugin_rows() -> list[dict]:
     out = []
     active = pc._category_active_names()
     owned_tools = _plugin_tool_ownership()
-    for name, version, desc, source, _dir, key in sorted(pc._discover_all_plugins()):
+    entries = pc._discover_all_plugins()
+    keys = {entry[5] for entry in entries}
+    for name, version, desc, source, _dir, key in sorted(entries):
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
-        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active)
+        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
+                                   keys=keys)
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
@@ -1734,7 +1745,7 @@ def _plugins_install(rid, params):
     _ensure_plugin_activation_listener()
     result = _tools_mod("hermes_cli.plugins_cmd").dashboard_install_plugin(
         ident, force=bool(params.get("force")), enable=params.get("enable", True), catalog_name=catalog_name or None,
-        ref=str(params.get("ref") or "").strip() or None,
+        ref=str(params.get("ref") or "").strip() or None, capability_consent=params.get("capability_consent"),
         inspected_sha=str(params.get("inspected_sha") or "").strip() or None)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "install failed", data=_refusal_data(result))
@@ -1749,7 +1760,7 @@ def _plugins_inspect(rid, params):
     if not ident and not catalog_name:
         return _err(rid, 4019, "plugins.inspect requires 'identifier', 'repo', or 'catalog_name'")
     inspect = _tools_mod("hermes_cli.plugins_cmd_inspect").inspect_plugin_source
-    return _ok(rid, inspect(ident, catalog_name=catalog_name or None))
+    return _ok(rid, inspect(ident, catalog_name=catalog_name or None, ref=params.get("ref")))
 
 
 def _plugins_install_desktop(rid, params):
@@ -1901,7 +1912,7 @@ def _(rid, params: dict) -> dict:
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 
-@method("shell.exec")
+@_scoped_rpc("shell.exec", 5003)
 def _(rid, params: dict) -> dict:
     cmd = params.get("command", "")
     if not cmd:
@@ -1928,7 +1939,7 @@ def _(rid, params: dict) -> dict:
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
-    env = _tools_mod("terminal_backends.local").build_subprocess_env()
+    env = _tools_mod("terminal_backends.local").build_subprocess_env(strip_launch_profile=True)
     return _captured_exec(  # noqa: S604 -- !cmd typed by the user; shell grammar is the feature (comment above)
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)
@@ -1937,6 +1948,7 @@ def _(rid, params: dict) -> dict:
 def register(server) -> None:
     """Rebind this module's helpers + handlers onto ``server`` and register the handlers."""
     bind_module(globals(), server, skip=("_",))
+    server._LONG_HANDLERS = server._LONG_HANDLERS | {"commands.catalog"}
     from . import methods_tools_plugin_commands  # the plugin-command stage's helpers, same namespace
 
     methods_tools_plugin_commands.register(server)

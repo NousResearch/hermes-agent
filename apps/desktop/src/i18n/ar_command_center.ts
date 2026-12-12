@@ -175,12 +175,41 @@ export const arCommandCenter = {
     noSkillActivity: 'لا يوجد نشاط مهارات',
     actions: count => `${count} إجراء`,
     maintenance: {
-      debugShareConfirm: 'رفع تقرير التصحيح إلى خدمة لصق عامة؟',
+      debugShare: 'مشاركة التصحيح',
+      debugShareDesc:
+        'إرسال حزمة تصحيح تضم السجلات الكاملة إلى فريق Nous بشكل خاص (ليست خدمة لصق عامة؛ تُحذف تلقائيا بعد 14 يوما)',
+      debugShareConfirm: 'إرسال تقرير التصحيح إلى فريق Nous بشكل خاص؟',
       debugShareConfirmDesc:
-        'يرفع ملخصا إلى خدمة لصق عامة: إصدارات Hermes وPython ونظام التشغيل، وأسماء المنصات المتصلة ومجموعات الأدوات، وأسماء مفاتيح الإعداد (دون قيمها)، وأعداد التحذيرات والأخطاء. لا يحتوي على أي أسطر من السجلات أو نصوص الرسائل. تُحذف اللصقات تلقائيا بعد 6 ساعات؛ وإذا تعذّر الوصول إلى paste.rs فإن البديل dpaste.com يبقيها عامة ليوم واحد ولا يمكن حذفها قبل ذلك.'
+        'يرفع حزمة تصحيح إلى التخزين الداخلي لدى Nous، لا إلى خدمة لصق عامة. تتضمن معلومات النظام (نظام التشغيل، وإصدارا Python وHermes، والمزوّد، ومفاتيح API المُعدّة دون المفاتيح نفسها)، والسجلات الكاملة للوكيل وخدمة Hermes وسطح المكتب (حتى 512 كيلوبايت لكل منها، إضافة إلى سجلات التحديث إن وُجدت)، والتي يُرجّح أن تحتوي على محتوى المحادثات ومخرجات الأدوات ومسارات الملفات. تُحجب الأسرار قبل الرفع. لا يمكن الاطلاع عليها إلا لموظفي Nous ومشرفي Discord المعتمدين، وتُحذف تلقائيا بعد 14 يوما.',
+      debugShareSend: 'إرسال إلى Nous',
+      debugShareRunning: 'جار الإرسال إلى Nous...',
+      debugShareSent: 'أُرسلت إلى فريق Nous بشكل خاص',
+      debugShareSentDesc:
+        'لا يمكن فتح هذا الرابط إلا لموظفي Nous. شارك الرابط أو المعرّف المرجعي في محادثة الدعم. تُحذف الحزمة تلقائيا بعد 14 يوما.',
+      debugShareViewLink: 'رابط الموظفين',
+      debugShareReference: 'المعرّف المرجعي',
+      debugShareFailed: 'فشلت مشاركة التصحيح',
+      debugShareBackendTooOld:
+        'لم يُرسل: إصدار Hermes المتصل به هذا التطبيق قديم ولا يدعم مشاركة التصحيح الخاصة. حدّث Hermes على ذلك الجهاز ثم أعد المحاولة.',
+      copyLink: 'نسخ الرابط',
+      linkCopied: 'تم نسخ الرابط',
+      copyId: 'نسخ المعرّف',
+      idCopied: 'تم نسخ المعرّف المرجعي'
     }
   },
   messaging: {
+    sections: { setUp: 'تم الإعداد', notSetUp: 'لم يتم الإعداد' },
+    manage: 'إدارة',
+    setUp: 'إعداد',
+    filter: 'تصفية',
+    filterShow: 'عرض',
+    clearSearch: 'مسح البحث',
+    waitingChip: count => `${count} في الانتظار`,
+    turnOn: name => `تشغيل ${name}`,
+    noChanges: 'لا توجد تغييرات لحفظها',
+    emptyTitle: 'لم يتم العثور على منصات مراسلة',
+    emptyQuery: query => `لا توجد منصات تطابق «${query}».`,
+    emptyBody: 'جرّب بحثًا أو تصفية أخرى.',
     catalog: {
       sectionTitle: 'متاح للتثبيت',
       badges: { official: 'رسمي', verified: 'موثّق' },
@@ -233,6 +262,8 @@ export const arCommandCenter = {
       linkedAccounts: 'الحسابات المرتبطة',
       unlink: 'إلغاء الربط',
       unlinkFailed: 'تعذر إلغاء ربط هذا الحساب',
+      unlinkConfirmTitle: 'إلغاء ربط هذا الحساب؟',
+      unlinkConfirmDesc: (account, platform) => `لن يتمكن ${account} من مراسلة Hermes على ${platform} حتى يُربط مجددًا.`,
       stepOpen: (platform: string) => `1. امسح الرمز بهاتفك، أو افتح البوت في ${platform}.`,
       stepSend: '2. أرسل هذه الرسالة إلى البوت من الحساب الذي تريد ربطه:',
       open: (platform: string) => `فتح ${platform}`,
@@ -296,6 +327,8 @@ export const arCommandCenter = {
     replaceValue: 'استبدال القيمة',
     openDocs: 'فتح الوثائق',
     clearField: key => `مسح ${key}`,
+    clearConfirmTitle: key => `مسح ${key}؟`,
+    clearConfirmDesc: platform => `سيفقد ${platform} هذه القيمة المحفوظة. الصقها مجددًا لاستعادتها.`,
     addListEntry: 'إضافة آخر',
     removeListEntry: 'إزالة',
     listEntryPlaceholder: 'أدخل معرّفًا',
@@ -569,6 +602,7 @@ export const arCommandCenter = {
     failedDelete: 'فشل الحذف',
     failedCopy: 'فشل النسخ',
     failedLoadSoul: 'فشل تحميل التعليمات',
+    unfinishedDelete: 'لم يكتمل الحذف',
     failedSaveSoul: 'فشل حفظ التعليمات',
     failedCreate: 'فشل الإنشاء',
     failedRename: 'فشل إعادة التسمية'

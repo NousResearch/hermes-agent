@@ -51,6 +51,10 @@ export interface ChatBarProps {
   state: ChatBarState
   gateway?: HermesGateway | null
   queueSessionKey?: string | null
+  /** The routed session's transcript/runtime is still being resumed. The draft stays editable, but
+   *  runtime-bound actions (send, model switch) are held and the queue does not auto-drain into a
+   *  runtime that may still be the previous chat's. */
+  sessionLoading?: boolean
   sessionId?: string | null
   /** The tile's routed profile: scopes the slash palette while a draft has no session yet. */
   profile?: string | null
@@ -67,6 +71,7 @@ export interface ChatBarProps {
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void

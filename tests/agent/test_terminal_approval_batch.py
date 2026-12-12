@@ -23,7 +23,7 @@ def _call(call_id, command):
 
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
-    from tools.file_tools import READ_FILE_SCHEMA
+    from tools.builtin.files.tool import READ_FILE_SCHEMA
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[
             {"type": "function", "function": schema}

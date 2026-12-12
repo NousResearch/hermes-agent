@@ -27,12 +27,12 @@ from gateway.status import (
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
-from hermes_cli.config import get_config_path, get_env_path
+from hermes_cli.config import get_config_path, get_env_path, is_managed
 from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
-from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
+from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
 from hermes_cli.web_routers.status_public import redact_status_for_unverified
 from pathlib import Path
@@ -697,6 +697,11 @@ async def get_status(profile: Optional[str] = None,
         if install_id:
             status["install_id"] = install_id
 
+        # Config blocks whose entries PUT /api/config can remove (`unset`); absent on an older backend,
+        # where a client must not offer the removal (the merge would keep the entry). None on a
+        # package-managed install, whose config.yaml PUT /api/config refuses to write.
+        status["config_unset"] = [] if is_managed() else [".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS]
+
         # Whether browser.use_real_profile can work here (a supported default Chromium is installed
         # and has a profile), and if not why; false on a headless host such as a cloud agent.
         # Host detail, so verified only.
@@ -709,6 +714,25 @@ async def get_status(profile: Optional[str] = None,
             status["real_browser_profile"] = blocker is None
             if blocker:
                 status["real_browser_profile_blocker"] = blocker
+            # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
+            # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
+            terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
+            backend_kind = str(terminal_cfg.get("backend") or "local").strip().lower()
+            if backend_kind == "local":
+                status["fs_rename"] = True
+            elif backend_kind == "ssh":
+                from hermes_cli.ssh_workspace_fs import probe_ssh_rename_support_nonblocking
+                from hermes_cli.web_routers.files import resolve_ssh_terminal_config
+
+                ssh_profile_key, ssh_terminal = await run_in_threadpool(
+                    resolve_ssh_terminal_config, requested_profile or None
+                )
+                ssh_rename = probe_ssh_rename_support_nonblocking(ssh_profile_key, ssh_terminal)
+                status["fs_rename"] = bool(ssh_rename)
+                if ssh_rename is None:
+                    status["fs_rename_pending"] = True
+            else:
+                status["fs_rename"] = False
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning
@@ -938,17 +962,6 @@ async def get_portal_status(profile: Optional[str] = None):
     return await config_scoped_to_thread(profile, _get_portal_status_sync)
 
 
-@router.get("/api/cloud/agents")
-async def list_cloud_agents(org: Optional[str] = None, profile: Optional[str] = None):
-    """The signed-in Nous account's Hermes Cloud agents, for a client with no portal session of its
-    own (the Webapp's browser tab): ``hermes_cli.cloud_agents``."""
-    from hermes_cli.cloud_agents import CloudAgentsError, discover
-    try:
-        return await config_scoped_to_thread(profile, lambda: discover(org))
-    except CloudAgentsError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
-
-
 def _feature_state(feat) -> str:
     if getattr(feat, "managed_by_nous", False):
         return "via Nous Portal"
@@ -1010,33 +1023,32 @@ async def run_config_migrate(profile: Optional[str] = None):
 @router.post("/api/ops/debug-share")
 async def run_debug_share_endpoint(body: DebugShareRequest | None = None,
                                    profile: Optional[str] = None):
-    """Upload the allowlisted public debug summary (no log text; full logs only via
-    ``hermes debug share --nous``) and return the paste URL; refused (400) unless the body
-    carries ``consent: true`` from a user confirmation. Synchronous,
-    unlike the other diagnostics actions: the point is the shareable URLs, returned as a
-    structured payload the dashboard renders as copyable links."""
-    from hermes_cli.debug import build_debug_share
+    """``hermes debug share --nous`` for the System page: upload the redacted report + full logs
+    of the scoped profile to Nous-internal storage (never the public paste) and return the
+    staff-only view URL / reference id. Refused (400) unless the body carries
+    ``nous_consent: true`` from the user confirming the Nous-private notice. Redaction is not
+    client-controllable here. Synchronous: the point is the reference the user hands support."""
+    from hermes_cli.debug import share_debug_bundle_to_nous
     from hermes_cli.debug_redaction import redact_debug_support_text
     req = body or DebugShareRequest()
-    if not req.consent:
-        raise HTTPException(status_code=400,
-                            detail="Debug share requires explicit consent (consent: true)")
+    if not req.nous_consent:
+        raise HTTPException(status_code=400, detail=(
+            "Debug share sends full logs privately to the Nous team and requires explicit "
+            "consent (nous_consent: true); update the app if it still sends consent: true"))
     try:
-        result = await config_scoped_to_thread(profile, lambda: build_debug_share(
-            log_lines=max(1, min(int(req.lines), 5000)), redact=bool(req.redact)))
+        result = await config_scoped_to_thread(profile, lambda: share_debug_bundle_to_nous(
+            log_lines=max(10, min(int(req.lines), 2000)), redact=True))
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a failed share
-    except RuntimeError as exc:
-        # Required summary-report upload failed (offline / paste service down).
-        error = redact_debug_support_text(exc)
-        raise HTTPException(status_code=502, detail=f"Upload failed: {error}")
-    except Exception as exc:
-        _log.exception("debug share failed")
-        error = redact_debug_support_text(exc)
-        raise HTTPException(status_code=500, detail=f"Failed: {error}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        # Unreachable / timed out (OSError), refused or answered without a reference
+        # (RuntimeError), or a malformed service URL (ValueError).
+        _log.warning("debug share to Nous failed: %s", redact_debug_support_text(exc))
+        raise HTTPException(status_code=502,
+                            detail=f"Upload failed: {redact_debug_support_text(exc)}")
 
-    return {"ok": True, "urls": result.urls, "failures": result.failures,
-            "redacted": result.redacted, "auto_delete_seconds": result.auto_delete_seconds}
+    return {"ok": True, "destination": "nous", "view_url": result.view_url,
+            "upload_id": result.upload_id, "expires_at": result.expires_at, "redacted": True}
 
 
 @logs_router.get("/api/logs")

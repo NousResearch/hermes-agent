@@ -303,6 +303,23 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
+def staged_creation_source(authority, actor, request_id, default):
+    """The creation label a retry of *request_id* must carry: the one already staged under that
+    identity (an older build committed the session and stopped before its title), else *default*.
+    A different label would be a different request, refused for good."""
+    from persistence.authority.bindings import local_session_id
+    store = authority_persistence(authority)
+    sid = local_session_id(authority.profile_id, actor.subject, request_id)
+    if store.sessions.get(sid) is None:
+        return default
+    try:
+        request = json.loads(store.bindings.receipt(sid).policy['request_json'])
+    except (KeyError, TypeError, ValueError, AuthorityRefusal):
+        return default
+    source = request.get('source', 'cli') if isinstance(request, dict) else default
+    return source if isinstance(source, str) else default
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -568,15 +585,13 @@ def _resolve_session_effort_fields(
 def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     """Session-info ``reasoning_effort`` / ``_wire`` / ``service_tier`` / ``fast`` for one resolved route."""
     from agent.fast_mode import STATIC_TIERS
-    from agent.reasoning_effort import clamp_effort, route_supported_efforts
+    from agent.reasoning_effort import session_effort_wire
     from hermes_cli.models import resolve_fast_mode_overrides
     tier = tier or ''
     effort = ''
     if isinstance(config, dict):
         effort = 'none' if config.get('enabled') is False else str(config.get('effort') or '')
-    wire = ''
-    if effort and effort != 'none':
-        wire = str(clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url)) or '')
+    wire = session_effort_wire(effort, provider, model, api_mode, base_url)
     try:
         fast = tier in STATIC_TIERS and resolve_fast_mode_overrides(
             model, provider=provider or None, base_url=base_url or None, tier=tier) is not None
@@ -618,6 +633,10 @@ def local_session_info(authority, ref):
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
             'profile_name': served_profile_name(authority.profile_id),
             **({'cwd': policy.cwd} if policy else {}),
+            # The backend this session's frozen terminal policy runs on, not the gateway's own: clients
+            # gate host workspace features (Files, Git) on ``local``.
+            **({'terminal_backend': str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+                or 'local'} if policy else {}),
             # An ACP session's edit approval policy: every attached surface reads the same one.
             **({'edit_approval_policy': policy.edit_approval_policy} if policy and policy.source == 'acp' else {})}
     peek = getattr(authority.runner, '_peek_session_state', None)
@@ -633,7 +652,6 @@ def local_session_info(authority, ref):
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
-        import json
         info['launch_request'] = json.loads(policy.request_json)
         from gateway.session_client import policy_client
         if (client := policy_client(policy)) is not None:  # only a client that named itself
@@ -644,6 +662,10 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
+    # field a re-publish carries when the mode changes (``session_approval_mode``).
+    from gateway.session_approval_mode import profile_approval_mode
+    info['approval_mode'] = profile_approval_mode(authority)
     if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
         info.pop('provider', None)
     return info

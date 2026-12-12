@@ -180,6 +180,26 @@ class EventConflictError(_OneMessage, HostedRoomError, Conflict):
     """Raised when an event id is reused with different immutable content."""
 
 
+class RoomMembershipBusyError(HostedRoomError):
+    reason = "room_membership_busy"
+
+
+class RoomMembershipConflictError(HostedRoomError):
+    reason = "room_membership_conflict"
+
+
+class RoomMembershipIdentityError(HostedRoomError):
+    reason = "room_membership_identity"
+
+
+class RoomMembershipLeadError(HostedRoomError):
+    reason = "room_membership_lead"
+
+
+class RoomMembershipPeerError(HostedRoomError):
+    reason = "room_membership_peer"
+
+
 class EventCursorConflictError(_OneMessage, HostedRoomError, Conflict):
     """Raised when new room events invalidate an uncommitted publication plan."""
 
@@ -491,6 +511,12 @@ class HostedRoomRepository(Protocol):
         """Rename a live room and append its ``room.renamed`` event in one write. A missing or disbanded room refuses ``RoomNotFoundError`` (``RoomHistoryExpiredError`` for a retired id with no row); an existing ``event_id`` replays with ``idempotent=True`` when it is the same rename, else ``EventConflictError``. Returns the room with ``latest_seq`` and ``event``."""
         ...
 
+    def replace_members(self, *, placement: HostedPlacement, room_id: str, event_id: str,
+                        members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
+                        authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
+        """Replace the roster and append its before/after event in one fenced write."""
+        ...
+
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:
         """Append one immutable event at the room's next sequence in one write.
 
@@ -507,6 +533,10 @@ class HostedRoomRepository(Protocol):
 
     def disband_room(self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int, now: float | None = None) -> Mapping[str, JsonValue]:
         """Tombstone a room permanently and idempotently in one write: replays bypass the fence (a retired id with no row returns ``history_expired``; a disbanded row returns its tombstone and stored event); then the authority; a held owed revoke of the room expiring after ``now`` refuses ``RoomHeldGrantsPendingError('Group chat grants still need revoking; retry Disband.')``, and the room's expired held rows are deleted; then the ``room.disbanded`` event, the fenced update, the retired id, the room's recorded member and attempt homes forgotten (``record_member_home``, ``record_attempt_home``; only the profile placement holds them) and the retention prune. Returns ``{room_id, disbanded_at, idempotent, event}``."""
+        ...
+
+    def claim_authority(self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int, new_gateway_id: str, event_id: str, now: float | None = None) -> Mapping[str, JsonValue]:
+        """Fence a verified authority transfer with a compare-and-swap epoch in one write: an identical ``event_id`` replays while the claimed epoch still stands (``AuthoritySupersededError`` if superseded; ``EventConflictError`` on differing content); a stale authority raises ``AuthorityConflictError``. Returns the claimed room state plus ``claim_event``."""
         ...
 
     def claim_router_call(self, *, placement: HostedPlacement, room_id: str, discussion_event_id: str, owner: str, expires_at: float, now: float | None = None) -> bool:

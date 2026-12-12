@@ -650,6 +650,42 @@ def _skip_foreign_environment(project_root: Path, environment: Path, built: tupl
         mismatch, *built)
 
 
+_warned_publication_failures: set[tuple[Path, str]] = set()
+
+
+def _warn_publication_recovery_failure(project_root: Path, exc: RuntimeError) -> None:
+    """Warn once per process when an unrecoverable publication journal is skipped at boot."""
+    key = (project_root.resolve(), str(exc))
+    if key in _warned_publication_failures:
+        return
+    _warned_publication_failures.add(key)
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "%s; continuing on the last committed dependency environment (run `hermes pm repair` to resolve)",
+        exc)
+
+
+def _publication_may_expose_plugin_code(project_root: Path) -> bool:
+    """Whether an unrecovered publication.json may have left uncommitted plugin code on disk.
+
+    A plugin update journals before it moves the old tree to ``backup`` and the staged tree into
+    ``target``, so a surviving backup (or a target a fresh install created) is code the committed
+    generation was never built for. Config-only journals never swap code. Anything unreadable
+    stays fail-closed.
+    """
+    try:
+        row = json.loads((install_state_dir(project_root) / "publication.json").read_bytes())
+        if not isinstance(row, dict):
+            return True
+        if row.get("kind") != "plugin":
+            return False
+        target, backup = Path(row["target"]), Path(row["backup"])
+        return backup.exists() if row["target_existed"] else target.exists()
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
 def activate_dependencies(project_root: Path) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
@@ -667,7 +703,12 @@ def activate_dependencies(project_root: Path) -> None:
         # than leaving the backend unbound (see runtime_lock).
         with runtime_lock(project_root) as held:
             if held:
-                recover_publication(project_root)
+                try:
+                    recover_publication(project_root)
+                except RuntimeError as exc:
+                    if _publication_may_expose_plugin_code(project_root):
+                        raise
+                    _warn_publication_recovery_failure(project_root, exc)
             environment = committed_venv(project_root)
             if environment is None:
                 return _require_own_dependencies(project_root)

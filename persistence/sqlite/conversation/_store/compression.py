@@ -76,7 +76,10 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # conversation-level provenance. Without these a continued item
                                    # would leave the Inbox the moment its chat compressed, or re-badge
                                    # as unread on the rotation.
-                                   "cron_inbox", "cron_inbox_continued")
+                                   "cron_inbox", "cron_inbox_continued",
+                                   # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
+                                   # without it a rotation empties the composer's branch list.
+                                   "_worktrees")
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:

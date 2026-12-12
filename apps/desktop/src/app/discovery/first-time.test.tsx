@@ -492,6 +492,27 @@ describe('a newcomer’s landing as they settle in (Onboarding 03)', () => {
 
   const heading = () => screen.getByRole('heading', { level: 1 }).textContent
 
+  it('greets a fresh install in two lines, the agent named in the heading', () => {
+    $guidanceLedger.set({ renameSplash: 'not_applicable' })
+    const { container } = renderLanding()
+
+    expect(heading()).toBe('Welcome to Hermes Agent')
+    expect(screen.getByText('What would you like your agent to work on?')).toBeTruthy()
+    // The retired eyebrow would be a redundant third line: the name is the heading's own last words.
+    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
+    expect(container.querySelectorAll('.discovery-landing-greeting > *')).toHaveLength(1)
+  })
+
+  it('names the hosted Portal in the heading where sign up is required', () => {
+    $visitorAccess.set(SIGN_UP)
+    $guidanceLedger.set({ renameSplash: 'not_applicable' })
+    const { container } = renderLanding()
+
+    expect(heading()).toBe('Welcome to Hermes Portal')
+    expect(screen.getByText(copy.landing.subtitleRetired)).toBeTruthy()
+    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
+  })
+
   it('says Welcome back after a first task (C4, C5)', () => {
     $guidanceLedger.set({ renameSplash: 'not_applicable', finishedTaskChats: ['a'] })
     renderLanding()

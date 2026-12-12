@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import type { SessionInfo } from '@/types/hermes'
 
+import { isDeltaTargetCurrent, nextDeltaFenceTick } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
+import { resetLiveSync } from './live-sync'
 import {
   $archivedSessions,
   $archivedSessionsLoading,
@@ -43,6 +45,7 @@ const page = (from: number, count: number): SessionInfo[] =>
   Array.from({ length: count }, (_, i) => row(`a-${from + i}`))
 
 beforeEach(() => {
+  resetLiveSync()
   $sidebarShowArchived.set(false)
   $apiRequestScope.set({ connectionId: null, profile: null })
   $archivedSessions.set([])
@@ -307,5 +310,28 @@ describe('listEveryArchivedSession', () => {
     expect(sessions).toHaveLength(total)
     expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
     expect(listAllProfileSessions).toHaveBeenNthCalledWith(1, 500, 0, 'only', 'recent', 'all', {}, 0)
+  })
+
+  it('commits an archived delta watermark when loadArchivedSessions publishes, excluding failed profiles and uncovered connections', async () => {
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+    const olderTick = nextDeltaFenceTick()
+
+    listAllProfileSessions.mockResolvedValueOnce({
+      errors: [{ error: 'locked', profile: 'coder' }],
+      limit: PAGE_SIZE,
+      offset: 0,
+      sessions: [row('a-1', { profile: 'default' })],
+      total: 1,
+      uncovered_connections: ['homelab']
+    })
+
+    await loadArchivedSessions()
+
+    expect($archivedSessions.get().map(s => s.id)).toEqual(['a-1'])
+    // Covered owner is fenced so older unarchive deltas cannot evict the fresh archive row.
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'local', profile: 'default' }, olderTick)).toBe(false)
+    // Failed profile on local and uncovered remote connection remain eligible for deltas.
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'local', profile: 'coder' }, olderTick)).toBe(true)
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'homelab', profile: 'default' }, olderTick)).toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import type { ConnectionState } from '@hermes/shared'
 
 import type { DesktopAgentRoster, DesktopRegistryConnection } from '@/global'
+import { type MachineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 
 /** A saved connection's state as the app already knows it (18563:12574 OFFLINE / CONNECTED). */
 export type ConnectionStatus = 'offline' | 'online' | 'pending'
@@ -8,12 +9,14 @@ export type ConnectionStatus = 'offline' | 'online' | 'pending'
 interface ConnectionFacts {
   /** The connection this window is on: its own socket says how it is. */
   activeConnectionId: null | string
+  /** Its saved row's facts (`machineRowFacts`): a Hermes Cloud link, a real failure its dial met. */
+  row?: MachineRowFacts
   gatewayState: ConnectionState
   /** The fleet probe: every other saved connection's reachability and the agents it serves. */
   roster: DesktopAgentRoster | null
 }
 
-const ACTIVE_STATUS: Record<ConnectionState, ConnectionStatus> = {
+const MACHINE_STATUS: Record<MachineState, ConnectionStatus> = {
   open: 'online',
   connecting: 'pending',
   idle: 'pending',
@@ -22,22 +25,21 @@ const ACTIVE_STATUS: Record<ConnectionState, ConnectionStatus> = {
 }
 
 /**
- * The window's own connection reads its socket; any other reads the fleet probe. A connection the
- * probe has not reached yet, or only dials when asked (`connect-on-demand`), has no known state, so
- * it gets none rather than a guessed OFFLINE.
+ * The Machines page's badge, from the one machine status every surface reads (`machineState`): a
+ * Hermes Cloud machine asleep or waiting on a Nous sign-in is CONNECTED here as in the sidebar and
+ * its popover. Any other connection the probe has not reached yet, or that only dials when asked
+ * (`connect-on-demand`, an undialed SSH box), has no known state, so it gets none rather than a
+ * guessed OFFLINE; once this window holds a socket to it, that socket's state is known.
  */
 export function connectionStatus(connectionId: string, facts: ConnectionFacts): ConnectionStatus | null {
-  if (connectionId === facts.activeConnectionId) {
-    return ACTIVE_STATUS[facts.gatewayState]
-  }
-
+  const selected = connectionId === facts.activeConnectionId
   const source = facts.roster?.sources.find(entry => entry.connectionId === connectionId)
 
-  if (!source || (!source.reachable && source.error === 'connect-on-demand')) {
+  if (!selected && !facts.row?.cloud && !facts.row?.socket && (!source || source.error === 'connect-on-demand')) {
     return null
   }
 
-  return source.reachable ? 'online' : 'offline'
+  return MACHINE_STATUS[machineState(connectionId, selected, facts.gatewayState, facts.roster, facts.row)]
 }
 
 /** How many agents the fleet probe found on a reachable connection; null when it does not know. */

@@ -112,6 +112,7 @@ source "$ASSETS/source-update-command.sh"
 source "$(dirname "$0")/e2e-assets/installer-common.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 log_group() {
   printf '::group::%s\n' "$1"
   cat "$2"
@@ -133,6 +134,20 @@ desktop_checkpoint() { # phase, expected commit, selected method
   source_build_env "$HERMES_E2E_NODE" "$ASSETS/source-desktop-smoke.mjs" \
     --root "$INSTALL_DIR" --home "$HERMES_HOME" --user-data "$HERMES_DESKTOP_USER_DATA_DIR" \
     --out "$LOG_DIR" --phase "$1" --expect-commit "$2" --desktop present --method "$3"
+}
+
+# HEAD's default-tool archives, fetched once per run (install-e2e.yml prepare-inputs), go into
+# the product's own PM store, <HERMES_HOME>/tools, as fetch-<sha256>/<file> entries: the
+# post-update default-tool install then skips only the download. Best effort; no dir = download.
+seed_pm_fetch_cache() {
+  local src="${HERMES_E2E_PM_FETCH_DIR:-}"
+  [ -n "$src" ] && compgen -G "$src/fetch-*" >/dev/null || return 0
+  mkdir -p "$HERMES_HOME/tools"
+  if cp -R "$src"/fetch-* "$HERMES_HOME/tools/"; then
+    ok "seeded $(ls -d "$src"/fetch-* | wc -l | tr -d ' ') PM fetch entries into $HERMES_HOME/tools"
+  else
+    echo "::warning::could not seed the PM fetch cache; HEAD downloads its default tools"
+  fi
 }
 
 phase_stage() {
@@ -171,6 +186,7 @@ phase_stage() {
   arm_redirect
   mkdir -p "$HERMES_HOME"
   touch "$HERMES_HOME/.skip_upstream_prompt"
+  seed_pm_fetch_cache
 
   printf 'OLD_SHA=%s\nOLD_REF=%s\nHEAD_SHA=%s\nTARGET_SHA=%s\nTARGET_LABEL=%s\n' \
     "$old_sha" "$old_ref" "$head_sha" "$target_sha" "$target_label" > "$STATE"
@@ -186,6 +202,20 @@ find_installed_app() {
     [ -d "$cand" ] && { printf '%s' "$cand"; return 0; }
   done
   return 1
+}
+
+quit_installed_app() {
+  # Request normal Quit of any running instance of ONLY this installation's
+  # Hermes.app before Playwright owns it. Both the initial dmg bootstrap and
+  # in-app updates (open-app-update / hermes-desktop-app-update) can leave a
+  # self-relaunched instance running against the same HERMES_HOME; leaving it
+  # alive lets two Hermes.app processes race the gateway lock and
+  # ui-preferences.json during the smoke checkpoint.
+  local app installed_bin
+  app="$(find_installed_app)" || return 0
+  installed_bin="$app/Contents/MacOS/Hermes"
+  osascript -l JavaScript "$ASSETS/mac-quit-installed-app.js" "$installed_bin" \
+    || fail "installed app did not close normally; no smoke launch attempted"
 }
 
 phase_install() {
@@ -205,9 +235,15 @@ phase_install() {
     "$(git -C "$SERVE_REPO" rev-parse "$OLD_SHA:scripts/install.sh")" \
     > "$LOG_DIR/bootstrap-install-script.txt"
   ok "bootstrap script is unmodified scripts/install.sh from $OLD_REF ($OLD_SHA)"
+  # OLD's own `playwright install` hangs in extraction on this runner's Node and waits out its
+  # 600 s timeout; its browser is not what this leg tests (seed_playwright_browsers.py).
+  python3 -B "$ASSETS/seed_playwright_browsers.py" --repo "$SERVE_REPO" --commit "$OLD_SHA" 2>&1 | ts_prefix
 
   local dmg="$WORK_ROOT/Hermes-Setup.dmg"
-  [ -f "$dmg" ] || curl -fsSL -o "$dmg" "$DMG_URL"
+  # Bounded: a runner whose network went away fails this in minutes, not at the job timeout.
+  # The workflow passes a file:// URL to the dmg its prepare job fetched once for the run.
+  [ -f "$dmg" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+    --max-time 300 -o "$dmg" "$DMG_URL"
   [ "$(stat -f%z "$dmg")" -gt 1000000 ] || fail "dmg download too small: $(stat -f%z "$dmg") bytes"
   # curl'd files carry no quarantine attr, but belt and braces on a runner.
   xattr -dr com.apple.quarantine "$dmg" 2>/dev/null || true
@@ -260,24 +296,7 @@ phase_install() {
   ok "installed app: $(find_installed_app)"
   # The bootstrap can leave its launched app running. Preserve that handoff,
   # then request normal Quit of only this installed binary before smoke owns it.
-  local installed_bin
-  installed_bin="$(find_installed_app)/Contents/MacOS/Hermes"
-  osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(args) {
-    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-    for (let i = 0; i < apps.count; i++) {
-      const app = apps.objectAtIndex(i);
-      if (app.executableURL && ObjC.unwrap(app.executableURL.path) === args[0]) {
-        if (!app.terminate) throw new Error("normal Quit refused");
-        // AppKit updates `terminated` only from the run loop, and delay()
-        // does not run it, so poll by spinning the run loop instead.
-        const deadline = Date.now() + 120000;
-        while (!app.terminated && Date.now() < deadline) {
-          $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.2));
-        }
-        if (!app.terminated) throw new Error("installed app did not quit normally");
-      }
-    }
-  }' "$installed_bin" || fail "installed app did not close normally; no smoke launch attempted"
+  quit_installed_app
   # One journey mock from the first checkpoint on, as installer-script-e2e.sh does: the gateway
   # this checkpoint starts is detached, survives this step, and keeps the provider URL it read
   # at boot; phase_update's mock_start rebinds that URL's port. Without it the smoke starts a
@@ -450,6 +469,7 @@ PYEOF
     || fail "hermes --version failed after update"
   ok "hermes --version works post-update"
   preserve_after_upgrade
+  quit_installed_app
   desktop_checkpoint new "$TARGET_SHA" "$UPDATE_METHOD"
   step "PASS: $OLD_REF -> $TARGET_LABEL via $UPDATE_METHOD"
 }

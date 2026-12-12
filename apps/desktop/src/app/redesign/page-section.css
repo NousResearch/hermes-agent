@@ -114,6 +114,43 @@
   background: var(--portal-surface-row-hover);
 }
 
+/* A card's first and last rows carry the hover into the card's own block padding, so the band ends
+   flush with the card's edge on every side. The card already clips to its radius, so the corners stay
+   round and the hit target still paints one layer (never a second box behind the row). */
+:where(:root[data-shell='portal'] .portal-card)
+  :is(.portal-row-bleed-hover[data-edge='first'], .portal-row-bleed-hover[data-edge='only'])::before,
+:where(:root[data-shell='portal'] .portal-card) > .portal-row-bleed-hover:first-child::before {
+  inset-block-start: calc(-1 * var(--portal-card-pad-block));
+}
+
+:where(:root[data-shell='portal'] .portal-card)
+  :is(.portal-row-bleed-hover[data-edge='last'], .portal-row-bleed-hover[data-edge='only'])::before,
+:where(:root[data-shell='portal'] .portal-card) > .portal-row-bleed-hover:last-child::before {
+  inset-block-end: calc(-1 * var(--portal-card-pad-block));
+}
+
+/* A card whose rows are one table (the routine run history): the table takes the card's whole bleed
+   and its cells pad back to the text edge by the same inset, so a row's fill and the rules between
+   rows run to the card's edges and take its corners instead of stopping short inside it. The card's
+   own block padding lands on the table's first and last rows (the page pads those), so a fill on the
+   last row ends flush with the card's bottom edge. Only this file may read the inset, so a page
+   asks for the geometry by the hook instead of restating it. */
+:root[data-shell='portal'] .portal-card[data-card='table'] {
+  padding: 0;
+}
+
+:root[data-shell='portal'] .portal-card[data-card='table'] > table {
+  width: 100%;
+}
+
+:root[data-shell='portal'] .portal-card[data-card='table'] > table :is(th, td):first-child {
+  padding-inline-start: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] .portal-card[data-card='table'] > table :is(th, td):last-child {
+  padding-inline-end: var(--portal-settings-inset);
+}
+
 /* Standalone empty states on rail pages bleed with the shared card geometry. */
 :root[data-shell='portal']
   [data-page-surface]

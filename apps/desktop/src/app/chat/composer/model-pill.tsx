@@ -18,6 +18,7 @@ import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useComposerModelPillLabel } from './contrib'
 import { onComposerModelMenuRequest } from './focus'
@@ -56,6 +57,7 @@ export function ModelPill({
   model: ChatBarState['model']
 }) {
   const copy = useI18n().t.shell.statusbar
+  const portal = usePortalShell()
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')
   const view = useSessionView()
@@ -71,6 +73,12 @@ export function ModelPill({
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
   const restoreSelection = useRef<(() => void) | null>(null)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
@@ -141,38 +149,22 @@ export function ModelPill({
   // the text changes, and a provider that declines leaves the core label.
   const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
 
-  // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
-  const shownModel = contextPickBase(currentModel) ?? currentModel
-
-  const label = compact ? (
-    <ChevronDown className="size-3.5 shrink-0 opacity-70" />
-  ) : (
-    <>
-      {currentModel.trim() ? (
-        <span className="portal-composer-model-name truncate">
-          {pillLabel ??
-            formatModelPillLabel(shownModel, {
-              fastMode,
-              requireCapabilities: !runtimeId,
-              serviceTier,
-              supportsFast: model.supportsFast,
-              supportsUltrafast: model.supportsUltrafast
-            })}
-        </span>
-      ) : (
-        <GlyphSpinner className="opacity-50" spinner="braille" />
-      )}
-      {pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
-      {pinnedOverride && (
-        <span
-          aria-label={copy.modelPinned}
-          className="size-1 shrink-0 rounded-full bg-(--ui-accent)"
-          data-testid="model-pinned-dot"
-          role="img"
-        />
-      )}
-      <ChevronDown className="size-2.5 shrink-0 opacity-50" />
-    </>
+  // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
+  // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
+  // `…` can show it again.
+  const hideCaret = portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+  const label = (
+    <ModelPillLabel
+      compact={compact}
+      currentModel={currentModel}
+      fastMode={fastMode}
+      model={model}
+      pillLabel={pillLabel}
+      pinnedLabel={copy.modelPinned}
+      pinnedOverride={pinnedOverride}
+      runtimeId={runtimeId}
+      serviceTier={serviceTier}
+    />
   )
 
   // Compact (floating composer): a snug square holding just the chevron — no pill
@@ -196,6 +188,7 @@ export function ModelPill({
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
+          data-caret-hidden={hideCaret ? 'true' : undefined}
           data-testid="model-pill"
           data-tour={tourMarker}
           disabled={disabled}
@@ -221,12 +214,13 @@ export function ModelPill({
   }
 
   return (
-    <DropdownMenu onOpenChange={setMenuOpen} open={open}>
+    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={open}>
       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={title}
             className={pillClass}
+            data-caret-hidden={hideCaret ? 'true' : undefined}
             data-testid="model-pill"
             data-tour={tourMarker}
             disabled={disabled}
@@ -240,6 +234,7 @@ export function ModelPill({
       <DropdownMenuContent
         align="end"
         className="w-72 p-0"
+        data-model-picker-surface="true"
         onCloseAutoFocus={event => {
           if (restoreSelection.current) {
             event.preventDefault()
@@ -258,6 +253,64 @@ export function ModelPill({
         </ModelMenuCloseContext.Provider>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+function ModelPillLabel({
+  compact,
+  currentModel,
+  fastMode,
+  model,
+  pillLabel,
+  pinnedLabel,
+  pinnedOverride,
+  runtimeId,
+  serviceTier
+}: {
+  compact: boolean
+  currentModel: string
+  fastMode: boolean
+  model: ChatBarState['model']
+  pillLabel: null | string | undefined
+  pinnedLabel: string
+  pinnedOverride: boolean
+  runtimeId: null | string
+  serviceTier: string
+}) {
+  if (compact) {
+    return <ChevronDown className="portal-composer-pill-caret size-3.5 shrink-0 opacity-70" />
+  }
+
+  // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
+  const shownModel = contextPickBase(currentModel) ?? currentModel
+
+  return (
+    <>
+      {currentModel.trim() ? (
+        <span className="portal-composer-model-name truncate">
+          {pillLabel ??
+            formatModelPillLabel(shownModel, {
+              fastMode,
+              requireCapabilities: !runtimeId,
+              serviceTier,
+              supportsFast: model.supportsFast,
+              supportsUltrafast: model.supportsUltrafast
+            })}
+        </span>
+      ) : (
+        <GlyphSpinner className="opacity-50" spinner="braille" />
+      )}
+      {pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
+      {pinnedOverride && (
+        <span
+          aria-label={pinnedLabel}
+          className="size-1 shrink-0 rounded-full bg-(--ui-accent)"
+          data-testid="model-pinned-dot"
+          role="img"
+        />
+      )}
+      <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
+    </>
   )
 }
 

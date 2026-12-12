@@ -33,7 +33,9 @@ export type BotsMessages = {
     modelSwitchFailed: string
     newDescription: string
     name: string
+    nameHint: string
     title: string
+    titleHint: string
     description: string
     createOn: string
     general: string
@@ -206,6 +208,7 @@ export type BotsMessages = {
     openGateways: string
     /** Stands under the bot's name in a chat it has not spoken in yet. */
     chatEmpty: string
+    chatEmptyAsk: (name: string) => string
     /** First line of a brand-new bot's forever-chat — see `kickoffText`. */
     kickoff: string
   }

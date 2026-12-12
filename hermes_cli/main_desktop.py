@@ -1173,7 +1173,7 @@ def _desktop_linux_needs_no_sandbox() -> bool:
     """True when Electron should run ``--no-sandbox``: Ubuntu 23.10+ ``apparmor_restrict_unprivileged_userns``
     breaks the userns sandbox without a root-owned 4755 helper. Deliberately NOT True for root —
     Electron as root without a sandbox must stay an explicit choice."""
-    if os.environ.get("ELECTRON_DISABLE_SANDBOX", 0) == "1":
+    if os.environ.get("ELECTRON_DISABLE_SANDBOX") == "1":
         return True
 
     if sys.platform != "linux":

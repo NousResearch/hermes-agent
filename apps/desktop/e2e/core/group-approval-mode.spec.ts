@@ -38,16 +38,13 @@ test('group approvals stay per profile and never offer the ambient profile mode 
 
   try {
     await waitForInteractive(app, page)
-    const statusbar = page.locator('[data-slot="statusbar"]')
+    // The Portal shell draws the approval chip on its own status bar (open by default in Advanced).
+    const statusbar = page.locator('[data-slot="portal-status-bar"]')
     await expect(statusbar.getByRole('button', { name: 'Off', exact: true })).toBeVisible()
-    await page
-      .getByRole('button', { name: 'Bots', exact: true })
-      .or(page.getByRole('tab', { name: 'Bots', exact: true }))
-      .first()
-      .click()
-    await page.getByRole('button', { name: 'New bot or group chat' }).click()
-    await page.getByRole('menuitem', { name: 'New Group Chat' }).click()
-    const dialog = page.getByRole('dialog', { name: 'New Group Chat' })
+    // Bot Mode lists agents and group chats in the Portal sidebar itself: there is no Bots roster
+    // to open first, and New group chat is the sidebar's own action.
+    await page.getByRole('button', { name: 'New group chat', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: /new group chat/i })
 
     for (const member of ['Programmer', 'Reviewer']) {
       await dialog.getByText(member, { exact: true }).locator('xpath=ancestor::label').getByRole('checkbox').click()
@@ -57,22 +54,23 @@ test('group approvals stay per profile and never offer the ambient profile mode 
     await dialog.getByRole('button', { name: 'Create group (2)' }).click()
     const composer = page.getByRole('textbox', { name: 'Group message', exact: true }).filter({ visible: true })
     await expect(composer).toBeVisible()
-    await expect(statusbar.getByText('Per profile', { exact: true })).toBeVisible()
+    await expect(statusbar.getByText('Per agent', { exact: true })).toBeVisible()
     await expect(statusbar.getByRole('button', { name: /^(Off|Smart|Manual)$/ })).toHaveCount(0)
 
     // The keyboard-accessible explanation offers no mode choices.
-    await statusbar.getByRole('button', { name: 'Per profile', exact: true }).focus()
+    await statusbar.getByRole('button', { name: 'Per agent', exact: true }).focus()
     await page.keyboard.press('Enter')
     await expect(
-      page.getByText('Approval modes are set per profile. Open a bot or profile to change its mode.')
+      page.getByText('Approval modes are set per agent. Open an agent to change its mode.')
     ).toBeVisible()
     await expect(page.getByRole('menuitemradio', { name: /^(Off|Smart|Manual)/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
 
-    // Moving focus into the side roster must not retarget the room to the ambient profile.
-    await page.getByRole('button', { name: 'New bot or group chat' }).click()
+    // Moving focus into a dialog must not retarget the room to the ambient profile.
+    await page.getByRole('button', { name: 'New group chat', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: /new group chat/i })).toBeVisible()
     await page.keyboard.press('Escape')
-    await expect(statusbar.getByRole('button', { name: 'Per profile', exact: true })).toBeVisible()
+    await expect(statusbar.getByRole('button', { name: 'Per agent', exact: true })).toBeVisible()
     await expect(statusbar.getByRole('button', { name: /^(Off|Smart|Manual)$/ })).toHaveCount(0)
 
     for (const [index, member] of ['programmer', 'reviewer'].entries()) {
@@ -90,7 +88,7 @@ test('group approvals stay per profile and never offer the ambient profile mode 
       if (!approved) {
         const deny = page.getByRole('button', { name: 'Deny', exact: true }).filter({ visible: true }).first()
         await expect(deny).toBeVisible()
-        await expect(statusbar.getByText('Per profile', { exact: true })).toBeVisible()
+        await expect(statusbar.getByText('Per agent', { exact: true })).toBeVisible()
         await deny.click()
       }
 
@@ -111,7 +109,7 @@ test('group approvals stay per profile and never offer the ambient profile mode 
     await page.getByRole('tab', { name: 'New session', exact: true }).click()
     await expect(statusbar.getByRole('button', { name: 'Off', exact: true })).toBeVisible()
     await page.getByRole('tab', { name: 'Approval probe', exact: true }).click()
-    await expect(statusbar.getByText('Per profile', { exact: true })).toBeVisible()
+    await expect(statusbar.getByText('Per agent', { exact: true })).toBeVisible()
     await expect(statusbar.getByRole('button', { name: /^(Off|Smart|Manual)$/ })).toHaveCount(0)
     expect(pageErrors).toEqual([])
   } finally {

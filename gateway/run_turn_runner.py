@@ -29,6 +29,7 @@ from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -36,6 +37,17 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
+    """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
+    for _ in range(200):
+        if (consumer := stream_consumer_holder[0]) is not None:
+            with bind_terminal_task(task_id):
+                await consumer.run()
+            return
+        await asyncio.sleep(0.05)
+
 
 # Consecutive turns a session's persisted transcript may lag its live cached history before
 # _load_turn_history escalates the lag line from WARNING to ERROR (#114266: 11 days of WARNING).
@@ -320,19 +332,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _publish_execution(self, event_type, payload):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
-            return authority.publish_execution(
-                session_id, generation, event_type, self._stamp_segment(generation, event_type, payload))
+            # ``publish_execution`` stamps the turn's wire identity on reply frames (#144609).
+            return authority.publish_execution(session_id, generation, event_type, payload)
         return False
-
-    def _stamp_segment(self, generation, event_type, payload):
-        """The turn's wire identity on its reply frames (tui_gateway/stream_segments.py), so a viewer
-        upserts a re-sent delta or seal instead of painting a second copy (#144609). The same
-        stamping rule as tui_gateway's ``_emit``, with one cursor per execution generation."""
-        from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
-        segments = getattr(self, "_segments", None)
-        if segments is None or segments[0] != generation:
-            segments = self._segments = (generation, TurnSegments())
-        return stamp_reply_frame(segments[1], event_type, payload)
 
     def _publish_api_tool(self, event_type, call_id, tool_name, args, result=None):
         """The retained tool payload reaches the API observers of this exact admission only;
@@ -417,16 +419,23 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ]
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
+        segment_has_deltas = False
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
+                nonlocal segment_has_deltas
                 if not ctx._run_still_current():
                     return
                 delivered = bool(delta_sinks)
                 if text is not None:
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
-                elif local_viewer_route:
+                    if text:
+                        segment_has_deltas = True
+                elif local_viewer_route and segment_has_deltas:
                     # The segment boundary (main's ``_stream_delta(None)`` closes the reply box
                     # before tool lines); messaging routes only close their native stream.
+                    # Only emit when deltas were streamed into an unsealed segment — an empty
+                    # pre-tool turn or one already sealed by ``message.interim`` has no open box.
+                    segment_has_deltas = False
                     self._publish_execution("message.delta", {"text": None})
                 for sink in delta_sinks:
                     sink.on_delta(text)
@@ -438,17 +447,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     raise _NoStreamConsumer()
 
         def interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
+            nonlocal segment_has_deltas
             if not ctx._run_still_current():
                 return
             unseen = False
-            if local_viewer_route and not already_streamed and str(text or "").strip():
-                # LocalSessionAdapter.send publishes nothing, so unstreamed commentary handed to the
-                # consumer would be recorded as delivered while no viewer saw it. A codex app-server
-                # final that arrives with no deltas then suppresses the reply (message.complete "").
-                # Publish the in-process TUI's message.interim contract instead, and count the text
-                # as delivered only when a viewer or observer actually took it.
-                payload = {"text": text, "already_streamed": False}
-                unseen = not self._publish_execution("message.interim", payload)
+            if local_viewer_route and str(text or "").strip():
+                # Publish the in-process TUI's message.interim contract for both streamed and
+                # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
+                # publishes nothing, so count it as delivered only when a viewer or observer took it.
+                payload = {"text": text, "already_streamed": bool(already_streamed)}
+                published = self._publish_execution("message.interim", payload)
+                segment_has_deltas = False
+                if not already_streamed:
+                    unseen = not published
             if stts is not None:
                 # Flush accepted deltas; completed commentary is a separate speech segment.
                 stts.on_delta(None)
@@ -1084,11 +1096,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         )
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
-            ctx.message, persist_override = _prepare_resume_pending_message(
+            had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
+            ctx.message, resumed_persist = _prepare_resume_pending_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
             )
+            # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
+            persist_override = persist_override if had_text and persist_override is not None else resumed_persist
         elif agent_history and agent_history[-1].get("role") == "tool" and interruption_is_fresh:
-            persist_override = ctx.message
+            persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message = (
                 "[System note: A new message has arrived. The conversation "
                 "history contains pending tool outputs from an interrupted turn. "
@@ -1375,14 +1390,22 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def run_sync(self):
         from contextlib import ExitStack
-        from gateway.session_policy import bind_turn_workspace, policy_for_source, policy_scope, refused_turn_result
+        from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
+                                            recover_workspace, refused_turn_result)
         from gateway.session_api_turn import api_policy_scope
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
         policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
             try:
-                scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                try:
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                except AuthorityRefusal as exc:
+                    # A removed worktree is recreated in place (and its viewers warned), then entered again.
+                    if exc.reason != 'workspace_unavailable' or recover_workspace(
+                            active_authority(self._runner), self._ctx.session_id, policy) is None:
+                        raise
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
             except AuthorityRefusal as exc:
                 result = refused_turn_result(policy, exc)
                 if result is None:
@@ -1459,13 +1482,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             model, runtime_kwargs = runner._resolve_session_agent_runtime(
                 source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
             )
-            # Stashed by _resolve_session_agent_runtime when the primary's credentials failed and a
-            # fallback was resolved before any agent exists (#74349); one-shot per turn.
-            pending_fallback_notice = getattr(runner, "_pre_agent_fallback_notice", None)
-            runner._pre_agent_fallback_notice = None
-            from agent.primary_auth_fallback import failure_for_route, route_snapshot, take_pending_primary_auth_failure
+            # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
+            # a fallback was resolved before any agent exists (#74349); one-shot per turn.
+            from agent.primary_auth_fallback import (
+                failure_for_route, fallback_for_route, route_snapshot, take_pending_fallback, take_pending_primary_auth_failure)
+            pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
             pending_primary_auth = take_pending_primary_auth_failure()
-            resolved_route = route_snapshot(runtime_kwargs)
+            resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
             from gateway.session_api_turn import prepare_api_runtime
             model, runtime_kwargs = prepare_api_runtime(model, runtime_kwargs)
             if policy and policy.model and not pending_fallback_notice:
@@ -1474,10 +1497,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_authorities import active_authority
                 model = policy.current_model(active_authority(runner))
             # The classic CLI's `/model --once` / `/moa`: this admission only, nothing persisted.
-            from gateway.session_cli_turn import one_turn_route
+            from gateway.session_cli_turn import one_turn_route, turn_selects_route
             model, runtime_kwargs = one_turn_route(self, policy, model, runtime_kwargs)
             # Another route runs (an API caller's or a one-turn override): its refusals are its own.
             pending_primary_auth = failure_for_route(pending_primary_auth, resolved_route, runtime_kwargs)
+            pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
+                pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
             logger.debug(
                 "run_agent resolved: model=%s provider=%s session=%s",
                 model, runtime_kwargs.get("provider"), ctx.session_key or "",
@@ -1519,7 +1544,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
         )
-        if pending_fallback_notice:
+        agent._pre_agent_fallback = bool(pending_fallback_notice)
+        agent._pre_agent_primary_route = primary_route
+        # The displaced agent already announced this very fallback in-run: say it once.
+        shown = getattr(self, "_displaced_agent", None)
+        shown = getattr(shown, "_provider_fallback_active", False) is True and (getattr(shown, "provider", None),
+            getattr(shown, "model", None)) == (turn_route["runtime"].get("provider"), turn_route["model"])
+        if pending_fallback_notice and not reused_cached_agent and not shown:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.
@@ -1534,6 +1565,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             local_sinks = local_viewer_events.wire(self, agent)
             from gateway.session_usage import TURN_BASE_ATTR
             setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
+        from gateway import user_device_bridge
+        device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
@@ -1546,6 +1579,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
+            user_device_bridge.release_turn(device_token)
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)

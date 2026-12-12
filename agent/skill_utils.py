@@ -1,5 +1,6 @@
 """Lightweight skill metadata utilities shared by prompt_builder and skills_tool.
-Import-light by design: no tool registry, CLI config, or provider resolution."""
+Import-light by design: no tool registry or provider resolution at import time; the config
+readers import hermes_cli's config modules on first use."""
 
 import ast
 import hashlib
@@ -7,7 +8,6 @@ import logging
 import os
 import re
 import sys
-import threading
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -196,22 +196,6 @@ def skill_matches_apps(frontmatter: dict[str, Any]) -> bool:
     return True
 
 
-_RAW_CONFIG_CACHE: dict[tuple[str, int, int, int, int], dict[str, Any]] = {}
-# A multiplexed watcher rotates through up to ~32 published profile/project scopes plus
-# the ambient one (#141610), so a miss must not drop the whole cache — only a stale
-# signature entry. The bound retires entries a config's own edits leave behind.
-_RAW_CONFIG_CACHE_MAX = 128
-# Guards every cache read/publish/evict: concurrent tool threads share it, and an unlocked
-# ``pop(next(iter(...)))`` races another thread's insert (RuntimeError) or pop (KeyError).
-_RAW_CONFIG_CACHE_LOCK = threading.Lock()
-
-
-def _raw_config_cache_clear() -> None:
-    """Test hook — drop the shared raw config cache."""
-    with _RAW_CONFIG_CACHE_LOCK:
-        _RAW_CONFIG_CACHE.clear()
-
-
 def _config_cache_key(config_path: Path) -> Optional[tuple[Any, ...]]:
     """``(path, *backend cache version)`` identity of config.yaml, or None when unreadable/absent."""
     from hermes_cli.config_backend import config_cache_version_or_none
@@ -219,40 +203,18 @@ def _config_cache_key(config_path: Path) -> Optional[tuple[Any, ...]]:
     return None if version is None else (str(config_path), *version)
 
 
-def _load_raw_config() -> dict[str, Any]:
-    """Read config.yaml with a version-keyed cache (no hermes_cli.config import)."""
-    from agent.safe_worker_policy import worker_config_snapshot
-    from hermes_cli.config_backend import config_exists, read_config_doc
-
-    snapshot = worker_config_snapshot()
-    if snapshot is not None:
-        return snapshot
-    config_path = get_config_path()
-    if not config_exists(config_path):
-        return {}
-    cache_key = _config_cache_key(config_path)
-    with _RAW_CONFIG_CACHE_LOCK:
-        cached = _RAW_CONFIG_CACHE.get(cache_key) if cache_key is not None else None
-    if cached is not None:
-        return cached
-    try:
-        parsed = read_config_doc(config_path)
-    except Exception as e:
-        logger.debug("Could not read skill config %s: %s", config_path, e)
-        return {}
-    if not isinstance(parsed, dict):
-        return {}
-    if cache_key is not None:
-        with _RAW_CONFIG_CACHE_LOCK:
-            _RAW_CONFIG_CACHE[cache_key] = parsed
-            while len(_RAW_CONFIG_CACHE) > _RAW_CONFIG_CACHE_MAX:
-                _RAW_CONFIG_CACHE.pop(next(iter(_RAW_CONFIG_CACHE)))
-    return parsed
+def _load_skill_config() -> dict[str, Any]:
+    """The active profile's config.yaml as written, from the shared raw-read cache. While the file
+    is unparsable it is the last good parse, so ``skills.disabled`` and the trust lists stay in
+    force (#148812). Raw on purpose: skill paths expand ``~``/``${HOME}`` against the tool HOME
+    (#12260), which the expanding loaders would already have resolved. Never mutate the result."""
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+    return load_user_config_raw_last_good()
 
 
 def _skills_cfg() -> Optional[dict[str, Any]]:
     """The ``skills:`` mapping from config.yaml, or None when absent/malformed."""
-    skills_cfg = _load_raw_config().get("skills")
+    skills_cfg = _load_skill_config().get("skills")
     return skills_cfg if isinstance(skills_cfg, dict) else None
 
 
@@ -325,7 +287,6 @@ _EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[Path]] = {}
 def _external_dirs_cache_clear() -> None:
     """Test hook — drop the in-process cache."""
     _EXTERNAL_DIRS_CACHE.clear()
-    _raw_config_cache_clear()
 
 
 def _config_str_list(raw) -> list[str]:
@@ -828,7 +789,7 @@ def _expand_skill_config_path(value: str) -> str:
 def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, Any]:
     """Map logical skill config keys to current values (or declared defaults);
     path-like string values are ``~``/``$HOME``/``${VAR}`` expanded against the tool HOME."""
-    config = _load_raw_config()
+    config = _load_skill_config()
     resolved: dict[str, Any] = {}
     for var in config_vars:
         value = _resolve_dotpath(config, f"{SKILL_CONFIG_PREFIX}.{var['key']}")
@@ -893,13 +854,50 @@ def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any], limit
     return len(_normalize_skill_description(frontmatter)) > max_len
 
 
+def _is_ancestor_or_same(candidate: str, path: str) -> bool:
+    if candidate == path:
+        return True
+    try:
+        return os.path.commonpath((candidate, path)) == candidate
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _is_dir_redirect(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    return is_junction is not None and is_junction(path)
+
+
 def iter_skill_index_files(skills_dir: Path, filename: str):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
-    EXCLUDED_SKILL_DIRS and support dirs of skill roots."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     matches: list[str] = []
+    # Logical dir path -> real ancestor targets collected across symlink jumps along the active
+    # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
+    ancestors: dict[str, tuple[str, ...]] = {}
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+        chain = ancestors.pop(root, ())
         has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+        kept: list[str] = []
+        real_root: Optional[str] = None
+        for d in dirs:
+            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+                continue
+            child = os.path.join(root, d)
+            if _is_dir_redirect(child):
+                if real_root is None:
+                    real_root = os.path.normcase(os.path.realpath(root))
+                real_child = os.path.normcase(os.path.realpath(child))
+                check = chain if real_root in chain else (*chain, real_root)
+                if any(_is_ancestor_or_same(real_child, anc) for anc in check):
+                    continue
+                ancestors[child] = (*check, real_child)
+            elif chain:
+                ancestors[child] = chain
+            kept.append(d)
+        dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

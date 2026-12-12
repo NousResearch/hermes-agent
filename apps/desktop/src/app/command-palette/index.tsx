@@ -23,7 +23,7 @@ import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
   Activity,
@@ -70,13 +70,24 @@ import {
   setCommandPaletteOpen
 } from '@/store/command-palette'
 import { completeFlow, recordAction } from '@/store/desktop-metrics'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
-import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  refreshProjectTree,
+  requestStartWorkSession,
+  scanAndRecordRepos
+} from '@/store/projects'
+import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -111,8 +122,9 @@ import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
-import { usePaletteContributions } from './contrib'
+import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
+import { interfaceModePaletteRow } from './interface-mode-rows'
 import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
@@ -190,6 +202,22 @@ interface PaletteGroup {
   items: PaletteItem[]
 }
 
+// A color-mode row in the palette records only a real change, and only while the redesign's IA
+// counters collect. Re-picking the current mode is a no-op, like the Settings segment.
+function recordPaletteModePick(next: ThemeMode, current: ThemeMode, setMode: (mode: ThemeMode) => void): void {
+  if (next === current) {
+    return
+  }
+
+  setMode(next)
+
+  const pick = themeModePick(next)
+
+  if (pick) {
+    recordIaAction(pick, 'palette')
+  }
+}
+
 // Nested page → its parent, so Back / Esc step up one level instead of closing
 // the palette. Pages absent here go straight back to the root list.
 const PAGE_PARENTS: Record<string, string> = { 'install-theme': 'theme' }
@@ -199,6 +227,33 @@ interface PalettePage {
   groups: PaletteGroup[]
   placeholder: string
   title: string
+}
+
+/** The Commands group: the verb-led interface-mode row first, then every registry contribution. */
+function commandPaletteGroup(
+  interfaceMode: InterfaceMode,
+  t: Translations,
+  contributedItems: readonly PaletteContributionRow[]
+): PaletteGroup {
+  return {
+    heading: t.commandCenter.commands,
+    items: [
+      interfaceModePaletteRow(interfaceMode, t),
+      ...contributedItems.map(item => ({
+        action: item.action,
+        // Read on open and after every selecting row, so a row that reports state can't show the
+        // state it just left.
+        detail: item.detail?.(),
+        detailVariant: item.detailVariant,
+        icon: item.icon ?? Zap,
+        id: item.key,
+        keepOpen: item.keepOpen,
+        keywords: item.keywords,
+        label: item.label,
+        run: item.run
+      }))
+    ]
+  }
 }
 
 interface SessionEntry {
@@ -626,12 +681,38 @@ function useModHeld(): boolean {
   return modHeld
 }
 
+/** Ensure Projects (including host-scanned repos) are loaded even when the
+ *  sidebar is collapsed (narrow/tablet viewports) or ⌘K opens from another view. */
+export function useEnsurePaletteProjects(): void {
+  useEffect(() => {
+    if ($gatewayState.get() !== 'open') {
+      return
+    }
+
+    if ($projectTree.get().length === 0) {
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    } else {
+      void scanAndRecordRepos()
+    }
+  }, [])
+}
+
+/** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
+ *  reopened page reads the stashed page/seed. */
+function usePaletteInputs() {
+  return {
+    interfaceMode: useStore($interfaceMode),
+    pendingPage: useStore($commandPalettePage),
+    pendingSeed: useStore($commandPaletteSeed)
+  }
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+  useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const pendingPage = useStore($commandPalettePage)
-  const pendingSeed = useStore($commandPaletteSeed)
+  const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -967,28 +1048,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         ]
       },
       projectGroup,
-      // Registry-contributed rows (core features + plugins) — one group,
-      // omitted while nothing contributes.
-      ...(contributedItems.length > 0
-        ? [
-            {
-              heading: cc.commands,
-              items: contributedItems.map(item => ({
-                action: item.action,
-                // Read on mount and after every select (the deps below), so a
-                // row that reports state can't show the state it just left.
-                detail: item.detail?.(),
-                detailVariant: item.detailVariant,
-                icon: item.icon ?? Zap,
-                id: item.key,
-                keepOpen: item.keepOpen,
-                keywords: item.keywords,
-                label: item.label,
-                run: item.run
-              }))
-            }
-          ]
-        : []),
+      commandPaletteGroup(interfaceMode, t, contributedItems),
       {
         heading: cc.commandCenter,
         items: [
@@ -1035,7 +1095,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'cc-restart-gateway',
             keywords: ['machine', 'hermes', 'gateway', 'restart', 'messaging', 'reconnect', 'system'],
             label: cc.restartGateway,
-            run: () => void runGatewayRestart()
+            run: () => void runGatewayRestart(undefined, { confirm: true })
           },
           // Hermes Cloud updates its agents itself.
           ...(updateVersionLabel === null
@@ -1132,6 +1192,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     contributedItems,
     dismissedAutoProjects,
     go,
+    interfaceMode,
     locale,
     portal,
     projectTree,
@@ -1291,7 +1352,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         keywords: ['appearance', 'color mode', 'brightness', entry.mode, t.settings.modeOptions[entry.mode].label],
         label: t.settings.modeOptions[entry.mode].label,
         onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-        run: () => setMode(entry.mode)
+        run: () => recordPaletteModePick(entry.mode, mode, setMode)
       }))
     })
 
@@ -1508,7 +1569,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           },
           // Every palette once, applied on top of the selected mode. An import
@@ -1557,7 +1618,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           }
         ]

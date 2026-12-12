@@ -6,6 +6,11 @@
   --portal-raw-blue: #0000f2;
   /* The blue lightened to AA for thin marks (rings, links, counts) on navy. */
   --portal-raw-blue-ink-dark: #8585ff;
+  /* The loading screen's subtitle (HADESK-464): a cool slate, one step off the ink ladder so the
+     brand headline keeps the eye. The light mode's slate is ~6:1 on #f2f2f2. */
+  --portal-raw-loading-subtitle-light: #565883;
+  /* The dark mode's slate: ~7.9:1 on the navy (#07071a). */
+  --portal-raw-loading-subtitle-dark: #9ea0c7;
   /* "Make it yours" (Onboarding 18695:18059): the seven other colours the brand gesture can wear, in
      the swatches' order. Each is a fill, the ink on it, the brand ink on light and the brand ink on
      navy. Deep fills (violet, pink, red, orange) take white ink and are their own light ink; bright
@@ -44,6 +49,13 @@
      see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
   --portal-raw-elevated-dark: #0d0d1e;
   --portal-raw-elevated-light: #ffffff;
+  /* Appearance thumbnails (HADESK-644): the sidebar-view schematic canvas on light and on dark, and
+     the Dark color-mode preview, which keeps its own canvas in both modes so it stays recognizable. */
+  --portal-raw-thumb-canvas-light: #f3f3f6;
+  --portal-raw-thumb-canvas-dark: #111129;
+  --portal-raw-thumb-dark-preview: #0e0e22;
+  /* Opaque navy-charcoal for model picker, filter, provider, effort, and benchmark help floating menus on dark. */
+  --portal-raw-floating-dark: #202033;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark
      (1089:8305). */
   --portal-raw-green: #00f279;
@@ -65,6 +77,17 @@
   --portal-raw-badge-neutral-ink: #e8e8f0;
   --portal-raw-badge-neutral-ink-strong: #3f3f46;
   --portal-raw-badge-neutral-tint: #ececef;
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668): the dark-mode solid pills. */
+  --portal-raw-msg-chip-good-fill: #005a2e;
+  --portal-raw-msg-chip-good-ink: #e2f5ea;
+  --portal-raw-msg-chip-warn-fill: #4d4a00;
+  --portal-raw-msg-chip-warn-ink: #faf6c8;
+  --portal-raw-msg-chip-attention-fill: #6b4000;
+  --portal-raw-msg-chip-attention-ink: #fdf0dc;
+  --portal-raw-msg-chip-danger-fill: #931a25;
+  --portal-raw-msg-chip-danger-ink: #fce7e8;
+  --portal-raw-msg-chip-neutral-fill: #4a4a55;
+  --portal-raw-msg-chip-neutral-ink: #ededf0;
   /* Figma secondary/orange: pending and warning. */
   --portal-raw-orange: #f27900;
   /* Danger fill and stroke (877:4212, 878:7066, 1038:7836) and its soft status text (877:4312). */

@@ -10,6 +10,7 @@ so ``hermes_cli.auth.<name>`` patches still intercept (and no import cycle).
 
 from __future__ import annotations
 
+import importlib
 import logging
 import hashlib
 import json
@@ -25,7 +26,19 @@ from hermes_cli.auth_constants import (
     CODEX_RATE_LIMITED_CODE, DEFAULT_CODEX_BASE_URL, _codex_err, httpx)
 from hermes_cli.version_info import hermes_user_agent
 from utils import env_float, normalize_proxy_env_vars
-from utils.files import probe_atomic_write
+
+
+def _unavailable_probe_atomic_write(_path: str | Path, _size: int = 0) -> None:
+    """Fail closed: defer single-use refresh rotation when cached utils.files lacks probe_atomic_write."""
+    raise OSError("atomic-write preflight unavailable until restart")
+
+
+# v0.23.6 processes cache utils.files at boot before probe_atomic_write existed.
+probe_atomic_write = getattr(
+    importlib.import_module("utils.files"),
+    "probe_atomic_write",
+    _unavailable_probe_atomic_write,
+)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig

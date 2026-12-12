@@ -1,13 +1,13 @@
 name: universal-plugin-port
 repo: https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port
-sha: f68b90aa971dbf33169e1c240030dc6a8ac25ffe
+sha: 5768a55d82f4ada2b4edacfbf6fd835de037f59c
 description: "Inspect and stage supported foreign plugin packages in the active Hermes profile. Use /universal-port probe-local for offline inspection or the local /universal-port URL workflow, which asks before source access and possible model charges. Installation of a validated portable package requires the local CLI or TUI install <run_id> --confirm command and a staged-package integrity check. OpenClaw JavaScript inspection is unsandboxed and requires a separate local approval. The optional bounded arXiv lookup is off by default and requires profile opt-in and fresh local approval. Disclosure — on your approval it downloads public GitHub sources and stages converted packages in its own plugin data, can spend model calls adapting them, installs a validated port into the active profile's plugins folder only when you run `/universal-port install <run_id> --confirm`, and OpenClaw inspection or a ported OpenClaw tool runs the foreign JavaScript with Node outside any sandbox."
 maintainer: friendly-neighborhood-coding-man
 tier: community
 category: tools
 requires_hermes: ">=0.22.7"
-docs_url: https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/f68b90aa971dbf33169e1c240030dc6a8ac25ffe/README.md
-version: "0.6.0"
+docs_url: https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/5768a55d82f4ada2b4edacfbf6fd835de037f59c/README.md
+version: "0.6.1"
 readme: true
 platforms: []
 known_issues:
@@ -16,6 +16,7 @@ known_issues:
   - "Relevant source, storage, and parent paths refuse symlinks, junctions, and reparse points. Redirected Hermes homes or sources may be affected."
   - "Windows junction tests passed. Ordinary Windows symlink tests were skipped because the test host lacked symlink creation privileges."
   - "Cross-host semantic equivalence is unestablished. The pilot is SKILLS_ONLY_PARTIAL."
+  - "Codex and Antigravity support is a skills-only preview through the standalone stage-skills command. Account integration, MCP, hooks and agents are not carried over. Supporting files may be copied as untrusted content; UVP does not execute bundled scripts during staging. A successful Hermes validation is required before manual installation."
   - "OpenClaw inspection runs unsandboxed."
   - "Hermes v0.22.7 did not enforce the plugin max_tokens value on the historical native Anthropic route (upstream issue #153099)."
 capabilities:

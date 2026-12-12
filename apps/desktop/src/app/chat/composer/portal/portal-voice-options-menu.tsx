@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
-import { agentSettingsHref } from '@/app/agent-settings/settings-routes'
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -18,16 +18,12 @@ import { cn } from '@/lib/utils'
 import { $activeConnectionId } from '@/store/connections'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle, recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
+import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
-
-/** The hint copy echoes the configured phrase: "hey hermes" reads as "Hey Hermes". */
-function titleCasePhrase(phrase: string) {
-  return phrase.replace(/\b\p{L}/gu, letter => letter.toUpperCase())
-}
 
 interface PortalVoiceOptionsMenuProps {
   autoSpeak: boolean
@@ -49,7 +45,11 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
   const phrase = wake.phrase || 'hey hermes'
-  const wakeOn = wake.listening || wake.enabled
+  // On means the ear really listens. A wake word config has on but that could not arm (mic
+  // refused, engine unavailable) reads off and says why, as the classic ear does.
+  const wakeOn = wake.listening
+  const unheard = useWakeUnheardNotice()
+  const wakeProblem = unheard || wakeWordProblem(wake)
 
   return (
     <DropdownMenu
@@ -86,7 +86,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
               const landed = $wakeWord.get()
 
               // Record only a confirmed state change; a failed start or stop reports nothing.
-              if ((landed.enabled || landed.listening) !== next) {
+              if (landed.listening !== next) {
                 return
               }
 
@@ -106,7 +106,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           <span aria-hidden className="sw portal-composer-switch" />
           <span className="min-w-0 flex-1">
             <span className="block">{c.wakeWordLabel}</span>
-            <span className="portal-composer-voice-hint">{c.wakeWordHint(titleCasePhrase(phrase))}</span>
+            <span className="portal-composer-voice-hint">{wakeProblem || c.wakeWordHint(titleCasePhrase(phrase))}</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -138,7 +138,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           className={dropdownMenuRow}
           onSelect={() => {
             void navigate(
-              agentSettingsHref({ connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' }, 'voice')
+              agentSettingsFullHref({ connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' }, 'voice')
             )
           }}
         >

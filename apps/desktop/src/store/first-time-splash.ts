@@ -59,7 +59,13 @@ function resetShowing(): void {
 function open(reason: 'reopened' | 'shown'): void {
   resetShowing()
   $firstTimeSplash.set(reason)
-  recordIaAction(reason === 'shown' ? 'ia.splash.first_time_shown' : 'ia.splash.first_time_reopened', 'state')
+
+  // A reopen is a tray click, long after the consent answer. The boot showing is counted from the
+  // splash actually on screen (observeSplashesShown, app/discovery/splash-layer.tsx), which also
+  // catches an answer that arrives while it is up.
+  if (reason === 'reopened') {
+    recordIaAction('ia.splash.first_time_reopened', 'state')
+  }
 }
 
 /** Settle the splash on the latest verdict; repeated calls are no-ops once it is decided. */

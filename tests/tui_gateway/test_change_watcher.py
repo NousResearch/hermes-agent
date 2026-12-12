@@ -29,12 +29,17 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
+    server._reset_change_notice_state()
 
     events = []
     monkeypatch.setattr(
         server, "_broadcast_global_event", lambda ev, payload=None: events.append((ev, payload))
     )
     return tmp_path, events
+
+
+def _event_payloads(events, kind):
+    return [payload for ev, payload in events if ev == kind]
 
 
 def _write_session_change(db_path, title):
@@ -79,7 +84,9 @@ def test_state_db_move_broadcasts_sessions_changed(watcher_home):
     _write_session_change(home / "state.db", "created")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def _seed_store(db_path):
@@ -118,7 +125,7 @@ def test_activity_heartbeats_do_not_broadcast_sessions_changed(watcher_home):
                    "WHERE id = 's1'", tick * 60.0, f"tool {tick}")
         server._broadcast_watched_changes(now=tick * 10.0)
 
-    assert ("sessions.changed", {}) not in events
+    assert not _event_payloads(events, "sessions.changed")
 
 
 @pytest.mark.parametrize("sql", [
@@ -137,7 +144,9 @@ def test_session_row_changes_broadcast_sessions_changed(watcher_home, sql):
     _write(db, sql)
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_unreadable_store_keeps_last_digest(watcher_home):
@@ -151,7 +160,7 @@ def test_unreadable_store_keeps_last_digest(watcher_home):
     db.write_text("not-sqlite")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) not in events
+    assert not _event_payloads(events, "sessions.changed")
 
 
 def test_projects_db_move_broadcasts_projects_changed(watcher_home):
@@ -165,7 +174,9 @@ def test_projects_db_move_broadcasts_projects_changed(watcher_home):
     (home / "projects.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_home, monkeypatch):
@@ -182,7 +193,9 @@ def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_hom
     (coder_home / "projects.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder"]
 
 
 def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_home):
@@ -198,7 +211,7 @@ def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_h
     (home / "projects.db-wal").unlink()
     server._broadcast_watched_changes(now=20.0)
 
-    assert ("projects.changed", {}) not in events
+    assert not _event_payloads(events, "projects.changed")
 
 
 def test_committed_projects_wal_frames_broadcast_projects_changed(watcher_home):
@@ -210,7 +223,9 @@ def test_committed_projects_wal_frames_broadcast_projects_changed(watcher_home):
     (home / "projects.db-wal").write_bytes(b"frame")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_projects_sig_does_not_track_state_db_writes(watcher_home):
@@ -222,7 +237,7 @@ def test_projects_sig_does_not_track_state_db_writes(watcher_home):
     (home / "state.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) not in events
+    assert not _event_payloads(events, "projects.changed")
 
 
 def test_served_profile_store_move_broadcasts_sessions_changed(watcher_home, monkeypatch):
@@ -239,7 +254,9 @@ def test_served_profile_store_move_broadcasts_sessions_changed(watcher_home, mon
     _write_session_change(bot_home / "state.db", "created")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["bot"]
 
 
 def test_gateway_state_move_broadcasts_platforms_changed(watcher_home):
@@ -352,7 +369,9 @@ def test_sibling_projects_db_write_in_the_same_mtime_tick_broadcasts(watcher_hom
     os.utime(coder_home / "projects.db", ns=(pinned, pinned))
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder"]
 
 
 def test_rate_limit_churn_does_not_broadcast_pairing_changed(watcher_home):
@@ -386,7 +405,9 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
 
     # …but the change is not lost — it fires once the window opens.
     server._broadcast_watched_changes(now=13.0)
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_pet_sig_stays_off_without_a_renderable_pet(watcher_home):
@@ -509,7 +530,9 @@ def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
     server._broadcast_watched_changes(now=10.0)
 
     # The broken cron probe is skipped; sessions still broadcasts.
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_skill_installed_from_another_terminal_broadcasts_skills_changed(watcher_home, monkeypatch):

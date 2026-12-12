@@ -627,6 +627,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The committed ``expires_at`` of ``holder``'s turn lease on the conversation, else None; empty arguments are None."""
         ...
 
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
+        ...
+
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:
         """The handoff columns, or None for a missing session or one with no handoff state; never raises."""
         ...

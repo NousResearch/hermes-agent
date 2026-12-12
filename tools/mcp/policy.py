@@ -234,7 +234,7 @@ def _ask_for_call(
     if over and charge is not None:
         return tool_error(charge.refusal(spent))
     return tool_error(
-        f"The user did not approve running write-capable MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
+        f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
 
 

@@ -54,6 +54,16 @@ export interface PluginCard {
   directive?: { name: string; attrs: Record<string, string> }
 }
 
+/** The original prompt a failed-turn notice offers to resend. Captured when the
+ *  boundary row is hydrated, before the notice is rendered, so the inline retry
+ *  never has to reconstruct it from the composer or a newer turn. */
+export interface FailedTurnRetry {
+  /** Visible prompt text (attachment refs lifted out). */
+  prompt: string
+  /** The original `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
+}
+
 export type ChatMessage = {
   id: string
   role: SessionMessage['role']
@@ -117,6 +127,8 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** The original prompt behind a failed-turn notice, offered for inline resend. */
+  failedTurnRetry?: FailedTurnRetry
 }
 
 export type GatewayEventPayload = {

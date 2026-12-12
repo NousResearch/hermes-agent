@@ -441,6 +441,28 @@ def _job_output_dir(job_id: str) -> Path:
     return _current_cron_store().output_dir / text
 
 
+def _reap_swept_output(job_id: str) -> None:
+    """Best-effort reclaim of ``cron/output/<job_id>`` once the record's removal is on disk.
+
+    ``remove_job`` reclaims the directory for exactly this reason: a record that is gone but whose
+    per-fire reports remain leaves a directory that reads, forever, as "output for a job that no
+    longer exists" to every hygiene sweep. A legacy unsafe id fails closed (no delete), and a failed
+    unlink is logged at debug — neither may undo the record removal that already succeeded.
+    """
+    try:
+        out = _job_output_dir(str(job_id))
+    except ValueError:
+        logger.debug("swept job %r has an unsafe output path; leaving it alone", job_id)
+        return
+    if not out.exists():
+        return
+    try:
+        shutil.rmtree(out)
+    except OSError:
+        logger.debug("could not reclaim %s for swept job %r", out, job_id, exc_info=True)
+
+
+
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> list[str]:
     """Normalize legacy/single-skill and multi-skill inputs into a unique ordered list."""
     if skills is None:
@@ -2829,10 +2851,34 @@ def _completed_oneshot_retention_days() -> float:
     return _cron_config_number("completed_retention_days", COMPLETED_ONESHOT_RETENTION_DAYS, float)
 
 
+def _schedule_is_finished(schedule: Any, repeat: Any) -> bool:
+    """True when a schedule can never fire again, so a completed record is safe to sweep.
+
+    ``once`` schedules are finished by definition. A recurring schedule is finished only once its
+    ``repeat.times`` budget is spent: an unbounded cron has no budget, can never legitimately reach
+    ``completed``, and must not be swept on the strength of that state alone. Anything unreadable
+    keeps the record — the sweep must never guess its way into a deletion."""
+    if not isinstance(schedule, dict):
+        return False
+    if schedule.get("kind") == "once":
+        return True
+    if not isinstance(repeat, dict):
+        return False
+    try:
+        times = int(repeat.get("times") or 0)
+        completed = int(repeat.get("completed") or 0)
+    except (TypeError, ValueError):
+        return False
+    return times > 0 and completed >= times
+
+
 def _sweep_completed_oneshots(
     raw_jobs: list[dict[str, Any]], now: datetime, *, removed_ids: Optional[set[str]] = None,
 ) -> bool:
-    """Prune completed one-shot records past retention (in place; True when anything was removed).
+    """Prune finished completed records past retention (in place; True when something was removed).
+
+    The name is historical: the sweep used to consider ``once`` schedules only, which left a
+    finished ``cron`` record (finite ``repeat.times``, budget spent) in the store forever.
     Removed ids go into *removed_ids* so save_jobs's shrink-merge guard allows the delete. Age is
     measured from ``last_run_at``; a record without a parseable one is kept (never guess into
     deletion)."""
@@ -2845,8 +2891,7 @@ def _sweep_completed_oneshots(
         try:
             if rj.get("state") != "completed":
                 continue
-            schedule = rj.get("schedule")
-            if (schedule.get("kind") if isinstance(schedule, dict) else None) != "once":
+            if not _schedule_is_finished(rj.get("schedule"), rj.get("repeat")):
                 continue
             last_run = rj.get("last_run_at")
             last_run_dt = _parse_aware(last_run) if isinstance(last_run, str) else None
@@ -3279,9 +3324,14 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
     run_claim_ttl = _oneshot_run_claim_ttl_seconds()
 
     # Retention sweep: completed one-shots are kept for inspection but must not accumulate forever.
+    removed_before_sweep = set(scan.removed)
     if _sweep_completed_oneshots(raw_jobs, scan.now, removed_ids=scan.removed):
         scan.needs_save = True
         jobs = [j for j in jobs if scan.find(j.get("id")) is not None]
+    # Only the sweep's own removals: a stale one-shot retired elsewhere in this scan leaves a
+    # diagnostic report in cron/output/<id>/ on purpose, and reaping that would delete the only
+    # operator-visible trace of the miss.
+    swept_ids = set(scan.removed) - removed_before_sweep
 
     due = []
     for job in jobs:
@@ -3309,6 +3359,11 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
         except OSError as exc:  # repairs live in memory; the next tick retries the persist
             store_health.note_unwritable(exc, "due-scan repairs not persisted", "scan")
             return due
+        # Only now that the delete is durable: a failed save leaves the record on disk, and its
+        # reports must stay with it. Reaping before the save would orphan the directory of a record
+        # the next tick still finds.
+        for swept_id in swept_ids:
+            _reap_swept_output(swept_id)
     # Only now is a skipped one-shot claimed or durably due on disk: normal grace applies again.
     store_health.end_recovery_window(_current_cron_store().cron_dir)
     for emit in scan.on_saved:

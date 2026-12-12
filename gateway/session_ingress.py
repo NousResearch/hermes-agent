@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 
+from approval.context import is_local_interactive_session, local_result_owner
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
 from gateway.session_producer_lifecycle import (
@@ -380,6 +381,12 @@ async def _execute_claimed(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    descriptor = row['payload'].get('local_automation_v1', {})
+    # Process exits share their turn origin with watch and heartbeat ticks.
+    resumes_local_chat = (descriptor.get('resumes_parent') is True
+                          and is_local_interactive_session(local_policy) and not live.detached
+                          and event.turn_origin() in ('delegation_result', 'process_notification'))
+    owner_token = local_result_owner.set(((authority, ref.session_id, row['generation']), route) if resumes_local_chat else None)
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)
@@ -446,6 +453,7 @@ async def _execute_claimed(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+        local_result_owner.reset(owner_token)
 
 
 def _adapter_turn(adapter, event):

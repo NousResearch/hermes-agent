@@ -32,7 +32,7 @@ def approval_transport(turn):
     presenter: Any = TurnRunner.__new__(TurnRunner)
     presenter._runner, presenter._ctx = runner, origin
 
-    def notify(data):
+    def notify_turn(data):
         turn._approval_notify_sync(data)
 
     def background_notify(data):
@@ -43,6 +43,8 @@ def approval_transport(turn):
     # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
     # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
     # transport there makes a later child request fail closed instead of parking where nobody looks.
+    notify: Any = notify_turn
+    notify.approval_owner = (turn._approval_owner, ctx.session_key)
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify

@@ -30,7 +30,7 @@ class NotifyLease:
         from approval import gate as approval
         if not self.active:
             return None
-        return self.callback or approval._gateway_notify_cbs.get(self.session_key)
+        return self.callback or approval._registered_notify_locked(self.session_key)
 
     def deliverable(self):
         """False only while the lease is live but nothing could show its prompt."""
@@ -66,7 +66,7 @@ def acquire(session_key):
     from approval import gate as approval
     with approval._lock:
         # Only a transport built to outlive its turn is kept; a turn-scoped callback is not.
-        lease = NotifyLease(session_key, getattr(approval._gateway_notify_cbs.get(session_key), "background_notify", None))
+        lease = NotifyLease(session_key, getattr(approval._registered_notify_locked(session_key), "background_notify", None))
         _leases.add(lease)
         return lease
 

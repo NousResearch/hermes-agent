@@ -292,6 +292,8 @@ def _run_worker_turns(agent, frame, history):
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
+        from hermes_cli.kanban_worker.policy_refusal import record_policy_refusal
+        record_policy_refusal(agent, result, context=context)
         if isinstance(result, dict):
             # Redact before the tail cut: a cut through a PEM header or a token prefix
             # leaves a body the redactor no longer recognises.
@@ -470,7 +472,8 @@ def _run_task_turns(agent, frame, history, context):
     def turn(prompt):
         nonlocal result
         result = _run_card_turn(agent, context, prompt, _stored_conversation(agent), turn_author=KANBAN_TURN_AUTHOR)
-        return result.get('final_response', '')
+        return {'response': result.get('final_response', ''), 'failed': result.get('failed', False),
+                'failure_reason': result.get('failure_reason')}
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
         first_response=result.get('final_response', ''))

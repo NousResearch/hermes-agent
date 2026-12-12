@@ -588,7 +588,7 @@ tts:
     model_id: "eleven_multilingual_v2"   # or eleven_v3, eleven_flash_v2_5, ... (Desktop Settings → Voice accepts any model id)
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "marin"                 # marin, cedar, alloy, echo, fable, onyx, nova, shimmer, … (tts-1: no marin/cedar)
+    voice: ""                      # unset: marin (gpt-*-tts on OpenAI / Nous), alloy (tts-1, custom base_url)
     instructions: "Speak warmly and conversationally, at a natural, relaxed pace."  # gpt-*-tts models only
     base_url: "https://api.openai.com/v1"  # optional: override for self-hosted or OpenAI-compatible endpoints
     # The `text_to_speech` tool accepts an optional per-call `instructions`

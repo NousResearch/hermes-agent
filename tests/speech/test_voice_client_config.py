@@ -149,6 +149,22 @@ def test_edge_tts_relays_openai_goes_direct(voice_home, monkeypatch):
     assert _resolve()["tts"]["extra_body"] == {"consent_attestation": "I own this voice"}
 
 
+def test_direct_openai_tts_carries_the_voice_and_pcm_rate_its_endpoint_takes(voice_home, monkeypatch):
+    """An unset voice is marin only for gpt-*-tts at OpenAI; tts-1 and a compatible server get
+    alloy. The PCM rate a compatible server streams at reaches the renderer."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_direct789")
+    voice_home({"tts": {"provider": "openai"}})
+    assert _resolve()["tts"]["voice"] == "marin"
+
+    voice_home({"tts": {"provider": "openai", "openai": {"model": "tts-1"}}})
+    assert _resolve()["tts"]["voice"] == "alloy"
+
+    voice_home({"tts": {"provider": "openai",
+                        "openai": {"base_url": "http://localhost:8880/v1", "pcm_sample_rate": 44100}}})
+    tts = _resolve()["tts"]
+    assert (tts["voice"], tts["pcm_sample_rate"]) == ("alloy", 44100)
+
+
 def test_elevenlabs_tts_direct_carries_voice_and_model(voice_home, monkeypatch):
     voice_home({
         "tts": {

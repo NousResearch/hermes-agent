@@ -1078,9 +1078,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "openai": {
             "model": "gpt-4o-mini-tts",
-            # gpt-4o-mini-tts voices: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova,
-            # onyx, sage, shimmer, verse (tts-1 has no marin/cedar: pick alloy etc. with it)
-            "voice": "marin",
+            # gpt-4o-mini-tts: alloy ash ballad cedar coral echo fable marin nova onyx sage shimmer verse.
+            # Empty: marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1(-hd) and a custom base_url.
+            "voice": "",
             "instructions": "Speak warmly and conversationally, at a natural, relaxed pace.",
             # Body field for compatible servers whose cloned voices demand it (400 consent_required).
             "consent_attestation": "",

@@ -12,7 +12,7 @@ import logging
 import re
 import uuid
 from typing import Any, Dict, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
@@ -27,7 +27,11 @@ DEFAULT_OPENAI_MODEL = "gpt-4o-mini-tts"
 # Speech models the managed Nous audio gateway serves (it bills a model only when NAS has a priced
 # rule for it, so anything else fails closed). Others are coerced to DEFAULT_OPENAI_MODEL.
 MANAGED_OPENAI_TTS_MODELS = frozenset({"gpt-4o-mini-tts", "tts-1", "tts-1-hd"})
+# An unset ``tts.openai.voice`` resolves per model and endpoint (default_openai_voice): marin is
+# OpenAI's newest voice but only gpt-*-tts at OpenAI itself (or the Nous gateway) has it.
 DEFAULT_OPENAI_VOICE = "marin"
+# The voice every OpenAI voice set has: tts-1, tts-1-hd and OpenAI-compatible servers.
+PORTABLE_OPENAI_VOICE = "alloy"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 # DeepInfra base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 DEFAULT_DEEPINFRA_TTS_VOICE = "default"
@@ -96,6 +100,13 @@ def _openai_extra_body(oai_config: dict[str, Any]) -> dict[str, Any]:
 # The model family that reads ``instructions`` (tone, pace). tts-1 does not, and a compatible server
 # with its own model names may reject an unknown field, so the configured default stays off there.
 _INSTRUCTED_TTS_MODEL = re.compile(r"^gpt-.*tts", re.IGNORECASE)
+
+
+def default_openai_voice(model: str, base_url: Optional[str], *, is_managed: bool = False) -> str:
+    """The voice an unset ``tts.openai.voice`` speaks in: marin for gpt-*-tts on OpenAI itself or the
+    Nous gateway (``is_managed``, its own URL), alloy for tts-1/tts-1-hd and any other server."""
+    official = is_managed or urlparse(base_url or DEFAULT_OPENAI_BASE_URL).hostname == "api.openai.com"
+    return DEFAULT_OPENAI_VOICE if official and _INSTRUCTED_TTS_MODEL.match(str(model or "")) else PORTABLE_OPENAI_VOICE
 
 
 def openai_tts_instructions(oai_config: dict[str, Any], model: str) -> str:
@@ -173,8 +184,6 @@ def _generate_openai_tts(
     oai_config = _section(tts_config, "openai")
     if model is None:
         model = oai_config.get("model", DEFAULT_OPENAI_MODEL)
-    if voice is None:
-        voice = oai_config.get("voice", DEFAULT_OPENAI_VOICE)
     config_base_url = oai_config.get("base_url")
     if base_url is None:  # config override beats the auth-chain fallback; explicit arg wins
         base_url = config_base_url or fallback_base or DEFAULT_OPENAI_BASE_URL
@@ -190,6 +199,9 @@ def _generate_openai_tts(
             "to use %r directly.",
             model, DEFAULT_OPENAI_MODEL, model)
         model = DEFAULT_OPENAI_MODEL
+    if voice is None:
+        on_gateway = is_managed and not explicit_base_url and not config_base_url
+        voice = oai_config.get("voice") or default_openai_voice(model, base_url, is_managed=on_gateway)
     create_kwargs: dict[str, Any] = {
         "model": model, "voice": voice, "input": text,
         "response_format": _tts_response_format_from_path(output_path),

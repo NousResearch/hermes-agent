@@ -49,6 +49,8 @@ export interface DirectTtsConfig {
   min_len?: null | number
   /** Optional tts.openai fields the server forwards verbatim (lang_code, consent_attestation). */
   extra_body?: Record<string, unknown>
+  /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
+  pcm_sample_rate?: null | number
 }
 
 interface RelayConfig {
@@ -416,8 +418,31 @@ export class TtsProviderError extends Error {
   }
 }
 
-/** Raw PCM from a streaming wire: 24 kHz, mono, signed 16-bit little-endian. */
+/** Raw PCM from a streaming wire: 24 kHz unless the endpoint says otherwise, mono, signed 16-bit LE. */
 export const DIRECT_PCM_SAMPLE_RATE = 24_000
+
+const positiveRate = (value: unknown): null | number => {
+  const rate = Number(value)
+
+  return Number.isInteger(rate) && rate > 0 ? rate : null
+}
+
+/**
+ * The rate a PCM stream plays at, as the server path picks it (speech/synthesis/streaming.py):
+ * the rate the response reports (`X-Audio-Sample-Rate`, or `rate=` in its Content-Type), else
+ * `tts.openai.pcm_sample_rate`, else 24 kHz. ElevenLabs is asked for 24 kHz by name.
+ */
+export function directPcmSampleRate(tts: DirectTtsConfig, headers?: Headers): number {
+  if (tts.wire === 'elevenlabs-tts') {
+    return DIRECT_PCM_SAMPLE_RATE
+  }
+
+  const reported =
+    positiveRate(headers?.get('x-audio-sample-rate')) ??
+    positiveRate(/(?:^|[;\s])rate\s*=\s*(\d+)/i.exec(headers?.get('content-type') ?? '')?.[1])
+
+  return reported ?? positiveRate(tts.pcm_sample_rate) ?? DIRECT_PCM_SAMPLE_RATE
+}
 
 type TtsFormat = 'mp3' | 'pcm'
 
@@ -495,14 +520,16 @@ export async function synthesizeSpeechClientDirect(
   return (await ttsFetch(tts, text, 'mp3', signal)).arrayBuffer()
 }
 
-/** Synthesize one segment as a PCM byte stream (DIRECT_PCM_SAMPLE_RATE); chunks arrive as
- *  the provider produces them, so playback can start on the first one. */
+/** Synthesize one segment as a PCM byte stream; chunks arrive as the provider produces them, so
+ *  playback can start on the first one. `onRate` hears the stream's rate before the first chunk. */
 export async function* streamSpeechClientDirect(
   tts: DirectTtsConfig,
   text: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onRate?: (sampleRate: number) => void
 ): AsyncGenerator<Uint8Array> {
   const response = await ttsFetch(tts, text, 'pcm', signal)
+  onRate?.(directPcmSampleRate(tts, response.headers))
 
   if (!response.body) {
     yield new Uint8Array(await response.arrayBuffer())

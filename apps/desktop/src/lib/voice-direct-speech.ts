@@ -1,7 +1,7 @@
 import { cutSpeechChunks, sanitizeTextForSpeech } from './speech-text'
 import { markSpeechAudible } from './voice-audible-speech'
 import {
-  DIRECT_PCM_SAMPLE_RATE,
+  directPcmSampleRate,
   type DirectTtsConfig,
   directTtsStreamsPcm,
   streamSpeechClientDirect,
@@ -17,7 +17,8 @@ import type { SpeechStreamSession } from './voice-playback'
  * - Pipelined: sentence N+1 (up to DIRECT_LOOKAHEAD ahead) is synthesized
  *   while N plays, and every chunk is scheduled back to back on the context
  *   clock, so there is no synthesis gap between sentences.
- * - Streaming where the wire supports it (OpenAI, ElevenLabs): raw 24 kHz PCM
+ * - Streaming where the wire supports it (OpenAI, ElevenLabs): raw PCM at the rate the endpoint
+ *   reports (or `tts.openai.pcm_sample_rate`, else 24 kHz)
  *   is scheduled chunk by chunk, so a sentence starts on its first bytes.
  *   Other wires (and a host that refuses `pcm`) synthesize whole MP3s.
  * - The reply's first chunk may be a clause (speech-text.ts::cutSpeechChunks).
@@ -44,9 +45,9 @@ interface SpeechJob {
 // A wire that answers `pcm` with one of these really cannot stream: speak MP3s instead.
 const PCM_REFUSED_STATUSES = new Set([400, 404, 415, 422])
 
-function pcmToBuffer(context: AudioContext, bytes: Uint8Array): AudioBuffer {
+function pcmToBuffer(context: AudioContext, bytes: Uint8Array, sampleRate: number): AudioBuffer {
   const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2)
-  const buffer = context.createBuffer(1, pcm.length, DIRECT_PCM_SAMPLE_RATE)
+  const buffer = context.createBuffer(1, pcm.length, sampleRate)
   const channel = buffer.getChannelData(0)
 
   for (let index = 0; index < pcm.length; index += 1) {
@@ -150,8 +151,12 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
   const synthesizePcm = async (job: SpeechJob) => {
     let carry: Uint8Array | null = null
+    // A compatible server may stream another rate: played at 24 kHz it is the wrong speed and pitch.
+    let sampleRate = directPcmSampleRate(tts)
 
-    for await (const chunk of streamSpeechClientDirect(tts, job.text, abort.signal)) {
+    const stream = streamSpeechClientDirect(tts, job.text, abort.signal, rate => (sampleRate = rate))
+
+    for await (const chunk of stream) {
       if (settled) {
         return
       }
@@ -160,7 +165,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       carry = rest
 
       if (usable.length) {
-        job.buffers.push(pcmToBuffer(audio(), usable))
+        job.buffers.push(pcmToBuffer(audio(), usable, sampleRate))
         notify()
       }
     }

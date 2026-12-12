@@ -200,8 +200,13 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         except (TypeError, ValueError):
             speed = 1.0
         instructions = tts_tool_openai.openai_tts_instructions(oai, model)
+        # A compatible server may stream PCM at another rate; the renderer plays it at this one
+        # unless the response reports its own, as the server's streaming path does.
+        rate = str(oai.get("pcm_sample_rate", "")).strip()
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
-                       voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
+                       pcm_sample_rate=int(rate) if rate.isdigit() and int(rate) > 0 else None,
+                       voice=oai.get("voice") or tts_tool_openai.default_openai_voice(
+                           model, base_url, is_managed=is_managed and not config_base), speed=speed,
                        extra_body={**tts_tool_openai._openai_extra_body(oai),
                                    **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)

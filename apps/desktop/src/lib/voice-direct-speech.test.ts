@@ -161,6 +161,17 @@ describe('client-direct speech pipelining', () => {
     expect(FakeAudioContext.instances[0].starts).toHaveLength(2)
   })
 
+  it("plays a compatible server's PCM at its configured rate, not 24 kHz", async () => {
+    const session = openClientDirectSpeechSession({ ...pcmTts, pcm_sample_rate: 44_100 }, host())
+
+    session.append('The weather in Lisbon is mild today. ')
+    await flush()
+    synth.pcm[0].push(4_800)
+    await flush()
+
+    expect(FakeAudioContext.instances[0].createBuffer).toHaveBeenCalledWith(1, 2_400, 44_100)
+  })
+
   it('reports a rejected key and falls back when nothing was spoken', async () => {
     const { TtsProviderError } = await import('./voice-client-direct')
     const callbacks = host()

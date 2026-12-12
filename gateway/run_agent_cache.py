@@ -150,7 +150,7 @@ class GatewayAgentCacheMixin:
         """Lazily restore a persisted /model override after a gateway restart: non-secret parts
         (model/provider/base_url) are written through on /model and read back on first use; api_key
         is never persisted and is re-resolved. No-op when an in-memory override or nothing exists."""
-        from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+        from gateway.run_turn_prepare import resolve_override_runtime_kwargs
         store = getattr(self, "session_store", None)
         if self._session_model_override(session_key) is not None or store is None:
             return
@@ -171,7 +171,7 @@ class GatewayAgentCacheMixin:
             # since the switch) keep the credential-less override — _resolve_session_agent_runtime
             # retries the resolution for that provider on each turn (default route + notice meanwhile).
             try:
-                runtime = _resolve_runtime_agent_kwargs_for_provider(provider, target_model=persisted.get("model") or None)
+                runtime = resolve_override_runtime_kwargs(provider, persisted.get("model"), override.get("base_url"))
                 for k in ("api_key", "api_mode", "credential_pool", "requested_provider", "max_tokens"):
                     override[k] = runtime.get(k)
                 override["request_overrides"] = dict(runtime.get("request_overrides") or {})
@@ -219,7 +219,8 @@ class GatewayAgentCacheMixin:
             and runtime_kwargs.get("credential_pool") is None
             and override.get("provider")
         ):
-            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"), model)
+            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(
+                override.get("provider"), model, base_url=override.get("base_url"))
         return model, runtime_kwargs
 
     def _snapshot_session_model_override(self, session_key: str) -> dict:

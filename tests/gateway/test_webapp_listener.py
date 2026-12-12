@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import webapp_listener as webapp
+from tests.loopback_ports import listen_port
 
 
 def _home(tmp_path, config=None):
@@ -526,9 +527,7 @@ def test_a_fixed_port_binds_again_while_the_last_gateways_connections_linger():
     import socket
 
     from gateway import run_api
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     first = run_api._listener_socket(socket.AF_INET, socket.SOCK_STREAM, 0, port)
     first.bind(("127.0.0.1", port))
     first.listen()

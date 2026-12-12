@@ -198,7 +198,7 @@ class TestLineEndingPreservation:
     """
 
     def test_write_file_preserves_lf_on_overwrite(self, tmp_path):
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
         import json
 
         p = tmp_path / "mod.py"
@@ -208,7 +208,7 @@ class TestLineEndingPreservation:
         assert b"\r\n" not in p.read_bytes()
 
     def test_patch_preserves_lf_multiline(self, tmp_path):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
 
         p = tmp_path / "mod.py"
@@ -223,7 +223,7 @@ class TestLineEndingPreservation:
         assert b"return 100" in data
 
     def test_patch_preserves_crlf_file(self, tmp_path):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
 
         p = tmp_path / "mod.py"

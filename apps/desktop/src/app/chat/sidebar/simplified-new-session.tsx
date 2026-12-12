@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -12,6 +13,7 @@ import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
@@ -35,20 +37,6 @@ import {
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
-
-/** Figma's three-letter agent chip ("DEF", "OPS"): identity without a saturated avatar. */
-function AgentTag({ label }: { label: string }) {
-  const tag = label
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .slice(0, 3)
-    .toLocaleUpperCase()
-
-  return (
-    <span aria-hidden className="new-session-tag">
-      {tag || '·'}
-    </span>
-  )
-}
 
 /** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
  *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
@@ -115,21 +103,25 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
-  const focusedSessionId = useStore($focusedStoredSessionId)
-  const tiles = useStore($sessionTiles)
 
-  // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
-  const draft = useStore($newChatRoute)
+  // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
+  // button (and its picker's every agent item) alone.
+  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+    const focusedSessionId = $focusedStoredSessionId.get()
+    // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
+    const viewedOwner = focusedSessionId
+      ? (tileOwnerRoute($sessionTiles.get(), sessions, focusedSessionId) ??
+        knownSessionOwner(sessions, focusedSessionId))
+      : ($newChatRoute.get() ?? undefined)
 
-  const viewedOwner = focusedSessionId
-    ? (tileOwnerRoute(tiles, sessions, focusedSessionId) ?? knownSessionOwner(sessions, focusedSessionId))
-    : (draft ?? undefined)
+    const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
+      typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
 
-  const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
-    typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
-
-  const viewedProfile = viewedRoute?.profile ?? profile
-  const viewedConnection = viewedRoute?.connectionId ?? owner
+    return agentSidebarKey({
+      connectionId: viewedRoute?.connectionId ?? owner,
+      profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
+    })
+  })
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -144,11 +136,6 @@ export function SimplifiedNewSession({
 
   useResizeObserver(measure, splitButton)
   const picked = useRef(false)
-
-  const viewedAgent = agentSidebarKey({
-    connectionId: viewedConnection,
-    profile: viewedRoute?.targetProfile || viewedProfile
-  })
 
   const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
 
@@ -278,7 +265,7 @@ export function SimplifiedNewSession({
                 className="portal-new-session-picker"
                 variant="ghost"
               >
-                {selected && <AgentTag label={selected.label} />}
+                {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
                 <ChevronDown aria-hidden className="portal-section-chevron" />
               </Button>
             </SelectPrimitive.Trigger>
@@ -295,7 +282,7 @@ export function SimplifiedNewSession({
                   textValue={agent.label}
                   value={agent.id}
                 >
-                  <AgentTag label={agent.label} />
+                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
                   <span className="new-session-option-meta">{agent.gateway}</span>
                 </SelectItem>

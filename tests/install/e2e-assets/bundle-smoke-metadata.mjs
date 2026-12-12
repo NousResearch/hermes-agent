@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { payloadCopyKey } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
-import { COMMIT_TAG_RE, OUT_OF_STORE_PUBLISHER, channelBuildRequest, releaseVersion } from '../../../scripts/msix-shared.mjs'
+import { CANARY_TAG_RE, COMMIT_TAG_RE, OUT_OF_STORE_PUBLISHER, channelBuildRequest, releaseVersion } from '../../../scripts/msix-shared.mjs'
 import { codesignTeam, channelStampAssertions } from './mac-bundled-manifest.cjs'
 
 const identityModule = fileURLToPath(new URL('../../../apps/desktop/product-identity.cjs', import.meta.url))
@@ -105,28 +105,44 @@ export function verifyMacDmg(dmg, { exec = execFileSync, spawn = spawnSync } = {
   return { dmg, teamIdentifier: signedTeam }
 }
 
-function verifyMac(app, commit, tag, arch, channelRequest) {
+export function shouldRequireStapledMacApp({ tag = '', channelRequest = null, source = '' } = {}) {
+  // Canary uses single-pass DMG notarization: the outer DMG and the .zip's .app
+  // are both stapled, while the .app inside the DMG is notarized in Apple's
+  // CloudKit (verified online by spctl) without an embedded ticket.
+  return !(source === 'dmg' && channelRequest === null && CANARY_TAG_RE.test(tag))
+}
+
+export function verifyMac(
+  app,
+  commit,
+  tag,
+  arch,
+  channelRequest,
+  { source = '', exec = execFileSync, spawn = spawnSync } = {}
+) {
   const expected = bundleIdentity(commit, tag, channelRequest)
 
-  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], { stdio: 'inherit' })
-  const display = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', app], { encoding: 'utf8' })
+  exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], { stdio: 'inherit' })
+  const display = spawn('/usr/bin/codesign', ['-dv', '--verbose=4', app], { encoding: 'utf8' })
   if (display.error || display.status !== 0) throw new Error(`codesign display failed: ${display.error || display.stderr}`)
   const signedTeam = codesignTeam(display.stderr)
   // The admitted artifact digest pins the signed bytes. Require a real team,
   // not a new CI identity setting that could drift from the signing certificate.
   if (!/^[A-Z0-9]{10}$/.test(signedTeam || '')) throw new Error('Bundle has no valid signing team')
   if (/^Identifier=(.+)$/m.exec(display.stderr)?.[1] !== expected.appId) throw new Error('Signing identifier disagrees with product identity')
-  const plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-',
+  const plist = JSON.parse(exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-',
     path.join(app, 'Contents/Info.plist')], { encoding: 'utf8' }))
   const stamp = JSON.parse(fs.readFileSync(childPath(app, 'Contents/Resources/install-stamp.json'), 'utf8'))
   const version = verifyMacMetadata(plist, stamp, { commit, tag, channelRequest })
   const exe = childPath(app, `Contents/MacOS/${plist.CFBundleExecutable}`)
   fs.accessSync(exe, fs.constants.X_OK)
-  const archs = execFileSync('/usr/bin/lipo', ['-archs', exe], { encoding: 'utf8' }).trim().split(/\s+/)
+  const archs = exec('/usr/bin/lipo', ['-archs', exe], { encoding: 'utf8' }).trim().split(/\s+/)
   const native = { arm64: 'arm64', x64: 'x86_64' }[arch]
   if (archs.length !== 1 || archs[0] !== native) throw new Error(`Expected native ${arch}, got ${archs}`)
-  execFileSync('/usr/bin/xcrun', ['stapler', 'validate', app], { stdio: 'inherit' })
-  execFileSync('/usr/sbin/spctl', ['-a', '-vv', '-t', 'exec', app], { stdio: 'inherit' })
+  if (shouldRequireStapledMacApp({ tag, channelRequest: channelRequest ?? null, source })) {
+    exec('/usr/bin/xcrun', ['stapler', 'validate', app], { stdio: 'inherit' })
+  }
+  exec('/usr/sbin/spctl', ['-a', '-vv', '-t', 'exec', app], { stdio: 'inherit' })
   const root = childPath(app, 'Contents/Resources/agent-payload')
   return { app, exe, root, arch, version, bundleIdentifier: expected.appId, teamIdentifier: signedTeam, stamp }
 }
@@ -239,7 +255,7 @@ function prepareDirectories(work, out) {
 function main() {
   const [command, ...args] = process.argv.slice(2)
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['commit', 'tag', 'platform', 'stamp', 'stamp-out', 'app', 'appimage', 'dmg', 'identity', 'arch', 'out', 'work', 'channel-request'].map(key => [key, { type: 'string' }])) })
+    ['commit', 'tag', 'platform', 'stamp', 'stamp-out', 'app', 'appimage', 'dmg', 'identity', 'arch', 'out', 'work', 'channel-request', 'source'].map(key => [key, { type: 'string' }])) })
   if (values['channel-request'] !== undefined) {
     // Preserve the raw JSON for the protocol decoder's duplicate-key checks.
     const raw = fs.readFileSync(values['channel-request'], 'utf8')
@@ -250,7 +266,7 @@ function main() {
   const commands = {
     identity: () => bundleIdentity(values.commit, values.tag, values.channelRequest),
     stamp: () => verifyBundleStamp(JSON.parse(fs.readFileSync(values.stamp, 'utf8')), values),
-    'verify-mac': () => verifyMac(values.app, values.commit, values.tag, values.arch, values.channelRequest),
+    'verify-mac': () => verifyMac(values.app, values.commit, values.tag, values.arch, values.channelRequest, { source: values.source || '' }),
     'verify-mac-dmg': () => verifyMacDmg(values.dmg),
     'verify-linux': () => verifyLinux(values.appimage, values.commit, values.tag, values.arch, values.channelRequest, values['stamp-out']),
     'should-verify-mac-dmg': () => {

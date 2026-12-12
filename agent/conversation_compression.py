@@ -41,10 +41,11 @@ from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
+from agent.manual_compression_feedback import compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
-from agent.session_activity import ActivityProvenance, normalize_activity_provenance
+from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
@@ -188,7 +189,7 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_last_summary_dropped_count",
     "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
     "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
-    "_last_summary_overload_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
+    "_last_summary_overload_failure", "_last_summary_server_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",
     "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
@@ -1641,16 +1642,14 @@ def _compression_lock_holder(agent: Any) -> str:
 
 def _supported_compression_kwargs(
     compress_fn: Any, *, current_tokens: Optional[int], focus_topic: Optional[str], force: bool,
-    memory_context: str, bypass_cooldown: bool = False,
+    memory_context: str, bypass_cooldown: bool = False, fresh_summary: bool = False,
 ) -> dict:
     """Return only compression kwargs accepted by an engine callable.
     Inspecting first keeps older plugin signatures compatible without catching ``TypeError`` and running a
     stateful compressor twice."""
     candidates = {"current_tokens": current_tokens, "focus_topic": focus_topic, "force": force}
-    if bypass_cooldown:
-        candidates["bypass_cooldown"] = True
-    if memory_context:
-        candidates["memory_context"] = memory_context
+    optional = {"bypass_cooldown": bypass_cooldown, "fresh_summary": fresh_summary, "memory_context": memory_context}
+    candidates.update({name: value for name, value in optional.items() if value})  # sent only when set
     try:
         parameters = inspect.signature(compress_fn).parameters
     except (TypeError, ValueError):
@@ -1667,10 +1666,9 @@ class _CompressionActivityHeartbeat:
 
     def __init__(
         self, agent: Any, interval_seconds: float | None = None, *, emit_client_status: bool = False,
-        commit_fence: Optional[CompressionCommitFence] = None,
+        commit_fence: Optional[CompressionCommitFence] = None, persist_activity: bool = True,
     ) -> None:
-        self._agent = agent
-        self._commit_fence = commit_fence
+        self._agent, self._commit_fence, self._persist_activity = agent, commit_fence, persist_activity
         # Latched once host cancel/timeout wins or a terminal stamp is observed,
         # so a later UNKNOWN rewrite cannot re-arm a detached zombie heartbeat.
         self._suppressed = False
@@ -1730,7 +1728,8 @@ class _CompressionActivityHeartbeat:
                 # TIMEOUT between the earlier guard and the write.
                 if not allow_terminal_overwrite and self._should_suppress():
                     return
-                touch(desc, provenance=ActivityProvenance.AGENT_COMPRESSION, force_persist=force_persist)
+                touch(desc, provenance=ActivityProvenance.AGENT_COMPRESSION, force_persist=force_persist,
+                      **({} if self._persist_activity else {"persist": False}))
 
     def _emit_progress_status(self) -> None:
         """Re-publish the compacting status so remote transports see progress.
@@ -2818,13 +2817,13 @@ def _pre_compress_memory_context(agent: Any, messages: list, checkpoint_required
 
 def _resolve_compress_call(
     agent: Any, *, approx_tokens: Optional[int], focus_topic: Optional[str], force: bool, memory_context: str,
-    bypass_cooldown: bool,
+    bypass_cooldown: bool, fresh_summary: bool = False,
 ) -> tuple[Callable[..., Any], dict[str, Any]]:
     """Bind ``compress()`` and only the kwargs its signature accepts."""
     compress_fn = agent.context_compressor.compress
     compress_kwargs = _supported_compression_kwargs(
         compress_fn, current_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
-        bypass_cooldown=bypass_cooldown,
+        bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
     )
     if memory_context.strip() and "memory_context" not in compress_kwargs:
         engine_name = getattr(agent.context_compressor, "name", type(agent.context_compressor).__name__)
@@ -3258,7 +3257,7 @@ def _reset_read_dedup_caches(task_id: str, *, session_id: str = "") -> None:
     The computer_use screenshot dedup is session-keyed and forgets its last frame for the same reason.
     """
     with contextlib.suppress(Exception):
-        from tools.file_tools_read_tracking import reset_file_dedup
+        from tools.builtin.files.tracking import reset_file_dedup
         reset_file_dedup(task_id)
     if session_id:
         with contextlib.suppress(Exception):
@@ -3380,11 +3379,7 @@ def _candidate_rejected(
         _err = _summary_error or "unknown error"
         if getattr(agent, "_last_compression_summary_warning", None) != _err:
             agent._last_compression_summary_warning = _err
-            agent._emit_warning(
-                f"⚠ Compression aborted: {_err}. "
-                "No messages were dropped — conversation continues unchanged. "
-                "Run /compress to retry, or /new to start a fresh session."
-            )
+            agent._emit_warning(compression_aborted_warning(_summary_error))
         _emit_aborted_attempt_telemetry(
             agent, attempt.started_at, _summary_error and "summary_generation_aborted", attempt.seed
         )
@@ -3690,7 +3685,7 @@ def _run_summary_phase(
     agent: Any, messages: list, *, lease: _CompressionLease, in_place: bool, checkpoint_required: bool,
     approx_tokens: Optional[int], focus_topic: Optional[str], force: bool, bypass_cooldown: bool,
     commit_fence: Optional[CompressionCommitFence], hard_cancel_event: Any, system_message: str,
-    attempt: _Attempt,
+    attempt: _Attempt, fresh_summary: bool = False,
 ) -> _SummaryPhase:
     """Adopt a grown durable parent, gather memory context and run the summarizer.
     A hard cancel restores the compressor snapshot + live list, records a stall backoff while the lease is
@@ -3720,12 +3715,12 @@ def _run_summary_phase(
         memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
-            bypass_cooldown=bypass_cooldown,
+            bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
         )
         messages_before_compression = copy.deepcopy(messages)
         _activity_heartbeat = _CompressionActivityHeartbeat(
             agent, commit_fence=commit_fence, emit_client_status=lease.status_emitted,
-        ).start()
+            persist_activity=compaction_persists_session_activity(agent, attempt.seed.get("trigger_source"))).start()
         # Start this attempt's telemetry clean (#118580) only now, under the lease: done at entry, a call that stops
         # at a gate or the lease erased a running attempt's record and seed.
         for _name, _value in zip(_ATTEMPT_TELEMETRY_FIELDS, (None, None, dict(attempt.seed))):
@@ -4044,6 +4039,7 @@ def compress_context(
         agent, messages, lease=lease, in_place=in_place, checkpoint_required=checkpoint_required,
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         commit_fence=commit_fence, hard_cancel_event=_hard_cancel_event, system_message=system_message, attempt=attempt,
+        fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
     )
     if phase.abort_prompt is not None:
         return phase.messages, phase.abort_prompt
@@ -4114,7 +4110,7 @@ def compress_context(
             # both); carry exactly that one row so the commit rewinds the durable original instead
             # of archiving it compacted=1 next to a fresh twin (display would show it twice). The
             # todo fold / user-anchor rows above keep their own class and are not carried.
-            carried_messages=[reinserted_reply] if reinserted_reply is not None else None,
+            carried_messages=reinserted_reply,
         )
         if commit.refused_prompt is not None:
             _restore_messages_snapshot(messages, messages_before_compression)

@@ -235,6 +235,23 @@ describe('refreshSessions cold-start load error', () => {
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
   })
 
+  // A Cloud primary parked on a refused Nous login: the read rejects with the typed refusal, which
+  // is the one Sign in again prompt, so the list is empty, never the "Could not load chats" error.
+  it('a refused Cloud sign-in is not a list load error', async () => {
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    listSidebarSessions.mockImplementationOnce(async () =>
+      unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionsLoading.get()).toBe(false)
+  })
+
   it('flags a reported scan failure that leaves the list empty', async () => {
     listSidebarSessions.mockResolvedValueOnce(failedScan())
     const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
@@ -1686,5 +1703,33 @@ describe('HADESK-439: settled empty lists do not flash loading skeletons on idle
       await result.current.refreshSessions()
     })
     expect($sessionsLoadError.get()).toBe(false)
+  })
+
+  it('excludes dynamically discovered plugin messaging sources from recents so plugin chats never appear in both $sessions and $messagingSessions', async () => {
+    const { registerMessagingPlatformSources, resetDiscoveredMessagingSourcesForTests } =
+      await import('@/lib/session-source')
+    registerMessagingPlatformSources(['customchat'])
+
+    try {
+      const localRow = row('loc-1', { source: 'desktop' })
+      const pluginRow = row('plug-1', { source: 'customchat' })
+      listSidebarSessions.mockResolvedValueOnce({
+        cron: { sessions: [], truncated: false },
+        messaging: { sessions: [pluginRow], truncated: false },
+        recents: { sessions: [localRow, pluginRow], truncated: false }
+      })
+
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+
+      const call = listSidebarSessions.mock.calls.at(-1)?.[0] as { recentsExclude?: string[] }
+      expect(call.recentsExclude).toContain('customchat')
+      expect($sessions.get().map(s => s.id)).toEqual(['loc-1'])
+      expect($messagingSessions.get().map(s => s.id)).toEqual(['plug-1'])
+    } finally {
+      resetDiscoveredMessagingSourcesForTests()
+    }
   })
 })

@@ -14,6 +14,7 @@ import { cloudMachinesCopy } from './cloud-machines-copy'
 import { actionErrorMessage } from './cloud-machines-state'
 import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 const copy = cloudMachinesCopy('en')
 
@@ -577,7 +578,10 @@ describe('Hermes Cloud in Saved connections', () => {
   const renderRegistry = () =>
     render(
       <StrictMode>
-        <ConnectionsRegistrySection />
+        <SettingsPageHeaderActionsHost>
+          <SettingsPageHeaderSlot />
+          <ConnectionsRegistrySection />
+        </SettingsPageHeaderActionsHost>
       </StrictMode>
     )
 

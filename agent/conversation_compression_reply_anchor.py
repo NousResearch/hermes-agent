@@ -11,130 +11,315 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
-from session_rules.turns import coalesce_tool_call_id
+from session_rules.turns import (
+    _strip_context_summary_handoff_message,
+    coalesce_tool_call_id,
+    is_compaction_summary_message,
+    tool_call_id_variants,
+    tool_result_id_variants,
+)
 from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
 
-def _ensure_compressed_keeps_last_assistant_reply(
-    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
-) -> Optional[dict]:
-    """Keep the latest visible assistant reply live across compaction (#118900).
 
-    A reply that just finished streaming is the row the user is reading; when an
-    engine's fold drops it into the summary region, the commit archives its row
-    (active=0) and surfaces that render it from the active set drop it on the
-    next refresh — while the content sits intact on disk. The built-in
-    compressor keeps this row in the tail (``_ensure_last_assistant_message_in_tail``),
-    but plugin engines implement their own ``compress()`` without that guard, so
-    it is enforced here, next to ``_ensure_compressed_has_user_turn``, where
-    every engine and every path (threshold preflight, engine maintenance,
-    manual /compress; in-place and rotation) routes through.
+def _durable_row_id(message: Any) -> Optional[int]:
+    rid = message.get("_row_id") if isinstance(message, dict) else None
+    return rid if isinstance(rid, int) and not isinstance(rid, bool) else None
 
-    Runs FIRST at the commit boundary — before the todo-snapshot fold and the
-    user-turn anchor — so the follower rows still read as the engine returned
-    them and the later passes see the reply as the tail they place around
-    (``[summary, reply, U_new]`` / ``[..., reply, TODO-row]``). Placement is
-    chronological (see ``_reply_insertion_index``); when the only slot would
-    sit assistant-adjacent to a non-twin row the reinsertion is skipped, never
-    forced: strict alternation beats recovery. Empty (reasoning-only) and
-    tool-call rows are out of scope: the former is a different bug family, the
-    latter must keep its atomic tool group.
 
-    Returns the exact dict placed into ``compressed`` (the caller names it as a
-    carried row at commit), or ``None`` when nothing was reinserted — every skip
-    that is not "the reply is already there" is logged here with its reason.
-    """
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
-    from session_rules.turns import is_compaction_summary_message
+def _row_ids(message: dict) -> frozenset:
+    return _tool_call_ids(message) | frozenset(filter(None, (_tool_result_id(message),)))
+
+
+def _latest_reply_region(
+    original_messages: list, compressed: list, span_end: int, *, reused_ids: frozenset, span_start: int = 0,
+) -> tuple[int, int]:
+    """Bounds ``[start, end)`` in ``compressed`` where surviving rows of the latest reply may sit."""
+    from agent.conversation_compression import _is_real_user_message, _message_text
+
+    followers = original_messages[span_end + 1:]
+    summary_floor = 0
+    if not any(isinstance(f, dict) and is_compaction_summary_message(f) for f in followers):
+        for pos in range(len(compressed) - 1, -1, -1):
+            msg = compressed[pos]
+            if (
+                isinstance(msg, dict)
+                and is_compaction_summary_message(msg)
+                and _strip_context_summary_handoff_message(msg) is None
+            ):
+                summary_floor = pos + 1
+                break
+    tail_end = _reply_insertion_index(followers, compressed, reused_ids=reused_ids, min_pos=summary_floor)
+    region_end = len(compressed) if tail_end is None else tail_end
+    while (
+        region_end > summary_floor
+        and isinstance(compressed[region_end - 1], dict)
+        and compressed[region_end - 1].get("role") == "user"
+        and not _is_real_user_message(compressed[region_end - 1])
+    ):
+        region_end -= 1
+    # Without a real user follower, keep a trailing real user row as a boundary unless the row right before it
+    # has positive evidence of being the latest reply's closer (matching durable row id, or a unique closer
+    # text not seen in earlier turns) and the trailing row is not an earlier prompt.
+    if tail_end == len(compressed) and region_end > summary_floor and _is_real_user_message(compressed[region_end - 1]):
+        if any(_is_real_user_message(f) for f in followers):
+            region_end -= 1
+        elif region_end - 2 >= summary_floor:
+            prev, closer = compressed[region_end - 2], original_messages[span_end]
+            prompts = [o for o in original_messages[:span_start] if isinstance(o, dict) and o.get("role") == "user"]
+            is_prompt = any(_same_visible_content(compressed[region_end - 1], o, _message_text(o).strip()) for o in prompts)
+            closer_rid, closer_text = _durable_row_id(closer), _message_text(closer).strip()
+            unique_closer = not any(
+                isinstance(o, dict) and o.get("role") == "assistant" and _same_visible_content(o, closer, closer_text)
+                for o in original_messages[:span_start]
+            )
+            if (
+                not is_prompt
+                and _row_matches_original(prev, closer, reused_ids=reused_ids)
+                and ((closer_rid is not None and _durable_row_id(prev) == closer_rid) or unique_closer)
+            ):
+                region_end -= 1
+    region_start = summary_floor
+    for pos in range(region_end - 1, summary_floor - 1, -1):
+        msg = compressed[pos]
+        if (
+            not isinstance(msg, dict)
+            or msg.get("role") not in ("assistant", "tool")
+            or _strip_context_summary_handoff_message(msg) is None
+        ):
+            region_start = pos + 1
+            break
+    return region_start, region_end
+
+
+def _reply_turn_start_candidates(
+    messages: list, end_pos: int, is_summary: Any, *,
+    lower_bound: int = 0, is_real_user: Any = None,
+) -> list[int]:
+    """Visible text-bearing assistant rows in the same logical reply turn as ``end_pos``, earliest first."""
     from agent.conversation_compression import _message_text
 
-    reply, reply_text = None, ""
-    for message in reversed(original_messages):
+    if is_real_user is not None and sum(1 for m in messages[end_pos + 1:] if is_real_user(m)) > 1:
+        return [end_pos]
+    starts = [end_pos]
+    for i in range(end_pos - 1, lower_bound - 1, -1):
+        msg = messages[i]
+        if not isinstance(msg, dict):
+            break
+        role = msg.get("role")
+        if role not in ("assistant", "tool") or is_summary(msg):
+            break
+        if role == "assistant":
+            if messages[i + 1].get("role") == "assistant":
+                break
+            if _message_text(msg).strip():
+                starts.insert(0, i)
+    return starts
+
+
+def _row_matches_original(candidate: Any, orig_row: dict, *, reused_ids: frozenset) -> bool:
+    """True when ``candidate`` in ``compressed`` is a surviving twin of ``orig_row``."""
+    from agent.conversation_compression import _message_text
+
+    orig_role = orig_row.get("role")
+    if not isinstance(candidate, dict) or candidate.get("role") != orig_role:
+        return False
+    # Unwrap a merged summary handoff so a tail row that absorbed the summary counts as present.
+    unwrapped = _strip_context_summary_handoff_message(candidate)
+    if unwrapped is None:
+        return False
+    cand_rid, orig_rid = _durable_row_id(candidate), _durable_row_id(orig_row)
+    if cand_rid is not None and orig_rid is not None:
+        return cand_rid == orig_rid
+    if orig_role == "assistant":
+        cand_ids, orig_ids = _tool_call_ids(unwrapped), _tool_call_ids(orig_row)
+        if bool(cand_ids) != bool(orig_ids):
+            return False
+        if orig_ids and not (orig_ids & reused_ids) and cand_ids != orig_ids:
+            return False
+        orig_text = _message_text(orig_row).strip()
+        if orig_text or not orig_ids:
+            return _same_visible_content(unwrapped, orig_row, orig_text)
+        return bool(orig_ids) and not (orig_ids & reused_ids) and cand_ids == orig_ids
+    if orig_role == "tool":
+        orig_tid = _tool_result_id(orig_row)
+        return bool(orig_tid) and orig_tid not in reused_ids and _tool_result_id(unwrapped) == orig_tid
+    return False
+
+
+def _is_valid_reply_slice(rows: list[dict]) -> bool:
+    """True when ``rows`` starts on assistant, keeps strict assistant alternation, and closes every tool group."""
+    if not rows or rows[0].get("role") != "assistant":
+        return False
+    pending_calls: list[frozenset[str]] = []
+    prev_role: Optional[str] = None
+    for row in rows:
+        role = row.get("role")
+        if role == "assistant":
+            if pending_calls or prev_role == "assistant":
+                return False
+            pending_calls = [tool_call_id_variants(tc) for tc in (row.get("tool_calls") or ())]
+        elif role == "tool":
+            result_ids = tool_result_id_variants(row.get("tool_call_id"))
+            match = next((i for i, call_ids in enumerate(pending_calls) if call_ids & result_ids), None)
+            if match is None:
+                return False
+            pending_calls.pop(match)
+        else:
+            return False
+        prev_role = role
+    return not pending_calls
+
+
+def _slot_allows_slice(compressed: list, index: int, anchors: list[dict]) -> bool:
+    """Boundary alternation check: never create assistant;assistant or land inside a tool group."""
+    left = compressed[index - 1] if index > 0 else None
+    right = compressed[index] if index < len(compressed) else None
+    left_role = left.get("role") if isinstance(left, dict) else None
+    right_role = right.get("role") if isinstance(right, dict) else None
+    if left_role == "assistant" or right_role == "tool":
+        return False
+    return not (anchors[-1].get("role") == "assistant" and right_role == "assistant")
+
+
+def _log_skip_reason(reason: Optional[str], session_id: Optional[str]) -> None:
+    sid = session_id or "none"
+    if reason == "reused_ids":
+        logger.warning(
+            "Compression: engine folded away the just-delivered assistant reply and the surviving tool "
+            "rounds reuse tool-call ids, so its slot cannot be located; not reinserting it (session=%s).", sid,
+        )
+    elif reason == "alternation":
+        logger.warning(
+            "Compression: engine folded away the just-delivered assistant reply and left a non-matching "
+            "assistant row at its slot; not reinserting it to keep strict role alternation (session=%s).", sid,
+        )
+    elif reason == "shrink":
+        logger.info(
+            "Compression: not reinserting the just-delivered assistant reply; it would stop this "
+            "compaction from shrinking the transcript (session=%s).", sid,
+        )
+
+
+def _insert_missing_reply_slice(
+    original_messages: list, compressed: list, start: int, end: int, *,
+    reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
+) -> list[dict]:
+    """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.conversation_compression import _message_text
+
+    index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
+    if index is None:
+        _log_skip_reason("reused_ids", session_id)
+        return []
+    compressed_has_reused = bool(reused_ids) and any(
+        isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
+    )
+    cand_starts = [
+        i for i in range(start, end)
+        if isinstance(original_messages[i], dict)
+        and original_messages[i].get("role") == "assistant"
+        and _message_text(original_messages[i]).strip()
+    ]
+    skip_reason: Optional[str] = None
+    for cand_start in cand_starts:
+        slice_orig = original_messages[cand_start:end]
+        if compressed_has_reused and any(_row_ids(m) & reused_ids for m in slice_orig):
+            skip_reason = "reused_ids"
+            continue
+        if not _is_valid_reply_slice(slice_orig):
+            skip_reason = "alternation"
+            continue
+        anchors = [_fresh_compaction_message_copy(m) for m in slice_orig]
+        if not _slot_allows_slice(compressed, index, anchors):
+            skip_reason = "alternation"
+            continue
+        rough_out = estimate_messages_tokens_rough(compressed)
+        if rough_out < rough_in < rough_out + estimate_messages_tokens_rough(anchors):
+            skip_reason = "shrink"
+            continue
+        for anchor in anchors:
+            anchor[_DB_PERSISTED_MARKER] = True
+        compressed[index:index] = anchors
+        if cand_start > start and skip_reason:
+            _log_skip_reason(skip_reason, session_id)
+        return anchors
+    _log_skip_reason(skip_reason, session_id)
+    return []
+
+
+def _ensure_compressed_keeps_last_assistant_reply(
+    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
+) -> Optional[list[dict]]:
+    """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
+
+    Covers both single-row replies and multi-row replies (``[assistant text A + tool_call][tool]...[assistant text B]``)
+    so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
+    active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
+    commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+
+    Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
+    or ``None`` when nothing was reinserted.
+    """
+    from agent.conversation_compression import _is_real_user_message, _message_text
+
+    span_end = -1
+    for i in range(len(original_messages) - 1, -1, -1):
+        message = original_messages[i]
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
         if message.get("tool_calls") or is_compaction_summary_message(message):
             continue
-        reply_text = _message_text(message).strip()
-        if not reply_text:
-            continue
-        reply = message
-        break
-    if reply is None:
+        if _message_text(message).strip():
+            span_end = i
+            break
+    if span_end < 0:
         return None
 
-    def _is_reply_twin(message: Any) -> bool:
-        if (
-            not isinstance(message, dict)
-            or message.get("role") != "assistant"
-            or message.get("tool_calls")
-        ):
-            return False
-        return _same_visible_content(message, reply, reply_text)
-
-    if any(_is_reply_twin(message) for message in compressed):
-        return None
-    anchor = _fresh_compaction_message_copy(reply)
-    # Identity scan, not list.index(): duplicate rows with identical content
-    # exist in the wild, and == would resolve to the older twin (#118900).
-    reply_pos = next(i for i, m in enumerate(original_messages) if m is reply)
-    index = _reply_insertion_index(
-        original_messages[reply_pos + 1:], compressed, reused_ids=_reused_tool_call_ids(original_messages),
+    span_start = _reply_turn_start_candidates(
+        original_messages, span_end, is_compaction_summary_message, is_real_user=_is_real_user_message,
+    )[0]
+    reused_ids = _reused_tool_call_ids(original_messages)
+    region_start, region_end = _latest_reply_region(
+        original_messages, compressed, span_end, reused_ids=reused_ids, span_start=span_start,
     )
-    if index is None:
-        logger.warning(
-            "Compression: engine folded away the just-delivered assistant reply and the surviving tool "
-            "rounds reuse tool-call ids, so its slot cannot be located; not reinserting it (session=%s).",
-            session_id or "none",
-        )
+    reply_region = compressed[region_start:region_end]
+    present = [
+        any(_row_matches_original(m, original_messages[i], reused_ids=reused_ids) for m in reply_region)
+        for i in range(span_start, span_end + 1)
+    ]
+    missing_runs: list[tuple[int, int]] = []
+    pos = span_start
+    while pos <= span_end:
+        if present[pos - span_start]:
+            pos += 1
+            continue
+        run_end = pos + 1
+        while run_end <= span_end and not present[run_end - span_start]:
+            run_end += 1
+        if any(
+            isinstance(original_messages[j], dict)
+            and original_messages[j].get("role") == "assistant"
+            and _message_text(original_messages[j]).strip()
+            for j in range(pos, run_end)
+        ):
+            missing_runs.append((pos, run_end))
+        pos = run_end
+    if not missing_runs:
         return None
-    # Either neighbour already being a non-tool assistant twin means the reply is
-    # effectively present at this seam; inserting would create assistant;assistant.
-    neighbours = [compressed[i] for i in (index - 1, index) if 0 <= i < len(compressed)]
-    if any(_is_reply_twin(message) for message in neighbours):
-        return None
-    # A non-twin assistant neighbour (an older kept reply, the engine's own paraphrase of
-    # this one, or a tool-call row) means the slot cannot take the row without
-    # assistant;assistant adjacency, and sliding past it would only move the seam while
-    # putting the newest reply before an older one. Strict alternation is the invariant
-    # every provider path relies on; the reply stays readable on disk, so skip the recovery
-    # rather than break the shape. Tool-call rows are NOT exempt on either side: to the left
-    # the row would separate a call from its result; to the right the user-turn anchor is
-    # only best-effort (it yields to a merged in-flight replay, a surviving real user row or
-    # a busy steer), so the pair would reach the durable active set and the pre-call belt
-    # would then merge the reply INTO the tool-call row, diverging live from DB.
-    if any(isinstance(m, dict) and m.get("role") == "assistant" for m in neighbours):
-        logger.warning(
-            "Compression: engine folded away the just-delivered assistant reply and left a non-matching "
-            "assistant row at its slot; not reinserting it to keep strict role alternation (session=%s).",
-            session_id or "none",
-        )
-        return None
-    # The built-in compressor deliberately lets a reply that alone dominates the window fold
-    # (``_ensure_last_assistant_message_in_tail`` yields to ``head_end + 1``) so compaction can
-    # make progress; forcing it back would make the candidate no smaller than the input, and
-    # the commit-site no-growth guard would then refuse the attempt and add an ineffective
-    # strike — a session that can never compact is worse than a folded reply. Measure with
-    # the same rough estimate that guard uses and mirror its comparison (it refuses only on
-    # `>`, so exact break-even is still accepted). The estimate is a per-row sum, so the
-    # anchor's cost is added rather than re-estimating the whole candidate. The `<` pre-check
-    # limits the yield to compactions that ARE shrinking: a candidate that already fails to
-    # shrink is refused by the guard (or repaired by salvage) whether or not the reply is in
-    # it, so dropping the reply there would buy nothing.
+
     rough_in = estimate_messages_tokens_rough(original_messages)
-    rough_out = estimate_messages_tokens_rough(compressed)
-    if rough_out < rough_in < rough_out + estimate_messages_tokens_rough([anchor]):
-        logger.info(
-            "Compression: not reinserting the just-delivered assistant reply; it would stop this "
-            "compaction from shrinking the transcript (session=%s).", session_id or "none",
+    reinserted: list[dict] = []
+    for run_start, run_end in reversed(missing_runs):
+        added = _insert_missing_reply_slice(
+            original_messages, compressed, run_start, run_end,
+            reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
-        return None
-    # Post-commit contract (#98450, mirrors _insert_real_user_anchor._place):
-    # archive_and_compact durably writes every dict in `compressed` as the new
-    # active set, so stamp the copy or the next flush re-INSERTs it as a duplicate.
-    anchor[_DB_PERSISTED_MARKER] = True
-    compressed.insert(index, anchor)
-    return anchor
+        if added:
+            reinserted = [*added, *reinserted]
+    return reinserted or None
 
 
 def _is_todo_snapshot_row(message: Any) -> bool:
@@ -225,7 +410,9 @@ def _reused_tool_call_ids(messages: list) -> frozenset:
     return frozenset(call_id for call_id, count in seen.items() if count > 1)
 
 
-def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: frozenset = frozenset()) -> Optional[int]:
+def _reply_insertion_index(
+    followers: list, compressed: list, *, reused_ids: frozenset = frozenset(), min_pos: int = 0,
+) -> Optional[int]:
     """Chronologically correct slot for the dropped reply inside ``compressed``.
 
     ``followers`` are the ORIGINAL rows after the reply (the next user turn, its
@@ -251,23 +438,39 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     """
     from agent.conversation_compression import _is_real_user_message, _message_text
 
-    def _row_ids(message: dict) -> frozenset:
-        return _tool_call_ids(message) | frozenset(filter(None, (_tool_result_id(message),)))
-
     followers = [f for f in followers if isinstance(f, dict)]
     ambiguous = False
     for follower in followers:
         follower_role, follower_text = follower.get("role"), _message_text(follower).strip()
+        follower_rid = _durable_row_id(follower)
         follower_call_ids = _tool_call_ids(follower)
         if _row_ids(follower) & reused_ids:
             ambiguous = ambiguous or any(
-                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
+                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed[min_pos:]
             )
             continue
-        for pos in range(len(compressed) - 1, -1, -1):
+        if follower_rid is not None:
+            for pos in range(len(compressed) - 1, min_pos - 1, -1):
+                message = compressed[pos]
+                if (
+                    isinstance(message, dict)
+                    and message.get("role") == follower_role
+                    and _durable_row_id(message) == follower_rid
+                    and (is_compaction_summary_message(follower) or _strip_context_summary_handoff_message(message) is not None)
+                ):
+                    return pos
+        for pos in range(len(compressed) - 1, min_pos - 1, -1):
             message = compressed[pos]
             if not isinstance(message, dict) or message.get("role") != follower_role:
                 continue
+            message_rid = _durable_row_id(message)
+            if follower_rid is not None and message_rid is not None and message_rid != follower_rid:
+                continue
+            if not is_compaction_summary_message(follower):
+                unwrapped = _strip_context_summary_handoff_message(message)
+                if unwrapped is None:
+                    continue
+                message = unwrapped
             # Tool rounds carry no visible text: a tool-call assistant has ``content None``
             # and tool results repeat ("ok", "{}"), so content equality binds to whichever
             # such row sits LAST (mid-turn compaction keeps the whole current tool chain).
@@ -288,7 +491,7 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     if (
         followers
         and any(_is_real_user_message(f) for f in followers)
-        and compressed
+        and len(compressed) > min_pos
         and _is_real_user_message(compressed[-1])
     ):
         return len(compressed) - 1

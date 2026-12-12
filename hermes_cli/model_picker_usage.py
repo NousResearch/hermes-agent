@@ -16,7 +16,131 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Any, Literal, Optional
+
+logger = logging.getLogger(__name__)
+
+# Normalized ``account_usage_policy()`` fields the picker needs to draw a persistent heading.
+USAGE_DISPLAY_KEYS = ("display_mode", "precision", "warn_used_percent", "danger_used_percent",
+                      "show_unavailable", "summary_label")
+
+
+def usage_display_config(policy: dict[str, Any]) -> dict[str, Any]:
+    """The display subset of a normalized policy, as additive ``usage`` wire fields. Persistent
+    displays only: a ``low_only`` chip ignores these, so its rows never carry them."""
+    if policy.get("display_mode") != "persistent":
+        return {}
+    return {key: policy[key] for key in USAGE_DISPLAY_KEYS if policy.get(key) is not None}
+
+
+def _finite_float(value: Any) -> Optional[float]:
+    if not isinstance(value, (int, float)):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
+    """Every window of *snapshot* with a finite percent, in order, as ``usage.windows`` wire rows
+    (catalog and explicit reads alike). Only a persistent heading picks the primary (``[0]``)."""
+    rows: list[dict[str, Any]] = []
+    for w in (snapshot.windows if snapshot else ()):
+        used = _finite_float(w.used_percent)
+        if used is not None:
+            rows.append({
+                "label": w.label, "used_percent": used,
+                "resets_at": w.reset_at.isoformat() if w.reset_at else None, "scope": w.scope,
+            })
+    return rows
+
+
+def wire_model_shares(snapshot: Any) -> list[dict[str, Any]]:
+    from agent.account_usage import valid_model_shares
+
+    return [{"model_id": model, "percent": share} for model, share in valid_model_shares(snapshot)]
+
+
+def persistent_background_usage(policy: dict[str, Any], snapshot: Any, *, fresh: bool,
+                                refresh_failed: bool) -> Optional[dict[str, Any]]:
+    """A ``display_mode: persistent`` row's ``usage`` on the background path, or None to omit it.
+    A fresh failed refresh says unavailable (when allowed) instead of showing older numbers."""
+    usage: dict[str, Any] = usage_display_config(policy)
+    available = bool(snapshot and getattr(snapshot, "available", True))
+    windows = wire_usage_windows(snapshot) if available else []
+    if policy.get("show_unavailable") and (refresh_failed or (fresh and not windows)):
+        return {**usage, "unavailable": True}
+    if not (windows and fresh):
+        return None
+    return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot)}
+
+
+def on_demand_usage_providers() -> dict[str, str]:
+    """``{slug: display name}`` of signed-in single-account providers whose policy says
+    ``fetch_mode: on_demand``."""
+    from agent.account_usage import declared_account_usage_policy
+    from agent.account_usage_cache import has_account_usage
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.models import _provider_has_credentials
+    from providers import list_providers
+
+    pooled = {slug: len(entries) for slug, entries in read_credential_pool().items() if entries}
+    found: dict[str, str] = {}
+    for profile in list_providers():
+        slug = str(getattr(profile, "name", "") or "").strip().lower()
+        policy = declared_account_usage_policy(slug) if slug else None
+        if (not policy or policy["fetch_mode"] != "on_demand" or slug in found
+                or pooled.get(slug, 0) >= 2 or not has_account_usage(slug)):
+            continue
+        if _signed_in_for_usage(profile, slug, _provider_has_credentials):
+            found[slug] = str(getattr(profile, "display_name", "") or slug)
+    return found
+
+
+def _signed_in_for_usage(profile: Any, slug: str, has_credentials: Any) -> bool:
+    """Whether an explicit usage read may call *profile*'s hook: its own ``account_status()``
+    must say ``logged_in`` when it declares one; otherwise an OAuth profile needs a real login
+    (``configured`` alone, e.g. a client registration, does not count) and an API-key profile
+    its configured key."""
+    status_hook = getattr(profile, "account_status", None)
+    if callable(status_hook):
+        try:
+            status = status_hook()
+        except Exception:  # health: allow BLE001 -- a plugin's status hook must never break the picker
+            logger.debug("account_status failed for %r", slug, exc_info=True)
+            return False
+        if isinstance(status, Mapping) and "logged_in" in status:
+            return bool(status.get("logged_in"))
+    if str(getattr(profile, "auth_type", "") or "").startswith("oauth"):
+        try:
+            from hermes_cli.auth import get_auth_status
+
+            return bool(get_auth_status(slug).get("logged_in"))
+        except Exception:  # health: allow BLE001 -- fail closed: no read without a confirmed login
+            return False
+    return bool(has_credentials(slug))
+
+
+def on_demand_usage_payload() -> dict:
+    """``model.options`` with ``picker_usage``: only the open picker's explicit usage read for
+    on-demand providers. Never rebuilds or refreshes any catalog, and never serves a cached
+    provider-wide gauge (it may belong to a previous login). Only normalized fields ride the wire."""
+    from agent.account_usage import account_usage_policy, fetch_account_usage
+
+    providers: list[dict[str, Any]] = []
+    for slug, name in on_demand_usage_providers().items():
+        policy = account_usage_policy(slug)
+        snapshot = fetch_account_usage(slug)
+        usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}
+        windows = wire_usage_windows(snapshot) if snapshot and snapshot.available else []
+        if windows:
+            usage.update(unavailable=False, windows=windows, model_shares=wire_model_shares(snapshot))
+        providers.append({"slug": slug, "name": name, "models": [], "usage": usage})
+    return {"providers": providers}
+
 
 BAR_WIDTH = 10
 BAR_FILL = "|"

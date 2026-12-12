@@ -56,5 +56,18 @@ export const jaGatewayHost: GatewayHostTranslations = {
     multiAccount: providers =>
       `${providers} によるサインインでは複数のアカウントが入れる場合があります。サインインした人は全員あなたとして動作し、同じチャット、メモリー、エージェント、ターミナルを使います。一人ひとりに専用のプロファイルまたは Hermes インスタンスを用意してください。`,
     multiAccountDocs: 'Hermes の所有者は一人'
+  },
+  userDevice: {
+    section: 'あなたのコンピューター',
+    title: 'このコンピューターでの実行',
+    description:
+      '別のマシンで動くこのエージェントが、このコンピューターでコマンドの実行、ファイルの読み取りと編集、アプリの操作を行えるようにします。設定はエージェントごとです。Hermes のコマンド承認は引き続き適用されます。',
+    modes: { off: 'オフ', ask: '毎回確認する', always: '常に許可' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'ここでコマンドを実行するには Git for Windows が必要です。git-scm.com からインストールし、Hermes を再起動してください。',
+    computerUseOn: 'コンピューター操作を利用できます。',
+    computerUseOff: 'このコンピューターにはコンピューター操作がインストールされていません。',
+    failed: 'この設定を変更できませんでした'
   }
 }

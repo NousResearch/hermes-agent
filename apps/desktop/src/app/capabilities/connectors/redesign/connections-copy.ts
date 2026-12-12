@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
@@ -84,6 +85,16 @@ export interface ConnectionsCopy {
     title: string
   }
   page: { appsTab: string; subtitle: string; title: string }
+  /** A model provider's app (ChatGPT): signing in adds its models to the model picker. */
+  provider: {
+    account: (name: string) => string
+    chooseMainModel: string
+    /** A provider app's one-line row description, by Connections slug. */
+    descriptions: Readonly<Record<string, string>>
+    disconnectBody: (name: string) => string
+    models: string
+    modelsBody: (name: string) => string
+  }
   removeAccount: {
     body: (name: string) => string
     cancel: string
@@ -213,6 +224,14 @@ export const en: ConnectionsCopy = {
     waiting: 'Waiting for sign-in'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Calendar, Drive and the rest of your Google account.'
+    },
+    'model-providers': {
+      name: 'Model providers',
+      subtitle: 'Sign in to an AI subscription and use its models in Hermes.'
+    },
     'customers-growth': {
       name: 'Customers & growth',
       subtitle: 'Marketing, sales and support.'
@@ -298,6 +317,15 @@ export const en: ConnectionsCopy = {
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
+  provider: {
+    account: name => `${name} account`,
+    chooseMainModel: 'Choose main model',
+    descriptions: { chatgpt: 'Use the models in your ChatGPT Plus or Pro plan' },
+    disconnectBody: name =>
+      `This signs out every ${name} account saved for this agent on this machine, and its models leave the model picker. Agents that share this agent's ${name} login lose it too. You can connect again anytime.`,
+    models: 'Models',
+    modelsBody: name => `${name} models are in the model picker. Pick one for any chat, or make one your main model.`
+  },
   removeAccount: {
     body: name => `${name} will be removed from this connection. The app stays connected with your other accounts.`,
     cancel: 'Cancel',
@@ -357,6 +385,8 @@ export const en: ConnectionsCopy = {
     waitingFor: app => `Waiting for ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI subscriptions',
     'ai-media-presentations': 'AI, media & presentations',
     'automation-ai-apis': 'Automation, AI & APIs',
     'bi-search-warehouses': 'BI, search & warehouses',
@@ -442,19 +472,18 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   'zh-hant': zhHant
 }
 
-/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. */
-function bundledLocaleOf(locale: string): BundledLocale {
+/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes
+ *  through, so a language pack for it still reaches this page. */
+function catalogLocaleOf(locale: string): string {
   const normalized = locale.toLowerCase()
 
-  if (isBundledLocale(normalized)) {
-    return normalized
-  }
-
-  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : 'en'
+  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : normalized
 }
 
+export const connectionsCopyResolver = redesignCopy('connections', COPY)
+
 export function connectionsCopy(locale: string): ConnectionsCopy {
-  return COPY[bundledLocaleOf(locale)]
+  return connectionsCopyResolver(catalogLocaleOf(locale))
 }
 
 export function useConnectionsCopy(): ConnectionsCopy {

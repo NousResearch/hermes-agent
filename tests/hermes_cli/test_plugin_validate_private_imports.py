@@ -184,7 +184,7 @@ def test_plugin_guide_session_identity_example_validates_clean(tmp_path):
     import ast
     import re
 
-    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/plugins/index.md"
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
     blocks = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
               if "get_session_env" in b]
     assert blocks, "plugins/index.md shows no code example importing get_session_env"
@@ -203,7 +203,7 @@ def test_plugin_guide_file_safety_and_yaml_example_validates_clean(tmp_path):
     module imported whole still warns."""
     import re
 
-    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/plugins/index.md"
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "get_read_block_error" in b]
     clean = _plugin(tmp_path / "guide", {"example.py": block})
@@ -226,6 +226,26 @@ def test_retry_after_parser_is_public_but_the_rest_of_retry_utils_is_not(tmp_pat
     sibling = _plugin(tmp_path / "backoff", {"client.py": "from agent.retry_utils import jittered_backoff\n"})
     [warning] = _private_warnings(validate_plugin_dir(sibling))
     assert "agent.retry_utils.jittered_backoff" in warning
+
+
+def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not(tmp_path):
+    """A platform plugin's confirm card (Feishu, hermes-official-plugins#673) answers a slash-command
+    confirm through ``resolve``: the guide's example and the pre-0.23.6 spelling validate clean, while
+    the pending store's other names still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/adding-platform-adapters.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "slash_confirm import resolve" in b]
+    clean = _plugin(tmp_path / "confirmcard", {
+        "adapter.py": block,
+        "legacy.py": "from tools.slash_confirm import resolve\n",
+    })
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    store = _plugin(tmp_path / "store", {"adapter.py": "from approval.slash_confirm import register\n"})
+    [warning] = _private_warnings(validate_plugin_dir(store))
+    assert "approval.slash_confirm.register" in warning
 
 
 def test_silence_helpers_are_public_text_checks_and_the_rest_of_response_filters_is_not(tmp_path):
@@ -318,7 +338,7 @@ def test_public_api_docs_page_is_generated_from_the_data_file():
     gen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen)
 
-    assert gen.check() == 0, "website/docs/developer-guide/plugins/public-api.md is stale"
+    assert gen.check() == 0, "apps/docs/content/en/developer-guide/plugins/public-api.md is stale"
 
 
 def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling(tmp_path, monkeypatch):

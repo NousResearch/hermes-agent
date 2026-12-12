@@ -8,11 +8,15 @@ Native Desktop and the Webapp render the same Machines view over the ``/api/clou
   machine-pass exchange) and :class:`CloudAgentsError`.
 - ``accounts``: the install account (this install's Nous login) and the per-profile record of
   which account each profile's install login was last.
-- ``machines``: the cached listing per account, the Machines snapshot, the background re-list.
+- ``state``: single thread-safe owner of per-account listings, access verdicts, passes and re-lists.
+- ``machines``: the Machines snapshot, re-list coordination and reconnect flow.
 - ``sync``: folds a successful listing into the shared gateway-connections store.
 - ``self_id``: which listed machine this gateway is (never saved, never relayed to).
 - ``passes``: machine passes for relayed requests to Cloud rows.
 - ``agents``: the ``/api/cloud/agents*`` operations.
+- ``transfer``: move this Hermes into a cloud agent (backup, chunked copy, restore, undo) and
+  create one for it.
+- ``cli``: ``hermes cloud list|transfer|undo`` over ``transfer``.
 """
 
 from importlib import import_module

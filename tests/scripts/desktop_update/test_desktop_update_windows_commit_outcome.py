@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 import pytest
 
+from hermes_cli.update_lock import _try_lock
 from tests.installation_launcher_fixture import publish_fixture_launcher
+from tests.scripts.desktop_update.windows_handoff_support import _log
+from tests.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPT = ROOT / 'scripts/desktop-update/windows.ps1'
@@ -86,7 +89,7 @@ if __name__ == '__main__':
 """
 
 
-def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 150, prepare=None, **env: str):
+def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 150, prepare=None, after_start=None, **env: str):
     install = tmp_path / 'checkout'
     publish_fixture_launcher(install, CLI)
     (install / 'hermes_cli/desktop_update_verify.py').write_text(verify, encoding='utf-8')
@@ -102,11 +105,17 @@ def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 
              'HANDOFF_CALLS': str(calls), 'PYTHONIOENCODING': 'utf-8', **env},
     )
     try:
+        if after_start is not None:
+            after_start(home, proc)
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, check=False)
         out, _ = proc.communicate()
         pytest.fail(f'hand-off did not finish within {timeout}s: {out}')
+    finally:
+        if proc.poll() is None:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, check=False)
+            proc.communicate()
     argv = [json.loads(line) for line in calls.read_text(encoding='utf-8-sig').splitlines()] if calls.exists() else []
     result_path = home / '.hermes-update-result.json'
     result = json.loads(result_path.read_text(encoding='utf-8-sig')) if result_path.is_file() else None
@@ -191,33 +200,32 @@ def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_commit
     assert argv[-1] == ['gateway', 'start', '--all'], argv
 
 
-_TIMED_CHECKOUT_HOLDER = """
-import msvcrt, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o644)
-os.lseek(fd, 1 << 20, os.SEEK_SET)
-msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)   # hermes_cli/update_lock.py::_try_lock's byte
-time.sleep(float(sys.argv[2]))
-"""
-
-
 @pytest.mark.platforms('windows')
 def test_result_finished_at_is_stamped_after_the_r6_release_wait(tmp_path: Path) -> None:
-    # The relaunched Desktop drops a non-manual result whose finished_at is 30 minutes old; the
-    # R6 wait lasts up to 2 h. The result must carry the time the hand-off actually finished.
-    holders = []
+    released_at = 0
+    with ExitStack() as held:
+        def hold_checkout(_home: Path, install: Path) -> None:
+            lock = held.enter_context((install / '.hermes-update.lock').open('w+b'))
+            assert _try_lock(lock.fileno())
 
-    def hold_checkout(_home: Path, install: Path) -> None:
-        holders.append((subprocess.Popen([sys.executable, '-c', _TIMED_CHECKOUT_HOLDER,
-                                          str(install / '.hermes-update.lock'), '25']), time.time() + 25))
-    try:
-        code, out, _, result, home = _handoff(tmp_path, '-NoGateway', prepare=hold_checkout)
-    finally:
-        for proc, _ in holders:
-            proc.kill(); proc.wait()
+        def release_after_wait(home: Path, proc: subprocess.Popen) -> None:
+            nonlocal released_at
+            wait_until(lambda: 'keeping the update marker' in _log(home) or proc.poll() is not None,
+                       timeout=90, what='hand-off to observe the held checkout lock')
+            assert 'keeping the update marker' in _log(home), _log(home)
+            # Write-Result precedes the R6 wait. Hold into a distinct Unix second so
+            # a missing second publication cannot pass by timestamp coincidence.
+            result_path = home / '.hermes-update-result.json'
+            initial = json.loads(result_path.read_text(encoding='utf-8-sig'))['finished_at']
+            wait_until(lambda: int(time.time()) > initial, what='a distinct release timestamp')
+            released_at = int(time.time())
+            held.close()
+
+        code, out, _, result, _ = _handoff(
+            tmp_path, '-NoGateway', prepare=hold_checkout, after_start=release_after_wait,
+        )
     assert code == 0, out
-    log = (home / 'logs/desktop-update-handoff.log').read_text(encoding='utf-8-sig')
-    assert 'keeping the update marker' in log, log
-    assert result['ok'] is True and result['finished_at'] >= int(holders[0][1]) - 1, result
+    assert result is not None and result['ok'] is True and result['finished_at'] >= released_at, result
 
 
 @pytest.mark.platforms('windows')

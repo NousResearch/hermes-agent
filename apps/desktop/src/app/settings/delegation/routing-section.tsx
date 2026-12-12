@@ -15,11 +15,13 @@ import {
 } from '@/store/agent-plugin-restart'
 import { notify } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
 import { useOwnerCatalog } from '../delegation-model-provider-field'
 import { Pill, SectionHeading, SettingsSection } from '../primitives'
 import { settingsScopeProfile, useSettingsRequestScope } from '../profile-scope'
+import { SettingsCard, SettingsGroup } from '../settings-card'
 import { useSettingsGatewayRequest } from '../settings-owner-request'
 
 import { ModelRoutesEditor } from './model-routes'
@@ -58,6 +60,7 @@ export function DelegationRoutingSlot({ sectionId, subpage, writeScope, readScop
 export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
+  const portal = usePortalShell()
   const query = useDelegationRouting(scope)
   const routing = query.data
 
@@ -65,26 +68,49 @@ export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
     return null
   }
 
+  const body = routing ? (
+    <RoutingBody routing={routing} scope={scope} />
+  ) : query.isError ? (
+    <div className="flex items-center gap-2" role="status">
+      <p className="text-xs text-muted-foreground">{r.loadFailed}</p>
+      <Button disabled={query.isFetching} onClick={() => void query.refetch()} size="xs" variant="secondary">
+        {t.common.retry}
+      </Button>
+    </div>
+  ) : portal ? (
+    <SettingsCard>
+      {MODES.map(mode => (
+        <div className="py-(--portal-settings-row-pad)" key={mode}>
+          <Skeleton className="h-9 rounded-lg" />
+        </div>
+      ))}
+    </SettingsCard>
+  ) : (
+    <div className="grid gap-1.5">
+      {MODES.map(mode => (
+        <Skeleton className="h-14 rounded-lg" key={mode} />
+      ))}
+    </div>
+  )
+
+  // Portal files Routing on one card row per choice and its "Subagent defaults" heading on the
+  // shared section header; classic keeps the icon heading and the bordered option boxes.
+  if (portal) {
+    return (
+      <>
+        <SettingsGroup description={r.intro} title={r.title}>
+          {body}
+        </SettingsGroup>
+        <SettingsGroup title={r.settingsTitle} />
+      </>
+    )
+  }
+
   return (
     <>
       <SettingsSection icon={GitFork} title={r.title}>
         <p className="mb-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">{r.intro}</p>
-        {routing ? (
-          <RoutingBody routing={routing} scope={scope} />
-        ) : query.isError ? (
-          <div className="flex items-center gap-2" role="status">
-            <p className="text-xs text-muted-foreground">{r.loadFailed}</p>
-            <Button disabled={query.isFetching} onClick={() => void query.refetch()} size="xs" variant="secondary">
-              {t.common.retry}
-            </Button>
-          </div>
-        ) : (
-          <div className="grid gap-1.5">
-            {MODES.map(mode => (
-              <Skeleton className="h-14 rounded-lg" key={mode} />
-            ))}
-          </div>
-        )}
+        {body}
       </SettingsSection>
       <SectionHeading icon={SlidersHorizontal} title={r.settingsTitle} />
     </>
@@ -94,27 +120,36 @@ export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
 function RoutingBody({ routing, scope }: { routing: DelegationRouting; scope: ProfileScope }) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
+  const portal = usePortalShell()
   const mode = routing.configured
   const blocked = Boolean(routing.blocked_reason)
   const { providers } = useOwnerCatalog(scope)
   const providerNames = new Map(providers.map(p => [p.slug, p.name]))
   const pluginNeeded = (isPluginMode(mode) && blocked) || PLUGIN_MODES.some(option => !modeAvailable(routing, option))
+  const options = modeChoices(routing).map(option => (
+    <ModeOption
+      available={modeAvailable(routing, option)}
+      blocked={blocked && option === mode}
+      key={option}
+      mode={option}
+      onChoose={() => void chooseDelegationMode(scope, option, r.modeFailed)}
+      routing={routing}
+      selected={option === mode}
+    />
+  ))
 
   return (
     <>
-      <div aria-label={r.title} className="grid gap-1.5" role="radiogroup">
-        {modeChoices(routing).map(option => (
-          <ModeOption
-            available={modeAvailable(routing, option)}
-            blocked={blocked && option === mode}
-            key={option}
-            mode={option}
-            onChoose={() => void chooseDelegationMode(scope, option, r.modeFailed)}
-            routing={routing}
-            selected={option === mode}
-          />
-        ))}
-      </div>
+      {/* Portal: one card whose rows divide on the shared hairline. Classic keeps the boxed radios. */}
+      {portal ? (
+        <SettingsCard aria-label={r.title} role="radiogroup">
+          {options}
+        </SettingsCard>
+      ) : (
+        <div aria-label={r.title} className="grid gap-1.5" role="radiogroup">
+          {options}
+        </div>
+      )}
       {pluginNeeded ? <AdvancedDelegationStatus blocked={blocked && isPluginMode(mode)} scope={scope} /> : null}
       {blocked && !isPluginMode(mode) && <BlockedBanner message={thirdPartyBlockedMessage(routing, r)} scope={scope} />}
       {mode === 'model_map' && (
@@ -163,28 +198,41 @@ interface ModeOptionProps {
   onChoose: () => void
 }
 
+/** The picker row's skin: Portal's flush card row (its card draws the hairline), or classic's box. */
+function modeOptionClass(portal: boolean, selected: boolean, blocked: boolean, available: boolean): string {
+  if (portal) {
+    return cn(!selected && available && 'portal-row-bleed-hover', 'transition-colors')
+  }
+
+  return cn(
+    'rounded-lg border transition-colors hover:transition-none',
+    selected
+      ? blocked
+        ? 'border-ds-warning/50 bg-ds-warning/5'
+        : 'border-(--ui-stroke-secondary) bg-(--ui-bg-tertiary)'
+      : 'border-(--ui-stroke-tertiary)',
+    !selected && available && 'hover:bg-(--chrome-action-hover)'
+  )
+}
+
 function ModeOption({ routing, mode, selected, blocked, available, onChoose }: ModeOptionProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
+  const portal = usePortalShell()
   const copy = modeCopy(routing, mode, r)
 
   return (
     <div
-      className={cn(
-        'rounded-lg border transition-colors hover:transition-none',
-        selected
-          ? blocked
-            ? 'border-ds-warning/50 bg-ds-warning/5'
-            : 'border-(--ui-stroke-secondary) bg-(--ui-bg-tertiary)'
-          : 'border-(--ui-stroke-tertiary)',
-        !selected && available && 'hover:bg-(--chrome-action-hover)'
-      )}
+      className={modeOptionClass(portal, selected, blocked, available)}
       data-blocked={blocked || undefined}
       data-mode={mode}
     >
       <button
         aria-checked={selected}
-        className="flex w-full items-start gap-3 px-3 py-2.5 text-left disabled:cursor-default"
+        className={cn(
+          'flex w-full items-start gap-3 text-left disabled:cursor-default',
+          portal ? 'py-(--portal-settings-row-pad)' : 'px-3 py-2.5'
+        )}
         disabled={!available || selected}
         onClick={onChoose}
         role="radio"

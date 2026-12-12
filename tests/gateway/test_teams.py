@@ -1,12 +1,19 @@
 """Tests for the Microsoft Teams platform adapter plugin."""
 
+import asyncio
 import json
 import sys
+import threading
 import types
+from base64 import urlsafe_b64encode
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt import PyJWKClient, PyJWTError, decode
+from jwt.algorithms import RSAAlgorithm
 
 from gateway.config import PlatformConfig
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
@@ -202,6 +209,399 @@ register = _teams_mod.register
 
 def _make_config(**extra):
     return PlatformConfig(enabled=True, extra=extra)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Webhook
+# ---------------------------------------------------------------------------
+
+_APP_ID = "00000000-0000-4000-8000-000000000001"
+_TENANT = "00000000-0000-4000-8000-000000000002"
+_OTHER_TENANT = "00000000-0000-4000-8000-000000000003"
+_BOT_ISSUER = "https://api.botframework.com"
+
+
+def _fixture_token(claims, alg="RS256", *, headers=None):
+    header, claims = (
+        urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+        for data in ({"alg": alg, **({"kid": "fixture"} if headers is None else headers)}, claims)
+    )
+    return f"{header}.{claims}.Zml4dHVyZQ"
+
+
+@pytest.fixture
+def webhook(monkeypatch):
+    """Use the real adapter and router with an SDK boundary that does no I/O."""
+    from aiohttp.test_utils import make_mocked_request
+
+    fetch = MagicMock()
+    dispatch = AsyncMock()
+    gateway_thread = threading.get_ident()
+
+    async def validate(token, _service_url):
+        if check_keys:
+            claims = decode(token, options={"verify_signature": False})
+            target = sdk_validator._get_entra_validator(claims["tid"]) if "tid" in claims else sdk_validator._service_validator
+            target._jwks_client.get_signing_key_from_jwt(token)
+        else:
+            fetch(threading.get_ident() == gateway_thread)
+        return {}
+
+    def key_validator(tenant):
+        return SimpleNamespace(_jwks_client=PyJWKClient(f"https://example.invalid/{tenant}/keys"))
+
+    tenants = {}
+
+    cache_size = 100
+
+    def entra_validator(tenant):
+        if tenant not in tenants:
+            tenants[tenant] = key_validator(tenant)
+            if len(tenants) > cache_size:
+                tenants.pop(next(iter(tenants)))
+        return tenants[tenant]
+
+    sdk_validator = SimpleNamespace(
+        validate_token=validate, _service_validator=key_validator("connector"), _get_entra_validator=entra_validator,
+        _entra_validators_by_tenant=tenants,
+    )
+    check_keys = False
+
+    class SdkApp:
+        def __init__(self, *, client_id, http_server_adapter, **_):
+            self.id = client_id
+            self.cloud = SimpleNamespace(token_issuer=_BOT_ISSUER, login_endpoint="https://login.microsoftonline.com")
+            self.bridge = http_server_adapter
+            self.server = SimpleNamespace(_token_validator=sdk_validator)
+
+        @staticmethod
+        def on_message(handler):
+            return handler
+
+        on_card_action = on_message
+
+        async def initialize(self):
+            async def handle(request):
+                auth = request["headers"].get("authorization") or request["headers"].get("Authorization") or ""
+                if not auth.startswith("Bearer "):
+                    return {"status": 401}
+                try:
+                    await self.server._token_validator.validate_token(auth.removeprefix("Bearer "), None)
+                except PyJWTError:
+                    return {"status": 401}
+                await dispatch(request["body"])
+                return {"status": 200}
+
+            self.bridge.register_route("POST", "/api/messages", handle)
+
+    monkeypatch.setattr(_teams_mod, "_jwks_misses", deque(), raising=False)
+    listener = AsyncMock(return_value=None)
+    monkeypatch.setattr(_teams_mod, "App", SdkApp)
+    monkeypatch.setattr("gateway.platforms.shared_ingress.bind_listener", listener)
+
+    async def open_webhook(*, check_jwks=False, tenant_capacity=100):
+        nonlocal check_keys, cache_size
+        check_keys, cache_size = check_jwks, tenant_capacity
+        if check_keys:
+            monkeypatch.setattr("jwt.PyJWKClient.fetch_data", lambda client: fetch(client.uri))
+        adapter = TeamsAdapter(_make_config(client_id=_APP_ID, client_secret="fixture", tenant_id=_TENANT))
+        assert await adapter.connect()
+        call = listener.await_args
+        assert call is not None
+        web_app = call.args[1]
+
+        async def post(token, *, on_body=None, body_gate=None, headers=None):
+            async def body():
+                if on_body:
+                    on_body()
+                if body_gate is not None:
+                    await body_gate.wait()
+                return {"type": "message"}
+
+            if headers is None:
+                headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+            request = make_mocked_request("POST", "/api/messages", headers, app=web_app)
+            monkeypatch.setattr(request, "json", body)
+            return await web_app._handle(request)
+
+        return post, fetch, dispatch
+
+    return open_webhook
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims,alg", [
+    ({"aud": "other-app", "iss": _BOT_ISSUER}, "RS256"),
+    ({"aud": _APP_ID, "iss": "https://example.invalid/"}, "RS256"),
+    ({"aud": _APP_ID, "iss": f"https://sts.windows.net/{_TENANT}/", "tid": _OTHER_TENANT}, "RS256"),
+    ({"aud": _APP_ID, "iss": "https://login.microsoftonline.com/unknown/v2.0", "tid": "unknown"}, "RS256"),
+    ({"aud": _APP_ID, "iss": _BOT_ISSUER}, "HS256"),
+])
+async def test_webhook_rejects_unsuitable_tokens_before_sdk(webhook, claims, alg):
+    post, fetch, dispatch = await webhook()
+
+    assert (await post(_fixture_token(claims, alg))).status == 401
+    fetch.assert_not_called()
+    dispatch.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims", [
+    {"aud": _APP_ID, "iss": _BOT_ISSUER},
+    {"aud": f"api://{_APP_ID}", "iss": f"https://sts.windows.net/{_TENANT}/", "tid": _TENANT},
+    {"aud": [f"api://botid-{_APP_ID}"], "iss": f"https://login.microsoftonline.com/{_OTHER_TENANT}/v2.0", "tid": _OTHER_TENANT},
+], ids=["bot-connector", "entra-v1-home-tenant", "entra-v2-customer-tenant"])
+async def test_webhook_validates_plausible_tokens_off_gateway_loop(webhook, claims):
+    post, fetch, dispatch = await webhook()
+
+    assert (await post(_fixture_token(claims))).status == 200
+    fetch.assert_called_once_with(False)
+    dispatch.assert_awaited_once_with({"type": "message"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [{}, {"kid": ""}, {"kid": 42}], ids=["missing", "empty", "non-string"])
+async def test_webhook_rejects_invalid_key_selector(webhook, headers):
+    post, fetch, dispatch = await webhook()
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER}, headers=headers)
+    assert (await post(token)).status == 401
+    fetch.assert_not_called()
+    dispatch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_webhook_still_requires_sdk_validation(webhook):
+    post, fetch, dispatch = await webhook()
+    fetch.side_effect = PyJWTError("fixture signature did not verify")
+
+    assert (await post(_fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER}))).status == 401
+    fetch.assert_called_once_with(False)
+    dispatch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_webhook_keeps_lookup_serial_after_request_cancellation(webhook, monkeypatch):
+    post, fetch, dispatch = await webhook()
+    started, next_body = asyncio.Event(), asyncio.Event()
+    unblock = threading.Event()
+    loop = asyncio.get_running_loop()
+    submit = AsyncMock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, "to_thread", submit)
+
+    def block_lookup(on_gateway):
+        if on_gateway:  # Fail on the old path without stalling the test loop.
+            loop.call_soon(started.set)
+            return
+        loop.call_soon_threadsafe(started.set)
+        assert unblock.wait(5)
+
+    fetch.side_effect = block_lookup
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    first = asyncio.create_task(post(token))
+    second = None
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(post(token, on_body=lambda: loop.call_soon(next_body.set)))
+        await asyncio.wait_for(next_body.wait(), 5)
+        submit.assert_awaited_once()
+    finally:
+        unblock.set()
+        await asyncio.gather(first, return_exceptions=True)
+        if second is not None:
+            await asyncio.wait_for(second, 5)
+    assert fetch.call_count == 2
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_webhook_refuses_overflow_before_reading_body(webhook):
+    post, fetch, _ = await webhook()
+    started, full = asyncio.Event(), asyncio.Event()
+    unblock = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def block_lookup(_):
+        loop.call_soon_threadsafe(started.set)
+        assert unblock.wait(5)
+
+    parsed = MagicMock()
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    # Completed and rejected requests must neither leak nor double-release a slot.
+    assert (await post(token)).status == 200
+    assert (await post(_fixture_token({"aud": "other-app", "iss": _BOT_ISSUER}))).status == 401
+    fetch.side_effect = block_lookup
+    requests = [asyncio.create_task(post(token))]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        requests.extend(asyncio.create_task(post(token)) for _ in range(2))
+        requests.append(asyncio.create_task(post(token, on_body=full.set)))
+        await asyncio.wait_for(full.wait(), 2)
+        response = await asyncio.wait_for(post(token, on_body=parsed), 2)
+        assert response.status == 503
+        parsed.assert_not_called()
+    finally:
+        unblock.set()
+        await asyncio.gather(*requests, return_exceptions=True)
+    assert (await post(token)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_webhook_activity_handling_does_not_hold_admission_slots(webhook):
+    post, _, dispatch = await webhook()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    count = 0
+
+    async def handle_activity(_body):
+        nonlocal count
+        count += 1
+        if count == 4:
+            entered.set()
+        if count <= 4:
+            await finish.wait()
+
+    dispatch.side_effect = handle_activity
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    requests = [asyncio.create_task(post(token)) for _ in range(4)]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await asyncio.wait_for(post(token), 2)).status == 200
+    finally:
+        finish.set()
+        await asyncio.gather(*requests)
+
+
+@pytest.mark.asyncio
+async def test_webhook_slow_bodies_do_not_starve_valid_requests(webhook):
+    post, _, _ = await webhook()
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    reading = [asyncio.Event() for _ in range(4)]
+    release_bodies = asyncio.Event()
+    stalled = [asyncio.create_task(post(token, on_body=ev.set, body_gate=release_bodies)) for ev in reading]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(ev.wait() for ev in reading)), 2)
+        assert (await asyncio.wait_for(post(token), 2)).status == 200
+    finally:
+        release_bodies.set()
+        responses = await asyncio.gather(*stalled)
+    assert [response.status for response in responses] == [200] * 4
+    parsed = MagicMock()
+    assert (await post(None, on_body=parsed)).status == 401
+    parsed.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,scheme,status", [
+    ("Authorization", "Bearer ", 200), ("authorization", "Bearer ", 200),
+    ("AUTHORIZATION", "Bearer ", 401), ("Authorization", "bearer ", 401),
+    ("authorization", "Bearer  ", 401),
+])
+async def test_webhook_uses_one_header_precheck(webhook, monkeypatch, name, scheme, status):
+    post, fetch, _ = await webhook()
+    import jwt
+
+    check = MagicMock(wraps=jwt.get_unverified_header)
+    monkeypatch.setattr(jwt, "get_unverified_header", check)
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    parsed = MagicMock()
+    response = await post(None, headers={name: scheme + token}, on_body=parsed)
+    assert response.status == status
+    if status == 200:
+        check.assert_called_once_with(token)
+        fetch.assert_called_once_with(False)
+    else:
+        parsed.assert_not_called()
+        fetch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_webhook_body_deadline_returns_408_without_validation(webhook, monkeypatch):
+    post, fetch, _ = await webhook()
+    monkeypatch.setattr(_teams_mod, "_WEBHOOK_BODY_TIMEOUT", 0.0)
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    assert (await asyncio.wait_for(post(token, body_gate=asyncio.Event()), 2)).status == 408
+    fetch.assert_not_called()
+    assert (await post(token)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_webhook_rechecks_capacity_after_body_arrives(webhook):
+    post, fetch, _ = await webhook()
+    reading, body_ready, lookup_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    unblock = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def block_lookup(_):
+        loop.call_soon_threadsafe(lookup_started.set)
+        assert unblock.wait(5)
+
+    fetch.side_effect = block_lookup
+    token = _fixture_token({"aud": _APP_ID, "iss": _BOT_ISSUER})
+    slow = asyncio.create_task(post(token, on_body=reading.set, body_gate=body_ready))
+    requests = [slow]
+    try:
+        await asyncio.wait_for(reading.wait(), 2)
+        requests.extend(asyncio.create_task(post(token)) for _ in range(3))
+        full = asyncio.Event()
+        requests.append(asyncio.create_task(post(token, on_body=full.set)))
+        await asyncio.wait_for(full.wait(), 2)
+        await asyncio.wait_for(lookup_started.wait(), 2)
+        body_ready.set()
+        response = await asyncio.wait_for(slow, 2)
+        assert response.status == 503
+        assert response.headers["Retry-After"] == "1"
+    finally:
+        body_ready.set()
+        unblock.set()
+        await asyncio.gather(*requests, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_webhook_limits_cold_key_lookups_without_blocking_a_cached_key(webhook, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(_teams_mod, "monotonic", lambda: now, raising=False)
+    post, fetch, _ = await webhook(check_jwks=True)
+    key = RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(), as_dict=True)
+    fetch.return_value = {"keys": [dict(key, kid="fixture", use="sig")]}
+    connector = {"aud": _APP_ID, "iss": _BOT_ISSUER}
+    entra = {"aud": _APP_ID, "iss": f"https://sts.windows.net/{_TENANT}/", "tid": _TENANT}
+    customer = {"aud": _APP_ID, "iss": f"https://sts.windows.net/{_OTHER_TENANT}/", "tid": _OTHER_TENANT}
+
+    assert (await post(_fixture_token(connector))).status == 200
+    assert (await post(_fixture_token(entra))).status == 200
+    assert (await post(_fixture_token(customer))).status == 200
+    now += 0.1
+    response = await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))
+    assert response.status == 503
+    assert response.headers["Retry-After"] == "10"
+    assert (await post(_fixture_token(connector))).status == 200
+    assert fetch.call_count == 3
+    now += 9.9
+    assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
+    assert fetch.call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_webhook_refused_cold_tenant_does_not_displace_warm_tenant(webhook, monkeypatch):
+    monkeypatch.setattr(_teams_mod, "monotonic", lambda: 100.0)
+    post, fetch, _ = await webhook(check_jwks=True, tenant_capacity=1)
+    key = RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(), as_dict=True)
+    fetch.return_value = {"keys": [dict(key, kid="fixture", use="sig")]}
+
+    def entra(tenant):
+        return _fixture_token({"aud": _APP_ID, "iss": f"https://sts.windows.net/{tenant}/", "tid": tenant})
+
+    connector = {"aud": _APP_ID, "iss": _BOT_ISSUER}
+    assert (await post(_fixture_token(connector, headers={"kid": "rotation-fixture"}))).status == 401
+    assert (await post(_fixture_token(connector))).status == 200
+    assert (await post(entra(_TENANT))).status == 200
+    assert fetch.call_count == 3
+
+    assert (await post(entra(_OTHER_TENANT))).status == 503
+    assert (await post(entra(_TENANT))).status == 200
+    assert fetch.call_count == 3
 
 
 # ---------------------------------------------------------------------------

@@ -212,3 +212,10 @@ def session_for(account_id: Optional[str]) -> tuple[Account, Session]:
     if account_id and install[0].id != account_id:
         raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")
     return install
+
+
+def reset() -> None:
+    """Clear in-process install login and org caches."""
+    with _logins_lock:
+        _install_logins.clear()
+        _install_orgs.clear()

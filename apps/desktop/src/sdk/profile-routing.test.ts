@@ -44,6 +44,7 @@ vi.mock('@/store/session', async () => {
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
+    $sessionOwnerHintsVersion: atom(0),
     $sessions: atom([]),
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
@@ -72,6 +73,7 @@ vi.mock('@/store/session-states', async () => {
   return {
     $attentionSessionIds: atom([]),
     $draftSessionIds: atom([]),
+    $focusedBusy: atom(false),
     $focusedRuntimeId: atom(null),
     $focusedSessionState: atom(null),
     $sessionTiles: atom([]),
@@ -99,6 +101,9 @@ vi.mock('@/store/profile', async () => {
 
   return {
     $activeGatewayProfile: atom('remote-worker'),
+    $newChatConnectionId: atom(null),
+    $newChatProfile: atom(null),
+    $newChatRoute: atom(null),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,
@@ -109,6 +114,7 @@ vi.mock('@/store/profile', async () => {
     newSessionInProfile: vi.fn(),
     normalizeProfileKey: (value: null | string | undefined) => (value ?? '').trim() || 'default',
     refreshProfiles: vi.fn(async () => profiles.get()),
+    resolveNewChatOwnerRoute: vi.fn(() => null),
     selectProfile: vi.fn(),
     setActiveProfile: vi.fn(),
     setShowAllProfiles: vi.fn()
@@ -299,6 +305,17 @@ describe('connection-aware plugin host APIs', () => {
       { connectionId: 'connection-cached', mode: 'remote', profile: 'cached-worker', targetProfile: 'cached-worker' }
     ])
     expect(getProfileRoutes).toHaveBeenCalledWith(['cached-worker'])
+  })
+
+  it('requests captured connection routes without waiting for an ambient profile refresh', async () => {
+    const route = { connectionId: 'source-a', mode: 'remote', profile: 'worker', targetProfile: 'backend-worker' }
+    const getProfileRoutes = vi.fn(async () => [route])
+    $profiles.set([profile('worker')])
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { getProfileRoutes }
+
+    await expect(host.profileRoutes('source-a')).resolves.toEqual([route])
+    expect(refreshProfiles).not.toHaveBeenCalled()
+    expect(getProfileRoutes).toHaveBeenCalledWith(['worker'], 'source-a')
   })
 
   it('forwards a targeted request without changing foreground state', async () => {

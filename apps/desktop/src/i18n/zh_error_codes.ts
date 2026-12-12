@@ -106,5 +106,10 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     body: '本地模型服务器尚未运行：它可能仍在启动。请稍后重试，或切换到其他模型。',
     bodyNoRetry:
       '本地模型服务器已关闭。请在 Hermes 桌面应用或终端中的 `hermes model` 启动它，或切换到其他模型。'
+  },
+  data_policy_denied: {
+    title: '此聊天需要不使用你的数据训练的模型',
+    body: (provider, model) =>
+      `此聊天包含来自已连接应用的结果。${provider} 上的 ${model || '此模型'} 可能会用你的数据进行训练，因此 Hermes 没有发送。请选择不训练的模型，或新建聊天。`
   }
 }

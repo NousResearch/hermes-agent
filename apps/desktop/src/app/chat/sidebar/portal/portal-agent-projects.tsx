@@ -6,14 +6,16 @@ import { $contextMenu } from '@/app/context-menu/store'
 import { ActionsContextMenu, ActionsMenu, type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -163,10 +165,13 @@ function PortalProjectMenuItems({
       <kit.Separator />
       {project.path ? (
         <>
-          <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
-            <Codicon aria-hidden name="folder-opened" size="0.875rem" />
-            {p.reveal}
-          </kit.Item>
+          {/* A browser tab has no file manager: its folders are on the gateway serving it. */}
+          {hostHas('nativeHostFiles') && (
+            <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
+              <Codicon aria-hidden name="folder-opened" size="0.875rem" />
+              {p.reveal}
+            </kit.Item>
+          )}
           <kit.Item onSelect={() => void onCopyPath()}>
             <Codicon aria-hidden name="copy" size="0.875rem" />
             {p.copyPath}
@@ -198,10 +203,17 @@ function PortalProjectMenuItems({
         {p.menuRename}
       </kit.Item>
       {project.backend ? (
-        <kit.Item disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
-          <Codicon aria-hidden name="target" size="0.875rem" />
-          {p.menuSetActive}
-        </kit.Item>
+        activeProjectId === project.id ? (
+          <kit.Item onSelect={() => void setActiveProject(null)}>
+            <Codicon aria-hidden name="circle-slash" size="0.875rem" />
+            {p.menuClearActive}
+          </kit.Item>
+        ) : (
+          <kit.Item onSelect={() => void setActiveProject(project.id)}>
+            <Codicon aria-hidden name="target" size="0.875rem" />
+            {p.menuSetActive}
+          </kit.Item>
+        )
       ) : null}
       {onMove && (
         <>
@@ -242,7 +254,7 @@ function PortalProjectMenu(props: PortalProjectMenuProps) {
     >
       <Button
         aria-label={copy.projectActions(props.project.name)}
-        className="portal-project-action-btn"
+        className="portal-project-action-btn portal-project-menu-trigger"
         onClick={event => event.stopPropagation()}
         size="icon-xs"
         variant="ghost"
@@ -356,7 +368,7 @@ function ProjectRowHeader({
           }}
           onChange={event => onDraftChange(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Enter') {
+            if (isSubmitEnter(event)) {
               event.preventDefault()
               onCommitRename()
             } else if (event.key === 'Escape') {
@@ -438,9 +450,13 @@ function ProjectChats({
     return null
   }
 
+  // The armed draft's own row already renders here once its folder files it into
+  // this project; the placeholder only stands in until then.
+  const showDraftPlaceholder = hasDraftHere && !sessions.some(session => session.provisional)
+
   return (
     <div className="portal-project-chats">
-      {hasDraftHere && (
+      {showDraftPlaceholder && (
         <div className="portal-session-item">
           <div
             aria-current="page"
@@ -534,7 +550,6 @@ function PortalProjectRow({
   const collapsedLive = useCollapsedLiveSummary(open, sessions)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [draft, setDraft] = useState(project.name)
   const suppressCloseFocusRef = useRef(false)
 
@@ -626,10 +641,21 @@ function PortalProjectRow({
     notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
   }
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     deletePortalProjectSynced(owner, project)
     notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
   }
+
+  // One shell-level confirm host keeps the question alive across the narrow
+  // breakpoint, where this row (and its sidebar) unmounts.
+  const requestDelete = () =>
+    void confirm({
+      confirmLabel: p.menuDelete,
+      description: p.deleteConfirm,
+      destructive: true,
+      onConfirm: confirmDelete,
+      title: copy.deleteConfirmTitle(project.name)
+    })
 
   const requestRename = () => {
     suppressCloseFocusRef.current = true
@@ -656,7 +682,7 @@ function PortalProjectRow({
     onCloseAutoFocus: onMenuCloseAutoFocus,
     onCopyPath: copyProjectPath,
     onMove,
-    onRequestDelete: () => setConfirmDeleteOpen(true),
+    onRequestDelete: requestDelete,
     onRequestRename: requestRename,
     onStartChat: startChatInProject,
     owner,
@@ -702,7 +728,7 @@ function PortalProjectRow({
               <Tip label={copy.newChatIn(project.name)}>
                 <Button
                   aria-label={copy.newChatIn(project.name)}
-                  className="portal-project-action-btn"
+                  className="portal-project-action-btn portal-project-new"
                   onClick={event => {
                     event.stopPropagation()
                     startChatInProject(event)
@@ -719,15 +745,6 @@ function PortalProjectRow({
         </div>
       </ActionsContextMenu>
 
-      <ConfirmDialog
-        confirmLabel={p.menuDelete}
-        description={p.deleteConfirm}
-        destructive
-        onClose={() => setConfirmDeleteOpen(false)}
-        onConfirm={confirmDelete}
-        open={confirmDeleteOpen}
-        title={copy.deleteConfirmTitle(project.name)}
-      />
 
       <ProjectChats
         hasDraftHere={hasDraftHere}

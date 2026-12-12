@@ -18,6 +18,7 @@ from agent.verify.environment import (
 )
 from agent.verify.recipes import Recipe
 from agent.verify.runner import run_verify
+from tests.loopback_ports import listen_port as _free_port
 
 
 class TestManifest:
@@ -191,14 +192,6 @@ class TestComposeGuard:
         assert payload["recipe"] == "x"
         assert payload["phases"][0]["command"] == "true"
         assert payload["readiness"] is None
-
-
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class TestReadiness:

@@ -40,6 +40,7 @@ import {
   rekeySessionTile,
   releaseSessionTranscript
 } from '@/store/session-states'
+import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
 import type { ClientSessionState } from '../../types'
 import { SessionStateCache } from '../session-state-cache'
@@ -276,6 +277,8 @@ export function useSessionStateCache({
             // delete — so recovery survives the rotation AND the delete
             // gesture still reaches every copy (#77486).
             migrateInFlightTurnJournal(existing.storedSessionId, storedSessionId)
+            // Voice Chat's caption rows follow the chat to its new id too.
+            migrateVoiceSpokenLines(existing.storedSessionId, storedSessionId ?? '')
 
             // Re-home any open tile keyed on the pre-rotation id (#98622).
             // Ungated on the active runtime: a background tile's conversation

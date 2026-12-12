@@ -279,6 +279,16 @@ function errorAndCause(error: unknown): unknown[] {
   return cause === undefined ? [error] : [error, cause]
 }
 
+// Main names a stopped or failed Cloud machine (its listing's lifecycle; no dial wakes it) in this
+// sentence; an IPC rejection wraps it, so it is matched out of the message.
+const CLOUD_NOT_RUNNING = /This Hermes Cloud machine is [a-z]+\. Start it in Hermes Cloud, then try again\./
+
+function cloudMachineNotRunningReason(error: unknown): null | string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return message.match(CLOUD_NOT_RUNNING)?.[0] ?? null
+}
+
 /** A Hermes Cloud machine's refused Nous login (the host's `CloudSignInRequiredError`, read by name
  *  across realms): the host already shows its one Sign in again prompt for it. */
 function isCloudSignInRefusal(error: unknown): boolean {
@@ -342,7 +352,9 @@ export function notifyBotOpenFailure(
   const action = { label: b.openGateways, onClick: () => host.navigate(GATEWAY_SETTINGS_PATH) }
   const detail = errorDetail(error)
   const name = botName || bot.name
-  const reason = explain ? botOpenReason(error, bot, name, step) : null
+  // A stopped Cloud machine says so, whatever step met it: no retry reaches it.
+  const notRunning = errorAndCause(error).map(cloudMachineNotRunningReason).find(Boolean) ?? null
+  const reason = notRunning ?? (explain ? botOpenReason(error, bot, name, step) : null)
 
   if (botModeGatewayNeedsUpdate(error)) {
     const connectionLabel = bot.connectionLabel || bot.connectionId || 'Hermes'
@@ -357,7 +369,7 @@ export function notifyBotOpenFailure(
     return
   }
 
-  if (step === 'reach' && !explain) {
+  if (step === 'reach' && !explain && !notRunning) {
     host.notify?.({
       kind: 'error',
       title: b.openUnreachableTitle,

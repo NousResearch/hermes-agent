@@ -11,6 +11,7 @@ export const jaCatalog = {
   newest: '新着',
   recentlyUpdated: '最近の更新',
   mostUsed: 'よく使う順',
+  relevance: '関連度',
   updateAvailable: '更新あり',
   updatesAvailable: (count: number) => `更新 · ${count}`,
   alphabetical: '名前',

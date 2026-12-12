@@ -16,6 +16,61 @@ afterEach(() => {
   $profiles.set([])
 })
 
+it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }],
+    agents: [
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        profile: 'default',
+        handle: 'default'
+      }
+    ]
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({
+    results: [{ ...hit, session_id: 'local-hit', profile: 'default' }]
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.rows).toHaveLength(1))
+
+  // One answer for one backend: the ambient profile row and the roster agent are the same owner,
+  // so a second search would only return the same chats under a conflicting owner tag (HADESK-608).
+  expect(search).toHaveBeenCalledTimes(1)
+  // The hit keeps the ambient (bare) stamp the loaded list uses, so it collapses onto a loaded row.
+  expect(result.current.rows[0]).toMatchObject({ connection_id: undefined, id: 'local-hit', profile: 'default' })
+})
+
+it('falls back to the requested scope profile when an older gateway omits hit.profile', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'research', is_default: false }
+  ] as typeof $profiles.value)
+  vi.spyOn(api, 'hermesApi').mockImplementation(async request => ({
+    results: [
+      {
+        ...hit,
+        session_id: String(request.path).includes('profile=research') ? 'legacy-research' : 'legacy-default'
+      }
+    ]
+  }))
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.rows).toHaveLength(2))
+
+  // Each legacy hit is owned by the scope that served it; neither is mislabelled or duplicated.
+  expect(result.current.rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ connection_id: undefined, id: 'legacy-default', profile: 'default' }),
+      expect.objectContaining({ connection_id: undefined, id: 'legacy-research', profile: 'research' })
+    ])
+  )
+})
+
 it('searches every exact owner and keeps unloaded hits attached to their gateway and profile', async () => {
   $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
   $profiles.set([{ name: 'research', is_default: false }] as typeof $profiles.value)

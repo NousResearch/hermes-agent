@@ -13,6 +13,7 @@ import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import type { AppearanceSubpageId } from './appearance-subpages'
+import { appearanceThemeCopy } from './appearance-theme-copy'
 import { nativeHostOnly } from './other-subpages'
 import type { SettingsView } from './types'
 
@@ -183,7 +184,30 @@ export const SETTINGS_MANIFEST = {
     },
     interfaceMode: {
       subpage: 'window-layout',
-      keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus'],
+      keywords: [
+        'simple',
+        'advanced',
+        'mode',
+        'interface',
+        'interface mode',
+        'simple mode',
+        'advanced mode',
+        'switch to simple mode',
+        'switch to advanced mode',
+        'turn on simple mode',
+        'turn off simple mode',
+        'chrome',
+        'minimal',
+        'focus',
+        'layout'
+      ],
+      extraKeywords: t => [
+        t.interfaceMode.title,
+        t.interfaceMode.simple.label,
+        t.interfaceMode.advanced.label,
+        t.interfaceMode.actions.switchToSimple,
+        t.interfaceMode.actions.switchToAdvanced
+      ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },
     // One id, two rows: classic's session list density, the redesign's Spacing.
@@ -300,6 +324,16 @@ export const SETTINGS_MANIFEST = {
       keywords: ['reading', 'width', 'comfortable', 'wide', 'full', 'column', 'chat', 'layout', 'measure'],
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
+    },
+    sidebarStyle: {
+      subpage: 'general',
+      keywords: ['sidebar', 'view', 'default', 'compact', 'extra compact', 'dense', 'agents', 'cramped', 'layout'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => {
+        const theme = appearanceThemeCopy(locale)
+
+        return { label: theme.sidebarView, description: theme.sidebarViews.cards[1] }
+      }
     },
     artwork: {
       subpage: 'general',

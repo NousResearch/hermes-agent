@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveStatus } from '@/lib/voice-live'
+import type * as GrantModule from '@/lib/voice-live-grant'
 
 const { fetches, request, requestAgent, route } = vi.hoisted(() => ({
   fetches: [] as Array<{ resolve: (status: null | VoiceLiveStatus) => void }>,
@@ -19,17 +20,46 @@ vi.mock('@/store/gateway', () => ({
   requestGatewayForProfile: request
 }))
 
-vi.mock('@/lib/voice-live', () => ({
+vi.mock('@/lib/voice-live', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   fetchVoiceLiveStatus: () =>
     new Promise<null | VoiceLiveStatus>(resolve => {
       fetches.push({ resolve })
     })
 }))
 
-const { $voiceLiveStatus, refreshVoiceLiveStatus, setVoiceChatMode } = await import('./voice-live')
+const clearGrants = vi.hoisted(() => vi.fn())
 
-function status(mode: VoiceLiveStatus['mode']): VoiceLiveStatus {
-  return { available: true, mode, model: 'gpt-live-1', reason: null, voice: 'alloy' }
+vi.mock('@/lib/voice-live-grant', async importOriginal => {
+  const real = await importOriginal<typeof GrantModule>()
+
+  return { ...real, clearLiveGrants: () => (clearGrants(), real.clearLiveGrants()) }
+})
+
+const { $desktopOnboarding } = await import('@/store/onboarding')
+
+const {
+  $voiceLiveStatus,
+  configuredVoiceChatMode,
+  engineStatusFor,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode,
+  setVoiceChatMode,
+  signInForLiveEngine
+} = await import('./voice-live')
+
+function status(mode: VoiceLiveStatus['mode'], extra: Partial<VoiceLiveStatus> = {}): VoiceLiveStatus {
+  return {
+    available: true,
+    engines: {},
+    greeting: true,
+    mode,
+    model: 'gpt-live-1',
+    reason: null,
+    selected: mode,
+    voice: 'alloy',
+    ...extra
+  }
 }
 
 // Settle every outstanding fetch so no in-flight slot leaks into the next test.
@@ -104,5 +134,58 @@ describe('refreshVoiceLiveStatus', () => {
 
     expect(await first).toEqual(await second)
     expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+  })
+})
+
+describe('engine selection helpers', () => {
+  it('keeps Auto as the configured pick while the next call mounts the engine it resolved to', async () => {
+    const pending = setVoiceChatMode('auto')
+
+    await vi.waitFor(() => expect(fetches).toHaveLength(1))
+    fetches[0].resolve(
+      status('grok-live', {
+        engines: {
+          'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Aoede' },
+          'gpt-live': {
+            available: false,
+            model: 'gpt-live-1',
+            reason: 'no OpenAI API key',
+            source: null,
+            voice: 'marin'
+          },
+          'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
+        },
+        selected: 'auto'
+      })
+    )
+    const result = await pending
+
+    expect(requestAgent).toHaveBeenCalledWith('conn-a', 'work', 'config.set', {
+      key: 'voice.voice_chat_mode',
+      profile: 'work',
+      value: 'auto'
+    })
+    expect(configuredVoiceChatMode(result)).toBe('auto')
+    expect(selectedVoiceChatMode(result)).toBe('grok-live')
+    expect(engineStatusFor(result, 'gpt-live')?.available).toBe(false)
+    expect(engineStatusFor(result, 'gemini-live')?.available).toBe(true)
+  })
+
+  it('reads chained until the backend has answered', () => {
+    expect(selectedVoiceChatMode(null)).toBe('chained')
+    expect(configuredVoiceChatMode(null)).toBe('chained')
+    expect(engineStatusFor(null, 'gpt-live')).toBeNull()
+  })
+})
+
+describe('signInForLiveEngine', () => {
+  it('signs in the agent whose settings are open, then drops grants minted before the sign-in', async () => {
+    clearGrants.mockClear()
+    signInForLiveEngine('xai-oauth', { profile: 'research' })
+    expect($desktopOnboarding.get()).toMatchObject({ requested: true, targetScope: { profile: 'research' } })
+    expect(clearGrants).not.toHaveBeenCalled()
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), requested: false })
+    expect(clearGrants).toHaveBeenCalledTimes(1)
+    await drainFetches()
   })
 })

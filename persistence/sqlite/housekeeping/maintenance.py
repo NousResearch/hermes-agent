@@ -39,6 +39,7 @@ from ..conversation._store.write_guards import _guarded_ids, _write_guards_rejec
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
+from ._settled_results import compact_settled_results, settled_results_due
 
 __all__ = ["SQLiteSessionMaintenance"]
 
@@ -55,7 +56,7 @@ _SQL_IN_CHUNK = 900
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
 # (tens of milliseconds instead of minutes on multi-GB stores) so turn-lease refreshes, heartbeats,
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 _PRUNE_TX_BATCH = 200
 
 
@@ -560,6 +561,14 @@ class SQLiteSessionMaintenance(SessionPortability):
         with translated():
             holder = self._store.holder()
             return tuple(SessionId(sid) for sid in holder._execute_write(_do) or [])
+
+    def compact_settled_results(self) -> int:
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                if not settled_results_due(conn):
+                    return 0
+            return holder._execute_write(compact_settled_results)
 
     # ── selection reads and the idle archive ──────────────────────────────
 

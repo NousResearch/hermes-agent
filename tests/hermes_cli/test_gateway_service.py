@@ -1544,7 +1544,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         )
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda cmd: None)
         monkeypatch.setattr(gateway_cli, "get_systemd_unit_path", lambda system=False: unit_path)
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: None)
+        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
         monkeypatch.delenv("HERMES_RESTART_DRAIN_TIMEOUT", raising=False)
 
         # Correct installed unit (operator's HERMES_HOME + drain timeout).
@@ -1557,7 +1557,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         monkeypatch.setenv("HERMES_HOME", str(root_hermes))
         assert gateway_cli.refresh_systemd_unit_if_needed(system=True) is False
         assert unit_path.read_text(encoding="utf-8") == good_unit
-        assert os.environ["HERMES_HOME"] == str(alice_hermes)
+        assert os.environ["HERMES_HOME"] == str(root_hermes)  # adopted for the refresh only
         assert gateway_cli.systemd_unit_is_current(system=True) is True
 
 

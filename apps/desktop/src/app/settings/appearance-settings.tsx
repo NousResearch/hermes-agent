@@ -22,6 +22,8 @@ import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/sto
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
@@ -501,6 +503,10 @@ function AppearanceThemeSettings({
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
+            const pick = themeModePick(id, mode)
+            if (pick) {
+              recordIaAction(pick)
+            }
           }}
           options={modeOptions}
           value={mode}
@@ -1403,7 +1409,6 @@ export function AppearanceAdvancedSettings() {
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
         </div>
-        <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />
         <BackdropRow />
         <FileBrowserRow />

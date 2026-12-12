@@ -299,30 +299,33 @@ function ScopedSkillsTab({
     <>
       <SkillCatalog
         actions={
-          <>
-            <UpdateSkillsButton profile={profile} />
-            {agentControls && (
-              <ListStripMenu
-                items={[
-                  {
-                    disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
-                    label: t.skills.disableUnused,
-                    onSelect: () =>
-                      void applyEnabled(
-                        skills.filter(skill => skill.enabled && usageOf(skill) === 0),
-                        false,
-                        true
-                      )
-                  }
-                ]}
-                label={t.skills.tabSkills}
-                toggle={bulkSwitch}
-              />
-            )}
-          </>
+          !redesign || agentControls ? (
+            <>
+              {!redesign && <UpdateSkillsButton profile={profile} />}
+              {agentControls && (
+                <ListStripMenu
+                  items={[
+                    {
+                      disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
+                      label: t.skills.disableUnused,
+                      onSelect: () =>
+                        void applyEnabled(
+                          skills.filter(skill => skill.enabled && usageOf(skill) === 0),
+                          false,
+                          true
+                        )
+                    }
+                  ]}
+                  label={t.skills.tabSkills}
+                  toggle={bulkSwitch}
+                />
+              )}
+            </>
+          ) : undefined
         }
         agentLayout={agentLayout}
         drilldownActive={drilldownActive}
+        headerActions={redesign ? <UpdateSkillsButton profile={profile} /> : undefined}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
         onDetailEscape={() => {

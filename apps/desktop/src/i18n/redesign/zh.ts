@@ -59,7 +59,7 @@ export const zhRedesign: RedesignOverlay = {
       liveEndedConnectionLost: '实时语音对话连接已断开。',
       liveEndedClosed: '实时语音对话已被服务端关闭。',
       liveDelegationFailed: '无法将请求交给智能体',
-      liveUnavailable: reason => `GPT-Live 语音对话不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音对话不可用：${reason}。已改用语音转文字。`
     },
     native: {
       inputBody: '智能体正在等待你的回应。',
@@ -218,8 +218,9 @@ export const zhRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '机器更新渠道',
         heldBody: (v: string) =>
-          `此版本比稳定版 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的稳定版发布前，Hermes 将保持当前版本。`
+          `此版本比版本 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的版本发布前，Hermes 将保持当前版本。`
       }
     },
     connections: {
@@ -730,6 +731,9 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngine: '语音对话引擎',
     voiceEngineChained: '语音转文字 + 智能体语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给智能体）',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
@@ -800,7 +804,9 @@ export const zhRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '已移除的机器',
     terminalGatewayRemovedBody: '此终端所在的机器已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。'
+    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此机器上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的机器，此终端暂时无法打开。加载完成后会自动打开。'
   },
   preview: {
     saveScopeChanged: '请切换回原来的连接和智能体以保存此草稿。',

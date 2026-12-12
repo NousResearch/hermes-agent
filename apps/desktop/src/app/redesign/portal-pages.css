@@ -42,7 +42,7 @@
 /* A stage that scrolls reserves its scrollbar on both sides and gives that width back, so the column
    is the same with or without one. */
 :where(:root[data-shell='portal']) [data-page-surface] .page-stage[data-scrolls] {
-  --page-stage-scrollbar: var(--portal-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   overflow-y: auto;
   scrollbar-gutter: stable both-edges;
@@ -359,10 +359,11 @@
 :where(:root[data-shell='portal']) .page-sidebar-row {
   display: flex;
   width: 100%;
-  min-height: 2.5rem;
+  /* 40px on an 8px pad; Compact spacing trims both (tokens/space.css). */
+  min-height: calc(2.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem 0.625rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.625rem;
   border: 1px solid transparent;
   border-radius: var(--portal-radius-control);
   text-align: start;
@@ -520,7 +521,7 @@
   [data-page-surface]
   [data-tour='overlay-nav']
   .page-sidebar-head
-  .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
+  .portal-chrome-button:is(:hover, [data-state='open'], [aria-expanded='true']):not(:disabled) {
   background-color: var(--portal-surface-control-hover);
 }
 

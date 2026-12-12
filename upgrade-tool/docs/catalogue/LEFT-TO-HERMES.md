@@ -1450,6 +1450,10 @@ Keep blank IDs and original composite key until authoritative subscribe. Z fills
 
 Evidence: `v1.0.2:hermes_cli/kanban_db_notify.py:67` · `v1.0.2:hermes_cli/kanban_db_notify.py:130`.
 
+### K15 — Unresolved Kanban board selection
+
+**OWED** · [kanban §1](kanban.md#1-datum-and-scope). A deciding binding is unknown: nothing written for Kanban in that home. One report: “Kanban board selection could not be determined; boards were left for Hermes.” Completed with data left behind; no §4 notice or synthetic default.
+
 ### K08 — TUI stray owner
 
 **STILL-WORKS-IF** · `kanban.md:178–183,243; P1103,1156` · 0.23.1+ · CLI, TUI or first feature use. Needs: actual resumed session.
@@ -1903,6 +1907,10 @@ Core offers path access, not caller DDL or a reader guarantee. Oldest shape UNKN
 **Notice:** “Check preserved private stores with the owning plugin; core did not upgrade their schema.”
 
 Evidence: `v1.0.2:plugins/plugin_storage.py:27`.
+
+### O18 — Duplicate run id prevents unique index
+
+**INPUT-ERROR** · [other-stores §3](other-stores.md#runs-idempotency-schema). Keep both rows and publish the reached constructor's committed ADD prefix. Report the exact store and index; no winner selection or later chmod. No §4 notice.
 
 ### O17 — Browser snapshots
 

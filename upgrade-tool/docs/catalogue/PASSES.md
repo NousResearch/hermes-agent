@@ -6,7 +6,7 @@ Normative input: the ten **current** catalogue membership tables (§5), not hist
 
 Read this list together with the linked §3 entries: their variant-specific inputs, outputs, guards, external input policy and completion tests are part of each pass contract. For a single slot retain its original file/row plus that variant’s working state. For a group retain all first-add flags, original stamp and current staged rows until the entire group finishes. Ordinary passes finish when the single tagged traversal/initializer returns and its eligible output predicates hold. No commit for an unchanged image. For families, finish **each eligible member**, not just the first; missing evidence is owed, not successful conversion. Use installation data, the target’s tagged constants and the conversion-time machine facts it actually reads on the installation host. Do not substitute ambient launch settings, another machine’s facts or historical guesses. No network, servers, keychains, peers, notifier/worker claims or model calls. Multiple files participate only if each path and level can be admitted to the same engine transaction: preflight all, stage all, verify all, commit or recover as one migration. Otherwise leave all dependent writes owed. The only external participant here is the explicitly authorized Hermes OS-user marker for `welcome-guest` (§6). Enumerate missing eligible destinations as well as existing files. Complete each required empty initializer, including parents, persistent headers, modes, seed rows and settlement; a touched path is not a completed store. Freeze the original live roster, identity, modes and legacy evidence before staging parents or markers. Apply FRESH.md §6 independently in each admitted home.
 
-**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass)): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards; a past successful run is not one of those guards. (b) LIVE REQUEST — if a live caller chooses the object or content, register the variant but make no offline write. (c) LAZY — pull across all eligible stored data only if the write depends solely on stored inputs and release constants, **and** early execution leaves the target's treatment of not-yet-touched data unchanged. Trace readers both at TO and 1.0.2. Live Git, out-of-installation filesystem state, a network peer, a connected adapter or a live object choice is not a deterministic lazy input; failing either test means (b). A suboperation of a reproduced START uses the actual selected object within that pass, not an independent sweep.
+**Offline trigger classes** ([PASS-BRIEF](../PASS-BRIEF.md#rulings-that-apply-to-every-pass)): (a) START — reproduce a reached boot/open/sweep under the target's persisted enable, owner and other startup guards; a past successful run is not one of those guards. (b) LIVE REQUEST — if a live caller chooses the object or content, register the variant but make no offline write. (c) LAZY — pull across all eligible stored data only if the write depends solely on stored inputs and release constants, **and** early execution leaves the target's treatment of not-yet-touched data unchanged. Trace readers both at TO and 1.0.2. Live Git, out-of-installation filesystem state, a network peer, a connected adapter or a live object choice is not a deterministic lazy input; failing either test means (b). A suboperation of a reproduced START uses the actual selected object within that pass, not an independent sweep. See [other-stores §3](other-stores.md#3-routines) for the mode and tolerated declaration boundaries.
 
 The `Datum:` line identifies a fixed home-relative path, a family enumeration rule or a tree directory. Family and tree bindings enumerate independently level-checked members. For a fixed primary with companion writes, check all participant levels before applying the pass.
 
@@ -330,7 +330,7 @@ Datum: fixed response_store.db
 ### Pass `idempotency-open`
 Datum: fixed runs_idempotency.db
 **each-home** · sqlite connection · runs_idempotency.db  
-**Trigger:** Class (a) for proved durable API constructor, before bind, with known true target aiohttp capability; class (c) fixed DDL on an existing admitted ledger, no reserve or status actions. Lazy group RPC is class (b), not startup.
+**Trigger:** Class (a), proved durable API constructor, before bind, known true target aiohttp. Successful reached constructor tightens mode even if schema is complete. Class (c) fixed DDL on existing admitted ledger only; retain committed ADD prefix on index failure (O18). Lazy group RPC is live class (b).
 
 **Operations / exact per-variant input, side effects and termination:** [runs-idempotency-schema](other-stores.md#runs-idempotency-schema).
 
@@ -348,7 +348,7 @@ Datum: fixed verification_evidence.db
 ### Pass `discord-open`
 Datum: fixed gateway/discord_message_recovery.db
 **each-home** · sqlite connection · gateway/discord_message_recovery.db  
-**Trigger:** Class (c) for the three fixed declarations in an existing admitted ledger only. Missing ledger needs live Discord on_ready/recovery or message use; SDK/config alone does not seed it.
+**Trigger:** Class (c) for three fixed declarations in existing admitted ledgers only. No absent creation or mode change offline, even with enabled startup. The first call needs live Discord readiness or traffic (other-stores §3).
 
 **Operations / exact per-variant input, side effects and termination:** [discord-recovery-schema](other-stores.md#discord-recovery-schema).
 
@@ -375,7 +375,7 @@ Datum: fixed retaindb_queue.db
 ### Pass `metrics-open`
 Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
-**Trigger:** Class (c) for fixed DDL and tagged v1 carry on existing admitted stores. From 0.21.6 a proved launch and reached install-consent probe can authorize an absent-store declaration (class (a)); no receipt emission or process markers.
+**Trigger:** Class (c) fixed DDL and tagged v1 carry on existing admitted stores only under observer guard. From 0.21.6 only the proved pending-install consent probe is modeled as startup; other live opener paths are listed in other-stores §3. Use tagged explicit stamp SQL, including same-value write on a reached opener; no synthesized telemetry.
 
 **Operations / exact per-variant input, side effects and termination:** [metrics-schema](other-stores.md#metrics-schema), [metrics-counter-resource-key](other-stores.md#metrics-counter-resource-key).
 
@@ -1685,6 +1685,7 @@ The following are input errors, not additional user-facing notices. Apply the ow
 - Q01 (state-schema §3): Home; whole pair if shared authority.
 - F04 (state-fts §3): Index and dependent rung.
 - F06 (state-fts §3): A reached frontier consumer and dependent layout, or conflicting retirement trash; no veto on a tagged rebuild that supersedes the frontier.
+- O18 (other-stores §3): A duplicate run ID prevents creation of `run_idempotency_run_id`; preserve both rows and publish the committed ADD prefix, reporting store and index. No chmod after the failure.
 - K14 (kanban §3): Distinct board names on one device/inode; withhold all affected names before writable preflight.
 - Q06 (state-schema §3): Disagreeing typed version rows; leave that store family untouched with a diagnostic naming it, not a §4 notice.
 

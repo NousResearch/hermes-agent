@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part in 11 more. Another 24 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts and one committed-save outcome, there are 43 possible warnings: 19 differences or possible differences from an ordinary update, and 24 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
+The upgrade tool can do all the work in 12 cases and part in 11 more. Another 25 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts and one committed-save outcome, there are 43 possible warnings: 19 differences or possible differences from an ordinary update, and 24 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -16,11 +16,11 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Scheduling|1|1|4|5|6|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20 J21|
 |Messaging gateway|0|2|0|1|3|3|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09 G28|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
-|Kanban|1|0|2|3|3|3|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01 K13 K14|
+|Kanban|1|0|2|3|3|3|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01 K13 K14 K15|
 |Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
-|Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
-|Total|12|11|24|31|43|19|||
+|Memory providers and other stores|0|0|1|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16 O18|
+|Total|12|11|25|31|43|19|||
 
 **Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
 
@@ -50,6 +50,10 @@ S01 remains the existing warning (and scoped refusal guard); it is listed here f
 |K14|INPUT-ERROR|Distinct named board entries on one device/inode are held as a group before preflight. Stock mutates that shared file in place, but staged replacement would split it. This is scoped damage, not a §4 notice.|
 
 Q01 now covers the versioned early pre-open gates in state-schema §3 (including later continuation); naming the quarantined store is a scoped damage diagnostic, not another warning. Projects and Discord absent stores are left to requests/live readiness; existing DDL remains class (c). API and metrics startup declarations remain capability/launch-gated; live receipt emission, lazy RPC reservation and service actions are not offline work.
+
+K15 is a scoped owed selection hold, counted separately from input problems and §4 notices. One report per affected home: “Kanban board selection could not be determined; boards were left for Hermes.” No Kanban writes in that home.
+
+O18 adds one input-problem type: duplicate run ID blocks the named unique index. Keep earlier committed ADDs and both rows, no post-index chmod or registry notice.
 
 ### Decision register
 
@@ -1162,6 +1166,7 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 |S11|Malformed or nonobject JSON on an eligible edge|Guarded writes may still fail or not apply flags; stock numbered stamp can close the repair.|Keep raw JSON; block only the dependent candidate/proof or real reopen and the applicable numbered stamp. Probe independently of writes; unrelated work and S07 still run when reached.|Candidate, dependent proof/rung and shared numbered stamp|
 |S21|Some tagged media substitutions lack full ordered one-to-one correspondence|One tagged sweep may change just a subset of decodable inline parts; further sweeps can reuse the same reference.|Keep suspect inline media, apply independently due history scrub only, do not change digest, references or retained files.|Affected admission payload|
 |Q01|Corrupt main store or candidate replacement|Final writer renames the damaged entry and moves only WAL/SHM before opening fresh. Malformed-schema repair is a different branch.|Follow staged quarantine without clobbering older backups (Q05); hold malformed catalogue until staged repair is safe. Use snapshot policy only in its owning path.|Affected store, or shared authority|
+|O18|Duplicate run IDs and reached `run_idempotency_run_id` creation|Tag's independent ADDs remain committed before index failure.|Publish the prefix, keep both rows, name store and index. No later chmod.|Affected runs store only|
 |Q06|Disagreeing typed schema versions|First-row gates and a later whole-table UPDATE can erase contradictory evidence.|Read all rows before writes; hold the affected family with a named damage diagnostic, not a §4 notice.|Affected store family only|
 |F04|Broken index or orphan shadows|Known stale layout can rebuild or detach for fail-open; structural damage can escape recovery.|Stage tagged stale recovery, detach only recognized objects, preserve messages and deferred recovery state. Unknown collision stops destructive DDL and dependent stamp.|Index and dependent rung|
 |F06|Bad consumed cursor or occupied trash destination|Recognized interrupted teardown can continue; full rebuild can replace an obsolete frontier without reading it.|Run tagged full replacement first. Stop at nonprogress in the actual consumer; preserve progress, no overwrite or unconditional optimizer.|Reached cursor consumer/dependent layout or trash destination|

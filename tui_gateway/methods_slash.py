@@ -381,6 +381,10 @@ def _live_slash_command_output(sid: str, session: Optional[dict], name: str, arg
     arg = arg or ""
     if name == "model" and not arg.strip():
         return _format_live_model_output(session or {})
+    if name == "model" and session is not None and not _session_uses_compute_host(session) and (
+            model := _noop_model_pick(session, arg)):
+        from agent.i18n import t
+        return t("cli.model.switched", model=model)
     if (
         name in _CONTEXT_LOCAL_IN_PROCESS
         and session is not None

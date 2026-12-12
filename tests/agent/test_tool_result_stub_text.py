@@ -2,7 +2,8 @@
 
 import json
 
-from agent.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
+from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result
+from agent.context_compressor_tool_summary import is_summary_stub as _is_summary_stub
 
 
 def _summary(name, args, body):

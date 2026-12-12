@@ -6,55 +6,36 @@
 from __future__ import annotations
 
 import os
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["ProfileScope", "canonical_home_key"]
 
-#: How long a resolved profile home is reused. ``Path.resolve`` walks and stats every path
-#: component: a warm build of one scope measured 0.118 ms here, and the change watcher builds a
-#: scope per signature per 0.5 s tick, so the same folder was resolved hundreds of times a tick.
-#: The entry is reused only while the path's own ``lstat`` signature still matches, so a repointed
-#: symlink is seen at once; the TTL is a bound on the entry, not a delay on the answer (#168783).
-_RESOLVE_TTL_S = 60.0
-_RESOLVE_CACHE_MAX = 1024
-#: key -> (expiry, resolved, lstat signature of the path as given)
-_resolve_cache: dict[str, tuple[float, Path, tuple | None]] = {}
-
-
-def _lstat_signature(path: Path) -> tuple | None:
-    """Identity and change stamp of ``path`` itself, without following a symlink.
-
-    A repointed symlink keeps its target's signature but always changes its own mtime, so this
-    is enough to notice the case ``ProfileScope`` is contracted to honour: a scope built through
-    the link after the repoint names the new target.
-    """
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+#: ``abspath`` -> (``lstat`` signature, resolved). The change watcher builds scopes for the same homes
+#: every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway, #168783). One
+#: ``lstat`` of the path as given replaces it: a repointed link (the path itself or any parent) lands
+#: on another inode or a new link mtime, so the next build re-resolves. A missing path is not cached.
+_resolve_cache: dict[str, tuple[tuple, Path]] = {}
 
 
 def _canonical_dir(path: Path) -> Path:
     expanded = Path(path).expanduser()
-    # Absolute, so a relative home is not cached against whatever the cwd was at the time;
-    # normcase so two spellings of one folder on Windows share an entry instead of resolving
-    # twice. Neither changes the value: ``resolve`` owns the answer.
     key = os.path.normcase(os.path.abspath(expanded))
-    now = time.monotonic()
-    signature = _lstat_signature(expanded)
+    try:
+        st = os.lstat(expanded)
+    except OSError:
+        return expanded.resolve(strict=False)
+    signature = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     hit = _resolve_cache.get(key)
-    if hit is not None and hit[0] > now and hit[2] == signature:
+    if hit is not None and hit[0] == signature:
         return hit[1]
     try:
         resolved = expanded.resolve(strict=True)
     except OSError:
         resolved = expanded.resolve(strict=False)
-    if len(_resolve_cache) >= _RESOLVE_CACHE_MAX:
+    if len(_resolve_cache) >= 1024:
         _resolve_cache.clear()
-    _resolve_cache[key] = (now + _RESOLVE_TTL_S, resolved, signature)
+    _resolve_cache[key] = (signature, resolved)
     return resolved
 
 

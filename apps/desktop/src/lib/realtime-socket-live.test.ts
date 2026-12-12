@@ -119,7 +119,9 @@ const ONE_SECOND = btoa(String.fromCharCode(...new Uint8Array(48_000)))
 function playbackClock() {
   const clock = {
     install: () => vi.stubGlobal('AudioContext', FakeAudioContext),
-    now: 0
+    now: 0,
+    /** Audio chunks started on the speaker. */
+    started: 0
   }
 
   class FakeAudioContext {
@@ -132,7 +134,15 @@ function playbackClock() {
       return { duration: length / rate, getChannelData: () => new Float32Array(length) }
     }
     createBufferSource() {
-      return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
+      return {
+        buffer: null,
+        connect: () => undefined,
+        onended: null,
+        start: () => {
+          clock.started += 1
+        },
+        stop: () => undefined
+      }
     }
     close() {
       return Promise.resolve()
@@ -140,6 +150,83 @@ function playbackClock() {
   }
 
   return clock
+}
+
+/** The mic as the browser gives it: an echo-cancelled capture and, when asked, an uncancelled one of
+ *  the same mic, each feeding the channel the transport wired it to. `hear` pushes one 4096-sample
+ *  block through the graph: what each capture heard (a constant level, 0 = silence). */
+function micRig() {
+  interface Capture {
+    cancelled: boolean
+  }
+
+  const channelOf = new Map<Capture, number>()
+  let processor: { onaudioprocess: ((event: unknown) => void) | null } | null = null
+
+  const getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
+    const cancelled = audio.echoCancellation !== false
+    const track = { enabled: true, getSettings: () => ({ echoCancellation: cancelled }), stop: () => undefined }
+
+    return { cancelled, getAudioTracks: () => [track], getTracks: () => [track] }
+  }
+
+  class FakeAudioContext {
+    readonly sampleRate: number
+    readonly destination = {}
+    readonly currentTime = 0
+    constructor(options?: { sampleRate?: number }) {
+      this.sampleRate = options?.sampleRate ?? 48_000
+    }
+    createMediaStreamSource(capture: Capture) {
+      return { connect: (_node: unknown, _output = 0, channel = 0) => channelOf.set(capture, channel) }
+    }
+    createChannelMerger() {
+      return { connect: () => undefined }
+    }
+    createScriptProcessor() {
+      processor = { connect: () => undefined, disconnect: () => undefined, onaudioprocess: null } as never
+
+      return processor
+    }
+    createGain() {
+      return { connect: () => undefined, gain: { value: 1 } }
+    }
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) }
+    }
+    createBufferSource() {
+      return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
+    }
+    close() {
+      return Promise.resolve()
+    }
+  }
+
+  const hear = (cancelled: number, uncancelled: number) => {
+    const level = (channel: number) => {
+      const capture = [...channelOf].find(([, wired]) => wired === channel)?.[0]
+
+      return capture?.cancelled === false ? uncancelled : cancelled
+    }
+
+    processor?.onaudioprocess?.({
+      inputBuffer: { getChannelData: (channel: number) => new Float32Array(4096).fill(level(channel)) }
+    })
+  }
+
+  return { FakeAudioContext, getUserMedia, hear }
+}
+
+/** Peak sample of each mic frame sent since `from`. */
+function sentPeaks(socket: FakeSocket, from = 0): number[] {
+  return socket.sent
+    .slice(from)
+    .filter(event => event.type === 'input_audio_buffer.append')
+    .map(event => {
+      const bytes = Uint8Array.from(atob(String(event.audio)), char => char.charCodeAt(0))
+
+      return Math.max(0, ...Array.from(new Int16Array(bytes.buffer), Math.abs))
+    })
 }
 
 beforeEach(() => {
@@ -509,6 +596,63 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a barge-in silences the rest of the cut reply that is still streaming in', async () => {
+    vi.useFakeTimers()
+    const clock = playbackClock()
+
+    try {
+      installApi('')
+      const { session, socket } = await connect()
+      clock.install()
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      clock.now = 0.5
+      socket.receive({ type: 'input_audio_buffer.speech_started' })
+      // xAI streams a reply faster than it plays: the cut item's next chunks were already in flight.
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      expect(clock.started).toBe(1)
+      // The answer to the user plays.
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_2', type: 'response.output_audio.delta' })
+      expect(clock.started).toBe(2)
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('over headphones a barge-in reaches the server from its first word; over speakers the mic stays echo-cancelled', async () => {
+    const legs = async (echo: number) => {
+      const rig = micRig()
+      vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+      Object.defineProperty(window.navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: rig.getUserMedia }
+      })
+      installApi('')
+      FakeSocket.instances = []
+      const { session, socket } = await connect()
+      // The voice plays for a while; the cancelled capture hears no one, the uncancelled one its echo.
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+
+      for (let block = 0; block < 12; block += 1) {
+        rig.hear(0, echo)
+      }
+
+      // The user talks over it: the canceller mutes their first words.
+      const from = socket.sent.length
+      rig.hear(0, 0.2)
+      session.close()
+
+      return sentPeaks(socket, from)
+    }
+
+    // No echo path (headphones): the words go out as spoken.
+    expect(Math.min(...(await legs(0)))).toBeGreaterThan(6_000)
+    // Speakers: the voice's echo is on the uncancelled capture, so only the cancelled one is sent.
+    expect(Math.max(...(await legs(0.1)))).toBe(0)
   })
 
   it('a cut-off reply ending after the user stopped talking does not start work before their answer', async () => {

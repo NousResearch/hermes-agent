@@ -11,8 +11,10 @@ function isBackchannel(text: string): boolean {
 
 /** Turn transcript fragments into the Hermes turn: `prompt` is what the user
  *  last said (the persisted user row), `context` the recent spoken exchange
- *  that rides the model input only (see speech/voice/live.py). */
-export function delegationPrompt(context: LiveTranscriptFragment[]): { context: string; prompt: string } {
+ *  that rides the model input only (see speech/voice/live.py). `said` is the
+ *  user's words alone ('' when there are none: `prompt` then falls back to
+ *  the transcript's tail). */
+export function delegationPrompt(context: LiveTranscriptFragment[]): { context: string; prompt: string; said: string } {
   const turns: Array<{ speaker: 'assistant' | 'user'; text: string }> = []
 
   for (const fragment of context) {
@@ -50,5 +52,10 @@ export function delegationPrompt(context: LiveTranscriptFragment[]): { context: 
     .filter(line => !line.endsWith(': '))
     .join('\n')
 
-  return { context: transcript, prompt: prompt || transcript.slice(-400) }
+  return { context: transcript, prompt: prompt || transcript.slice(-400), said: prompt }
+}
+
+/** The voice's own wording of the task, for the model only: the chat shows the user's words. */
+export function restatedRequestContext(restated: string): string {
+  return `Voice assistant's restatement of the request: ${restated.replace(/\s+/g, ' ').trim()}`
 }

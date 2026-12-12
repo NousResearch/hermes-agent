@@ -1,12 +1,46 @@
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import { type ComposerModelSelection, composerScopeForOwner, getComposerSelectionScope } from '@/store/session'
+import { composerScopeForOwner, getComposerSelectionScope } from '@/store/session'
 
 export interface ModelPickSnapshot {
-  composerSelection: ComposerModelSelection
   model: string
   provider: string
   reasoningEffortWire: string
+}
+
+/** Classic session.info and older commit frames carry only the effective route. */
+export function matchesCommittedModelPick(
+  target: { model: string; provider: string },
+  model: string,
+  provider: string,
+  requested?: { target_model?: unknown; target_provider?: unknown }
+): boolean {
+  if (typeof requested?.target_model === 'string') {
+    return target.model === requested.target_model && target.provider === (requested.target_provider || provider)
+  }
+
+  const nous = /^(?:nous|nous-portal|nousresearch)$/
+
+  if (target.provider !== provider && !(nous.test(target.provider) && nous.test(provider))) {
+    return false
+  }
+
+  const targetBase = target.model.toLowerCase()
+  const committedBase = model.toLowerCase()
+
+  if (
+    targetBase === committedBase ||
+    (!targetBase.includes('/') && committedBase.endsWith(`/${targetBase}`)) ||
+    (!committedBase.includes('/') && targetBase.endsWith(`/${committedBase}`))
+  ) {
+    return true
+  }
+
+  const claude = /^(?:anthropic\/)?(claude-(?:\d+|[a-z]+-\d+))[-.](\d+)(?!\d)(.*)$/i
+  const requestedClaude = claude.exec(targetBase)
+  const applied = claude.exec(committedBase)
+
+  return !!requestedClaude && !!applied && requestedClaude.slice(1).join('-') === applied.slice(1).join('-')
 }
 
 export interface AuthoritativeModelState {
@@ -26,7 +60,7 @@ export interface AuthoritativePolicySnapshot {
 
 export type ModelPickSettlement =
   | { authoritative: AuthoritativeModelState; kind: 'overtaken' }
-  | { kind: 'keep'; superseded?: boolean }
+  | { confirmed?: boolean; kind: 'keep'; superseded?: boolean }
   | { kind: 'reconcile'; model: string; provider: string; revision?: number }
   | { kind: 'rollback'; policy?: AuthoritativePolicySnapshot; revision?: number; snapshot: ModelPickSnapshot }
 
@@ -185,9 +219,8 @@ export function beginModelPick(
       baseRevision >= picks.authoritative.revision &&
       (picks.confirmedRevision === undefined || picks.authoritative.revision > picks.confirmedRevision)
     ) {
-      // Rebase the route onto the newer external switch, but keep the saved new-chat
-      // choice: `before.composerSelection` can still be an earlier unconfirmed pick's.
-      picks.confirmed = { ...before, composerSelection: picks.confirmed.composerSelection }
+      // Rebase the route onto the newer external switch.
+      picks.confirmed = before
       picks.confirmedPolicy = undefined
       picks.confirmedPolicyRevision = undefined
       picks.confirmedRevision = baseRevision
@@ -450,12 +483,14 @@ function settleAppliedPick(
   const provider = receipt?.provider ?? settled.painted.provider
   const revision = receipt?.revision
 
-  if (!isReceiptBehindAuthoritative(settled, picks, auth, revision) && settled.token > picks.confirmedToken) {
+  const confirmed = !isReceiptBehindAuthoritative(settled, picks, auth, revision) && settled.token > picks.confirmedToken
+
+  if (confirmed) {
     recordConfirmedPick(picks, settled, model, provider, revision)
   }
 
   if (picks.pending.some(entry => entry.token > settled.token)) {
-    return { kind: 'keep', superseded: true }
+    return { confirmed, kind: 'keep', superseded: true }
   }
 
   if (revision !== undefined) {

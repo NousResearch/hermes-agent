@@ -34,10 +34,9 @@ interface ModelSelectProps {
   'aria-label'?: string
   'aria-invalid'?: boolean
   className?: string
-  /** The provider's catalog row when known: the typed id is remembered under
-   *  it and made visible in the pickers. Absent (provider not in the catalog)
-   *  the id is still applied, just not remembered. */
   provider?: ModelOptionProvider
+  /** Screens that validate on Apply remember the confirmed route themselves. */
+  rememberCustomOnCommit?: boolean
   /** Provider slug the id belongs to. Empty while none is picked. */
   providerSlug: string
   models: readonly string[]
@@ -49,7 +48,7 @@ interface ModelSelectProps {
  * A model <Select> with a "Custom model…" row that turns into an Input, so a
  * slug the provider's catalog lacks can be typed in place. Every keystroke
  * reaches `onValueChange` (the parent's Apply/autosave reads live state); the
- * id is remembered as a custom model when the field commits (Enter/blur).
+ * submitter owns persistence of the typed ID.
  */
 export function ModelSelect({
   'aria-label': ariaLabel,
@@ -59,6 +58,7 @@ export function ModelSelect({
   onValueChange,
   provider,
   providerSlug,
+  rememberCustomOnCommit = true,
   value
 }: ModelSelectProps) {
   const { t } = useI18n()
@@ -78,7 +78,7 @@ export function ModelSelect({
     setTyping(false)
   }, [providerSlug])
 
-  const remember = () => {
+  const finishTyping = () => {
     const slug = customModelSlug(value)
 
     if (!slug || !providerSlug) {
@@ -89,7 +89,7 @@ export function ModelSelect({
       onValueChange(slug)
     }
 
-    if (!models.includes(slug)) {
+    if (rememberCustomOnCommit && !models.includes(slug)) {
       addCustomModel(providerSlug, slug, provider)
     }
   }
@@ -101,11 +101,11 @@ export function ModelSelect({
         aria-label={ariaLabel}
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
-        onBlur={remember}
+        onBlur={finishTyping}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {
           if (isSubmitEnter(event)) {
-            remember()
+            finishTyping()
             setTyping(false)
           } else if (event.key === 'Escape') {
             setTyping(false)

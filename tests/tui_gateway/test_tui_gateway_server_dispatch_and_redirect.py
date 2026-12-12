@@ -1869,10 +1869,13 @@ def test_session_info_reports_pending_model_switch(monkeypatch):
     info = server._session_info(agent, session)
     assert info["model"] == "new/model"
     assert info["provider"] == "anthropic"
+    assert info["model_switch_pending"] is True
 
     # With nothing queued the live agent model wins, as before.
     session.pop("pending_model_switch")
-    assert server._session_info(agent, session)["model"] == "old/model"
+    info = server._session_info(agent, session)
+    assert info["model"] == "old/model"
+    assert info["model_switch_pending"] is False
 
 
 def test_session_info_includes_turn_started_at():

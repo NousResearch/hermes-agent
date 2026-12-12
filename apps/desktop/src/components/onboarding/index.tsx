@@ -261,7 +261,13 @@ export function DesktopOnboardingOverlay({
     }
 
     setLeaving(true)
-    window.setTimeout(() => void confirmOnboardingModel(ctx), ONBOARDING_EXIT_MS)
+    window.setTimeout(() => {
+      void confirmOnboardingModel(ctx).then(completed => {
+        if (!completed) {
+          setLeaving(false)
+        }
+      })
+    }, ONBOARDING_EXIT_MS)
   }
 
   // The free-tier intro's three doors share one exit: consume the notice, play
@@ -368,32 +374,27 @@ export function DesktopOnboardingOverlay({
     }
   }, [ctx, onboarding.flow.status, onboarding.manual, onboarding.providers])
 
-  if (setupGuide && !onboarding.manual && (guidePhase === 'shown' || guideRecovery)) {
+  const showGuide = setupGuide && !onboarding.manual && (guidePhase === 'shown' || guideRecovery)
+  // Manual setup always opens. First run waits for the other setup surfaces
+  // and honors an earlier skip until a credential failure requests setup.
+  const visible =
+    !showGuide &&
+    (onboarding.manual ||
+      (!onboardingSurfaceActive() &&
+        (onboarding.freeTierReady ||
+          (onboarding.configured !== true && (!onboarding.firstRunSkipped || onboarding.requested)))))
+
+  useEffect(() => {
+    if (!visible) {
+      setLeaving(false)
+    }
+  }, [visible])
+
+  if (showGuide) {
     return guideRecovery || guideSuspended ? <SetupGuideOffer /> : <SetupGuide ctx={ctx} />
   }
 
-  if (!onboarding.manual && onboardingSurfaceActive()) {
-    return null
-  }
-
-  // Mount from frame 1 so we replace the boot overlay seamlessly. The
-  // configured field stays null until the runtime check resolves; only then
-  // do we know whether to dismiss (true) or surface the picker (false).
-  // EXCEPTION: manual mode (user opened the selector from a working app to
-  // add/switch a provider) shows the overlay regardless of configured state.
-  if (onboarding.configured === true && !onboarding.manual && !onboarding.freeTierReady) {
-    return null
-  }
-
-  // The user chose "I'll choose a provider later" on first run. Stay out of the
-  // way on every subsequent launch — they re-enter via Settings → Providers
-  // (manual mode), which sets manual=true and bypasses this gate.
-  // `requested` also outranks the skip: it is only ever set when the user hit a
-  // REAL credential wall (the submit-time deferred warning, a stream that
-  // reported a provider setup error), never by a passive readiness round. Now
-  // that the skip is durable, without this a genuinely broken provider could
-  // leave the user with a prompt that silently refuses to send and no picker.
-  if (onboarding.firstRunSkipped && !onboarding.requested && !onboarding.manual && !onboarding.freeTierReady) {
+  if (!visible) {
     return null
   }
 

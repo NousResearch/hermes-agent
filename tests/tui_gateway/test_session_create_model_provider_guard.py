@@ -75,3 +75,10 @@ def test_session_create_logs_when_a_client_override_beats_the_profile_default(_c
     assert response["result"]["stored_session_id"] in pinned[0]
     assert "gpt-5.5" in pinned[0] and "openrouter" in pinned[0] and "deepseek-v4-flash" in pinned[0]
     assert unpinned == []
+
+
+def test_session_create_nous_keeps_canonical_claude_override(_create):
+    result, sessions = _create({"model": "claude-opus-5-5", "provider": "nous"})
+
+    override = sessions[result["result"]["session_id"]]["model_override"]
+    assert override == {"model": "anthropic/claude-opus-5.5", "provider": "nous"}

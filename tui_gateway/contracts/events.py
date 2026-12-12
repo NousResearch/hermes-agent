@@ -543,6 +543,8 @@ class NotificationShowPayload(Payload):
     key: str | None = None
     id: str | None = None
     detail: str | None = None
+    target_model: str | None = None
+    target_provider: str | None = None
 
 
 class NotificationClearPayload(Payload):

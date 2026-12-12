@@ -1,7 +1,7 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import { releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
+import { clearPendingModelPick, getPendingModelPick, getPendingModelPicks, releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
@@ -12,6 +12,8 @@ import {
   setCurrentModelTransient,
   setCurrentProviderTransient
 } from '@/store/session'
+
+import { matchesCommittedModelPick, modelPickKey } from '../../model-pick-ledger'
 
 import type { GatewayEventContext } from './types'
 
@@ -50,67 +52,163 @@ function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']
   return event.connectionId ? composerScopeForOwner(event.connectionId, event.profile ?? '') : null
 }
 
-export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
-  const { deps, event, payload, sessionId, fromActiveSource } = ctx
-  const update = payload as Record<string, unknown> | undefined
+/** Classic session.info can echo the queue before the old turn finishes. */
+export function observeClassicModelPick(key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
+  const { model, provider, model_switch_pending: queued, running } = payload
 
-  // Receipt broadcasts are not in the generated event map; the dispatch fence passes them through.
-  if ((event.type as string) !== 'session.updated' || update?.operation !== 'model' || !sessionId) {
+  if (!model || !provider || queued) {
+    return
+  }
+
+  const picks = getPendingModelPicks(key)
+
+  if (queued === undefined && running === false) {
+    for (const pick of picks) {
+      pick.sawClassicTurnEnd = true
+    }
+
+    return
+  }
+
+  const applied = picks.find(pick =>
+    (queued === false || running === undefined || pick.sawClassicTurnEnd) &&
+    matchesCommittedModelPick(pick.target, model, provider, payload)
+  )
+  applied?.finish({ model, provider })
+}
+
+function dropClassicModelPick(key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
+  const picks = getPendingModelPicks(key)
+  const { target_model: model, target_provider: provider } = payload
+  const targetProvider = typeof provider === 'string' && provider ? provider : undefined
+  const dropped = typeof model === 'string'
+    ? picks.find(pick => matchesCommittedModelPick(pick.target, model, targetProvider ?? pick.target.provider))
+    : picks.at(-1)
+
+  dropped?.finish(null)
+}
+
+function refuseDeferredModelPick(ctx: GatewayEventContext, key: string, update: Record<string, unknown>): void {
+  const { deps, event, sessionId } = ctx
+  const ownSource = ctx.fromActiveSource()
+  const picks = getPendingModelPicks(key)
+  const refused = picks.find(pick => pick.target.model === update.target_model &&
+    (typeof update.target_provider !== 'string' || pick.target.provider === update.target_provider))
+
+  refused?.finish(null)
+
+  releaseQueuedLaunchPick(sessionId!, update.target_model, queuedPickScope(ownSource, event))
+
+  if (typeof update.model === 'string' && ownSource && refused === picks[0]) {
+    repaintCommitted(ctx, update.target_model, update.model, typeof update.provider === 'string' ? update.provider : '')
+  }
+
+  void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(event.profile ?? deps.activeGatewayProfile, sessionId) })
+  notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
+}
+
+function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update: Record<string, unknown>): void {
+  const { deps, event, sessionId } = ctx
+  const pending = getPendingModelPick(key)
+  const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
+  const target = String(update.target_model ?? pick.model ?? '')
+  const requestedModel = pick.model ?? target
+
+  if (pending && (pending.target.model !== requestedModel || (pick.provider && pending.target.provider !== pick.provider))) {
+    return
+  }
+
+  const connectionId = event.connectionId ?? activeGatewayConnectionId()
+  const profile = event.profile ?? deps.activeGatewayProfile
+  const ownSource = ctx.fromActiveSource()
+  const scope = queuedPickScope(ownSource, event)
+  const before = { model: $currentModel.get(), provider: $currentProvider.get() }
+  const invalidate = () => void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(profile, sessionId) })
+  const isStale = () => pending
+    ? getPendingModelPick(key) !== pending
+    : $currentModel.get() !== before.model || $currentProvider.get() !== before.provider
+
+  void surfaceModelSwitchConfirm({
+    confirmMessage: typeof update.confirm_message === 'string' ? update.confirm_message : undefined,
+    failureMessage: translateNow('desktop.modelSwitchFailed'),
+    isStale,
+    model: target,
+    // The resend includes the owner's token and the whole selection, including reasoning.
+    requestConfirmed: () =>
+      requestGatewayForAgent<{
+        confirm_required?: boolean
+        deferred?: boolean
+        model?: string
+        provider?: string
+        status?: string
+      }>(connectionId, profile, 'session.model', { confirm: update.confirm, payload: pick, session_id: sessionId }),
+    finish: result => {
+      if (result?.status === 'refused') {
+        pending?.finish(null)
+      } else if (result?.model && result.provider && !result.deferred) {
+        pending?.finish({ model: result.model, provider: result.provider })
+      }
+
+      invalidate()
+    }
+  }).then(applied => {
+    if (applied) {
+      return
+    }
+
+    const repaint = !isStale()
+    pending?.finish(null)
+    releaseQueuedLaunchPick(sessionId!, requestedModel, scope)
+
+    if (typeof update.committed_model === 'string' && ownSource && repaint) {
+      repaintCommitted(ctx, requestedModel, update.committed_model,
+        typeof update.committed_provider === 'string' ? update.committed_provider : '')
+      invalidate()
+    }
+  })
+}
+
+export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
+  const { event, payload, sessionId } = ctx
+
+  if (!sessionId) {
     return false
   }
 
-  // Another profile's session can share this id (imports): its outcome is not this composer's.
-  const ownSource = fromActiveSource()
-  const profile = event.profile ?? deps.activeGatewayProfile
-  const invalidate = () => void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(profile, sessionId) })
+  if (event.type === 'notification.show' && (payload?.key === 'model_switch.dropped' || payload?.id === 'model_switch.dropped')) {
+    dropClassicModelPick(modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource()), payload)
 
-  const scope = queuedPickScope(ownSource, event)
+    return false // The status handler still shows the gateway's warning.
+  }
+
+  // Receipt broadcasts are not in the generated event map; the dispatch fence passes them through.
+  const update = payload as Record<string, unknown> | undefined
+
+  if ((event.type as string) !== 'session.updated' || !update ||
+      (typeof update.session_id === 'string' && update.session_id !== sessionId)) {
+    return false
+  }
+
+  const key = modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource())
+
+  if (update.operation === 'delete') {
+    clearPendingModelPick(key)
+
+    return false
+  }
+
+  if (update.operation !== 'model') {
+    return false
+  }
 
   if (update.status === 'refused') {
-    const model = typeof update.model === 'string' ? update.model : ''
-
-    releaseQueuedLaunchPick(sessionId, update.target_model, scope)
-
-    if (model && ownSource) {
-      repaintCommitted(ctx, update.target_model, model, typeof update.provider === 'string' ? update.provider : '')
-    }
-
-    invalidate()
-    notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
+    refuseDeferredModelPick(ctx, key, update)
 
     return true
   }
 
   if (update.status === 'confirmation_required' && typeof update.confirm === 'string') {
-    const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
-    const connectionId = event.connectionId ?? activeGatewayConnectionId()
-    const before = { model: $currentModel.get(), provider: $currentProvider.get() }
-    const target = String(update.target_model ?? pick.model ?? '')
-    const committed = typeof update.committed_model === 'string' ? update.committed_model : ''
-
-
-    void surfaceModelSwitchConfirm({
-      confirmMessage: typeof update.confirm_message === 'string' ? update.confirm_message : undefined,
-      failureMessage: translateNow('desktop.modelSwitchFailed'),
-      // A newer pick replaced this one while the dialog was open: confirming it would undo that pick.
-      isStale: () => $currentModel.get() !== before.model || $currentProvider.get() !== before.provider,
-      model: target,
-      // The whole selection the owner asked about (its reasoning level included) with the owner's
-      // token: the same canonical model mutation the TUI resends.
-      requestConfirmed: () =>
-        requestGatewayForAgent(connectionId, profile, 'session.model', { confirm: update.confirm, payload: pick, session_id: sessionId }),
-      finish: invalidate
-    }).then(applied => {
-      if (!applied) {
-        releaseQueuedLaunchPick(sessionId, target, scope)
-      }
-
-      // Declined, or the confirmed resend failed: the committed model is still the session's.
-      if (!applied && committed && ownSource) {
-        repaintCommitted(ctx, target, committed, typeof update.committed_provider === 'string' ? update.committed_provider : '')
-        invalidate()
-      }
-    })
+    confirmDeferredModelPick(ctx, key, update)
 
     return true
   }

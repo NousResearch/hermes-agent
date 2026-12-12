@@ -543,7 +543,10 @@ export interface ConfigSetResult {
 /** ``tui_gateway/server.py::_session_info`` — the ``session.info`` event and the ``info`` field of ``session.create`` / ``session.resume`` / ``session.activate`` results. */
 export interface SessionLiveInfo {
   model?: string
+  model_switch_pending?: boolean | null
   provider?: string
+  target_model?: string | null
+  target_provider?: string | null
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string
@@ -3699,7 +3702,10 @@ export interface SessionCwdSetParams {
 /** The refreshed ``session.info`` view (full agent view, or the lazy shape). */
 export interface SessionCwdSetResult {
   model?: string
+  model_switch_pending?: boolean | null
   provider?: string
+  target_model?: string | null
+  target_provider?: string | null
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string
@@ -6576,6 +6582,8 @@ export interface NotificationShowPayload {
   key?: string | null
   id?: string | null
   detail?: string | null
+  target_model?: string | null
+  target_provider?: string | null
 }
 /** ``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright. */
 export interface NotificationClearPayload {

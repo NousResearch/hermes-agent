@@ -79,10 +79,13 @@ def _write_display_sections(*, sections=None, drop_sections=(), **display_fields
     _save_cfg(cfg)
 
 
-def _emit_session_info(sid: str, session: dict) -> None:
+def _emit_session_info(sid: str, session: dict, *, model_target: tuple[str, str] | None = None) -> None:
     agent = session.get("agent")
     if agent is not None:
-        _emit("session.info", sid, _session_info(agent, session))
+        info = _session_info(agent, session)
+        if model_target is not None:
+            info["target_model"], info["target_provider"] = model_target
+        _emit("session.info", sid, info)
 
 
 def _emit_all_session_info() -> None:

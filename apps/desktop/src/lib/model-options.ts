@@ -20,6 +20,18 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
   )
 }
 
+export function sortCustomSlugProviders(
+  providers: readonly ModelOptionProvider[],
+  currentProvider: string,
+  model: string
+): ModelOptionProvider[] {
+  const nativeClaudeId = /^claude-[a-z0-9-]+(?:\[[^\]]+\])?$/i.test(model)
+  const rank = (row: ModelOptionProvider) =>
+    nativeClaudeId && row.slug === 'anthropic' ? 2 : Number(catalogProviderMatches(row, currentProvider))
+
+  return [...providers].sort((a, b) => rank(b) - rank(a))
+}
+
 /** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
 export function connectsWithApiKey(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
   return !row.auth_type || row.auth_type === 'api_key'

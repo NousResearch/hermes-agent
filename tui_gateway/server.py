@@ -1477,7 +1477,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
     reasoning_effort_wire = session_effort_wire(
         reasoning_effort, pending_provider or provider, model, getattr(agent, "api_mode", None), getattr(agent, "base_url", None))
     info: dict = {
-        "model": model,
+        "model": model, "model_switch_pending": bool(pending_switch),
         "provider": pending_provider or provider,
         "reasoning_effort": reasoning_effort, "reasoning_effort_wire": reasoning_effort_wire,
         "service_tier": service_tier,

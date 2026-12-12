@@ -77,7 +77,10 @@ class SessionLiveInfo(OpenModel):
     ``session.create`` / ``session.resume`` / ``session.activate`` results."""
 
     model: str = ""
+    model_switch_pending: bool | None = None
     provider: str = ""
+    target_model: str | None = None
+    target_provider: str | None = None
     reasoning_effort: str = ""
     # The level the route's entry clamp actually sends for ``reasoning_effort`` ("" when unset/none;
     # equal when verbatim). Lets clients label a clamped Hermes step ("ultra sends max on this route").

@@ -2,12 +2,14 @@ import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
+import { modelPickKey } from '@/app/session/hooks/model-pick-ledger'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
 import { ModelPickerDialog } from '@/components/model-picker'
 import type { HermesGateway } from '@/hermes'
 import { resolveModelPickerOwner } from '@/lib/model-picker-owner'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { consumePendingConfirmCommit, type DeferredModelPick } from '@/store/composer-queued-pick'
 import { completeFlow } from '@/store/desktop-metrics'
 import {
   $activeSessionId,
@@ -24,7 +26,7 @@ import { $focusedRuntimeId, $focusedSessionState, $sessionTiles } from '@/store/
 
 interface ModelPickerOverlayProps {
   gateway?: HermesGateway
-  onSelect: (selection: ModelSelection) => void
+  onSelect: (selection: ModelSelection) => boolean | void | DeferredModelPick | Promise<boolean | void | DeferredModelPick>
   ownerConnectionId?: string
   profile: string
   requestGateway: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -82,20 +84,22 @@ export function ModelPickerOverlay({
   const sessionId = focusedRuntimeId ?? primarySessionId
   const currentModel = focusedRuntimeId && focusedModel !== null ? focusedModel : primaryModel
   const currentProvider = focusedRuntimeId && focusedProvider !== null ? focusedProvider : primaryProvider
-
   if (!gatewayOpen) {
     return null
   }
 
+  const pickKey = sessionId ? modelPickKey(sessionId, pickerOwner.connectionId, pickerOwner.profile) : undefined
+
   return (
     <ModelPickerDialog
+      consumeConfirmCommit={pickKey ? selection => consumePendingConfirmCommit(pickKey, selection) : undefined}
       currentModel={currentModel}
       currentProvider={currentProvider}
       gw={gateway}
       onOpenChange={setModelPickerOpen}
       onSelect={selection => {
         completeFlow('model_picker')
-        ;(pickerOwner.route ? selectFocusedModel : onSelect)({ ...selection, sessionId })
+        return (pickerOwner.route ? selectFocusedModel : onSelect)({ ...selection, sessionId })
       }}
       open={open}
       ownerConnectionId={pickerOwner.connectionId}

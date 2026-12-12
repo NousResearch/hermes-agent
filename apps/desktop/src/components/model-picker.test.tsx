@@ -1,11 +1,12 @@
 import type { ModelOptionProvider, ModelOptionsResult, ProviderUsage } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { $customModels } from '@/store/custom-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -218,6 +219,118 @@ describe('persistent pooled usage in the dialog', () => {
     expect(await screen.findByText('90.0% remaining')).toBeTruthy()
     expect(requestModelOptions).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('confirmed custom model selection', () => {
+  const slug = 'claude-opus-5-5'
+  const storageKey = 'hermes.desktop.custom-models'
+
+  beforeEach(() => {
+    $customModels.set([])
+    localStorage.removeItem(storageKey)
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      model: 'deepseek/v4',
+      provider: 'nous',
+      providers: [
+        { slug: 'nous', name: 'Nous', models: ['deepseek/v4'] },
+        { slug: 'anthropic', name: 'Anthropic', models: ['claude-sonnet-5-5'] }
+      ]
+    })
+  })
+
+  afterEach(() => {
+    $customModels.set([])
+    localStorage.removeItem(storageKey)
+  })
+
+  async function offerCustom() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Add custom model…' }))
+    fireEvent.change(screen.getByPlaceholderText(/Type a model id/), { target: { value: slug } })
+    return screen.findAllByRole('option', { name: new RegExp(slug) })
+  }
+
+  it.each([null, { model: 'anthropic/claude-opus-5.5', provider: 'nous' }])(
+    'waits for a deferred custom pick to commit (%j)',
+    async route => {
+      const { promise: committed, resolve } = Promise.withResolvers<{ model: string; provider: string } | null>()
+      const onSelect = vi.fn(async () => ({ accepted: true, committed }))
+      const onOpenChange = vi.fn()
+      renderPicker({ onOpenChange, onSelect })
+
+      const options = await offerCustom()
+      fireEvent.click(options.find(option => option.textContent?.endsWith('Nous'))!)
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(onSelect).toHaveBeenCalledWith({ model: slug, provider: 'nous' })
+      const storedWhileQueued = localStorage.getItem(storageKey)
+
+      await act(async () => resolve(route))
+
+      expect(storedWhileQueued).toBeNull()
+      expect($customModels.get()).toEqual(route ? [route] : [])
+    }
+  )
+
+  it.each([null, { model: 'anthropic/claude-opus-5.5', provider: 'nous' }])(
+    'remembers a guarded custom pick only after its confirmation settles (%j)',
+    async route => {
+      const { promise, resolve } = Promise.withResolvers<typeof route>()
+      const consumeConfirmCommit = vi.fn(() => promise)
+      const onSelect = vi.fn(async () => false)
+      renderPicker({ consumeConfirmCommit, onSelect })
+
+      const options = await offerCustom()
+      fireEvent.click(options.find(option => option.textContent?.endsWith('Nous'))!)
+      await waitFor(() => expect(consumeConfirmCommit).toHaveBeenCalledWith({
+        model: slug, provider: 'nous'
+      }))
+      expect(onSelect).toHaveBeenCalledWith({ model: slug, provider: 'nous' })
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      await act(async () => resolve(route))
+      expect($customModels.get()).toEqual(route ? [route] : [])
+    }
+  )
+
+  it('offers the native Anthropic row first for a bare Claude ID', async () => {
+    renderPicker({ currentModel: 'deepseek/v4', currentProvider: 'nous' })
+
+    expect((await offerCustom()).map(option => option.textContent)).toEqual([
+      `Use “${slug}” as a custom model on Anthropic`,
+      `Use “${slug}” as a custom model on Nous`
+    ])
+  })
+
+  it.each([true, false, new Error('400: unknown model')])(
+    'only remembers the custom ID when the selection succeeds (%s)',
+    async outcome => {
+      const pending = Promise.withResolvers<boolean>()
+      const onSelect = vi.fn(() => pending.promise)
+      const onOpenChange = vi.fn()
+      renderPicker({ onOpenChange, onSelect })
+
+      const options = await offerCustom()
+      fireEvent.click(options.find(option => option.textContent?.endsWith('Nous'))!)
+      expect(onSelect).toHaveBeenCalledWith({ model: slug, provider: 'nous' })
+      const storedBeforeAnswer = localStorage.getItem(storageKey)
+
+      if (outcome instanceof Error) {
+        pending.reject(outcome)
+      } else {
+        pending.resolve(outcome)
+      }
+
+      if (outcome === true) {
+        await waitFor(() => expect(localStorage.getItem(storageKey)).toContain(slug))
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+      } else {
+        await pending.promise.catch(() => undefined)
+        expect(localStorage.getItem(storageKey)).toBeNull()
+        expect(onOpenChange).not.toHaveBeenCalled()
+      }
+
+      expect(storedBeforeAnswer).toBeNull()
+    }
+  )
 })
 
 describe('ModelPickerDialog download rows', () => {

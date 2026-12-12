@@ -78,9 +78,13 @@ export function isMissingPendingPromptRequest(error: unknown, key: string): bool
 /** True when a pre-deferral backend refused a mid-turn model switch (4009).
  *  Current gateways park the pick and answer `scope: "pending"` instead. */
 export function isBusySessionModelSwitch(error: unknown): boolean {
+  if (error instanceof JsonRpcGatewayError && error.code !== undefined && error.code !== 4009) {
+    return false
+  }
+
   const message = error instanceof Error ? error.message : String(error)
 
-  return /session busy/i.test(message) && /switching models/i.test(message)
+  return /^session busy\b.*\bbefore switching models\b/i.test(message)
 }
 
 interface GatewayRefusalData {

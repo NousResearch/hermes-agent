@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type * as ConfigApi from '@/api/config'
 import { I18nProvider, resolveTranslations } from '@/i18n'
+import { $customModels } from '@/store/custom-models'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
@@ -301,6 +302,69 @@ describe('ModelSettings', () => {
     await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getAllByRole('combobox')[0].textContent).toContain('Nous'))
     expect(screen.queryByRole('button', { name: 'Set up provider' })).toBeNull()
+  })
+
+  it('does not remember a custom main model until Apply accepts it', async () => {
+    const key = 'hermes.desktop.custom-models'
+    const model = 'anthropic/claude-opus-5-5'
+    const canonical = 'anthropic/claude-opus-5.5'
+    $customModels.set([])
+    localStorage.removeItem(key)
+    setModelAssignment.mockRejectedValueOnce(new Error('400: unknown model'))
+    setModelAssignment.mockResolvedValueOnce({ ok: true, provider: 'nous', model: canonical })
+
+    try {
+      renderModelSettings()
+      fireEvent.click((await screen.findAllByRole('combobox'))[1])
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+      const input = await screen.findByPlaceholderText('Model id')
+      fireEvent.change(input, { target: { value: model } })
+      fireEvent.blur(input)
+      const storedBeforeApply = localStorage.getItem(key)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({ model, provider: 'nous', scope: 'main' }))
+      const apply = await screen.findByRole('button', { name: 'Apply' })
+      await waitFor(() => expect((apply as HTMLButtonElement).disabled).toBe(false))
+      const storedAfterRefusal = localStorage.getItem(key)
+
+      fireEvent.click(apply)
+      await waitFor(() => expect($customModels.get()).toEqual([{ model: canonical, provider: 'nous' }]))
+      expect(storedBeforeApply).toBeNull()
+      expect(storedAfterRefusal).toBeNull()
+    } finally {
+      $customModels.set([])
+      localStorage.removeItem(key)
+    }
+  })
+
+  it('does not remember a custom spelling of an already listed canonical main model', async () => {
+    const model = 'claude-opus-5-5'
+    const canonical = 'anthropic/claude-opus-5.5'
+    const key = 'hermes.desktop.custom-models'
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ slug: 'nous', name: 'Nous', authenticated: true, models: ['hermes-4', canonical] }]
+    })
+    setModelAssignment.mockResolvedValueOnce({ ok: true, provider: 'nous', model: canonical })
+    getGlobalModelInfo.mockResolvedValueOnce({ provider: 'nous', model: 'hermes-4' })
+      .mockResolvedValue({ provider: 'nous', model: canonical })
+
+    try {
+      renderModelSettings()
+      fireEvent.click((await screen.findAllByRole('combobox'))[1])
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+      const input = await screen.findByPlaceholderText('Model id')
+      fireEvent.change(input, { target: { value: model } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+      await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({ model, provider: 'nous', scope: 'main' }))
+      await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(2))
+      expect(localStorage.getItem(key)).toBeNull()
+    } finally {
+      $customModels.set([])
+      localStorage.removeItem(key)
+    }
   })
 
   it('preserves a user-defined provider endpoint when applying the main model', async () => {

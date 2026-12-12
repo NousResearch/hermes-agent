@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { allPaneIds, findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
 import {
@@ -9,8 +9,10 @@ import {
   $userPlacedPanes,
   applyTree,
   restoreTreePane,
-  setPaneCollapsed
+  setPaneCollapsed,
+  setTreeSplitWeights
 } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -119,6 +121,7 @@ it.each([
 // The phone view is drawn, never saved: opening, closing and widening through the real store keep
 // the saved tree, the preset and the pins the user's, and a wider window draws the saved layout.
 it('keeps the saved layout through opening, closing and widening on a phone', () => {
+  registerRedesignPanes()
   applyTree(SIDE_COLUMN, 'default')
   $hiddenTreePanes.set(new Set(['terminal']))
   $widthClass.set('compact')
@@ -141,4 +144,61 @@ it('keeps the saved layout through opening, closing and widening on a phone', ()
 
   expect($workspaceLayoutView.get()).toBe($layoutTree.get())
   expect(besideChat($workspaceLayoutView.get())).toBe(true)
+})
+
+/** The redesign's own pane contributions (app/contrib/controller.tsx), on a narrow window. */
+function registerRedesignPanes() {
+  const panes = [
+    ['workspace', { placement: 'main', uncloseable: true }],
+    [OVERVIEW_PANE_ID, { placement: 'right', collapsible: true }],
+    ['terminal', { placement: 'right' }]
+  ] as const
+
+  for (const [id, data] of panes) {
+    onTestFinished(registry.register({ area: 'panes', data: { ...data }, id, render: () => null, title: id }))
+  }
+
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  )
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+}
+
+// Greptile: a narrow window drops a collapsible tab (Overview) from its zone, and the terminal
+// behind it is what the zone paints, so it must move under the chat too.
+it('draws a terminal under the chat when a narrow window drops the Overview tab it sat behind', () => {
+  registerRedesignPanes()
+  applyTree(
+    split('row', [
+      group(['workspace'], { id: 'main' }),
+      group([OVERVIEW_PANE_ID, 'terminal'], { active: OVERVIEW_PANE_ID, id: 'tools' })
+    ]),
+    'default'
+  )
+  $widthClass.set('compact')
+
+  expect(besideChat($workspaceLayoutView.get())).toBe(false)
+  expect(findGroupOfPane($layoutTree.get()!, 'terminal')?.active).toBe(OVERVIEW_PANE_ID)
+})
+
+// Greptile: the phone stack's divider resizes the view, not the saved arrangement.
+it("keeps a drag of the phone stack's divider without writing the saved tree", () => {
+  registerRedesignPanes()
+  applyTree(SIDE_COLUMN, 'default')
+  $widthClass.set('compact')
+
+  const saved = $layoutTree.get()
+  const stack = joining($workspaceLayoutView.get()!)
+
+  expect(stack?.type === 'split' && stack.orientation).toBe('column')
+  setTreeSplitWeights(stack!.id, [2, 1])
+
+  const resized = joining($workspaceLayoutView.get()!)
+
+  expect(resized?.id).toBe(stack!.id)
+  expect(resized?.type === 'split' && resized.weights).toEqual([2, 1])
+  expect($layoutTree.get()).toBe(saved)
 })

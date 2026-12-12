@@ -74,6 +74,52 @@ class TestGithubCommentDeliveryOffLoop:
 
 
     @pytest.mark.asyncio
+    async def test_loop_stays_live_while_send_resolves_destination(self, monkeypatch, tmp_path):
+        """``send()`` resolves the retained destination off the loop, in the caller's scope.
+
+        ``retained_destination`` reads the admission ledger; under storage pressure that read
+        can take tens of seconds, and inline it froze every adapter on the gateway.
+        """
+        import threading
+
+        from gateway.platforms import webhook_delivery
+        from hermes_constants import (
+            get_hermes_home_override,
+            reset_hermes_home_override,
+            set_hermes_home_override,
+        )
+        from tests.waiting import async_wait_until
+
+        started = threading.Event()
+        released = threading.Event()
+        seen_home = []
+        released_by_loop = []
+
+        def blocking_lookup(adapter, chat_id):
+            # Holds until a coroutine on the gateway loop releases it. Inline on the loop, nothing
+            # else can run, so the wait times out instead.
+            seen_home.append(get_hermes_home_override())
+            started.set()
+            released_by_loop.append(released.wait(timeout=5))
+            return {"deliver": "log"}
+
+        monkeypatch.setattr(webhook_delivery, "retained_destination", blocking_lookup)
+        adapter = WebhookAdapter.__new__(WebhookAdapter)
+
+        token = set_hermes_home_override(tmp_path)
+        try:
+            send = asyncio.create_task(adapter.send("chat-1", "answer"))
+        finally:
+            reset_hermes_home_override(token)
+        await async_wait_until(started.is_set, timeout=10, what="destination lookup started")
+        released.set()
+        result = await asyncio.wait_for(send, timeout=10)
+
+        assert result.success is True
+        assert released_by_loop == [True], "event loop starved while send() resolved its destination"
+        assert seen_home == [str(tmp_path)], "destination lookup lost the caller's profile scope"
+
+    @pytest.mark.asyncio
     async def test_invalid_inputs_still_rejected_before_subprocess(self):
         """Validation short-circuits stay synchronous and unchanged."""
         adapter = WebhookAdapter.__new__(WebhookAdapter)

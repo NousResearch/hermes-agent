@@ -90,11 +90,17 @@ export function parseGatewayServiceStatus(stdout: string): GatewayServiceStatus 
 
   return {
     available: value.available,
-    backend: typeof value.backend === 'string' && BACKENDS.has(value.backend) ? (value.backend as GatewayServiceStatus['backend']) : null,
+    backend:
+      typeof value.backend === 'string' && BACKENDS.has(value.backend)
+        ? (value.backend as GatewayServiceStatus['backend'])
+        : null,
     installed: value.installed,
     // Older CLIs omit `enabled`; for them an installed unit was always an enabled one.
     enabled: typeof value.enabled === 'boolean' ? value.enabled : value.installed,
-    choice: typeof value.choice === 'string' && CHOICES.has(value.choice) ? (value.choice as GatewayServiceStatus['choice']) : null,
+    choice:
+      typeof value.choice === 'string' && CHOICES.has(value.choice)
+        ? (value.choice as GatewayServiceStatus['choice'])
+        : null,
     managed: value.managed === true,
     reason: typeof value.reason === 'string' && value.reason ? value.reason : null
   }

@@ -243,7 +243,10 @@ export function progressInstruction(note: null | string): string {
 
 /** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
 export function wrapUpLine(remainingItems: number): string {
-  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
+  const more =
+    remainingItems > 0
+      ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}`
+      : "There's more"
 
   return `${more}; the full answer is in the chat.`
 }

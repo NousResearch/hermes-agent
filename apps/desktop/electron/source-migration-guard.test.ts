@@ -367,7 +367,10 @@ describe('source migration consent wording', () => {
   it('discloses the installer shortcut handoff on Windows for every switch-over choice, without promising CLI and gateway only', async () => {
     for (const inspection of [makeInspection(keepCheckout), makeInspection({ can_delete_checkout: true })]) {
       const { deps, dialog } = makeDeps({ platform: 'win32', inspectSource: vi.fn(async () => inspection) })
-      dialog.showMessageBox.mockResolvedValueOnce({ response: inspection.can_delete_checkout ? 2 : 1, checkboxChecked: false })
+      dialog.showMessageBox.mockResolvedValueOnce({
+        response: inspection.can_delete_checkout ? 2 : 1,
+        checkboxChecked: false
+      })
       await guardSourceToBundleMigration(deps)
       const options = (dialog.showMessageBox.mock.calls[0] as unknown as [{ detail: string; buttons: string[] }])[0]
       const detail = String(options.detail)

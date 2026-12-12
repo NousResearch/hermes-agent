@@ -60,6 +60,12 @@ import {
   AuxTaskRouteSummary,
   useAuxTaskRows
 } from './aux-task-rows'
+import {
+  AuxiliaryModelActions,
+  buildAuxEditDraft,
+  useAuxiliaryCatalogRefresh,
+  useResetAuxiliaryModels
+} from './auxiliary-model-refresh'
 import { CONTROL_TEXT } from './constants'
 import { getNested, setNested } from './helpers'
 import { ModelSelect, withActive } from './model-select'
@@ -441,7 +447,14 @@ interface MainModelDefaultsProps {
   unifiedLayout?: boolean
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function MainModelDefaults({
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -558,17 +571,20 @@ interface AuxiliaryModelsSectionProps {
   auxiliaryTaskLabel: (key: string) => string
   editingAuxTask: null | string
   endpointForProvider: (provider: string) => object
+  loading: boolean
   mainModel: { model: string; provider: string } | null
   onApplyDraft: (task: string) => void
   onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
   onBeginEdit: (task: string) => void
   onDismissStale: () => void
+  onRefresh: () => void
   onReset: () => void
   onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
   onSetEditing: (task: null | string) => void
   persistentStaleAux: readonly StaleAuxAssignment[]
   providerOptions: readonly ModelOptionProvider[]
   providers: readonly ModelOptionProvider[]
+  refreshing: boolean
   showMain: boolean
   staleAuxDismissed: boolean
   subpage?: string
@@ -586,17 +602,20 @@ function AuxiliaryModelsSection({
   auxRows,
   editingAuxTask,
   endpointForProvider,
+  loading,
   mainModel,
   onApplyDraft,
   onAssign,
   onBeginEdit,
   onDismissStale,
+  onRefresh,
   onReset,
   onSetDraft,
   onSetEditing,
   persistentStaleAux,
   providerOptions,
   providers,
+  refreshing,
   showMain,
   staleAuxDismissed,
   subpage,
@@ -610,9 +629,14 @@ function AuxiliaryModelsSection({
     <SettingsGroup
       action={
         portal ? (
-          <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="secondary">
-            {m.resetAllToMain}
-          </Button>
+          <AuxiliaryModelActions
+            canReset={!!mainModel}
+            disabled={loading || applying}
+            onRefresh={onRefresh}
+            onReset={onReset}
+            portal
+            refreshing={refreshing}
+          />
         ) : undefined
       }
       description={portal ? m.auxiliaryDesc : undefined}
@@ -622,9 +646,13 @@ function AuxiliaryModelsSection({
         <>
           <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
             {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
-            <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="textStrong">
-              {m.resetAllToMain}
-            </Button>
+            <AuxiliaryModelActions
+              canReset={!!mainModel}
+              disabled={loading || applying}
+              onRefresh={onRefresh}
+              onReset={onReset}
+              refreshing={refreshing}
+            />
           </div>
           <p className="mb-2 text-xs text-muted-foreground">{m.auxiliaryDesc}</p>
         </>
@@ -642,127 +670,251 @@ function AuxiliaryModelsSection({
       )}
       <SettingsCard classicClassName="grid gap-1">
         {auxRows.map(meta => {
-            const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
-            const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
-            const isAuto = !current || !current.provider || current.provider === 'auto'
-            const isEditing = editingAuxTask === meta.key
+          const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
+          const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
+          const isAuto = !current || !current.provider || current.provider === 'auto'
+          const isEditing = editingAuxTask === meta.key
 
-            return (
-              <div className="scroll-mt-6 rounded-lg" id={`aux-task-${meta.key}`} key={meta.key}>
-                <ListRow
-                  action={
-                    !isEditing && (
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {meta.inheritFrom && !isAuto && (
-                          <AuxFollowBaseButton
-                            baseLabel={auxiliaryTaskLabel(meta.inheritFrom)}
-                            disabled={applying}
-                            onFollow={() => onAssign(meta.key, AUX_FOLLOW_BASE)}
-                          />
-                        )}
-                        <Button
-                          disabled={!mainModel || applying}
-                          onClick={() => mainModel && onAssign(meta.key, auxMainRoute(mainModel, endpointForProvider))}
-                          size="sm"
-                          variant={portal ? 'ghost' : 'text'}
+          return (
+            <div className="scroll-mt-6 rounded-lg" id={`aux-task-${meta.key}`} key={meta.key}>
+              <ListRow
+                action={
+                  !isEditing && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {meta.inheritFrom && !isAuto && (
+                        <AuxFollowBaseButton
+                          baseLabel={auxiliaryTaskLabel(meta.inheritFrom)}
+                          disabled={applying}
+                          onFollow={() => onAssign(meta.key, AUX_FOLLOW_BASE)}
+                        />
+                      )}
+                      <Button
+                        disabled={!mainModel || applying}
+                        onClick={() => mainModel && onAssign(meta.key, auxMainRoute(mainModel, endpointForProvider))}
+                        size="sm"
+                        variant={portal ? 'ghost' : 'text'}
+                      >
+                        {m.setToMain}
+                      </Button>
+                      <Button
+                        disabled={!providers.length || applying}
+                        onClick={() => onBeginEdit(meta.key)}
+                        size="sm"
+                        variant={portal ? 'secondary' : 'textStrong'}
+                      >
+                        {m.change}
+                      </Button>
+                    </div>
+                  )
+                }
+                below={
+                  isEditing && (
+                    <div className="mt-2 grid gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select
+                          onValueChange={value => onSetDraft(prev => ({ ...prev, provider: value, model: '' }))}
+                          value={findCatalogProvider(providers, auxDraft.provider)?.slug ?? auxDraft.provider}
                         >
-                          {m.setToMain}
+                          <SelectTrigger aria-label={`${copy.label} provider`} className={cn('min-w-32', CONTROL_TEXT)}>
+                            <SelectValue placeholder={m.provider} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {providerOptions.map(provider => (
+                              <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
+                                {provider.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <ModelSelect
+                          aria-label={`${copy.label} model`}
+                          className="min-w-48"
+                          models={auxDraftProviderModels}
+                          onValueChange={value => onSetDraft(prev => ({ ...prev, model: value }))}
+                          provider={findCatalogProvider(providers, auxDraft.provider)}
+                          providerSlug={auxDraft.provider}
+                          value={auxDraft.model}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-muted-foreground">{m.reasoning}</span>
+                        <Select
+                          onValueChange={value => onSetDraft(prev => ({ ...prev, reasoningEffort: value }))}
+                          value={auxDraft.reasoningEffort}
+                        >
+                          <SelectTrigger
+                            aria-label={`${copy.label} reasoning effort`}
+                            className={cn('min-w-32', CONTROL_TEXT)}
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
+                            {REASONING_EFFORT_VALUES.map(value => (
+                              <SelectItem key={value} value={value}>
+                                {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          disabled={!auxDraft.provider || !auxDraft.model || applying}
+                          onClick={() => onApplyDraft(meta.key)}
+                          size="sm"
+                        >
+                          {applying ? m.applying : t.common.apply}
                         </Button>
-                        <Button
-                          disabled={!providers.length || applying}
-                          onClick={() => onBeginEdit(meta.key)}
-                          size="sm"
-                          variant={portal ? 'secondary' : 'textStrong'}
-                        >
-                          {m.change}
+                        <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
+                          {t.common.cancel}
                         </Button>
                       </div>
-                    )
-                  }
-                  below={
-                    isEditing && (
-                      <div className="mt-2 grid gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Select
-                            onValueChange={value => onSetDraft(prev => ({ ...prev, provider: value, model: '' }))}
-                            value={findCatalogProvider(providers, auxDraft.provider)?.slug ?? auxDraft.provider}
-                          >
-                            <SelectTrigger aria-label={`${copy.label} provider`} className={cn('min-w-32', CONTROL_TEXT)}>
-                              <SelectValue placeholder={m.provider} />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {providerOptions.map(provider => (
-                                <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
-                                  {provider.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <ModelSelect
-                            aria-label={`${copy.label} model`}
-                            className="min-w-48"
-                            models={auxDraftProviderModels}
-                            onValueChange={value => onSetDraft(prev => ({ ...prev, model: value }))}
-                            provider={findCatalogProvider(providers, auxDraft.provider)}
-                            providerSlug={auxDraft.provider}
-                            value={auxDraft.model}
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="text-muted-foreground">{m.reasoning}</span>
-                          <Select
-                            onValueChange={value => onSetDraft(prev => ({ ...prev, reasoningEffort: value }))}
-                            value={auxDraft.reasoningEffort}
-                          >
-                            <SelectTrigger
-                              aria-label={`${copy.label} reasoning effort`}
-                              className={cn('min-w-32', CONTROL_TEXT)}
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                              {REASONING_EFFORT_VALUES.map(value => (
-                                <SelectItem key={value} value={value}>
-                                  {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            disabled={!auxDraft.provider || !auxDraft.model || applying}
-                            onClick={() => onApplyDraft(meta.key)}
-                            size="sm"
-                          >
-                            {applying ? m.applying : t.common.apply}
-                          </Button>
-                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
-                            {t.common.cancel}
-                          </Button>
-                        </div>
-                      </div>
-                    )
-                  }
-                  description={
-                    <AuxTaskRouteSummary
-                      current={current}
-                      inheritLabel={meta.inheritFrom ? auxiliaryTaskLabel(meta.inheritFrom) : undefined}
-                    />
-                  }
-                  title={
-                    <span className="flex items-baseline gap-2">
-                      {copy.label}
-                      <Pill>{copy.hint}</Pill>
-                    </span>
-                  }
-                />
-              </div>
-            )
+                    </div>
+                  )
+                }
+                description={
+                  <AuxTaskRouteSummary
+                    current={current}
+                    inheritLabel={meta.inheritFrom ? auxiliaryTaskLabel(meta.inheritFrom) : undefined}
+                  />
+                }
+                title={
+                  <span className="flex items-baseline gap-2">
+                    {copy.label}
+                    <Pill>{copy.hint}</Pill>
+                  </span>
+                }
+              />
+            </div>
+          )
         })}
       </SettingsCard>
     </SettingsGroup>
+  )
+}
+
+interface MoaPresetToolbarProps {
+  applying: boolean
+  currentMoaPreset: MoaConfigResponse['presets'][string]
+  moa: MoaConfigResponse
+  newMoaPresetName: string
+  onSaveMoa: (next: MoaConfigResponse) => void
+  onSelectPreset: (name: string) => void
+  onSetNewName: (name: string) => void
+  onUpdatePreset: (
+    updater: (prev: MoaConfigResponse['presets'][string]) => MoaConfigResponse['presets'][string]
+  ) => void
+  selectedMoaPreset: string
+}
+
+function MoaPresetToolbar({
+  applying,
+  currentMoaPreset,
+  moa,
+  newMoaPresetName,
+  onSaveMoa,
+  onSelectPreset,
+  onSetNewName,
+  onUpdatePreset,
+  selectedMoaPreset
+}: MoaPresetToolbarProps) {
+  const { t } = useI18n()
+  const m = t.settings.model
+
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <Select onValueChange={onSelectPreset} value={selectedMoaPreset || moa.default_preset}>
+        <SelectTrigger className={cn('min-w-40', CONTROL_TEXT)}>
+          <SelectValue placeholder={m.moaPreset} />
+        </SelectTrigger>
+        <SelectContent>
+          {Object.keys(moa.presets).map(name => (
+            <SelectItem key={name} value={name}>
+              {name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <label className="flex items-center gap-2 rounded-sm border border-border px-2 py-1 text-xs">
+        {m.moaEnabled}
+        <Switch
+          checked={currentMoaPreset.enabled !== false}
+          disabled={applying}
+          onCheckedChange={checked => onUpdatePreset(prev => ({ ...prev, enabled: checked }))}
+          size="xs"
+        />
+      </label>
+      <Button
+        disabled={applying}
+        onClick={() => {
+          const next: MoaConfigResponse = {
+            ...moa,
+            default_preset: selectedMoaPreset || moa.default_preset
+          }
+
+          onSaveMoa(next)
+        }}
+        size="sm"
+        variant="text"
+      >
+        {m.moaSetDefault}
+      </Button>
+      <Button
+        disabled={Object.keys(moa.presets).length <= 1 || applying}
+        onClick={() => {
+          if (Object.keys(moa.presets).length <= 1) {
+            return
+          }
+
+          const presets = { ...moa.presets }
+          delete presets[selectedMoaPreset]
+          const fallback = Object.keys(presets)[0]
+
+          const next: MoaConfigResponse = {
+            ...moa,
+            presets,
+            default_preset: moa.default_preset === selectedMoaPreset ? fallback : moa.default_preset,
+            active_preset: moa.active_preset === selectedMoaPreset ? '' : moa.active_preset
+          }
+
+          onSelectPreset(Object.keys(moa.presets).find(name => name !== selectedMoaPreset) || '')
+          onSaveMoa(next)
+        }}
+        size="sm"
+        variant="ghost"
+      >
+        {t.common.delete}
+      </Button>
+      <Input
+        className={cn('w-40', CONTROL_TEXT)}
+        onChange={event => onSetNewName(event.target.value)}
+        placeholder={m.moaNewPresetPlaceholder}
+        value={newMoaPresetName}
+      />
+      <Button
+        disabled={!newMoaPresetName.trim() || !!moa.presets[newMoaPresetName.trim()] || applying}
+        onClick={() => {
+          const name = newMoaPresetName.trim()
+
+          const next: MoaConfigResponse = {
+            ...moa,
+            presets: {
+              ...moa.presets,
+              [name]: { ...currentMoaPreset, reference_models: [...currentMoaPreset.reference_models] }
+            }
+          }
+
+          onSelectPreset(name)
+          onSetNewName('')
+          onSaveMoa(next)
+        }}
+        size="sm"
+        variant="textStrong"
+      >
+        {m.moaAddPreset}
+      </Button>
+    </div>
   )
 }
 
@@ -797,7 +949,12 @@ export function ModelSettings({
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
-  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
+  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(
+    moaRead,
+    scopeProfile,
+    agentLayout,
+    moaPendingSave
+  )
   const [selectedProvider, setSelectedProvider] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
   const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
@@ -810,7 +967,6 @@ export function ModelSettings({
   const setConfig = useMemo(() => hermesConfigCacheWriter(scopeProfile), [scopeProfile])
   const [applying, setApplying] = useState(false)
   const [editingAuxTask, setEditingAuxTask] = useState<null | string>(null)
-
   const [auxDraft, setAuxDraft] = useState<{ model: string; provider: string; reasoningEffort: string }>({
     model: '',
     provider: '',
@@ -932,9 +1088,15 @@ export function ModelSettings({
     [m.loadFailed, scopeProfile, setCaughtError]
   )
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const auxCatalog = useAuxiliaryCatalogRefresh({
+    fallbackMessage: m.loadFailed,
+    profileEpoch,
+    refreshScope: refresh,
+    scopeProfile,
+    setCatalogProviders,
+    setCaughtError,
+    setError
+  })
 
   // A profile switch swaps the backend under the mounted panel — reload for the
   // new profile (bumping the epoch first so any in-flight A request is discarded).
@@ -946,6 +1108,7 @@ export function ModelSettings({
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
+    auxCatalog.reset()
     void refresh({ replaceSelection: true })
     reloadMoaStatus()
   })
@@ -1398,45 +1561,22 @@ export function ModelSettings({
 
   const beginAuxiliaryEdit = useCallback(
     (task: string) => {
-      const current = auxiliary?.tasks.find(entry => entry.task === task)
-
-      const initialProvider =
-        current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
-
-      const initialModel = current?.model || mainModel?.model || ''
-      const initialReasoningEffort = current?.reasoning_effort ?? '__inherit__'
-      setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
+      setAuxDraft(buildAuxEditDraft(auxiliary, mainModel, task))
       setEditingAuxTask(task)
     },
     [auxiliary, mainModel]
   )
 
-  const resetAuxiliaryModels = useCallback(async () => {
-    if (!mainModel) {
-      return
-    }
-
-    setApplying(true)
-    setError('')
-
-    try {
-      await setModelAssignment(
-        {
-          model: mainModel.model,
-          provider: mainModel.provider,
-          scope: 'auxiliary',
-          task: '__reset__'
-        },
-        scopeProfile
-      )
-      setSwitchStaleAux([])
-      await refresh()
-    } catch (err) {
-      setCaughtError(err, m.loadFailed)
-    } finally {
-      setApplying(false)
-    }
-  }, [m.loadFailed, mainModel, refresh, scopeProfile, setCaughtError])
+  const resetAuxiliaryModels = useResetAuxiliaryModels({
+    fallbackMessage: m.loadFailed,
+    mainModel,
+    refresh,
+    scopeProfile,
+    setApplying,
+    setCaughtError,
+    setError,
+    setSwitchStaleAux
+  })
 
   const recycleStaleBackend = useCallback(async () => {
     setRestartingBackend(true)
@@ -1545,17 +1685,20 @@ export function ModelSettings({
             auxRows={auxRows}
             editingAuxTask={editingAuxTask}
             endpointForProvider={endpointForProvider}
+            loading={loading}
             mainModel={mainModel}
             onApplyDraft={task => void applyAuxiliaryDraft(task)}
             onAssign={(task, route) => void assignAuxiliary(task, route)}
             onBeginEdit={beginAuxiliaryEdit}
             onDismissStale={dismissPersistentAux}
+            onRefresh={() => void auxCatalog.refresh()}
             onReset={() => void resetAuxiliaryModels()}
             onSetDraft={setAuxDraft}
             onSetEditing={setEditingAuxTask}
             persistentStaleAux={persistentStaleAux}
             providerOptions={providerOptions}
             providers={providers}
+            refreshing={auxCatalog.refreshing}
             showMain={showMain}
             staleAuxDismissed={staleAuxDismissed}
             subpage={subpage}
@@ -1566,98 +1709,17 @@ export function ModelSettings({
           <section>
             {subpage === undefined && <SectionHeading icon={Cpu} title={m.moaTitle} />}
             <p className="mb-2 text-xs text-muted-foreground">{m.moaDescription}</p>
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <Select onValueChange={setSelectedMoaPreset} value={selectedMoaPreset || moa.default_preset}>
-                <SelectTrigger className={cn('min-w-40', CONTROL_TEXT)}>
-                  <SelectValue placeholder={m.moaPreset} />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.keys(moa.presets).map(name => (
-                    <SelectItem key={name} value={name}>
-                      {name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <label className="flex items-center gap-2 rounded-sm border border-border px-2 py-1 text-xs">
-                {m.moaEnabled}
-                <Switch
-                  checked={currentMoaPreset.enabled !== false}
-                  disabled={applying}
-                  onCheckedChange={checked => updateMoaPreset(prev => ({ ...prev, enabled: checked }))}
-                  size="xs"
-                />
-              </label>
-              <Button
-                disabled={applying}
-                onClick={() => {
-                  const next: MoaConfigResponse = {
-                    ...moa,
-                    default_preset: selectedMoaPreset || moa.default_preset
-                  }
-
-                  void saveMoa(next)
-                }}
-                size="sm"
-                variant="text"
-              >
-                {m.moaSetDefault}
-              </Button>
-              <Button
-                disabled={Object.keys(moa.presets).length <= 1 || applying}
-                onClick={() => {
-                  if (Object.keys(moa.presets).length <= 1) {
-                    return
-                  }
-
-                  const presets = { ...moa.presets }
-                  delete presets[selectedMoaPreset]
-                  const fallback = Object.keys(presets)[0]
-
-                  const next: MoaConfigResponse = {
-                    ...moa,
-                    presets,
-                    default_preset: moa.default_preset === selectedMoaPreset ? fallback : moa.default_preset,
-                    active_preset: moa.active_preset === selectedMoaPreset ? '' : moa.active_preset
-                  }
-
-                  setSelectedMoaPreset(Object.keys(moa.presets).find(name => name !== selectedMoaPreset) || '')
-                  void saveMoa(next)
-                }}
-                size="sm"
-                variant="ghost"
-              >
-                {t.common.delete}
-              </Button>
-              <Input
-                className={cn('w-40', CONTROL_TEXT)}
-                onChange={event => setNewMoaPresetName(event.target.value)}
-                placeholder={m.moaNewPresetPlaceholder}
-                value={newMoaPresetName}
-              />
-              <Button
-                disabled={!newMoaPresetName.trim() || !!moa.presets[newMoaPresetName.trim()] || applying}
-                onClick={() => {
-                  const name = newMoaPresetName.trim()
-
-                  const next: MoaConfigResponse = {
-                    ...moa,
-                    presets: {
-                      ...moa.presets,
-                      [name]: { ...currentMoaPreset, reference_models: [...currentMoaPreset.reference_models] }
-                    }
-                  }
-
-                  setSelectedMoaPreset(name)
-                  setNewMoaPresetName('')
-                  void saveMoa(next)
-                }}
-                size="sm"
-                variant="textStrong"
-              >
-                {m.moaAddPreset}
-              </Button>
-            </div>
+            <MoaPresetToolbar
+              applying={applying}
+              currentMoaPreset={currentMoaPreset}
+              moa={moa}
+              newMoaPresetName={newMoaPresetName}
+              onSaveMoa={next => void saveMoa(next)}
+              onSelectPreset={setSelectedMoaPreset}
+              onSetNewName={setNewMoaPresetName}
+              onUpdatePreset={updateMoaPreset}
+              selectedMoaPreset={selectedMoaPreset}
+            />
             <div className="mb-2 text-xs text-muted-foreground">
               {m.moaDefault} <span className="font-mono">{moa.default_preset}</span>
             </div>
@@ -1851,7 +1913,6 @@ function ModelAdvanced({
   )
 }
 
-
 function shouldShowMoreModelSettings(
   unifiedLayout: boolean | undefined,
   agentLayout: boolean | undefined,
@@ -1900,4 +1961,3 @@ function renderMainModelDefaults({
 
   return null
 }
-

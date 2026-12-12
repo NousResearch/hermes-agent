@@ -52,7 +52,13 @@ const COERCE: Record<Exclude<PluginSettingFieldType, 'secret'>, (raw: string, fi
     return raw
   },
   json: (raw, field) => {
-    const parsed: unknown = JSON.parse(raw || 'null')
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(raw || 'null')
+    } catch (error) {
+      throw new Error(`${field.label}: invalid JSON (${error instanceof Error ? error.message : String(error)})`)
+    }
 
     if (parsed === null || typeof parsed !== 'object') {
       throw new Error(`${field.label}: expected a JSON list or object`)

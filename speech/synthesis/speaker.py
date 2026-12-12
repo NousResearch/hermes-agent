@@ -19,6 +19,7 @@ import platform
 import queue
 import tempfile
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator, List, Optional
 
@@ -165,6 +166,7 @@ class _StreamerPlayback:
 
     _MAX_REINIT = 3
     _CHUNK_QUEUE_MAX = 64
+    _PREFETCH_STALL_TIMEOUT = 30.0
 
     def __init__(self, streamer, stop_event: threading.Event):
         self.streamer, self.stop_event = streamer, stop_event
@@ -238,17 +240,65 @@ class _StreamerPlayback:
             self._consume_to_queue, name="tts-prefetch", args=(audio_iter, chunk_queue)))
         self._prefetch_threads[-1].start()
 
+    def _put_buffered(self, chunk_queue: queue.Queue, item, timeout: float) -> bool:
+        """Enqueue *item*, giving up as soon as playback is stopped. False = nothing was queued.
+
+        A full queue is normal — the consumer plays in real time while the producer synthesizes
+        ahead of it — so waiting for room is correct. Waiting is only wrong after ``stop_event``
+        fires: an interrupted sentence's producer must unwind immediately, otherwise it holds a
+        prefetch semaphore slot for the whole stall timeout and the playback worker is left
+        blocked on a queue nobody drains (which is what silently truncated later replies).
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.stop_event.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                chunk_queue.put(item, timeout=min(0.2, remaining))
+                return True
+            except queue.Full:
+                continue
+
+    def _seal_queue(self, chunk_queue: queue.Queue) -> None:
+        """Append the end sentinel, forcing room if the consumer stopped draining.
+
+        The sentinel must always land: without it ``_for_each_sentence`` blocks on that queue
+        forever, so a stalled consumer gets its buffered chunks dropped to make room.
+        """
+        try:
+            chunk_queue.put(None, timeout=1.0)
+            return
+        except queue.Full:
+            pass
+        while True:  # consumer is stuck: drop the backlog so the sentinel fits
+            try:
+                chunk_queue.get_nowait()
+            except queue.Empty:
+                break
+        with contextlib.suppress(queue.Full):
+            chunk_queue.put_nowait(None)
+
     def _consume_to_queue(self, audio_iter: Iterator[bytes], chunk_queue: queue.Queue[Optional[bytes]]) -> None:
+        stalled = False
         try:
             for chunk in audio_iter:
                 if self.stop_event.is_set():
                     logger.info("TTS CUT: prefetch cancelled (stop_event set mid-sentence) — partial audio only")
                     break
-                chunk_queue.put(chunk, timeout=30.0)
+                if not self._put_buffered(chunk_queue, chunk, self._PREFETCH_STALL_TIMEOUT):
+                    stalled = not self.stop_event.is_set()
+                    break
         except Exception as exc:
             logger.warning("TTS CUT: streaming TTS prefetch failed mid-sentence (partial audio only): %s", exc)
         finally:
-            chunk_queue.put(None)  # sentinel: no more chunks
+            if stalled:
+                logger.warning(
+                    "TTS CUT: playback made no progress for %.0fs; dropping the rest of this sentence",
+                    self._PREFETCH_STALL_TIMEOUT)
+            self._seal_queue(chunk_queue)  # always: a missing sentinel hangs the playback worker
             self._prefetch_sem.release()
 
     def _play_sentence_via_tempfile(self, chunk_queue) -> None:
@@ -260,6 +310,10 @@ class _StreamerPlayback:
         for chunk_queue in iter(self._audio_queue.get, None):
             if not self.stop_event.is_set():
                 play(chunk_queue)
+                continue
+            # Skipped, but still drained: a producer blocked on this queue would keep its
+            # semaphore slot and hang every later sentence (stop after stop = silent replies).
+            _drain_chunks(chunk_queue)
 
     def _write_pcm(self, buf: bytes) -> None:
         self._current_stream.write(self._np.frombuffer(buf, dtype="<i2").reshape(-1, 1))

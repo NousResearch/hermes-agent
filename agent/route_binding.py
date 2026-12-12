@@ -104,6 +104,9 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
     agent._reasoning_echo_flag = bool(entry.get("reasoning_echo", False))
+    # Replay scope is global config (model.reasoning_replay), not per-entry; re-read it so a
+    # config edit between routes is honored, and snapshot it for the rollback fields below.
+    agent._reasoning_replay_scope = agent._read_reasoning_replay_scope_from_config()
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
@@ -142,7 +145,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 # Set by ``bind_route_entry`` before the client install and not covered by the route snapshot.
 _INSTALL_ROLLBACK_FIELDS = (
     "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
-    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
+    "_reasoning_replay_scope", "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
 )
 
 

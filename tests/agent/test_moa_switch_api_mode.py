@@ -40,6 +40,9 @@ def _make_fake_agent():
     # this test asserts on.
     agent._reasoning_echo_flag = False
     agent._read_reasoning_echo_from_config = lambda: False
+    # The fix for #166205 added _reasoning_replay_scope to the swap snapshot; the
+    # fake needs the matching reader or the swap raises and rolls back every field.
+    agent._read_reasoning_replay_scope_from_config = lambda: "all"
     return agent
 
 

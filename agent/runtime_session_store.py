@@ -24,8 +24,10 @@ logger = logging.getLogger(__name__)
 # How long, from its first attempt, a journal entry may keep being resent while the owner stays
 # silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the submitter's
 # silence threshold), repeated because that module is a bootstrap entry point the agent
-# package must not import; the two clocks start at different moments.
-RECEIPT_RECOVERY_S = 180.0
+# package must not import; the two clocks start at different moments. Both must outlast an owner
+# restart (median 206 s from last heartbeat to restart on a measured instance), and both stay
+# under the claim's 900 s lease, which is what ends the attempt if the owner never comes back.
+RECEIPT_RECOVERY_S = 600.0
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
 _worker_process = False

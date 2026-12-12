@@ -251,7 +251,6 @@ if _startup_fast.try_fast_version():
     raise SystemExit(0)
 
 import argparse
-import contextlib
 import json
 import shutil
 import subprocess
@@ -259,7 +258,11 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.main_ignored_config import run_command
-from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
+from hermes_cli.main_resume_args import (
+    apply_in_dir as _apply_in_dir,
+    refuse_foreign_target,
+    refuse_foreign_workspace,
+)
 from hermes_cli.subcommands.cron import build_cron_parser
 from hermes_cli.subcommands.gateway import build_gateway_parser
 from hermes_cli.subcommands.profile import build_profile_parser
@@ -348,6 +351,7 @@ _startup_fast.ensure_project_root_on_path()
 # Set only when -p/--profile was on argv. Sticky active_profile must not count:
 # `hermes desktop` with no flag must not overwrite Desktop's stored profile.
 _explicit_cli_profile: str | None = None
+_hermes_home_env_pin: bool = False  # HERMES_HOME named a profile dir; a sticky profile rewrites it too.
 
 
 def _resolve_sudo_user_profile_env(name: str) -> str | None:
@@ -431,8 +435,8 @@ def explicit_cli_profile() -> str | None:
 
 def _apply_profile_override() -> None:
     """Pre-parse --profile/-p and set HERMES_HOME before imports."""
-    global _explicit_cli_profile
-    _explicit_cli_profile = None
+    global _explicit_cli_profile, _hermes_home_env_pin
+    _explicit_cli_profile, _hermes_home_env_pin = None, False
     argv = sys.argv[1:]
     from hermes_cli._parser import scan_profile_flag
 
@@ -448,6 +452,7 @@ def _apply_profile_override() -> None:
     hermes_home_env = os.environ.get("HERMES_HOME", "")
     if (profile_name is None and hermes_home_env
             and profile_layout_root(Path(hermes_home_env)) != Path(hermes_home_env)):
+        _hermes_home_env_pin = True
         return
 
     if (profile_name is None and not _under_gateway_supervisor(argv)
@@ -1121,36 +1126,23 @@ def _resolve_workspace_key() -> Optional[str]:
         return None
 
 
-@contextlib.contextmanager
 def _session_db():
-    """Yield main's read-only session reads over a storage interface reader on the current profile's store, or None
-    when it cannot open (lazy imports, so test patches on ``persistence_assembly`` intercept). Every caller is a lookup
-    (last session, title → id, recorded cwd), so it never opens a writer beside the one the CLI opens a moment later.
-    Open failures yield None and any error raised by the ``with`` body is swallowed: callers fall through to their
-    ``return None``."""
-    reader, handles = None, contextlib.ExitStack()
-    try:
-        from persistence_assembly import open_persistence_reader
-        store = handles.enter_context(open_persistence_reader(get_hermes_home()))
-        store.ready()
-        # Gateway rows the CLI/TUI created are labelled ``local``; source-scoped lookups read main's labels.
-        from hermes_cli.gateway_session_store import SurfaceLabelReader
-        reader = SurfaceLabelReader(store)
-    except Exception:
-        pass
-    try:
-        yield reader  # body errors (incl. AttributeError on a None reader) are swallowed
-    except Exception:
-        pass
-    finally:
-        handles.close()
+    """Yield main's read-only session reads over the active profile's store (``main_resume_args.session_reader``)."""
+    from hermes_cli.main_resume_args import session_reader
+
+    return session_reader(get_hermes_home())
 
 
 def _latest_session_id(use_tui: bool) -> Optional[str]:
-    """MRU session for the active interface; a TUI launch falls back to the CLI MRU."""
+    """MRU session for the active interface; a TUI launch falls back to the CLI MRU. An implicit
+    profile whose workspace's newest session another profile holds refuses with that profile's command (#157267)."""
     last_id = _resolve_last_session(source="tui" if use_tui else "cli")
     if not last_id and use_tui:
         last_id = _resolve_last_session(source="cli")
+    refuse_foreign_workspace(
+        last_id, _resolve_workspace_key(), get_hermes_home(), ("tui", "cli") if use_tui else ("cli",),
+        pinned=_explicit_cli_profile is not None or _hermes_home_env_pin,
+    )
     return last_id
 
 
@@ -1262,6 +1254,7 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
                     )
                     sys.exit(1)
             else:
+                refuse_foreign_target(continue_val, get_hermes_home())
                 print(f"No session found matching '{continue_val}'.", file=sys.stderr)
                 print(
                     "Use 'hermes sessions list' to see available sessions, or "
@@ -1335,8 +1328,11 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     resume_val = getattr(args, "resume", None)
     if resume_val:
+        _resolved_id = _resolve_session_by_name_or_id(resume_val)
+        if not _resolved_id:
+            refuse_foreign_target(resume_val, get_hermes_home())  # exits naming a profile that has it
         # On miss keep the original so _init_agent reports "Session not found" with it.
-        args.resume = _resolve_session_by_name_or_id(resume_val) or resume_val
+        args.resume = _resolved_id or resume_val
 
     recreate_resumed_tui_worktree(args)
 

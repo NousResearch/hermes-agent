@@ -10,12 +10,7 @@ import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import {
-  $machineVersions,
-  isCloudMachineRow,
-  type MachineVersion,
-  refreshMachineVersion
-} from '@/store/machine-versions'
+import { $machineVersions, type MachineVersion, refreshMachineVersion } from '@/store/machine-versions'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { openUpdateOverlayFor } from '@/store/updates'
@@ -72,30 +67,6 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
-}
-
-export interface UpdateAllPlan {
-  /** Every saved machine, with the version the dialog names for it. */
-  rows: { connection: DesktopRegistryConnection; version: MachineVersion | undefined }[]
-  /** The ones Update all updates: behind, and updatable from the app (never a Hermes Cloud one). */
-  run: DesktopRegistryConnection[]
-}
-
-/** What Update all does to each saved machine, by the version each machine's backend reported. */
-export function updateAllPlan(
-  connections: readonly DesktopRegistryConnection[],
-  versions: Readonly<Record<string, MachineVersion>>
-): UpdateAllPlan {
-  const rows = connections.map(connection => ({ connection, version: versions[connection.id] }))
-
-  return {
-    rows,
-    run: rows.flatMap(({ connection, version }) =>
-      version?.state === 'known' && version.behind && version.updatable && !isCloudMachineRow(connection)
-        ? [connection]
-        : []
-    )
-  }
 }
 
 /** Every update-all row as its own toast, so one dead machine does not hide the others. */

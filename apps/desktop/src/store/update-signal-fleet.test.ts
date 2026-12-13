@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { machineUpdatePlanLine, updateAllPlan } from '@/app/settings/machine-version'
+import { machineUpdatePlanLine } from '@/app/settings/machine-version'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import type { DesktopRegistryConnection } from '@/global'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $machineVersions, type MachineVersion } from '@/store/machine-versions'
+import { $machineVersions, type MachineVersion, updateAllPlan } from '@/store/machine-versions'
 import { $connection } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
 

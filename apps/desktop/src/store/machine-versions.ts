@@ -181,3 +181,29 @@ export const $machinesBehind = computed([$machineVersions, $connectionsRegistry]
       : []
   })
 )
+
+export interface UpdateAllPlan {
+  /** Every saved machine, with the version the dialog names for it. */
+  rows: { connection: DesktopRegistryConnection; version: MachineVersion | undefined }[]
+  /** The ones it updates: behind, and updatable from the app (never a Hermes Cloud one). An
+   *  up-to-date machine is skipped, and one that could not be checked is left as is. */
+  run: DesktopRegistryConnection[]
+}
+
+/** What a bulk update does to each machine, by the version each machine's backend reported: the
+ *  one rule Settings' Update all and the updates window's "update everything" both follow. */
+export function updateAllPlan(
+  connections: readonly DesktopRegistryConnection[],
+  versions: Readonly<Record<string, MachineVersion>>
+): UpdateAllPlan {
+  const rows = connections.map(connection => ({ connection, version: versions[connection.id] }))
+
+  return {
+    rows,
+    run: rows.flatMap(({ connection, version }) =>
+      version?.state === 'known' && version.behind && version.updatable && !isCloudMachineRow(connection)
+        ? [connection]
+        : []
+    )
+  }
+}

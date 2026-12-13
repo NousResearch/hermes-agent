@@ -599,12 +599,15 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     # for a provider with no live wire; the client still transcribes its recorded clip for the final text.
     preview = ws.query_params.get("mode") == "preview"
 
+    def _partial(text: str) -> None:
+        loop.call_soon_threadsafe(partials.put_nowait, text)
+
     def _open():
         from speech.transcription.preview import open_preview_session
         from speech.transcription.streaming import open_streaming_session
         opener = open_preview_session if preview else open_streaming_session
         with grant_home_scope(grant), _config_profile_scope(profile):
-            return opener(on_partial=lambda text: loop.call_soon_threadsafe(partials.put_nowait, text), purpose=purpose)
+            return opener(on_partial=_partial, purpose=purpose)
 
     session = None
     with contextlib.suppress(Exception):

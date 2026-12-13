@@ -190,3 +190,50 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     releaseMic
   }
 }
+
+export interface TranscribeTakeOptions {
+  audio: Blob
+  conversation: { owner: ResolvedOwner; warmup: Promise<void> }
+  listener: ConversationListener
+  live: () => boolean
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  take: ListenTake | null
+  timing: { mark: (name: 'stt_final') => void }
+}
+
+/** A take's transcript: the live-STT final when it streamed, else the recorded clip through batch
+ *  STT; null = the conversation ended meanwhile. The live words stay on screen until this settles
+ *  (the final text replaces them; they are display only). */
+export async function transcribeListenTake({
+  audio,
+  conversation,
+  listener,
+  live,
+  onTranscribeAudio,
+  take,
+  timing
+}: TranscribeTakeOptions): Promise<null | string> {
+  try {
+    let transcript = take ? await take.finish() : null
+
+    if (transcript === null) {
+      // Readiness first: let the listening-start warm-up settle before
+      // handing the clip to transcription (#105955) — a cold model load
+      // must not run inside the transcription request's decode budget.
+      // syncSttLease never rejects.
+      await conversation.warmup
+
+      if (!live() || !onTranscribeAudio) {
+        return null
+      }
+
+      transcript = await onTranscribeAudio(audio, conversation.owner)
+    }
+
+    timing.mark('stt_final')
+
+    return live() ? transcript.trim() : null
+  } finally {
+    listener.liveTranscript.set('')
+  }
+}
